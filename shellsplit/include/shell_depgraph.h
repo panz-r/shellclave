@@ -1582,10 +1582,9 @@ typedef struct {
  * `SHELLOPTS`, and declines imported shell functions that could shadow a
  * modelled builtin such as `exec`. An equivalent launcher must establish the
  * same option and command-lookup state before source validation, including
- * nocasematch disabled, no
- * startup aliases or traps, no disabled or shadowed modelled builtins, and a
- * frozen `POSIXLY_CORRECT`, `BASH_COMPAT`, `BASH_XTRACEFD`, and `LC_ALL`. A
- * runtime-expanded command word is
+ * nocasematch and pipefail disabled, no startup aliases or traps, no disabled
+ * or shadowed modelled builtins, and a frozen `POSIXLY_CORRECT`, `BASH_COMPAT`,
+ * `BASH_XTRACEFD`, and `LC_ALL`. A runtime-expanded command word is
  * intentionally not promoted to one of these builtin roles.
  * Completion and Readline can expand input data as shell source or execute
  * registered callbacks even in a fresh noninteractive shell with terminal

@@ -14868,6 +14868,61 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   }
 }
 
+/* A status-only run belongs to one source scope. A failed stage recipe
+ * blocks the whole run rather than turning a later suffix into a proof. */
+typedef struct {
+  uint8_t owners[SHELL_DEP_MAX_NODES];
+  uint16_t count;
+  uint8_t all, last;
+  bool eligible, negated;
+} dep_status_pipeline_t;
+
+static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
+    shell_dep_graph_t *graph, const dep_parse_context_t *context,
+    dep_status_pipeline_t *run, uint32_t event, uint32_t owner, bool incoming,
+    bool outgoing) {
+  if (!incoming) {
+    run->count = 0;
+    run->all = SHELL_STATUS_SUCCESS;
+    run->eligible = outgoing;
+    run->negated = false;
+  }
+  if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
+    run->eligible = false;
+    return;
+  }
+  shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  cmd->status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
+  if (!run->eligible)
+    return;
+  uint8_t local = shell_flow_local_status(cmd);
+  uint8_t raw = context->event_body_status[event];
+  uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
+  if (!local || !raw || (raw & ~SHELL_STATUS_EITHER) ||
+      returning != context->event_static_status[event] ||
+      context->owner_setup_stop[owner] != UINT32_MAX ||
+      (run->count && run->negated != cmd->pipeline_negated)) {
+    run->eligible = false;
+    return;
+  }
+  run->negated = cmd->pipeline_negated;
+  run->owners[run->count++] = (uint8_t)owner;
+  run->last = raw;
+  run->all = shell_status_pipeline_append(run->all, raw);
+  if (outgoing || run->count < 2)
+    return;
+  /* The current dependency executor admits no in-source option setters
+   * and uses the default pipeline mode. Do not opt another mode in here. */
+  uint8_t status = shell_status_pipeline_complete(
+      run->last, run->all, SHELL_PIPEFAIL_OFF, run->negated);
+  graph->nodes[run->owners[0]].cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_HEAD;
+  for (uint16_t i = 1; i + 1u < run->count; ++i)
+    graph->nodes[run->owners[i]].cmd.status_pipeline =
+        SHELL_DEP_PIPE_STATUS_MIDDLE;
+  graph->nodes[owner].cmd.status_pipeline =
+      (uint8_t)(SHELL_DEP_PIPE_STATUS_MIDDLE + status);
+}
+
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
     shell_dep_graph_t *graph, const dep_parse_context_t *context,
     uint32_t max_edges) {
@@ -14876,6 +14931,7 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
   uint32_t count = context->snapshot->owner_count;
   uint32_t retained[DEP_EXECUTION_EVENT_CAPACITY];
   uint32_t case_last[SHELL_MAX_GROUPS] = {0};
+  dep_status_pipeline_t run = {0};
   for (uint32_t i = 0; i < count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
     uint32_t event = owners[i].owner;
@@ -14893,14 +14949,21 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
         case_last[scope] = i + 1;
       }
     }
+    const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
+    bool compound = event < SHELL_MAX_GROUPS;
+    uint32_t slot = compound ? event : event - SHELL_MAX_GROUPS;
+    uint16_t connector = compound ? pipeline->group_connector[slot]
+                                  : pipeline->range_connector[slot];
+    uint16_t successor = compound ? pipeline->group_successor[slot]
+                                  : pipeline->range_successor[slot];
+    if (scope < 0 &&
+        (connector == SHELL_TYPE_PIPELINE || successor == SHELL_TYPE_PIPELINE))
+      dep_status_pipeline_event(graph, context, &run, event, target,
+                                connector == SHELL_TYPE_PIPELINE,
+                                successor == SHELL_TYPE_PIPELINE);
     retained[i] = target == UINT32_MAX ? source : target;
     if (target == UINT32_MAX || source == UINT32_MAX)
       continue;
-    uint16_t connector =
-        event < SHELL_MAX_GROUPS
-            ? context->execution->pipeline.group_connector[event]
-            : context->execution->pipeline
-                  .range_connector[event - SHELL_MAX_GROUPS];
     shell_dep_edge_type_t type = dep_snapshot_connector_type(connector);
     if (connector == SHELL_TYPE_PIPELINE)
       type = SHELL_EDGE_PIPE;
