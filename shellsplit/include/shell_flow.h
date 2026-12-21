@@ -392,6 +392,18 @@ static inline SHELL_NONNULL(1) bool shell_flow_dominates(
   return a != 0 && a <= b && b < index->subtree_end[dominator];
 }
 
+/* Return a reached point that can observe its nonzero label for the
+ * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
+ * even a label with only one point. reached and order must be the full
+ * closure and its order for the same root in graph. labels has point_count
+ * bytes (zero means no observation). The result is a model witness,
+ * not a claim that the corresponding script route is feasible. */
+uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *reached,
+                                 const shell_flow_order_t *order,
+                                 const uint8_t *labels)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 #ifdef __cplusplus
 }
 #endif
