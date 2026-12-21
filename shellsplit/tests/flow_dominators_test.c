@@ -1727,6 +1727,8 @@ static void redirect_only_pipeline_opens(void) {
   expect_passive_pipeline_setup("(( 1 )) | 1<>receipt | [[ a != a ]]",
                                 SHELL_COMMAND_SIMPLE, false,
                                 SHELL_STATUS_FAILURE);
+  expect_passive_pipeline_setup("! (( 1 )) | 2<>receipt", SHELL_COMMAND_SIMPLE,
+                                false, SHELL_STATUS_EITHER);
 }
 
 static void many_passive_pipeline_opens(void) {
