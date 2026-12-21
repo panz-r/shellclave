@@ -488,6 +488,39 @@ static void multi_plane_retries(void) {
         SHELL_FLOW_NO_POINT);
 }
 
+static void component_repeat_planes(void) {
+  /* Branch alternatives at all 255 labels; an unlabeled cycle can feed
+   * the diamonds but cannot cause repeated observation on its own. */
+  enum { LABELS = UINT8_MAX, LAST = 2 + 3 * LABELS };
+  _Static_assert(LAST + 1 <= SHELL_FLOW_MAX_POINTS, "fit full label universe");
+  shell_flow_graph_t graph = {.point_count = LAST + 1};
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {1}, .successor_count = 1};
+  graph.points[1] =
+      (shell_flow_point_t){.successor = {0, 2}, .successor_count = 2};
+  for (uint16_t l = 0; l < LABELS; ++l) {
+    uint16_t at = 2u + 3u * l;
+    graph.points[at] = (shell_flow_point_t){.successor = {at + 1u, at + 2u},
+                                            .successor_count = 2};
+    graph.points[at + 1u] = graph.points[at + 2u] =
+        (shell_flow_point_t){.successor = {at + 3u}, .successor_count = 1};
+    labels[at + 1u] = labels[at + 2u] = (uint8_t)(l + 1u);
+  }
+  shell_flow_components_t index;
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(shell_flow_label_repeat_components(&graph, &index, labels) ==
+        SHELL_FLOW_NO_POINT);
+  for (unsigned i = 1; i <= LABELS; ++i) {
+    labels[LAST] = (uint8_t)i;
+    CHECK(shell_flow_label_repeat_components(&graph, &index, labels) == LAST);
+  }
+  labels[1] = UINT8_MAX;
+  CHECK(shell_flow_label_repeat_components(&graph, &index, labels) == 1);
+}
+
 /* Independent product graph over concrete label subsets. Keep every
  * history, including the empty one, instead of using pair intersections. */
 static uint8_t third_distinct_oracle(const shell_flow_graph_t *graph,
@@ -2273,6 +2306,7 @@ int main(void) {
   all_four_point_graphs();
   component_capacity();
   multi_plane_retries();
+  component_repeat_planes();
   larger_graphs();
   wide_forward_cuts();
   pipeline_status_product();
