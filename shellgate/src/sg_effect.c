@@ -287,6 +287,23 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->unresolved_prefix.length;
 }
 
+static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
+                                sg_effect_operand_bytes_t b) {
+  return a.length == b.length &&
+         (!a.length || !memcmp(a.data, b.data, a.length));
+}
+
+static SHELL_NONNULL(1, 2) bool equal_operand_model(
+    const sg_effect_operand_model_t *a, const sg_effect_operand_model_t *b) {
+  return a == b ||
+         (a->shape_policy == b->shape_policy && a->argument == b->argument &&
+          a->from_end == b->from_end &&
+          equal_operand_bytes(a->command, b->command) &&
+          equal_operand_bytes(a->file_prefix, b->file_prefix) &&
+          equal_operand_bytes(a->no_file, b->no_file) &&
+          equal_operand_bytes(a->unresolved_prefix, b->unresolved_prefix));
+}
+
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
   if (span->length) {
     memcpy(*dst, span->data, span->length);
@@ -2188,59 +2205,63 @@ static SHELL_NONNULL(1,
 
 /* Labels are assigned by first occurrence, so their equality pattern is
  * sufficient. Different questions about the same labels are independent. */
-static SHELL_NONNULL(1, 2, 3) uint16_t
+static SHELL_NONNULL(1, 2) uint16_t
     memoized_file_route_conflict(const shell_flow_graph_t *flow,
-                                 const uint8_t *labels,
                                  file_route_memo_t *memo) {
   const uint8_t bit = 1u << FILE_ROUTE_DISTINCT;
-  prepare_file_route_labels(memo, labels, flow->point_count);
   if (!(memo->known & bit)) {
     memo->witness[FILE_ROUTE_DISTINCT] =
-        shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, labels);
+        shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
     memo->known |= bit;
   }
   return memo->witness[FILE_ROUTE_DISTINCT];
 }
 
+/* These unary selectors consume the same operand projection. Compare
+ * fields, not backing allocations or padding in copied model records. */
+static SHELL_NONNULL(1, 2) bool equal_file_route_selector(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->owner_policy == b->owner_policy &&
+         a->path_length == b->path_length &&
+         (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
+         equal_operand_model(a->operand_model, b->operand_model);
+}
+
 typedef struct {
   file_route_memo_t memo;
   shell_flow_order_t order;
+  const sg_effect_clause_t *selector;
+  uint8_t selected_labels, unresolved_owner;
   bool order_ready;
 } file_route_index_t;
 
-static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+static SHELL_NONNULL(1, 2, 3) uint16_t
     memoized_file_route_repeat(const shell_flow_graph_t *flow,
                                const shell_flow_point_set_t *reached,
-                               const uint8_t *labels,
                                file_route_index_t *index) {
   const uint8_t bit = 1u << FILE_ROUTE_REPEAT;
   file_route_memo_t *memo = &index->memo;
-  prepare_file_route_labels(memo, labels, flow->point_count);
   if (!(memo->known & bit)) {
     if (!index->order_ready) {
       shell_flow_order_build(flow, reached, &index->order);
       index->order_ready = true;
     }
     memo->witness[FILE_ROUTE_REPEAT] =
-        shell_flow_label_repeat(flow, reached, &index->order, labels);
+        shell_flow_label_repeat(flow, reached, &index->order, memo->labels);
     memo->known |= bit;
   }
   return memo->witness[FILE_ROUTE_REPEAT];
 }
 
 /* A NULL flow uses retained occurrences, which can disprove presence of
- * any subject but cannot discharge a budget with a possible subject. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_file_route(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    const shell_flow_point_set_t *reached, file_route_index_t *index,
-    uint32_t *visits, sg_effect_result_t *best, int *rank,
-    command_subject_index_t *subjects) {
-  unsigned size = flow ? flow->point_count : graph->node_count;
-  if (size > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  /* Keep the established logical census charge. */
-  *visits += size;
+ * any subject but cannot discharge a proof with a possible subject. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
+    collect_file_route(const shell_dep_graph_t *graph,
+                       const shell_flow_graph_t *flow,
+                       const shell_flow_command_index_t *commands,
+                       const sg_effect_clause_t *selector,
+                       file_route_index_t *index,
+                       command_subject_index_t *subjects, uint8_t *labels) {
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   char path[SG_EFFECT_MAX_PATH + 1u];
@@ -2248,7 +2269,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_file_route(
   memset(keys.slots, 0, sizeof(keys.slots));
   keys.used = 0;
   keys.count = 0;
-  uint8_t labels[SHELL_FLOW_MAX_POINTS];
+  unsigned size = flow ? flow->point_count : graph->node_count;
   memset(labels, 0, size);
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   unsigned candidates = flow ? commands->invocation_count : size;
@@ -2256,8 +2277,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_file_route(
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *doc;
-    fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.first, &storage, &doc, &error, subjects);
+    fact_truth_t match = selected_file_operand(graph, owner, selector, &storage,
+                                               &doc, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -2270,12 +2291,41 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_file_route(
       break;
     }
   }
-  if (witness == SHELL_FLOW_NO_OWNER && keys.count) {
+  index->selected_labels = keys.count;
+  index->unresolved_owner = witness;
+  index->selector = selector;
+  if (keys.count && witness == SHELL_FLOW_NO_OWNER)
+    prepare_file_route_labels(&index->memo, labels, size);
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_file_route(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    const shell_flow_point_set_t *reached, file_route_index_t *index,
+    uint32_t *visits, sg_effect_result_t *best, int *rank,
+    command_subject_index_t *subjects) {
+  unsigned size = flow ? flow->point_count : graph->node_count;
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  /* Memo hits still consume the established logical census charge. */
+  *visits += size;
+  const sg_effect_clause_t *selector = &step->rule.first;
+  if (!index->selector ||
+      !equal_file_route_selector(selector, index->selector)) {
+    uint8_t labels[SHELL_FLOW_MAX_POINTS];
+    sg_error_t error = collect_file_route(graph, flow, commands, selector,
+                                          index, subjects, labels);
+    if (error != SG_OK)
+      return error;
+  }
+  uint8_t witness = index->unresolved_owner;
+  if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
     if (step->rule.action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
-      conflict = memoized_file_route_repeat(flow, reached, labels, index);
-    else if (keys.count > 1)
-      conflict = memoized_file_route_conflict(flow, labels, &index->memo);
+      conflict = memoized_file_route_repeat(flow, reached, index);
+    else if (index->selected_labels > 1)
+      conflict = memoized_file_route_conflict(flow, &index->memo);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -2310,6 +2360,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   file_route_index_t file_route;
   file_route.memo.known = 0;
   file_route.order_ready = false;
+  file_route.selector = NULL;
   freshness_index_t freshness;
   freshness.path = NULL;
   freshness.forward.ready = false;
