@@ -1508,6 +1508,26 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
   }
 }
 
+/* Use the same command selection and memoized argv checks for every
+ * paired stream property. A known mismatch dominates an unknown endpoint. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    pipe_owner_scope(const shell_dep_graph_t *graph, const uint32_t *owner,
+                     const st_policy_t *const *policies,
+                     command_subject_index_t *subjects, sg_error_t *error) {
+  fact_truth_t scope = FACT_YES;
+  for (unsigned j = 0; j < 2; ++j) {
+    fact_truth_t subject = memoized_command_test(
+        subjects, &graph->nodes[owner[j]], policies[j], error);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+    if (subject < scope)
+      scope = subject;
+    if (scope == FACT_NO)
+      break;
+  }
+  return scope;
+}
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -1549,19 +1569,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       break;
     const shell_dep_edge_t *edge = &graph->edges[i];
     uint32_t owner[2] = {edge->from, edge->to};
-    fact_truth_t scope = FACT_YES, proof = FACT_YES;
-    for (unsigned j = 0; j < 2; ++j) {
-      fact_truth_t subject = memoized_command_test(
-          subjects, &graph->nodes[owner[j]], policies[j], &error);
-      if (error != SG_OK)
-        return error;
-      if (subject < scope)
-        scope = subject;
-      if (scope == FACT_NO)
-        break;
-    }
+    fact_truth_t scope =
+        pipe_owner_scope(graph, owner, policies, subjects, &error);
+    if (error != SG_OK)
+      return error;
     if (scope == FACT_NO)
       continue;
+    fact_truth_t proof = FACT_YES;
     if (agreement) {
       proof = literal_prefix_equal(index->latest[owner[0]],
                                    index->latest[owner[1]]);
