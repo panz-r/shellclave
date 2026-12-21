@@ -3130,6 +3130,18 @@ static void test_prior_command_key(void) {
         "if probe; then verify_job 7 || exit 0; else exit 0; fi; "
         "publish_job 7",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && publish_job A && verify_job B && publish_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && publish_job A && publish_job B && verify_job B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 941);
+  check(gate,
+        "if probe; then verify_job A && publish_job A; "
+        "else verify_job B && publish_job B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then verify_job A && publish_job B; "
+        "else verify_job B && publish_job A; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 941);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
