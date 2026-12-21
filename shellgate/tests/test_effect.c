@@ -3365,6 +3365,15 @@ static void test_keyed_verification_reset(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   reset = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  reset = rule.second;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job A && publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && { verify_job A || publish_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A && verify_job A && publish_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  reset = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
