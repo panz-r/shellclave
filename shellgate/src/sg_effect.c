@@ -1566,14 +1566,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     goto done;
   }
   shell_flow_forward_cut_index(flow, &roots, &cuts, &unproved);
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t i = commands->invocation[j];
-    if (shell_flow_point_contains(&consumers, i) &&
-        shell_flow_point_contains(&unproved, i)) {
-      witness = flow->points[i].owner;
-      break;
-    }
-  }
+  uint16_t first = shell_flow_first_intersection(flow, &consumers, &unproved);
+  if (first != SHELL_FLOW_NO_POINT)
+    witness = flow->points[first].owner;
 
 done:
   if (witness != SHELL_FLOW_NO_OWNER)
