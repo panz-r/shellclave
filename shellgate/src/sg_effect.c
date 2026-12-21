@@ -882,6 +882,12 @@ static inline SHELL_NONNULL(1) size_t
   return model->from_end ? fields - 1u - model->argument : model->argument;
 }
 
+/* The shared argument view supplies exact expansion cardinality, including
+ * zero fields. With an exact argv certificate a static word contributed one. */
+static inline size_t certified_word_width(const shell_dep_word_value_t *value) {
+  return value && value->resolved ? value->count : 1u;
+}
+
 /* A positive membership memo is evidence that this same invocation's
  * full exact argv already fit the framing bound. Resolved words supply
  * their field counts; a static word contributed exactly one field. */
@@ -896,7 +902,7 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
     for (uint32_t i = 0; i < cmd->token_count; ++i) {
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, i);
-      fields += value && value->resolved ? value->count : 1u;
+      fields += certified_word_width(value);
     }
     wanted = operand_slot_for_width(model, fields);
   }
@@ -906,7 +912,7 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
   for (uint32_t i = 1; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, i);
-    size_t fields = value && value->resolved ? value->count : 1u;
+    size_t fields = certified_word_width(value);
     if (remaining >= fields) {
       remaining -= fields;
       continue;
