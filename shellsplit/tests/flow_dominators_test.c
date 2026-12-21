@@ -1506,6 +1506,8 @@ static void external_predicate_pipelines(void) {
                            SHELL_STATUS_EITHER);
   expect_external_pipeline("! worker | [[ z == z ]]", false, true,
                            SHELL_STATUS_FAILURE);
+  expect_external_pipeline("worker | [[ -f config ]]", false, false,
+                           SHELL_STATUS_EITHER);
 }
 
 static void many_mixed_pipelines(void) {
