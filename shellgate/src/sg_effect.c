@@ -1134,6 +1134,32 @@ static SHELL_NONNULL(2) fact_truth_t
                                                              : FACT_NO;
 }
 
+#define EFFECT_OWNER_END UINT32_MAX
+#define EFFECT_OWNER_LIMIT (UINT32_MAX - 1u)
+
+/* Enumerate the modeled owners in depgraph order. Charge skipped nodes and
+ * the exhausted suffix as before, but without one branch per skipped node.
+ * A NULL index retains every occurrence and charges one node at a time. */
+static SHELL_NONNULL(3, 4) uint32_t
+    next_effect_owner(const shell_flow_command_index_t *index,
+                      uint32_t node_count, uint32_t *next, uint32_t *visits) {
+  if (*next == node_count)
+    return EFFECT_OWNER_END;
+  uint32_t owner = *next;
+  if (index) {
+    owner = shell_flow_command_next_invoked(index, (uint8_t)owner);
+    if (owner == SHELL_FLOW_NO_OWNER)
+      owner = node_count;
+  }
+  uint32_t end = owner + (owner < node_count);
+  uint32_t charge = end - *next;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return EFFECT_OWNER_LIMIT;
+  *visits += charge;
+  *next = end;
+  return owner == node_count ? EFFECT_OWNER_END : owner;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -1152,11 +1178,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       index_env_prefixes(graph, name, name_length, latest, visits);
   if (error != SG_OK)
     return error;
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t i = next_effect_owner(reachable, graph->node_count, &next, visits);
+    if (i == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
-    if (reachable && !shell_flow_command_is_invoked(reachable, (uint8_t)i))
-      continue;
+    if (i == EFFECT_OWNER_END)
+      return SG_OK;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
@@ -1180,7 +1208,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       return SG_OK;
     }
   }
-  return SG_OK;
 }
 
 /* Either document may be NULL when that endpoint omits the assignment. */
