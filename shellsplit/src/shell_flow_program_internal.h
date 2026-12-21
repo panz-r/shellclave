@@ -29,8 +29,8 @@ enum {
   CONTROL_NEGATED = 1u << 1,
   CONTROL_EMPTY_CASE = 1u << 2,
   CONTROL_TRAILING_EMPTY = 1u << 3,
-  CONTROL_PREDICATE_TRUE = 1u << 4,
-  CONTROL_PREDICATE_FALSE = 1u << 5,
+  CONTROL_RETURNS_SUCCESS = 1u << 4,
+  CONTROL_RETURNS_FAILURE = 1u << 5,
   CONTROL_SCALAR_READ = 1u << 6,
 };
 
@@ -74,8 +74,8 @@ bool shell_flow_program_emit(const control_shape_t *program,
 /* Rising into a continuation consumes the returned possibilities, not
  * an invocation or a raw-success anchor. */
 static inline uint8_t shell_flow_returning_flags(uint8_t status) {
-  return ((status & SHELL_STATUS_SUCCESS) ? CONTROL_PREDICATE_TRUE : 0) |
-         ((status & SHELL_STATUS_FAILURE) ? CONTROL_PREDICATE_FALSE : 0);
+  return ((status & SHELL_STATUS_SUCCESS) ? CONTROL_RETURNS_SUCCESS : 0) |
+         ((status & SHELL_STATUS_FAILURE) ? CONTROL_RETURNS_FAILURE : 0);
 }
 
 /* Normalize a producer’s truth: unknown contributes both routes. A

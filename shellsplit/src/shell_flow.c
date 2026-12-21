@@ -76,9 +76,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         failure = swap;
       }
       if (shell_flow_is_status_recipe(recipe.kind)) {
-        if (recipe.flags & CONTROL_PREDICATE_TRUE)
+        if (recipe.flags & CONTROL_RETURNS_SUCCESS)
           control_link(out, stage, success);
-        if (recipe.flags & CONTROL_PREDICATE_FALSE)
+        if (recipe.flags & CONTROL_RETURNS_FAILURE)
           control_link(out, stage, failure);
         continue;
       }
