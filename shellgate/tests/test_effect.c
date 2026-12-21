@@ -4269,6 +4269,33 @@ static void test_expanded_data_argument(void) {
                          &result) == SG_OK);
   CHECK(result.effect.status == SG_EFFECT_MATCH &&
         result.effect.rule_id == 838);
+  sg_effect_operand_model_t tail = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("record_value"),
+      .argument = 0,
+      .from_end = true,
+  };
+  sg_effect_rule_t batch[] = {
+      {.id = 837,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_IS,
+                 .path = "/project/tail",
+                 .path_length = sizeof("/project/tail") - 1,
+                 .owner_policy = shape,
+                 .operand_model = &tail}},
+      rule,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, batch, 2) == SG_OK);
+  fields.argv = "2:--,5:-data,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+  fields.argv = "5:-data,2:--,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == 838);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
