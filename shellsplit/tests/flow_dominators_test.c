@@ -1452,6 +1452,27 @@ static void mixed_builtin_pipelines(void) {
   expect_builtin_pipeline("[[ a == a ]] |& true", true, SHELL_STATUS_SUCCESS);
 }
 
+static void many_mixed_pipelines(void) {
+  enum { RUNS = 20 };
+  static shell_dep_graph_t dep;
+  static const char run[] = "[[ x == x ]] | true | [[ y != y ]]; ";
+  char source[RUNS * (sizeof run - 1u)];
+  for (unsigned i = 0; i < RUNS; ++i)
+    memcpy(source + i * (sizeof run - 1u), run, sizeof run - 1u);
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source, "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  CHECK(graph.point_count == 3u + 3u * RUNS);
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == RUNS && phases.success_count == RUNS);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+}
+
 static void many_status_pipelines(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
@@ -3664,6 +3685,7 @@ int main(void) {
   pipeline_status_keeps_effects_and_unknown_routes();
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
+  many_mixed_pipelines();
   many_status_pipelines();
   launch_stdin_basic();
   launch_stdin_pipes();
