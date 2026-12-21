@@ -252,3 +252,22 @@ check_pipeline(+o 0 [=[if true 2</dev/null 0<&2-; then true; else false; fi]=])
 check_pipeline(+o 1 [=[{ if true 2</dev/null/missing 0<&2-; then true; else false; fi; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[case build in build) true >/dev/null 1>&- && true;; esac]=])
 check_pipeline(+o 1 [=[{ case build in build) true >/dev/null/missing 1>&- && true;; esac; } 2>/dev/null]=])
+
+# Group setup failure is outside the body status, even with outer negation.
+check_pipeline(+o 0 [=[! { false; } >/dev/null 2>&1]=])
+check_pipeline(+o 1 [=[{ ! { false; } >/dev/null/missing 2>&1; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[! case build in build) false;; esac >/dev/null 1>&-]=])
+check_pipeline(+o 1 [=[{ ! case build in build) false;; esac >/dev/null/missing 1>&-; } 2>/dev/null]=])
+
+check_pipeline(+o 0 [=[if true; then true; else false; fi 2</dev/null 0<&2-]=])
+check_pipeline(+o 1 [=[{ if true; then true; else false; fi 2</dev/null/missing 0<&2-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ { false; } >/dev/null/missing 1>&- || true; } 2>/dev/null]=])
+
+# The body inherits a moved input from group setup and the original source
+# descriptor is already closed, although another input line is available.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" group_move_nonce)
+set(group_move_path "shellclave-group-move-${group_move_nonce}.txt")
+file(WRITE "${group_move_path}" "retained\nstill-here\n")
+check_pipeline(+o 0
+  "{ read -r line && [[ \"\$line\" == retained ]] && ! { read -r other <&2; } 2>/dev/null; } 2<${group_move_path} 0<&2-")
+file(REMOVE "${group_move_path}")

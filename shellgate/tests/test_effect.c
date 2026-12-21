@@ -325,6 +325,10 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch 2<params 0<&2 2<&-", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 2<params 0<&2-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 2<params 0<&2- 0<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch 2<params 0<&2- 0<&-", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch", &limits, SG_EFFECT_MATCH,
@@ -2269,6 +2273,10 @@ static void test_protected_declared_operand(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "record >audit 2>&1- 2>&-", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 146);
+  check_with_limits(gate, "{ record; } >>audit 2>&1- 2>&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ record; } >audit 2>&1- 2>&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
@@ -5922,6 +5930,18 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ true signed >receipt 1>&-; deploy; }", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "{ true signed; } >receipt 2>&1 && deploy", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "{ true signed; } >receipt 2>&1 || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "if true signed; then true; fi 2<fixture 0<&2- && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if true signed; then true; fi 2<fixture 0<&2- || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "case build in build) true signed;; esac >receipt 1>&- && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case build in build) true signed;; esac >receipt 1>&- || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
   st_policy_free(signed_verifier);
   st_policy_free(verify);
@@ -6334,6 +6354,10 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; ! [[ -n x ]] >vault 2>&1", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 000; { umask 077; emit row; } >vault 2>&1-",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; { umask 000; emit row; } >vault 2>&1-",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);

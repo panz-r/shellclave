@@ -2926,6 +2926,34 @@ static void negated_file_setup(void) {
   }
 }
 
+static void compact_group_descriptor_setups(void) {
+  const char *const scripts[] = {
+      "{ true; } >log; { true; } 2<config; { true; } >>log",
+      "{ true; } >log 2>&1-; { true; } 2<config 0<&2-; { true; } >>log 1>&-",
+  };
+  static shell_dep_graph_t dep;
+  uint16_t points = 0;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    if (!t)
+      points = graph.point_count;
+    else
+      CHECK(points == graph.point_count);
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t phases;
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.setup_count == 3 && phases.invocation_count == 3);
+    for (unsigned i = 0; i < phases.setup_count; ++i)
+      CHECK(dep.nodes[graph.points[phases.setup[i]].owner].type ==
+            SHELL_NODE_GROUP);
+  }
+}
+
 static void excluded_case_commands(void) {
   static const char *source =
       "case build in other) if probe; then { skipped; }; else also_skipped; "
@@ -4603,6 +4631,7 @@ int main(void) {
   unknown_local_predicates();
   resumed_compound_setup();
   negated_file_setup();
+  compact_group_descriptor_setups();
   excluded_case_commands();
   wide_case_routes();
   uncertified_compounds();
