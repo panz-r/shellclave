@@ -1218,6 +1218,19 @@ static void launch_stdin_basic(void) {
   CHECK(launch_stdin("exit 0; worker <input", true) == 0);
 }
 
+static void launch_stdin_pipes(void) {
+  CHECK(launch_stdin("producer | worker", true) == SHELL_DEP_LAUNCH_STDIN_PIPE);
+  CHECK(launch_stdin("producer >sink | worker", true) ==
+        SHELL_DEP_LAUNCH_STDIN_PIPE);
+  CHECK(launch_stdin("producer | worker <input", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("producer | worker 0<&-", true) ==
+        SHELL_DEP_LAUNCH_STDIN_NO_READ);
+  CHECK(launch_stdin("producer | { worker; }", true) == 0);
+  CHECK(launch_stdin("if probe; then producer | worker; fi", true) ==
+        SHELL_DEP_LAUNCH_STDIN_PIPE);
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1875,6 +1888,7 @@ int main(void) {
   uncertified_pipelines_are_not_ordinary_steps();
   many_status_pipelines();
   launch_stdin_basic();
+  launch_stdin_pipes();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
