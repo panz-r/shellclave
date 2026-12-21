@@ -2531,6 +2531,25 @@ static void fixed_return_boundary(void) {
     ++checked;
   }
   CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
+
+  static const char copy_source[] = "umask g=u; create";
+  CHECK(shellsplit_test_dep_graph_parse(copy_source, sizeof copy_source - 1u,
+                                        "/project", NULL,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  checked = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        !(node->cmd.status_umask & SHELL_DEP_UMASK_COPY))
+      continue;
+    uint32_t old = node->cmd.status_umask;
+    node->cmd.status_umask ^= 1u << 9; /* Change one claimed output source. */
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_umask = old;
+    ++checked;
+  }
+  CHECK(checked == 1 && shell_dep_graph_validate(&graph).valid);
 }
 
 static void fixed_return_preserves_setup(void) {
