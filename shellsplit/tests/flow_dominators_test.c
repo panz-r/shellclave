@@ -1563,6 +1563,8 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture 2>>trace", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true <fixture row", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
