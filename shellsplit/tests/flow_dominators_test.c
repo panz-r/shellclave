@@ -1525,6 +1525,45 @@ static void external_predicate_pipelines(void) {
                            SHELL_STATUS_EITHER);
 }
 
+static void external_pipeline_branch_dominance(void) {
+  static shell_dep_graph_t dep;
+  const char source[] =
+      "if [[ a == a ]] | worker; then accepted; else rejected; fi";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_dominators_t dominators;
+  shell_flow_dominators_build(&graph, SHELL_FLOW_ENTRY_ID, &dominators);
+  uint16_t raw = SHELL_FLOW_NO_POINT, yes = SHELL_FLOW_NO_POINT,
+           no = SHELL_FLOW_NO_POINT;
+  for (uint16_t i = 0; i < graph.point_count; ++i) {
+    const shell_flow_point_t *point = &graph.points[i];
+    if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+        point->kind != SHELL_FLOW_INVOKE)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+    const char *name = cmd->tokens[0];
+    if (point->kind == SHELL_FLOW_RETURN_SUCCESS && cmd->token_lens[0] == 6 &&
+        !memcmp(name, "worker", 6))
+      raw = i;
+    if (point->kind == SHELL_FLOW_INVOKE && cmd->token_lens[0] == 8) {
+      if (!memcmp(name, "accepted", 8))
+        yes = i;
+      else if (!memcmp(name, "rejected", 8))
+        no = i;
+    }
+  }
+  CHECK(raw != SHELL_FLOW_NO_POINT && yes != SHELL_FLOW_NO_POINT &&
+        no != SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_point_contains(&reached, yes) &&
+        shell_flow_point_contains(&reached, no));
+  CHECK(shell_flow_dominates(&dominators, raw, yes));
+  CHECK(!shell_flow_dominates(&dominators, raw, no));
+}
+
 static void many_mixed_pipelines(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
@@ -3759,6 +3798,7 @@ int main(void) {
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
   external_predicate_pipelines();
+  external_pipeline_branch_dominance();
   many_mixed_pipelines();
   many_status_pipelines();
   launch_stdin_basic();
