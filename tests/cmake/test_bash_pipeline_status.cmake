@@ -94,8 +94,6 @@ check_pipeline(+o 1 [=[{ [[ a == a ]] | true --tag 'two words' </dev/null/missin
 check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true --tag 'two words' </dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ true --tag 'two words' </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 check_pipeline(-o 1 [=[{ true --tag 'two words' </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
-# Bash can run a commandless stdin open in a separate child.
-check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing; } 2>/dev/null]=])
 
 # Both combined output spellings perform setup even without a command.
 check_pipeline(+o 0 [=[[[ a == a ]] | &>/dev/null]=])
@@ -104,3 +102,13 @@ check_pipeline(+o 1 [=[{ [[ a == a ]] | &>/dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ ! [[ a == a ]] | &>>/dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ &>>/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 check_pipeline(-o 1 [=[{ &>>/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+
+# The result of a command or predicate follows combined setup when the open succeeds.
+check_pipeline(+o 0 [=[[[ a != a ]] | true row &>/dev/null]=])
+check_pipeline(+o 1 [=[[[ a == a ]] | false row &>>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row &>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ true row &>>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | (( 1 )) &>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | (( 1 )) &>/dev/null/missing; } 2>/dev/null]=])
+# Bash can run a commandless stdin open in a separate child.
+check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing; } 2>/dev/null]=])
