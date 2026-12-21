@@ -253,6 +253,17 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "producer | worker --batch <params", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC)) == SG_OK);
+  rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_DOCUMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker --batch <<<params", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "producer | worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 982);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
