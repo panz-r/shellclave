@@ -3422,6 +3422,28 @@ static void env_opaque_state_boundaries(void) {
         SHELL_FLOW_ENV_PRESENT);
 }
 
+static void env_certificate_boundary(void) {
+  static shell_dep_graph_t graph;
+  static const char source[] = "export TRACK=literal && build";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD || !node->cmd.status_env)
+      continue;
+    uint16_t old = node->cmd.status_env;
+    node->cmd.status_env = SHELL_DEP_ENV_UNSET | 1u;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_env = old;
+    ++checked;
+  }
+  CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
+}
+
 static void env_setter_routes(void) {
   CHECK(last_export("build", "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("export TRACK=demo && build", "TRACK") ==
@@ -3443,6 +3465,7 @@ int main(void) {
   env_join_and_key_isolation();
   env_redirection_and_inversion();
   env_opaque_state_boundaries();
+  env_certificate_boundary();
   all_three_point_budgets();
   two_target_alternatives();
   larger_budget_oracle();

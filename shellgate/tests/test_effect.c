@@ -2463,6 +2463,21 @@ static void test_launch_environment_absence(void) {
                     "unset -v TRACK; fi && build",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
 
+  sg_effect_rule_t many[128];
+  for (size_t j = 0; j < sizeof many / sizeof *many; ++j) {
+    many[j] = rule;
+    many[j].id = 6000 + j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, many, 128) == SG_OK);
+  check_with_limits(gate, "unset -v TRACK && build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  many[127].first.environment_name = "OTHER";
+  many[127].first.environment_name_length = 5;
+  CHECK(sg_gate_set_effect_rules(gate, many, 128) == SG_OK);
+  check_with_limits(gate, "unset -v TRACK && build", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 6127);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   /* A legacy retained graph can prove a prefix, but not inherited absence. */
   const char retained[] = "unset -v TRACK && build";
   CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
