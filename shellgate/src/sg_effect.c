@@ -1528,6 +1528,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   return scope;
 }
 
+/* Skipping physically absent candidates must consume the same logical
+ * edge budget as inspecting the skipped interval. */
+static SHELL_NONNULL(3, 4) bool pipe_visit(uint32_t edge_id,
+                                           uint32_t edge_count, uint32_t *next,
+                                           uint32_t *visits) {
+  uint32_t end = edge_id + (edge_id < edge_count);
+  uint32_t charge = end - *next;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return false;
+  *visits += charge;
+  *next = end;
+  return true;
+}
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -1559,12 +1573,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint32_t i = cursor < pipes->streams.count[0]
                      ? pipes->streams.ids[0][cursor++]
                      : graph->edge_count;
-    uint32_t end = i + (i < graph->edge_count);
-    uint32_t charge = end - next;
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    if (!pipe_visit(i, graph->edge_count, &next, visits))
       return SG_ERR_TRUNC;
-    *visits += charge;
-    next = end;
     if (i == graph->edge_count)
       break;
     const shell_dep_edge_t *edge = &graph->edges[i];
