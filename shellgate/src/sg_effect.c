@@ -363,7 +363,7 @@ typedef struct {
 } effect_fact_t;
 
 typedef struct {
-  char data[SG_EFFECT_MAX_PATH + 1]; /* accommodates curl's leading @ */
+  char data[SG_EFFECT_MAX_PATH + 1]; /* includes room for an operand marker */
   shell_dep_doc_t file;
 } operand_storage_t;
 
@@ -501,37 +501,51 @@ static SHELL_NONNULL(1, 3,
 
 enum { EFFECT_ARGV_CAPACITY = 8192 };
 
-/* Copy certified expansion records directly. Unresolved words cannot add
- * an exact field, and a resolved zero-field word adds no record at all. */
-static SHELL_NONNULL(1, 3, 4, 5) bool encode_effect_argv(
+typedef struct {
+  size_t used, fields;
+} effect_argv_cursor_t;
+
+/* A resolved word contributes its validated frames, including zero frames
+ * for an erased word. A decoded static word contributes exactly one frame. */
+static SHELL_NONNULL(1, 2) bool append_effect_word(
+    unsigned char *argv, effect_argv_cursor_t *cursor,
+    const shell_dep_word_value_t *value, const char *literal, size_t length) {
+  size_t capacity = EFFECT_ARGV_CAPACITY - cursor->used;
+  if (value && value->resolved) {
+    if (value->length > capacity)
+      return false;
+    if (value->length)
+      memcpy(argv + cursor->used, value->netargv, value->length);
+    cursor->used += value->length;
+    cursor->fields += value->count;
+    return true;
+  }
+  size_t encoded;
+  if (shell_netstring_write(argv + cursor->used, capacity, literal, length,
+                            &encoded) != SHELL_NETSTRING_OK)
+    return false;
+  cursor->used += encoded;
+  ++cursor->fields;
+  return true;
+}
+
+/* Append the remaining lexical tokens after any already-certified prefix.
+ * The effect model can reuse the head it decoded for scope selection. */
+static SHELL_NONNULL(1, 4, 5) bool append_effect_argv(
     const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
-    unsigned char *argv, size_t *length, size_t *count) {
-  size_t used = 0, fields = 0;
+    uint32_t first, unsigned char *argv, effect_argv_cursor_t *cursor) {
   char word[EFFECT_ARGV_CAPACITY];
-  for (uint32_t i = 0; i < node->cmd.token_count; ++i) {
+  for (uint32_t i = first; i < node->cmd.token_count; ++i) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, i);
-    if (value && value->resolved) {
-      if (value->length > EFFECT_ARGV_CAPACITY - used)
-        return false;
-      if (value->length)
-        memcpy(argv + used, value->netargv, value->length);
-      used += value->length;
-      fields += value->count;
-      continue;
-    }
-    size_t decoded, encoded;
-    if (!decode_arg(&node->cmd, i, word, sizeof(word), &decoded, value) ||
-        shell_netstring_write(argv + used, EFFECT_ARGV_CAPACITY - used,
-                              (const unsigned char *)word, decoded,
-                              &encoded) != SHELL_NETSTRING_OK)
+    size_t decoded = 0;
+    if (!(value && value->resolved) &&
+        !decode_arg(&node->cmd, i, word, sizeof(word), &decoded, value))
       return false;
-    used += encoded;
-    ++fields;
+    if (!append_effect_word(argv, cursor, value, word, decoded))
+      return false;
   }
-  *length = used;
-  *count = fields;
-  return fields != 0;
+  return cursor->fields != 0;
 }
 
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
@@ -559,10 +573,10 @@ static fact_truth_t command_test(const shell_dep_node_t *node,
       !node->cmd.token_count)
     return FACT_UNKNOWN;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
-  size_t length, count;
-  if (!encode_effect_argv(node, arguments, argv, &length, &count))
+  effect_argv_cursor_t cursor = {0};
+  if (!append_effect_argv(node, arguments, 0, argv, &cursor))
     return FACT_UNKNOWN;
-  return match_effect_argv(policy, argv, length, error);
+  return match_effect_argv(policy, argv, cursor.used, error);
 }
 
 static bool same_operand_word(const char *p, size_t n,
@@ -589,8 +603,9 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   uint32_t head =
       cmd->effective_command_known ? cmd->effective_command_token : 0;
   size_t len;
-  if (!decode_arg(cmd, head, word, capacity, &len,
-                  shell_command_argument_value(node, arguments, head)) ||
+  const shell_dep_word_value_t *head_value =
+      shell_command_argument_value(node, arguments, head);
+  if (!decode_arg(cmd, head, word, capacity, &len, head_value) ||
       !cmd->effective_command_known)
     return true;
   if (!same_operand_word(word, len, model->command))
@@ -599,22 +614,23 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     return true;
 
   unsigned char argv[EFFECT_ARGV_CAPACITY];
-  size_t length_bytes, count;
-  if (!encode_effect_argv(node, arguments, argv, &length_bytes, &count) ||
-      match_effect_argv(model->shape_policy, argv, length_bytes, error) !=
+  effect_argv_cursor_t cursor = {0};
+  if (!append_effect_word(argv, &cursor, head_value, word, len) ||
+      !append_effect_argv(node, arguments, 1, argv, &cursor) ||
+      match_effect_argv(model->shape_policy, argv, cursor.used, error) !=
           FACT_YES ||
-      model->argument >= count)
+      model->argument >= cursor.fields)
     return true;
 
   /* The shape and operand position refer to the same actual argv, not
    * to the lexical tokens (which can each supply zero or multiple fields). */
   size_t index =
-      model->from_end ? count - 1 - model->argument : model->argument;
+      model->from_end ? cursor.fields - 1 - model->argument : model->argument;
   if (!index)
     return true;
   shell_netstring_iter_t iter;
   shell_netstring_view_t field;
-  shell_netstring_iter_init(&iter, argv, length_bytes);
+  shell_netstring_iter_init(&iter, argv, cursor.used);
   for (size_t i = 0; i <= index; ++i)
     if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
       return true;

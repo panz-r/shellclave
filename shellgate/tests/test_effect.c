@@ -2778,6 +2778,7 @@ static void test_declared_expanded_operand(void) {
                 .operand_model = &model},
   };
   const char split[] = "archive_tool $fields tail";
+  const char composed[] = "archive''_tool $fields tail";
   const char erased[] = "archive_tool $fields unpack --output=elsewhere tail";
   size_t size = sg_gate_evaluate_size_hint(sizeof(erased) - 1);
   char *buffer = malloc(size);
@@ -2793,6 +2794,9 @@ static void test_declared_expanded_operand(void) {
     CHECK(sg_gate_evaluate(gate, split, sizeof(split) - 1, buffer, size,
                            &result) == SG_OK);
     CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+    CHECK(sg_gate_evaluate(gate, composed, sizeof(composed) - 1, buffer, size,
+                           &result) == SG_OK);
+    CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
     fields.argv = "6:unpack,18:--output=elsewhere,";
     CHECK(sg_gate_evaluate(gate, split, sizeof(split) - 1, buffer, size,
                            &result) == SG_OK);
@@ -2805,7 +2809,7 @@ static void test_declared_expanded_operand(void) {
     CHECK(result.effect.status == SG_EFFECT_MATCH);
     CHECK(result.effect.rule_id == rule.id);
   }
-  CHECK(fields.calls == 6);
+  CHECK(fields.calls == 8);
 
   free(buffer);
   sg_gate_free(gate);
