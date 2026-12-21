@@ -601,6 +601,18 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                            : SHELL_FLOW_ENV_ABSENT;
   }
 
+  memset(out->launch, SHELL_FLOW_ENV_UNKNOWN, sizeof out->launch);
+  bool generates = false;
+  for (uint16_t i = 0; i < commands->success_count; ++i) {
+    uint8_t owner = graph->points[commands->success[i]].owner;
+    uint8_t action = actions[owner];
+    if (action == SHELL_FLOW_ENV_PRESENT || action == SHELL_FLOW_ENV_ABSENT) {
+      generates = true;
+      break;
+    }
+  }
+  if (!generates)
+    return;
   uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
   incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_ENV_UNKNOWN;
   if (order) {
@@ -612,7 +624,6 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
     while (work.count)
       flow_env_step(graph, flow_label_pop(&work), actions, incoming, &work);
   }
-  memset(out->launch, SHELL_FLOW_ENV_UNKNOWN, sizeof out->launch);
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
     uint8_t owner = graph->points[at].owner;
