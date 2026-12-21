@@ -1625,13 +1625,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                           sg_effect_result_t *best, int *rank, bool *decided) {
   pipe_endpoint_prepare(graph, pipes);
   const shell_dep_pipe_streams_t *streams = &pipes->streams;
+  bool uncertain = graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  if (!uncertain && !streams->count[1]) {
+    uint32_t next = 0;
+    return pipe_visit(graph->edge_count, graph->edge_count, &next, visits)
+               ? SG_OK
+               : SG_ERR_TRUNC;
+  }
   uint16_t mate[SHELL_DEP_MAX_EDGES];
   shell_dep_pipe_stream_mates(graph, streams, mate);
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.first.peer_policy};
   uint16_t cursor[2] = {0};
   uint32_t next = 0;
-  bool uncertain = graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
   while (next < graph->edge_count) {
     uint32_t out = cursor[0] < streams->count[0] ? streams->ids[0][cursor[0]]
                                                  : graph->edge_count;
