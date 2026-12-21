@@ -376,6 +376,20 @@ static void test_declared_stdin_classes(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 982);
+  sg_effect_rule_t cwd = {
+      .id = 984,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_CWD_IS,
+                .path = "/elsewhere",
+                .path_length = sizeof("/elsewhere") - 1,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &cwd, 1) == SG_OK);
+  check(gate, "worker --batch", SG_EFFECT_MATCH, SG_VERDICT_DENY, 984);
+  check(gate, "exit 0; worker --batch", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && worker --batch", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
