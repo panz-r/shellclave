@@ -61,3 +61,12 @@ check_attempts("<archive:A><publish:A>"
   [=[if false; then printf '<publish:%s>' B; else printf '<archive:%s>' A; fi; printf '<publish:%s>' A]=])
 check_attempts("<publish:A><archive:A>"
   [=[{ printf '<publish:%s>' A; false; } || printf '<archive:%s>' A]=])
+
+# Creation success and cleanup attempts are separate. A failed cleanup
+# still appears in the trace, and a branch can exit before any attempt.
+check_attempts("<reserve:A><release:A>"
+  [=[{ printf '<reserve:%s>' A; true; } && { printf '<release:%s>' A; false; }; :]=])
+check_attempts("<reserve:A>"
+  [=[if { printf '<reserve:%s>' A; false; }; then printf '<release:%s>' A; fi]=])
+check_attempts("<reserve:A><exit>"
+  [=[printf '<reserve:%s>' A; if true; then printf '<exit>'; exit 0; fi; printf '<release:%s>' A]=])
