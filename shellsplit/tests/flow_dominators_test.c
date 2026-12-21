@@ -421,6 +421,33 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
   }
 }
 
+static void component_capacity(void) {
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  for (uint16_t v = 1; v < graph.point_count; ++v) {
+    graph.points[v].successor_count = 1;
+    graph.points[v].successor[0] = v - 1u;
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_components_t index;
+  uint16_t last = graph.point_count - 1u;
+  shell_flow_forward_index(&graph, last, &reached);
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(index.count == graph.point_count);
+  for (uint16_t v = 0; v < graph.point_count; ++v) {
+    CHECK(index.component[v] == v && index.points[v] == v);
+    CHECK(index.offsets[v] == v);
+    CHECK(!shell_flow_component_is_cyclic(&index, v));
+  }
+  CHECK(index.offsets[index.count] == graph.point_count);
+  graph.points[0].successor_count = 1;
+  graph.points[0].successor[0] = last;
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(index.count == 1 && index.offsets[1] == graph.point_count);
+  CHECK(shell_flow_component_is_cyclic(&index, 0));
+  for (uint16_t v = 0; v < graph.point_count; ++v)
+    CHECK(index.component[v] == 0);
+}
+
 static void multi_plane_retries(void) {
   /* Each diamond picks exactly one of two equal labels. No route visits
    * both occurrences until the extra final point repeats the last label. */
@@ -2237,6 +2264,7 @@ int main(void) {
   two_target_alternatives();
   larger_budget_oracle();
   all_four_point_graphs();
+  component_capacity();
   multi_plane_retries();
   larger_graphs();
   wide_forward_cuts();
