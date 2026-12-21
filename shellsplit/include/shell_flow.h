@@ -214,6 +214,14 @@ bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *b)
     SHELL_NONNULL(1, 2, 3);
 
+/* Add all the points of other to set. Both sets are initialized for
+ * graph; they may be the same object. Only in-graph bits of the result
+ * are meaningful. */
+void shell_flow_point_union(const shell_flow_graph_t *graph,
+                            shell_flow_point_set_t *set,
+                            const shell_flow_point_set_t *other)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Return the lowest in-graph ID in both initialized sets, or NO_POINT.
  * Bits beyond point_count do not participate. Both sets describe graph. */
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,

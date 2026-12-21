@@ -138,6 +138,14 @@ bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,
          (!tail || !((a->bits[bytes] ^ b->bits[bytes]) & ((1u << tail) - 1u)));
 }
 
+void shell_flow_point_union(const shell_flow_graph_t *graph,
+                            shell_flow_point_set_t *set,
+                            const shell_flow_point_set_t *other) {
+  unsigned n = (graph->point_count + 7u) / 8u;
+  for (unsigned i = 0; i < n; ++i)
+    set->bits[i] |= other->bits[i];
+}
+
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *a,
                                        const shell_flow_point_set_t *b) {
