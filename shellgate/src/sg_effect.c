@@ -764,6 +764,15 @@ static SHELL_NONNULL(1, 4, 6) bool copy_framed_operand(const char *frames,
   return true;
 }
 
+/* Zero means no selectable operand, including a request for argv[0]. */
+static inline SHELL_NONNULL(1) size_t
+    operand_slot_for_width(const sg_effect_operand_model_t *model,
+                           size_t fields) {
+  if (model->argument >= fields)
+    return 0;
+  return model->from_end ? fields - 1u - model->argument : model->argument;
+}
+
 /* A positive membership memo is evidence that this same invocation's
  * full exact argv already fit the framing bound. Resolved words supply
  * their field counts; a static word contributed exactly one field. */
@@ -780,9 +789,7 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
           shell_command_argument_value(node, arguments, i);
       fields += value && value->resolved ? value->count : 1u;
     }
-    if (wanted >= fields)
-      return;
-    wanted = fields - 1u - wanted;
+    wanted = operand_slot_for_width(model, fields);
   }
   if (!wanted)
     return;                       /* argv[0] is not an operand. */
@@ -859,13 +866,9 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_EXCLUDED;
   else if (shape == FACT_YES)
     selection->shape = SHAPE_MATCHED;
-  if (shape != FACT_YES || model->argument >= cursor.fields)
+  if (shape != FACT_YES)
     return true;
-
-  /* The shape and operand position refer to the same actual argv, not
-   * to the lexical tokens (which can each supply zero or multiple fields). */
-  size_t index =
-      model->from_end ? cursor.fields - 1 - model->argument : model->argument;
+  size_t index = operand_slot_for_width(model, cursor.fields);
   if (!index)
     return true;
   if (!copy_framed_operand((const char *)argv, cursor.used, index, word,
