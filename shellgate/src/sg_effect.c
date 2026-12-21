@@ -2184,10 +2184,17 @@ static SHELL_NONNULL(1, 2, 3, 4) const shell_flow_point_set_t
 }
 
 typedef struct {
+  /* Borrowed compiled role, valid for the current lexical path. */
+  const sg_effect_clause_t *clause;
+  shell_flow_point_set_t possible_invocations;
+  shell_flow_owner_set_t proved_owners;
+} file_flow_role_t;
+
+typedef struct {
   const char *path; /* Borrowed installed path; NULL until populated. */
   size_t path_length;
-  shell_flow_point_set_t clobber_roots, declared_roots;
-  const sg_effect_clause_t *declared; /* Last invalidator on this path. */
+  shell_flow_point_set_t clobber_roots;
+  file_flow_role_t roles[2];
   forward_cut_memo_t forward;
   bool unanchored;
 } freshness_index_t;
@@ -2208,7 +2215,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       !memcmp(index->path, clause->path, clause->path_length))
     return SG_OK;
   index->path = clause->path;
-  index->declared = NULL;
+  index->roles[0].clause = index->roles[1].clause = NULL;
   index->path_length = clause->path_length;
   shell_flow_owner_set_t clobber = {0};
   memset(&index->clobber_roots, 0, sizeof index->clobber_roots);
@@ -2236,10 +2243,46 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
 
 /* Path equality is established by freshness_clobbers. Copying an operand
  * model into the immutable plan must not prevent reuse of equal models. */
-static SHELL_NONNULL(1, 2) bool same_invalidator(const sg_effect_clause_t *a,
+static SHELL_NONNULL(1,
+                     2) bool same_file_flow_role(const sg_effect_clause_t *a,
                                                  const sg_effect_clause_t *b) {
   return a == b || (a->owner_policy == b->owner_policy &&
                     equal_operand_model(a->operand_model, b->operand_model));
+}
+
+/* The second role can reuse the first even before the census runs. On a
+ * miss keep the other role's pinned slot. Rule identity is not part of
+ * the key: both roles ask the same file-operand question. */
+static SHELL_NONNULL(1, 2, 4) file_flow_role_t *freshness_role_slot(
+    freshness_index_t *index, const sg_effect_clause_t *clause,
+    const file_flow_role_t *pinned, bool *miss) {
+  for (unsigned j = 0; j < 2; ++j) {
+    file_flow_role_t *role = &index->roles[j];
+    if (role->clause && same_file_flow_role(role->clause, clause)) {
+      *miss = false;
+      return role;
+    }
+  }
+  unsigned replace = pinned ? pinned == &index->roles[0]
+                            : index->roles[0].clause && !index->roles[1].clause;
+  file_flow_role_t *role = &index->roles[replace];
+  *role = (file_flow_role_t){.clause = clause};
+  *miss = true;
+  return role;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t
+    freshness_record_role(const shell_dep_graph_t *graph,
+                          file_flow_role_t *role, uint16_t point, uint8_t owner,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
+  fact_truth_t match =
+      file_role_match(graph, owner, role->clause, storage, error, subjects);
+  if (match != FACT_NO)
+    shell_flow_point_insert(&role->possible_invocations, point);
+  if (match == FACT_YES)
+    shell_flow_owner_insert(&role->proved_owners, owner);
+  return *error;
 }
 
 /* Start at entry without a produced version. A possibly overwriting
@@ -2286,44 +2329,37 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   if (error != SG_OK)
     return error;
 
-  shell_flow_owner_set_t producer = {0};
-  shell_flow_point_set_t roots = index->clobber_roots, cuts = {0};
   const sg_effect_clause_t *invalidate = step->rule.invalidating_write;
-  bool scan_invalidator =
-      invalidate &&
-      (!index->declared || !same_invalidator(invalidate, index->declared));
-  if (scan_invalidator)
-    index->declared_roots = (shell_flow_point_set_t){0};
-
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t i = commands->invocation[j];
-    const shell_flow_point_t *point = &flow->points[i];
-    fact_truth_t match = file_role_match(
-        graph, point->owner, &step->rule.second, &storage, &error, subjects);
-    if (error != SG_OK)
-      return error;
-    if (scan_invalidator) {
-      fact_truth_t rewrite = file_role_match(graph, point->owner, invalidate,
-                                             &storage, &error, subjects);
-      if (error != SG_OK)
+  bool scan_producer, scan_invalidator = false;
+  file_flow_role_t *producer =
+      freshness_role_slot(index, &step->rule.second, NULL, &scan_producer);
+  file_flow_role_t *invalidator =
+      invalidate
+          ? freshness_role_slot(index, invalidate, producer, &scan_invalidator)
+          : NULL;
+  if (scan_producer || scan_invalidator) {
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t i = commands->invocation[j];
+      uint8_t owner = flow->points[i].owner;
+      if (scan_producer &&
+          freshness_record_role(graph, producer, i, owner, &storage, &error,
+                                subjects) != SG_OK)
         return error;
-      if (rewrite != FACT_NO)
-        shell_flow_point_insert(&index->declared_roots, i);
-    }
-    if (match != FACT_NO) {
-      shell_flow_point_insert(&roots, i);
-      if (match == FACT_YES)
-        shell_flow_owner_insert(&producer, point->owner);
+      if (scan_invalidator &&
+          freshness_record_role(graph, invalidator, i, owner, &storage, &error,
+                                subjects) != SG_OK)
+        return error;
     }
   }
-  if (invalidate) {
-    index->declared = invalidate;
-    shell_flow_point_union(flow, &roots, &index->declared_roots);
-  }
-  /* All freshness roots are entry-reachable; unreachable returns cannot
-   * affect their cut query. */
-  bool cut = shell_flow_project_owners(
-      flow, commands->success, commands->success_count, &producer, &cuts);
+  shell_flow_point_set_t roots = index->clobber_roots, cuts = {0};
+  shell_flow_point_union(flow, &roots, &producer->possible_invocations);
+  if (invalidator && invalidator != producer)
+    shell_flow_point_union(flow, &roots, &invalidator->possible_invocations);
+  /* Roots are entry-reachable; unreachable returns cannot affect the
+   * cut query. Only producer success, not invalidator success, repairs it. */
+  bool cut = shell_flow_project_owners(flow, commands->success,
+                                       commands->success_count,
+                                       &producer->proved_owners, &cuts);
   if (index->unanchored) {
     witness = candidate; /* Retained writes without a certified CFG phase. */
     goto done;
