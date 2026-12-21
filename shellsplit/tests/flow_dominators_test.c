@@ -1529,6 +1529,8 @@ static void fixed_pipeline_file_setup(void) {
                               true, SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("(( 1 )) | : >receipt", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture 2>>trace", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
 }
 
 static void expect_external_pipeline(const char *source, bool tail,
