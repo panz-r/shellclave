@@ -1292,6 +1292,15 @@ static void test_two_file_budget(void) {
         "discard_item a; discard_item b; "
         "! [[ a == a ]] | [[ b != b ]] && discard_item c",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  check(gate,
+        "discard_item a; discard_item b; ! (( 1 )) >receipt && discard_item c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "discard_item a; discard_item b; (( 1 )) >receipt || discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
