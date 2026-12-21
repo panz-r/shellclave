@@ -14705,7 +14705,9 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     uint32_t owner = context->range_node[r];
     if (owner == UINT32_MAX || context->execution->owner[r] != r ||
         !context->execution->stage[r] ||
-        pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
+        (pipeline->range_connector[r] == SHELL_TYPE_PIPELINE &&
+         !shell_dep_pipeline_nonhead(
+             graph->nodes[owner].cmd.status_pipeline)) ||
         (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE &&
          !shell_flow_local_status(&graph->nodes[owner].cmd)))
       eligible[g] = false;
@@ -14740,9 +14742,13 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       eligible[g] = false;
       continue;
     }
+    uint32_t owner = dep_snapshot_event_owner(context, event);
+    bool part =
+        !compound && owner != UINT32_MAX &&
+        shell_dep_pipeline_nonhead(graph->nodes[owner].cmd.status_pipeline);
     uint8_t kind = fast->groups[g].kind;
     if (kind == SHELL_GROUP_BRACE) {
-      ++count[g];
+      count[g] += !part;
       continue;
     }
     uint8_t role, a;
@@ -14754,9 +14760,10 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       if (role != SHELL_RANGE_ROLE_CASE) {
         eligible[g] = false;
       } else if (context->cases->possible[context->cases->arm_base[g] + a]) {
+        if (part)
+          continue;
         if (context->cases->group[g].sequential &&
             (!section[g] || arm[g] != a)) {
-          uint32_t owner = dep_snapshot_event_owner(context, event);
           if (owner == UINT32_MAX) {
             eligible[g] = false;
             continue;
@@ -14776,7 +14783,6 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       } else {
         /* A case projection must have a retained owner for each omitted
          * stage. Publish this mark only if the whole case certifies. */
-        uint32_t owner = dep_snapshot_event_owner(context, event);
         if (owner == UINT32_MAX) {
           eligible[g] = false;
         } else {
@@ -14788,6 +14794,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       }
       continue;
     }
+    if (part)
+      continue;
     ++count[g];
     uint8_t next;
     switch (role) {
@@ -14824,7 +14832,6 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       eligible[g] = false;
       continue;
     }
-    uint32_t owner = dep_snapshot_event_owner(context, event);
     entry[owner] = section[g] = next;
     scope[owner] = (uint8_t)g;
     arm[g] = a;
