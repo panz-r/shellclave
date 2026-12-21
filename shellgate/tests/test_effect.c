@@ -3863,6 +3863,18 @@ static void test_declared_key_cleanup(void) {
   rule.first = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(fail);
+  check(gate, "reserve_job A; reserve_job B; release_job B; release_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reserve_job A; reserve_job B; release_job B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate,
+        "if probe; then reserve_job A && release_job A; "
+        "else reserve_job B && release_job B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then reserve_job A && release_job B; "
+        "else reserve_job B && release_job A; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
