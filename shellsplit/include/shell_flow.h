@@ -235,6 +235,22 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
                             const shell_flow_point_set_t *reached,
                             shell_flow_order_t *out) SHELL_NONNULL(1, 2, 3);
 
+/* A subset of dependency owners in one unchanged flow graph. Zero before
+ * inserting. Owners are valid dependency IDs, not control point IDs. */
+typedef struct {
+  uint8_t bits[(SHELL_DEP_MAX_NODES + 7u) / 8u];
+} shell_flow_owner_set_t;
+
+static inline SHELL_NONNULL(1) void shell_flow_owner_insert(
+    shell_flow_owner_set_t *set, uint8_t owner) {
+  set->bits[owner / 8u] |= (uint8_t)(1u << (owner % 8u));
+}
+
+static inline SHELL_NONNULL(1) bool shell_flow_owner_contains(
+    const shell_flow_owner_set_t *set, uint8_t owner) {
+  return (set->bits[owner / 8u] & (1u << (owner % 8u))) != 0;
+}
+
 /* Compact projection of reached command phases. IDs are in ascending
  * point order. Setup (including compound setup), invocation and successful
  * return are distinct phases. Reached means possible in the graph, not
