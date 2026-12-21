@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.20)
+if(NOT DEFINED SHELLCLAVE_BASH)
+  message(FATAL_ERROR "Missing reference Bash executable")
+endif()
+
+# Fixed, bounded fixtures. They observe descriptor binding and EOF under the
+# same Bash pin; they do not execute parsed repository or user input.
+function(check_stdin expected source)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+            --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+            --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+            "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+            "readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL; ${source}"
+    RESULT_VARIABLE reported ERROR_VARIABLE diagnostic
+    OUTPUT_VARIABLE result TIMEOUT 5)
+  if(NOT "${reported}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "" OR
+     NOT "${result}" STREQUAL "${expected}")
+    message(FATAL_ERROR
+      "stdin fixture returned ${reported}, output '${result}', expected '${expected}': ${source}\n${diagnostic}")
+  endif()
+endfunction()
+check_stdin("pipe" [=[printf 'pipe
+' | { IFS= read -r line; printf %s "$line"; }]=])
+check_stdin("EOF" [=[printf 'ignored
+' >/dev/null | { IFS= read -r line || printf EOF; }]=])
+check_stdin("replacement" [=[printf 'pipe
+' | { IFS= read -r line; printf %s "$line"; } <<<replacement]=])
+check_stdin("copied" [=[{ IFS= read -r line; printf %s "$line"; } 3<<<copied 0<&3 3<&-]=])
+check_stdin("closed" [=[{ IFS= read -r line || printf closed; } <<<replacement 0<&- 2>/dev/null]=])
