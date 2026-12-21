@@ -84,6 +84,11 @@ static SHELL_NONNULL(1) bool control_case_excluded(
 static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node, uint8_t local_status) {
   if (node->type == SHELL_NODE_CMD) {
+    if (node->cmd.status_redirect_only)
+      return (control_stage_t){
+          .kind = CONTROL_REDIRECT_ONLY,
+          .flags = CONTROL_SETUP |
+                   (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
     if (local_status)
       return (control_stage_t){
           .kind = CONTROL_PREDICATE,
@@ -199,7 +204,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
-          control_foreground_stage(node) || local_status))
+          control_foreground_stage(node) || local_status ||
+          (node->type == SHELL_NODE_CMD && node->cmd.status_redirect_only)))
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node, local_status);

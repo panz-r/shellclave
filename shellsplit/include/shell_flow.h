@@ -60,6 +60,8 @@ typedef struct {
  * checked pure numeric arithmetic from a bounded source alphabet.
  * A certified static file open may precede a local predicate. Its failure
  * skips the predicate and is not inverted by the enclosing !.
+ * A certified redirect-only simple command consists solely of its setup
+ * point, with ordinary simple-command inversion and no invocation.
  * Under the fixed executor’s default pipefail setting, a certified
  * synchronous pipeline of local status predicates is one continuation
  * step. Its co-running predicates remain dependency owners, but the

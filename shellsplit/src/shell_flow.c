@@ -75,6 +75,13 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         success = failure;
         failure = swap;
       }
+      if (recipe.kind == CONTROL_REDIRECT_ONLY) {
+        /* Bash gives a redirect-only simple command the setup status.
+         * Unlike a predicate's setup, it is inverted by a leading !. */
+        control_link(out, stage, success);
+        control_link(out, stage, failure);
+        continue;
+      }
       if (shell_flow_is_status_recipe(recipe.kind)) {
         if (setup) {
           control_link(out, stage, stage + 1u);
@@ -234,6 +241,8 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     if (setup && recipe.kind < CONTROL_LIST)
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
                                                  .kind = SHELL_FLOW_FILE_SETUP};
+    if (recipe.kind == CONTROL_REDIRECT_ONLY)
+      continue;
     if (shell_flow_is_status_recipe(recipe.kind)) {
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
