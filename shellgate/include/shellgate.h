@@ -298,6 +298,8 @@ typedef struct {
 
 typedef struct {
   sg_effect_kind_t kind;
+  /* Nonzero bit mask in 0001..0777 for umask requirements. */
+  uint16_t required_umask;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.
@@ -313,8 +315,6 @@ typedef struct {
     const char *argument_marker;
     /* Inclusive field-count bounds for WORD_FIELDS. Zero is a count. */
     size_t minimum_fields;
-    /* Nonzero bit mask in 0001..0777 for COMMAND_UMASK. */
-    size_t required_umask;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
      * may be empty. No shell quotation is applied. */

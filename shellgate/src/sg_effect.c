@@ -56,11 +56,6 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
 }
 
-static bool numeric_clause_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
-         kind == SG_EFFECT_COMMAND_UMASK;
-}
-
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
          argv_property_kind(kind);
@@ -176,7 +171,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                                   c->environment_name_length);
   if (c->kind == SG_EFFECT_COMMAND_UMASK)
     return c->owner_policy && c->required_umask &&
-           c->required_umask <= SHELL_DEP_UMASK_BITS && !c->path_length;
+           c->required_umask <= SHELL_DEP_UMASK_BITS && !c->path &&
+           !c->path_length;
   if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
@@ -216,8 +212,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
 /* A no-join unary rule has no second selector or borrowed model. */
 static SHELL_NONNULL(1) bool unary_effect_rule(const sg_effect_rule_t *r) {
   return !r->join && r->second.kind == SG_EFFECT_NONE && !r->second.path &&
-         !r->second.path_length && !r->second.owner_policy &&
-         !r->second.peer_policy && !r->second.operand_model;
+         !r->second.path_length && !r->second.required_umask &&
+         !r->second.owner_policy && !r->second.peer_policy &&
+         !r->second.operand_model;
 }
 
 /* Operand projections in these obligations must bind the same lexical
@@ -450,7 +447,8 @@ static SHELL_NONNULL(1) uint16_t
  * against the plan byte count before allocation. */
 static SHELL_NONNULL(1, 2) size_t
     compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
-  size_t text = numeric_clause_kind(clause->kind) ? 0 : clause->path_length;
+  size_t text =
+      clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS ? 0 : clause->path_length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -472,7 +470,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     c->operand_model = model;
   }
-  if (!numeric_clause_kind(c->kind) && c->path) {
+  if (c->kind != SG_EFFECT_COMMAND_WORD_FIELDS && c->path) {
     memcpy(*next_text, c->path, c->path_length);
     c->path = *next_text;
     *next_text += c->path_length;
@@ -1587,7 +1585,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
                         command_subject_index_t *subjects, uint32_t *visits,
                         sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
-  uint16_t required = (uint16_t)clause->required_umask;
+  uint16_t required = clause->required_umask;
   sg_error_t error = SG_OK;
   uint32_t next = 0;
   for (;;) {
