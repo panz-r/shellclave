@@ -359,6 +359,22 @@ void shell_flow_reverse_index(const shell_flow_graph_t *graph,
                               shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Find any observation whose own nonzero label can reach an exit without
+ * passing a point stopping that label. Both arrays have point_count entries
+ * in 0..label_count (at most UINT8_MAX); zero means no observation/stop.
+ * Stops apply at the point itself, including exits and observations. A
+ * zero-length path at an unblocked exit counts. The returned point is a
+ * witness in the supplied graph, not a runtime feasibility assertion.
+ *
+ * order is an acyclic order of a rooted closure of graph; observations
+ * outside that closure do not participate. exits is an initialized point set
+ * for graph. Returns SHELL_FLOW_NO_POINT if no obligation can bypass its
+ * matching stop. Time O((points + edges) * ceil(label_count / 64)), no heap. */
+uint16_t shell_flow_label_exit_bypass_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_point_set_t *exits, const uint8_t *observe,
+    const uint8_t *stop, uint8_t label_count) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and

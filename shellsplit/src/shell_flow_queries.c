@@ -472,6 +472,37 @@ static inline uint64_t flow_label_lane(uint8_t label, unsigned base) {
   return offset < 64u ? UINT64_C(1) << offset : 0;
 }
 
+static inline uint64_t flow_label_plane(unsigned base, uint8_t label_count) {
+  unsigned width = (unsigned)label_count - base + 1u;
+  return width >= 64u ? UINT64_MAX : (UINT64_C(1) << width) - 1u;
+}
+
+uint16_t shell_flow_label_exit_bypass_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_point_set_t *exits, const uint8_t *observe,
+    const uint8_t *stop, uint8_t label_count) {
+  for (unsigned base = 1; base <= label_count; base += 64u) {
+    uint64_t exits_mask = flow_label_plane(base, label_count);
+    uint64_t before[SHELL_FLOW_MAX_POINTS];
+    for (uint16_t j = order->count; j; --j) {
+      uint16_t id = order->points[j - 1u];
+      uint64_t routes = 0;
+      if (shell_flow_point_contains(exits, id)) {
+        routes = exits_mask;
+      } else {
+        shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+        for (uint16_t e = 0; e < next.count; ++e)
+          routes |= before[next.points[e]];
+      }
+      routes &= ~flow_label_lane(stop[id], base);
+      if (routes & flow_label_lane(observe[id], base))
+        return id;
+      before[id] = routes;
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */
