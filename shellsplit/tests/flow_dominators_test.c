@@ -1316,6 +1316,10 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | [[ b == b ]] & proceed",
       "{ [[ a == a ]] ; } | [[ b == b ]] && proceed",
       "if [[ a == a ]] | reader; then proceed; fi",
+      "./true | [[ a == a ]]",
+      "[[ a == a ]] | ./false",
+      "[[ a == a ]] | exit 0",
+      "umask 077 | [[ a == a ]]",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof source / sizeof *source; ++t) {
