@@ -1572,6 +1572,17 @@ static void test_stdout_only_pipe(void) {
         graph.edges[both.second_edge].from == both.first_owner);
   CHECK(graph.edges[both.first_edge].to == both.second_owner &&
         graph.edges[both.second_edge].to == both.second_owner);
+  sg_effect_result_t diagnostic =
+      check(gate, "emit_report 2>&1 >elsewhere | parse_report", SG_EFFECT_MATCH,
+            SG_VERDICT_DENY, 805);
+  CHECK(graph.edges[diagnostic.first_edge].source_fd == 2 &&
+        diagnostic.second_edge == UINT32_MAX);
+  check(gate, "emit_report >elsewhere 2>&1 | parse_report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "emit_report |& parse_report", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        805);
+  check(gate, "emit_report 2>diagnostics |& parse_report", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 805);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
