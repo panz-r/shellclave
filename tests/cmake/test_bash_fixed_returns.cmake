@@ -107,4 +107,11 @@ if(NOT "${partial_first}" STREQUAL "" OR
    NOT EXISTS "${fixture}/reverse-next")
   message(FATAL_ERROR "Earlier successful opens must survive failed setup")
 endif()
+# Check exported-name presence without depending on an installed utility.
+# The same pinned Bash in a new process observes only the child's environment.
+# Pass the absolute path as fixed fixture data, not through executable search.
+check_return(0 FALSE "unset -v FIXTURE_EXPORT; export FIXTURE_EXPORT=''; \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ -v FIXTURE_EXPORT ]]'")
+check_return(0 FALSE "export FIXTURE_EXPORT=demo; export -n FIXTURE_EXPORT; [[ -v FIXTURE_EXPORT ]] && \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ ! -v FIXTURE_EXPORT ]]'")
+check_return(0 FALSE "export FIXTURE_EXPORT=demo; unset -v FIXTURE_EXPORT; [[ ! -v FIXTURE_EXPORT ]] && \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ ! -v FIXTURE_EXPORT ]]'")
+check_return(0 FALSE "unset -v FIXTURE_EXPORT; FIXTURE_EXPORT=local \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ -v FIXTURE_EXPORT ]]' && [[ ! -v FIXTURE_EXPORT ]]")
 file(REMOVE_RECURSE "${fixture}")
