@@ -4215,6 +4215,15 @@ static void test_declared_data_argument(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   owned_marker[0] = '!';
   check(gate, "record_value -- -data", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.argument_marker = "--";
+  sg_effect_rule_t batch[] = {rule, rule, rule};
+  batch[0].id = 831;
+  batch[1].id = 832;
+  batch[2].id = 833;
+  batch[2].first.argument_marker = "-q";
+  CHECK(sg_gate_set_effect_rules(gate, batch, 3) == SG_OK);
+  check(gate, "record_value -- -data", SG_EFFECT_MATCH, SG_VERDICT_DENY, 833);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 833);
   sg_gate_free(gate);
   st_policy_free(attached);
   st_policy_free(tail_shape);
