@@ -1645,11 +1645,33 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   }
 }
 
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
+typedef struct {
+  uint16_t edges[SHELL_DEP_MAX_EDGES], count;
+  bool ready;
+} setup_open_index_t;
+
+static SHELL_NONNULL(1,
+                     2) void index_setup_opens(const shell_dep_graph_t *graph,
+                                               setup_open_index_t *index) {
+  if (index->ready)
+    return;
+  index->count = 0;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    effect_fact_t fact;
+    if ((graph->edges[i].type == SHELL_EDGE_FD_OPEN ||
+         !graph->output_opens_captured) &&
+        project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
+      index->edges[index->count++] = (uint16_t)i;
+  }
+  index->ready = true;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_required_setup_umask(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
                               const shell_flow_command_index_t *phases,
                               const shell_flow_umask_setup_index_t *umask,
+                              setup_open_index_t *opens,
                               command_subject_index_t *subjects,
                               uint32_t *visits, sg_effect_result_t *best,
                               int *rank, bool *decided) {
@@ -1658,31 +1680,28 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    effect_fact_t fact;
-    if ((graph->edges[i].type != SHELL_EDGE_FD_OPEN &&
-         graph->output_opens_captured) ||
-        !project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
-      continue;
+  index_setup_opens(graph, opens);
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    uint16_t i = opens->edges[j];
+    const shell_dep_edge_t *edge = &graph->edges[i];
 
     uint8_t phase =
-        phases ? phases->setup_status[fact.owner] : SHELL_FLOW_SETUP_UNMODELED;
+        phases ? phases->setup_status[edge->from] : SHELL_FLOW_SETUP_UNMODELED;
     if (phase == SHELL_FLOW_SETUP_UNREACHED)
       continue;
     shell_flow_umask_bits_t bits =
-        phase == SHELL_FLOW_SETUP_REACHED &&
-                graph->edges[i].type == SHELL_EDGE_FD_OPEN
-            ? umask->setup[fact.owner]
+        phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN
+            ? umask->setup[edge->from]
             : (shell_flow_umask_bits_t){0};
     if (umask_proved(bits, clause->required_umask))
       continue;
-    fact_truth_t target = path_test(graph, fact.document, clause);
+    fact_truth_t target = path_test(graph, &graph->nodes[edge->to].doc, clause);
     if (target == FACT_NO)
       continue;
     fact_truth_t subject =
         !clause->owner_policy
             ? FACT_YES
-            : memoized_command_test(subjects, &graph->nodes[fact.owner],
+            : memoized_command_test(subjects, &graph->nodes[edge->from],
                                     clause->owner_policy, &error);
     if (error != SG_OK)
       return error;
@@ -1692,7 +1711,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       subject = target;
     fact_truth_t violation =
         umask_violation(bits, clause->required_umask, subject);
-    consider(best, rank, step, violation, i, UINT32_MAX, fact.owner,
+    consider(best, rank, step, violation, i, UINT32_MAX, edge->from,
              UINT32_MAX);
     if (violation == FACT_YES) {
       *decided = true;
@@ -3562,6 +3581,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
+  setup_open_index_t setup_opens;
+  setup_opens.ready = false;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
@@ -3623,10 +3644,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       }
       bool decided = false;
       if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
-        error =
-            eval_required_setup_umask(step, graph, modeled ? &commands : NULL,
-                                      modeled ? &setup_umask : NULL, &subjects,
-                                      &visits, &best, &rank, &decided);
+        error = eval_required_setup_umask(
+            step, graph, modeled ? &commands : NULL,
+            modeled ? &setup_umask : NULL, &setup_opens, &subjects, &visits,
+            &best, &rank, &decided);
       else
         error = eval_required_umask(step, graph, modeled ? &commands : NULL,
                                     modeled ? &umask : NULL, &subjects, &visits,
