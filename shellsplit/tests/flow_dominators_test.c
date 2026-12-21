@@ -1673,6 +1673,20 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true >receipt 1>&-", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true row >>receipt 1>&-", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("[[ a == a ]] | false row 2>receipt 2>&-", false,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(": note >receipt 2>&1 1>&- | (( 0 ))", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | true row 2<fixture 2<&- 2<other 0<&2", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | true row 2<fixture 1<&2 2<&- 0<&1", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true >receipt 1>& -", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
@@ -1782,6 +1796,12 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup("(( 1 )) 1<fixture 2<&1 | [[ -f config ]]",
                                 SHELL_COMMAND_ARITHMETIC, true,
                                 SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("[[ a == a ]] | [[ b != b ]] >trace 1>&-",
+                                SHELL_COMMAND_CONDITIONAL, false,
+                                SHELL_STATUS_FAILURE);
+  expect_passive_pipeline_setup("(( 1 )) 2<fixture 2<&- | [[ -f config ]]",
+                                SHELL_COMMAND_ARITHMETIC, true,
+                                SHELL_STATUS_EITHER);
 }
 
 static void redirect_only_pipeline_opens(void) {
@@ -1853,6 +1873,12 @@ static void redirect_only_pipeline_opens(void) {
   expect_passive_pipeline_setup("2<'config data' 1<&2 | (( 1 ))",
                                 SHELL_COMMAND_SIMPLE, true,
                                 SHELL_STATUS_SUCCESS);
+  expect_passive_pipeline_setup("[[ a == a ]] | >receipt 1>&-",
+                                SHELL_COMMAND_SIMPLE, false,
+                                SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("2<'run journal' 2<&- | (( 1 ))",
+                                SHELL_COMMAND_SIMPLE, true,
+                                SHELL_STATUS_SUCCESS);
 }
 
 static void pipeline_copy_file_identity(void) {
@@ -1890,7 +1916,7 @@ static void pipeline_copy_file_identity(void) {
 }
 
 static void pipeline_input_copy_file_identity(void) {
-  static const char source[] = "[[ a == a ]] | worker 2<fixture 1<&2 0<&1";
+  static const char source[] = "[[ a == a ]] | worker 2<fixture 1<&2 2<&- 0<&1";
   static shell_dep_graph_t dep;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_stdin = true;
@@ -1947,7 +1973,7 @@ static void many_passive_pipeline_opens(void) {
 static void many_commandless_pipeline_opens(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
-  static const char run[] = "2<fixture 1<&2 | (( 1 )); ";
+  static const char run[] = "2<fixture 2<&- | (( 1 )); ";
   char source[RUNS * (sizeof run - 1u)];
   for (unsigned i = 0; i < RUNS; ++i)
     memcpy(source + i * (sizeof run - 1u), run, sizeof run - 1u);
@@ -2086,6 +2112,10 @@ static void external_pipeline_file_setup(void) {
   expect_pipeline_file_setup("[[ a == a ]] | worker row 2<fixture 0<&2", true,
                              false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker row 1<fixture 0<&1 | [[ a == a ]]", false,
+                             false, SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("[[ a == a ]] | worker row 2<fixture 0<&2 2<&-",
+                             true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker row 2>>trace 2>&- | [[ a == a ]]", false,
                              false, SHELL_STATUS_SUCCESS);
 }
 
