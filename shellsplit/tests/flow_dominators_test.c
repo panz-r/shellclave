@@ -2868,6 +2868,29 @@ static void nested_predicate_setup(void) {
   }
 }
 
+static void unsupported_predicate_setup(void) {
+  const char *const scripts[] = {
+      "[[ -n x ]] 3>receipt && next",
+      "[[ -n x ]] >receipt 2>&1 && next",
+      "[[ -n x ]] <<< text && next",
+      "[[ -n x ]] >\"$DEST\" && next",
+      "time (( 1 )) >receipt && next",
+      "[[ -z x ]] >receipt | [[ -n x ]] && next",
+      "[[ -n \"$mode\" ]] && next",
+      "[[ -f config && -n \"$mode\" ]] && next",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(!shell_flow_graph_build(&graph, &flow));
+    CHECK(!flow.point_count);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2916,6 +2939,7 @@ int main(void) {
   redirected_metadata_predicates();
   predicate_setup_dominance();
   nested_predicate_setup();
+  unsupported_predicate_setup();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
