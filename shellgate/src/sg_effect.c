@@ -973,6 +973,26 @@ static SHELL_NONNULL(1) bool direct_operand_owner(const shell_dep_cmd_t *cmd) {
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT;
 }
 
+/* Exact command scope is shared by file operands, destinations and
+ * placement queries. Return the decoded head for callers framing argv. */
+static SHELL_NONNULL(1, 2, 4, 6, 7) fact_truth_t
+    modeled_operand_scope(const shell_dep_node_t *node,
+                          const sg_effect_operand_model_t *model,
+                          const shell_command_arguments_t *arguments,
+                          char *word, size_t capacity, size_t *length,
+                          const shell_dep_word_value_t **head_value) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint32_t head =
+      cmd->effective_command_known ? cmd->effective_command_token : 0;
+  *head_value = shell_command_argument_value(node, arguments, head);
+  if (!decode_arg(cmd, head, word, capacity, length, *head_value) ||
+      !cmd->effective_command_known)
+    return FACT_UNKNOWN;
+  if (!same_operand_word(word, *length, model->command))
+    return FACT_NO;
+  return direct_operand_owner(cmd) ? FACT_YES : FACT_UNKNOWN;
+}
+
 /* Scope limits uncertainty to the policy's command. Only the borrowed
  * command policy knows the admitted invocation shape. No options, tool
  * names, or operand conventions are encoded here. */
@@ -984,19 +1004,12 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
                                  sg_error_t *error,
                                  command_subject_index_t *subjects) {
   *selection = (operand_selection_t){.length = SIZE_MAX};
-  const shell_dep_cmd_t *cmd = &node->cmd;
-  uint32_t head =
-      cmd->effective_command_known ? cmd->effective_command_token : 0;
   size_t len;
-  const shell_dep_word_value_t *head_value =
-      shell_command_argument_value(node, subjects->arguments, head);
-  if (!decode_arg(cmd, head, word, capacity, &len, head_value) ||
-      !cmd->effective_command_known)
-    return true;
-  if (!same_operand_word(word, len, model->command))
-    return false;
-  if (!direct_operand_owner(cmd))
-    return true;
+  const shell_dep_word_value_t *head_value;
+  fact_truth_t scope = modeled_operand_scope(node, model, subjects->arguments,
+                                             word, capacity, &len, &head_value);
+  if (scope != FACT_YES)
+    return scope != FACT_NO;
 
   uint8_t *saved = command_membership_slot(subjects, node, model->shape_policy);
   if (*saved == FACT_NO) {
