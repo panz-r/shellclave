@@ -46,14 +46,23 @@ static void check_index(const shell_flow_graph_t *g, uint16_t start) {
   memset(&reached, 0xff, sizeof(reached)); /* An index replaces prior bits. */
   shell_flow_forward_index(g, start, &reached);
   shell_flow_dominators_build(g, start, &index);
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(g, &reverse);
+  shell_flow_dominators_t shared;
+  shell_flow_dominators_build_indexed(g, &reverse, start, &shared);
   for (uint16_t a = 0; a < g->point_count; ++a) {
     CHECK(shell_flow_reachable(&index, a) == reachable[a]);
+    CHECK(shell_flow_reachable(&shared, a) == reachable[a]);
+    CHECK(shell_flow_immediate_dominator(&shared, a) ==
+          shell_flow_immediate_dominator(&index, a));
     CHECK(shell_flow_point_contains(&reached, a) == reachable[a]);
     if (reachable[a])
       closure(g, start, a, without);
-    for (uint16_t b = 0; b < g->point_count; ++b)
-      CHECK(shell_flow_dominates(&index, a, b) ==
-            (reachable[a] && reachable[b] && !without[b]));
+    for (uint16_t b = 0; b < g->point_count; ++b) {
+      bool dominates = reachable[a] && reachable[b] && !without[b];
+      CHECK(shell_flow_dominates(&index, a, b) == dominates);
+      CHECK(shell_flow_dominates(&shared, a, b) == dominates);
+    }
   }
   for (uint16_t b = 0; b < g->point_count; ++b) {
     uint16_t p = shell_flow_immediate_dominator(&index, b);

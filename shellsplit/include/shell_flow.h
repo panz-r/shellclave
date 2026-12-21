@@ -277,6 +277,16 @@ void shell_flow_dominators_build(const shell_flow_graph_t *graph,
                                  uint16_t start, shell_flow_dominators_t *out)
     SHELL_NONNULL(1, 3);
 
+/* As above, borrowing the incoming adjacency already built for this exact
+ * unchanged topology. Use this entry point when another analysis needs that
+ * adjacency too, or when building trees from more than one root. No storage
+ * is retained from graph or reverse; out must not overlap either. */
+void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
+                                         const shell_flow_reverse_t *reverse,
+                                         uint16_t start,
+                                         shell_flow_dominators_t *out)
+    SHELL_NONNULL(1, 2, 4);
+
 /* Query a result built for these point IDs. All take constant time. The
  * start and unreachable points have no immediate dominator. A reachable
  * point dominates itself. */

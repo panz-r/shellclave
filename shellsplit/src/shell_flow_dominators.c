@@ -4,9 +4,6 @@
 
 /* DFS numbers are one-based; zero is the absent ancestor or list entry. */
 enum { N = SHELL_FLOW_MAX_POINTS + 1u };
-_Static_assert(2u * SHELL_FLOW_MAX_POINTS < UINT16_MAX,
-               "flow predecessor offsets must fit uint16_t");
-
 typedef struct {
   uint16_t vertex[N], parent[N];
   uint16_t ancestor[N], label[N], semi[N], idom[N];
@@ -61,41 +58,28 @@ static SHELL_NONNULL(1, 3, 4) uint16_t
   return count;
 }
 
-void shell_flow_dominators_build(const shell_flow_graph_t *graph,
-                                 uint16_t start, shell_flow_dominators_t *out) {
+void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
+                                         const shell_flow_reverse_t *reverse,
+                                         uint16_t start,
+                                         shell_flow_dominators_t *out) {
   dominator_work_t w;
   /* During construction, preorder carries the DFS numbering by point ID. */
   uint16_t *number = out->preorder;
   memset(number, 0, graph->point_count * sizeof *number);
   memset(out->immediate, 0xff, graph->point_count * sizeof *out->immediate);
   uint16_t count = number_reachable(graph, start, number, &w);
-  uint16_t offset[N + 1u];
-  uint16_t pred[2u * SHELL_FLOW_MAX_POINTS];
-  memset(w.head, 0, (count + 1u) * sizeof *w.head);
-  for (uint16_t v = 1; v <= count; ++v) {
-    const shell_flow_point_t *p = &graph->points[w.vertex[v]];
-    for (uint8_t i = 0; i < p->successor_count; ++i)
-      ++w.head[number[p->successor[i]]];
-  }
-  offset[1] = 0;
-  for (uint16_t v = 1; v <= count; ++v) {
-    offset[v + 1u] = offset[v] + w.head[v];
-    w.head[v] = offset[v];
-  }
-  for (uint16_t v = 1; v <= count; ++v) {
-    const shell_flow_point_t *p = &graph->points[w.vertex[v]];
-    for (uint8_t i = 0; i < p->successor_count; ++i)
-      pred[w.head[number[p->successor[i]]]++] = v;
-  }
-
-  /* Reuse the predecessor fill cursors for the semidominator buckets. */
   memset(w.head, 0, (count + 1u) * sizeof *w.head);
   memset(w.ancestor, 0, (count + 1u) * sizeof *w.ancestor);
   for (uint16_t v = 1; v <= count; ++v)
     w.label[v] = w.semi[v] = v;
   for (uint16_t v = count; v > 1; --v) {
-    for (uint16_t i = offset[v]; i < offset[v + 1u]; ++i) {
-      uint16_t u = eval(&w, pred[i]);
+    uint16_t point = w.vertex[v];
+    for (uint16_t i = reverse->offsets[point]; i < reverse->offsets[point + 1u];
+         ++i) {
+      uint16_t predecessor = number[reverse->predecessors[i]];
+      if (!predecessor)
+        continue; /* Incoming edge from outside this root's reachable set. */
+      uint16_t u = eval(&w, predecessor);
       if (w.semi[u] < w.semi[v])
         w.semi[v] = w.semi[u];
     }
@@ -138,4 +122,11 @@ void shell_flow_dominators_build(const shell_flow_graph_t *graph,
       --depth;
     }
   }
+}
+
+void shell_flow_dominators_build(const shell_flow_graph_t *graph,
+                                 uint16_t start, shell_flow_dominators_t *out) {
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(graph, &reverse);
+  shell_flow_dominators_build_indexed(graph, &reverse, start, out);
 }
