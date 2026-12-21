@@ -3592,6 +3592,17 @@ static void test_shared_key_route(void) {
   check(gate,
         "if probe; then publish_job \"$left\"; else archive_job \"$right\"; fi",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t original = rule.second;
+  rule.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job \"$key\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A; publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "if probe; then publish_job A; else publish_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
