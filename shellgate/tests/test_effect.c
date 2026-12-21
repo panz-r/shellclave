@@ -3689,6 +3689,18 @@ static void test_shared_key_route(void) {
         SG_VERDICT_DENY, 952);
   check(gate, "publish_job A; archive_job B C", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  char text[] = "key=";
+  archive.operand_prefix = (sg_effect_operand_bytes_t){text, sizeof(text) - 1};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  text[0] = 'x';
+  archive.argument = 2;
+  publish.argument = 2;
+  check(gate, "publish_job A; archive_job key=A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A; archive_job key=B", SG_EFFECT_NO_MATCH, 0, 0);
+  archive.argument = publish.argument = 1;
+  archive.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
