@@ -751,14 +751,14 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
                                  char *word, size_t capacity,
                                  operand_selection_t *selection,
                                  sg_error_t *error,
-                                 const shell_command_arguments_t *arguments) {
+                                 command_subject_index_t *subjects) {
   *selection = (operand_selection_t){.length = SIZE_MAX};
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint32_t head =
       cmd->effective_command_known ? cmd->effective_command_token : 0;
   size_t len;
   const shell_dep_word_value_t *head_value =
-      shell_command_argument_value(node, arguments, head);
+      shell_command_argument_value(node, subjects->arguments, head);
   if (!decode_arg(cmd, head, word, capacity, &len, head_value) ||
       !cmd->effective_command_known)
     return true;
@@ -770,10 +770,15 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   if (!append_effect_word(argv, &cursor, head_value, word, len) ||
-      !append_effect_argv(node, arguments, 1, argv, &cursor))
+      !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
     return true;
-  fact_truth_t shape =
-      match_effect_argv(model->shape_policy, argv, cursor.used, error);
+  uint8_t *saved = command_membership_slot(subjects, node, model->shape_policy);
+  fact_truth_t shape = (fact_truth_t)*saved;
+  if (shape != FACT_YES && shape != FACT_NO) {
+    shape = match_effect_argv(model->shape_policy, argv, cursor.used, error);
+    if (*error == SG_OK)
+      *saved = (uint8_t)shape;
+  }
   if (shape == FACT_NO)
     selection->shape = SHAPE_EXCLUDED;
   else if (shape == FACT_YES)
@@ -806,7 +811,7 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
                             const sg_effect_operand_model_t *model,
                             bool require_proof, effect_fact_t *out,
                             operand_storage_t *storage, sg_error_t *error,
-                            const shell_command_arguments_t *arguments) {
+                            command_subject_index_t *subjects) {
   const shell_dep_node_t *node = &g->nodes[i];
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
@@ -814,7 +819,7 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   operand_selection_t selection;
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, error, arguments))
+                            &selection, error, subjects))
     return false;
   out->shape = selection.shape;
   out->operand_slot = selection.slot;
@@ -873,7 +878,7 @@ static SHELL_NONNULL(1, 2) bool prefix_name_matches(const shell_dep_doc_t *doc,
 static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
                            const sg_effect_clause_t *clause, effect_fact_t *out,
                            operand_storage_t *storage, sg_error_t *error,
-                           const shell_command_arguments_t *arguments) {
+                           command_subject_index_t *subjects) {
   if (clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX) {
     const shell_dep_edge_t *e = &g->edges[i];
     if (e->type != SHELL_EDGE_ENV || e->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
@@ -890,7 +895,7 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
       clause->kind != SG_EFFECT_COMMAND_FILE_IS)
     return project_operand(g, i, clause->operand_model,
                            clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND, out,
-                           storage, error, arguments);
+                           storage, error, subjects);
   if (!node_kind(clause->kind))
     return project(g, i, clause->kind, out);
   const shell_dep_node_t *node = &g->nodes[i];
@@ -970,7 +975,7 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   const char *word = storage->data;
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, error, subjects->arguments))
+                            &selection, error, subjects))
     return FACT_NO;
   size_t len = selection.length;
   size_t skip = model->operand_prefix.length;
@@ -998,7 +1003,7 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      command_subject_index_t *subjects) {
   effect_fact_t fact;
   if (!project_operand(g, owner, c->operand_model, true, &fact, storage, error,
-                       subjects->arguments))
+                       subjects))
     return FACT_NO; /* The command name is definitely outside the model. */
   fact_truth_t path = path_test(g, fact.document, c);
   if (path == FACT_YES)
@@ -1116,8 +1121,8 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     effect_fact_t fact;
-    bool projected = project_clause(graph, i, a, &fact, &storage, &error,
-                                    subjects->arguments);
+    bool projected =
+        project_clause(graph, i, a, &fact, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
     if (!projected)
@@ -1148,8 +1153,8 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
     if (left.truth == FACT_NO)
       continue;
     effect_fact_t fact;
-    bool projected = project_clause(graph, i, b, &fact, &storage, &error,
-                                    subjects->arguments);
+    bool projected =
+        project_clause(graph, i, b, &fact, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
     if (!projected)
@@ -1470,13 +1475,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       return SG_ERR_TRUNC;
     effect_fact_t a, b;
     bool projected = project_clause(graph, owner, &step->rule.first, &a, &first,
-                                    &error, subjects->arguments);
+                                    &error, subjects);
     if (error != SG_OK)
       return error;
     if (!projected || a.certainty != FACT_YES)
       continue;
     projected = project_clause(graph, owner, &step->rule.second, &b, &second,
-                               &error, subjects->arguments);
+                               &error, subjects);
     if (error != SG_OK)
       return error;
     effect_file_key_t ka, kb;
@@ -1666,7 +1671,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
                           command_subject_index_t *subjects) {
   effect_fact_t fact;
   if (!project_operand(graph, owner, clause->operand_model, true, &fact,
-                       storage, error, subjects->arguments))
+                       storage, error, subjects))
     return FACT_NO;
   if (*error != SG_OK)
     return FACT_UNKNOWN;
@@ -2127,7 +2132,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return SG_ERR_TRUNC;
       effect_fact_t a;
       bool projected = project_clause(graph, i, &step->rule.first, &a,
-                                      &first_storage, &error, arguments);
+                                      &first_storage, &error, &subjects);
       if (error != SG_OK)
         return error;
       if (!projected)
@@ -2159,7 +2164,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         if (j == i && first_node == second_node)
           continue;
         projected = project_clause(graph, j, &step->rule.second, &b,
-                                   &second_storage, &error, arguments);
+                                   &second_storage, &error, &subjects);
         if (error != SG_OK)
           return error;
         if (!projected)
