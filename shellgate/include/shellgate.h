@@ -366,6 +366,16 @@ typedef enum {
    * unresolved values do not establish agreement. This compares bytes,
    * not runtime locale availability or collation behavior. */
   SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL,
+  /* One COMMAND_FILE_OPERAND clause without a path, second clause, or
+   * join. On each modeled route, require at most one selected invocation
+   * per absolute lexical file identity. Different identities do not count
+   * as retries. Select only invocations for which repeated attempts are
+   * prohibited; the gate does not infer a utility's idempotence.
+   * Possible repetition, unresolved operands or unsupported flow with a
+   * possible subject contribute UNKNOWN and the configured outcome.
+   * This checks attempts, not success, filesystem aliases or a runtime
+   * deduplication contract. */
+  SG_EFFECT_REQUIRE_NO_FILE_RETRY,
 } sg_effect_action_t;
 
 typedef struct {

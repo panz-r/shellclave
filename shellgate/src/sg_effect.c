@@ -221,7 +221,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
-  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
+  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
+      r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
     return first_operand && !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
@@ -303,6 +304,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
+  case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
     return SG_FLOW_BUDGET;
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_FRESH;
@@ -2206,13 +2208,34 @@ typedef struct {
   bool order_ready;
 } file_route_index_t;
 
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+    memoized_file_route_repeat(const shell_flow_graph_t *flow,
+                               const shell_flow_point_set_t *reached,
+                               const uint8_t *labels,
+                               file_route_index_t *index) {
+  const uint8_t bit = 1u << FILE_ROUTE_REPEAT;
+  file_route_memo_t *memo = &index->memo;
+  prepare_file_route_labels(memo, labels, flow->point_count);
+  if (!(memo->known & bit)) {
+    if (!index->order_ready) {
+      shell_flow_order_build(flow, reached, &index->order);
+      index->order_ready = true;
+    }
+    memo->witness[FILE_ROUTE_REPEAT] =
+        shell_flow_label_repeat(flow, reached, &index->order, labels);
+    memo->known |= bit;
+  }
+  return memo->witness[FILE_ROUTE_REPEAT];
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a budget with a possible subject. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_file_route(
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_file_route(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    file_route_index_t *index, uint32_t *visits, sg_effect_result_t *best,
-    int *rank, command_subject_index_t *subjects) {
+    const shell_flow_point_set_t *reached, file_route_index_t *index,
+    uint32_t *visits, sg_effect_result_t *best, int *rank,
+    command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -2247,9 +2270,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_file_route(
       break;
     }
   }
-  if (witness == SHELL_FLOW_NO_OWNER && keys.count > 1) {
-    uint16_t conflict =
-        memoized_file_route_conflict(flow, labels, &index->memo);
+  if (witness == SHELL_FLOW_NO_OWNER && keys.count) {
+    uint16_t conflict = SHELL_FLOW_NO_POINT;
+    if (step->rule.action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
+      conflict = memoized_file_route_repeat(flow, reached, labels, index);
+    else if (keys.count > 1)
+      conflict = memoized_file_route_conflict(flow, labels, &index->memo);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -2325,7 +2351,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_BUDGET) {
       error = eval_file_route(step, graph, modeled ? &flow : NULL, &commands,
-                              &file_route, &visits, &best, &rank, &subjects);
+                              &reached, &file_route, &visits, &best, &rank,
+                              &subjects);
       if (error != SG_OK)
         return error;
       continue;
