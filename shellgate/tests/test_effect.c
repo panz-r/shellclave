@@ -1065,6 +1065,29 @@ static void test_fresh_file_policy(void) {
     CHECK(!memcmp(graph.nodes[got.first_owner].cmd.tokens[0], "send_artifact",
                   13));
   }
+  /* All three flow consumers use one index in this evaluation. Preserve
+   * the winning rule when one or several obligations remain unproved. */
+  sg_effect_rule_t compound[] = {rule, rule, rule};
+  compound[0].id = 148;
+  compound[0].action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  compound[0].first = rule.second;
+  compound[0].first.path = NULL;
+  compound[0].first.path_length = 0;
+  compound[0].second = (sg_effect_clause_t){0};
+  compound[0].join = 0;
+  compound[1].id = 149;
+  compound[1].action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  compound[1].first = rule.second;
+  compound[1].second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, compound, 3) == SG_OK);
+  check(gate, "build_artifact artifact && send_artifact artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "send_artifact artifact", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        150);
+  check(gate, "build_artifact artifact", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        149);
+  check(gate, "build_artifact artifact; build_artifact other",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 148);
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);

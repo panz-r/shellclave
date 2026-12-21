@@ -706,21 +706,30 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {
-  uint16_t invocations = 0, successes = 0;
+  uint16_t invocations = 0, successes = 0, setups = 0;
+  memset(out->anchored, 0, sizeof out->anchored);
   /* The builder emits at most one point of each kind per dependency owner. */
   for (uint16_t i = 0; i < graph->point_count; ++i) {
-    uint8_t kind = graph->points[i].kind;
-    if (kind != SHELL_FLOW_INVOKE && kind != SHELL_FLOW_RETURN_SUCCESS)
+    const shell_flow_point_t *point = &graph->points[i];
+    uint8_t kind = point->kind;
+    bool anchor = kind == SHELL_FLOW_INVOKE || kind == SHELL_FLOW_FILE_SETUP;
+    if (anchor) {
+      uint8_t owner = point->owner;
+      out->anchored[owner / 8u] |= (uint8_t)(1u << (owner % 8u));
+    } else if (kind != SHELL_FLOW_RETURN_SUCCESS)
       continue;
     if (!shell_flow_point_contains(reached, i))
       continue;
     if (kind == SHELL_FLOW_INVOKE)
       out->invocation[invocations++] = i;
-    else
+    else if (kind == SHELL_FLOW_RETURN_SUCCESS)
       out->success[successes++] = i;
+    else
+      out->setup[setups++] = i;
   }
   out->invocation_count = invocations;
   out->success_count = successes;
+  out->setup_count = setups;
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,

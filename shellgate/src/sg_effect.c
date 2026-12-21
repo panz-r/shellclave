@@ -1478,11 +1478,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
 /* Start at entry without a produced version. A possibly overwriting
  * invocation invalidates that version; only a proven successful producer
  * is a barrier. A reached consumer on the cut graph still lacks proof. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     eval_fresh_file(const sg_effect_step_t *step,
                     const shell_dep_graph_t *graph,
                     const shell_flow_graph_t *flow,
-                    const shell_flow_point_set_t *reached,
                     const shell_flow_command_index_t *commands,
                     uint32_t *visits, sg_effect_result_t *best, int *rank,
                     const shell_command_arguments_t *arguments) {
@@ -1518,7 +1517,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   /* A represented output or open can spoil the version even if setup
    * subsequently fails. Collect possible owners in one edge census. */
   bool clobber[SHELL_DEP_MAX_NODES] = {0};
-  uint32_t unanchored = 0;
+  bool unanchored = false;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
@@ -1527,30 +1526,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         !clobber[output.owner] &&
         path_test(graph, output.document, &step->rule.first) != FACT_NO) {
       clobber[output.owner] = true;
-      ++unanchored;
+      unanchored |= !shell_flow_command_has_anchor(commands, output.owner);
     }
   }
 
   bool producer[SHELL_DEP_MAX_NODES] = {0};
   shell_flow_point_set_t roots = {0}, cuts = {0}, unproved;
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
-  bool anchored[SHELL_DEP_MAX_NODES] = {0};
-  for (uint16_t i = 0; i < flow->point_count; ++i) {
+  /* A file open may have changed the file even when the owner never
+   * invokes. Keep these roots distinct from invocation roots. */
+  for (uint16_t j = 0; j < commands->setup_count; ++j) {
+    uint16_t i = commands->setup[j];
+    if (clobber[flow->points[i].owner])
+      shell_flow_point_insert(&roots, i);
+  }
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t i = commands->invocation[j];
     const shell_flow_point_t *point = &flow->points[i];
-    bool invoke = point->kind == SHELL_FLOW_INVOKE;
-    if (!invoke && point->kind != SHELL_FLOW_FILE_SETUP)
-      continue;
-    bool live = shell_flow_point_contains(reached, i);
-    if (clobber[point->owner]) {
-      if (!anchored[point->owner]) {
-        anchored[point->owner] = true;
-        --unanchored;
-      }
-      if (live)
-        shell_flow_point_insert(&roots, i);
-    }
-    if (!invoke || !live)
-      continue;
+    if (clobber[point->owner])
+      shell_flow_point_insert(&roots, i);
     fact_truth_t match =
         selected_file_operand(graph, point->owner, &step->rule.second, &storage,
                               &unused, &error, arguments);
@@ -1710,9 +1704,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   trace.verifier = NULL;
   prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
-  bool point_indexed = false, commands_indexed = false, owners_indexed = false;
+  bool commands_indexed = false, owners_indexed = false;
   bool reversed = false;
-  shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   bool reachable_owner[SHELL_DEP_MAX_NODES];
   shell_flow_reverse_t reverse;
@@ -1743,12 +1736,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if ((owners_needed || cleanup || budget || fresh) && modeled &&
-        !point_indexed) {
-      shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
-      point_indexed = true;
-    }
-    if ((owners_needed || budget || cleanup || fresh) && modeled &&
         !commands_indexed) {
+      shell_flow_point_set_t reached;
+      shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
@@ -1773,8 +1763,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (fresh) {
-      error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &reached,
-                              &commands, &visits, &best, &rank, arguments);
+      error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
+                              &visits, &best, &rank, arguments);
       if (error != SG_OK)
         return error;
       continue;

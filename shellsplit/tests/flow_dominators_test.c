@@ -667,6 +667,7 @@ static void script_flows(void) {
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
+      "{ prepare; } > log && verify",
       "probe && exit 0 || fallback",
       "case a in b) skipped;; a) selected;; esac; finish",
       "if probe; then { verify && inspect; }; else fallback; fi",
@@ -685,8 +686,12 @@ static void command_phase_index(void) {
       shell_flow_forward_index(&flow, start, &reached);
       shell_flow_command_index_t result;
       shell_flow_command_index_build(&flow, &reached, &result);
-      uint16_t invocations = 0, successes = 0;
+      uint16_t invocations = 0, successes = 0, setups = 0;
+      bool anchored[SHELL_DEP_MAX_NODES] = {0};
       for (uint16_t i = 0; i < flow.point_count; ++i) {
+        if (flow.points[i].kind == SHELL_FLOW_INVOKE ||
+            flow.points[i].kind == SHELL_FLOW_FILE_SETUP)
+          anchored[flow.points[i].owner] = true;
         if (!reachable[i])
           continue;
         if (flow.points[i].kind == SHELL_FLOW_INVOKE) {
@@ -695,10 +700,17 @@ static void command_phase_index(void) {
         } else if (flow.points[i].kind == SHELL_FLOW_RETURN_SUCCESS) {
           CHECK(successes < result.success_count);
           CHECK(result.success[successes++] == i);
+        } else if (flow.points[i].kind == SHELL_FLOW_FILE_SETUP) {
+          CHECK(setups < result.setup_count);
+          CHECK(result.setup[setups++] == i);
         }
       }
       CHECK(invocations == result.invocation_count);
       CHECK(successes == result.success_count);
+      CHECK(setups == result.setup_count);
+      for (uint32_t i = 0; i < dep.node_count; ++i)
+        CHECK(shell_flow_command_has_anchor(&result, (uint8_t)i) ==
+              anchored[i]);
     }
   }
 }

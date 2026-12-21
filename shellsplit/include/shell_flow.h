@@ -145,22 +145,32 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
 }
 
 /* Compact projection of reached command phases. IDs are in ascending
- * point order. Invocation and successful return are separate phases; a
- * successful return here does not imply it is inevitable at runtime. */
+ * point order. Setup (including compound setup), invocation and successful
+ * return are distinct phases. Reached means possible in the graph, not
+ * inevitable at runtime. anchored covers all represented setup and invocation
+ * owners, including unreachable ones. */
 typedef struct {
-  uint16_t invocation_count, success_count;
+  uint16_t invocation_count, success_count, setup_count;
   uint16_t invocation[SHELL_DEP_MAX_NODES];
   uint16_t success[SHELL_DEP_MAX_NODES];
+  uint16_t setup[SHELL_DEP_MAX_NODES];
+  uint8_t anchored[(SHELL_DEP_MAX_NODES + 7u) / 8u];
 } shell_flow_command_index_t;
 
 /* graph must be the result of a successful shell_flow_graph_build. reached
  * is an initialized point set for this exact graph. out must not overlap
- * either input; only the counted entries are initialized. O(points) time
- * and no allocation. */
+ * either input; only the counted entries of the ID arrays are initialized.
+ * O(points) time and no allocation. */
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out)
     SHELL_NONNULL(1, 2, 3);
+
+/* owner is a dependency node ID for the graph used to build the index. */
+static inline SHELL_NONNULL(1) bool shell_flow_command_has_anchor(
+    const shell_flow_command_index_t *index, uint8_t owner) {
+  return (index->anchored[owner / 8u] & (1u << (owner % 8u))) != 0;
+}
 
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
