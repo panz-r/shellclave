@@ -49,4 +49,10 @@ typedef struct {
   uint8_t tail[SHELL_DEP_MAX_NODES];
 } control_shape_t;
 
+/* Adapter for the unchanged effect graph. model is zero initialized and
+ * disjoint from graph. No partially admitted program is published. */
+bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
+                                      control_shape_t *model)
+    SHELL_NONNULL(1, 2);
+
 #endif

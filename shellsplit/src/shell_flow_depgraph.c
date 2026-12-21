@@ -1,0 +1,315 @@
+#include "shell_flow_program_internal.h"
+
+static control_connector_t control_connector(shell_dep_edge_type_t edge) {
+  switch (edge) {
+  case SHELL_EDGE_SEQ:
+    return CONTROL_SEQUENCE;
+  case SHELL_EDGE_AND:
+    return CONTROL_ON_SUCCESS;
+  case SHELL_EDGE_OR:
+    return CONTROL_ON_FAILURE;
+  default:
+    return CONTROL_HEAD;
+  }
+}
+
+static SHELL_NONNULL(1) bool control_foreground_stage(
+    const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_CMD &&
+         node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
+         node->cmd.effective_command_known &&
+         (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
+           node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
+         !node->cmd.backgrounded &&
+         node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+         (!node->cmd.has_redirections || node->cmd.status_file_redirections) &&
+         !node->execution_ordinal;
+}
+
+static SHELL_NONNULL(1, 2,
+                     3) bool control_inherited_io(const shell_dep_edge_t *edge,
+                                                  const shell_dep_node_t *from,
+                                                  const shell_dep_node_t *to) {
+  return (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_FD &&
+          (to->type == SHELL_NODE_CMD || to->type == SHELL_NODE_GROUP) &&
+          from->fd.number == 0 && edge->target_fd == 0) ||
+         (edge->type == SHELL_EDGE_WRITE && to->type == SHELL_NODE_FD &&
+          (from->type == SHELL_NODE_CMD || from->type == SHELL_NODE_GROUP) &&
+          to->fd.number > 0 && edge->source_fd == to->fd.number);
+}
+
+static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
+  if (node->type == SHELL_NODE_CMD)
+    return node->cmd.status_file_redirections;
+  return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
+}
+
+/* Only the producer can certify the raw setup: a FILE route alone
+ * cannot distinguish a direct open from a subsequent descriptor copy. */
+static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
+                                                   const shell_dep_node_t *from,
+                                                   const shell_dep_node_t *to) {
+  if (edge->dir != SHELL_DIR_FORWARD)
+    return false;
+  bool setup = edge->type == SHELL_EDGE_FD_OPEN;
+  if (setup && (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
+    return false;
+  if ((setup || edge->type == SHELL_EDGE_READ) &&
+      from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
+      control_file_owner(to) && edge->target_fd == 0)
+    return true;
+  return (setup || edge->type == SHELL_EDGE_WRITE ||
+          edge->type == SHELL_EDGE_APPEND) &&
+         control_file_owner(from) && to->type == SHELL_NODE_DOC &&
+         to->doc.kind == SHELL_DOC_FILE &&
+         (edge->source_fd == 1 || edge->source_fd == 2);
+}
+
+static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_GROUP ? node->group.if_status_entry
+                                        : node->cmd.if_status_entry;
+}
+
+/* Keep source owners intact: an excluded command has no CFG points. */
+static SHELL_NONNULL(1) bool control_case_excluded(
+    const shell_dep_node_t *node) {
+  if (node->type != SHELL_NODE_CMD && node->type != SHELL_NODE_GROUP)
+    return false;
+  return control_entry(node) == SHELL_DEP_STATUS_CASE_EXCLUDED;
+}
+
+static SHELL_NONNULL(1) control_stage_t
+    control_status_recipe(const shell_dep_node_t *node) {
+  if (node->type == SHELL_NODE_CMD) {
+    control_stage_kind_t kind = CONTROL_RETURN;
+    if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
+      kind = CONTROL_MAY_EXIT;
+    else if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST)
+      kind = CONTROL_MUST_EXIT;
+    return (control_stage_t){
+        .kind = kind,
+        .flags = (node->cmd.status_file_redirections ? CONTROL_SETUP : 0) |
+                 (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+  }
+  control_stage_kind_t kind = CONTROL_LIST;
+  if (node->group.kind == SHELL_GROUP_IF)
+    kind = CONTROL_IF;
+  else if (node->group.kind == SHELL_GROUP_CASE)
+    kind =
+        node->group.status_case_ordered ? CONTROL_ORDERED_CASE : CONTROL_CASE;
+  return (control_stage_t){
+      .kind = kind,
+      .flags =
+          (node->group.status_file_redirections ? CONTROL_SETUP : 0) |
+          (node->group.pipeline_negated ? CONTROL_NEGATED : 0) |
+          (node->group.status_case_empty ? CONTROL_EMPTY_CASE : 0) |
+          (node->group.status_case_trailing_empty ? CONTROL_TRAILING_EMPTY : 0),
+      .case_bodies = node->group.status_case_body_count};
+}
+
+enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
+
+bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
+                                      control_shape_t *model) {
+  if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
+    return false;
+  uint8_t stage[SHELL_DEP_MAX_NODES] = {0}, parent[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t members[SHELL_DEP_MAX_NODES] = {0},
+          incoming[SHELL_DEP_MAX_NODES] = {0};
+  bool has_groups = false;
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    if ((node->type == SHELL_NODE_DOC &&
+         (node->doc.kind == SHELL_DOC_FILE ||
+          node->doc.kind == SHELL_DOC_ENVVAR)) ||
+        (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
+      continue;
+    if (control_case_excluded(node)) {
+      stage[i] = CONTROL_CASE_EXCLUDED;
+      continue;
+    }
+    if (!((node->type == SHELL_NODE_GROUP &&
+           (node->group.status_stage_count || node->group.status_case_empty) &&
+           !node->execution_ordinal) ||
+          control_foreground_stage(node)))
+      return false;
+    stage[i] = CONTROL_STAGE;
+    model->stages[i] = control_status_recipe(node);
+    has_groups |= node->type == SHELL_NODE_GROUP;
+    ++model->stage_count;
+  }
+
+  for (uint32_t i = 0; has_groups && i < g->edge_count; ++i) {
+    const shell_dep_edge_t *e = &g->edges[i];
+    if (e->type != SHELL_EDGE_GROUP)
+      continue;
+    if (g->nodes[e->from].type != SHELL_NODE_GROUP || !stage[e->to] ||
+        parent[e->to])
+      return false;
+    parent[e->to] = (uint8_t)(e->from + 1u);
+    if (stage[e->to] == CONTROL_STAGE) {
+      if (stage[e->from] != CONTROL_STAGE)
+        return false;
+      ++members[e->from];
+    } else if (stage[e->from] != CONTROL_CASE_EXCLUDED &&
+               g->nodes[e->from].group.kind != SHELL_GROUP_CASE) {
+      return false;
+    }
+  }
+
+  uint16_t bridges = 0, used_bridges = 0;
+  for (uint32_t i = 0; i < g->edge_count; ++i) {
+    const shell_dep_edge_t *e = &g->edges[i];
+    const shell_dep_node_t *from = &g->nodes[e->from];
+    const shell_dep_node_t *to = &g->nodes[e->to];
+    if (e->type == SHELL_EDGE_GROUP) {
+      if (!has_groups)
+        return false;
+      continue;
+    }
+    /* The only new non-routing observation is a certified case's scalar
+     * selector read. Drain no other ENV role through this exception. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
+        to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
+      continue;
+    /* Direct external prefix assignment is command setup, not another
+     * status-list stage. Its effect remains available on the depgraph. */
+    if (e->type == SHELL_EDGE_ENV &&
+        e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE)
+      continue;
+    if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
+        control_file_io(e, from, to))
+      continue;
+    control_connector_t connector = control_connector(e->type);
+    if (connector == CONTROL_HEAD || !stage[e->from] ||
+        stage[e->from] != stage[e->to] || parent[e->from] != parent[e->to])
+      return false;
+    if (stage[e->to] == CONTROL_CASE_EXCLUDED)
+      continue;
+    /* The dependency graph links consecutive selected arms with SEQ.
+     * The case router joins their lists using the body-head markers. */
+    if (connector == CONTROL_SEQUENCE &&
+        (control_entry(to) & SHELL_DEP_STATUS_CASE_PREVIOUS))
+      continue;
+    if (incoming[e->to])
+      return false;
+    incoming[e->to] = 1;
+    uint8_t id = (uint8_t)(e->to + 1u);
+    switch (control_entry(to)) {
+    case SHELL_DEP_IF_LIST_NONE:
+      if (model->next[e->from])
+        return false;
+      model->connector[e->to] = (uint8_t)connector;
+      model->next[e->from] = id;
+      break;
+    case SHELL_DEP_IF_LIST_THEN:
+      if (connector != CONTROL_ON_SUCCESS || model->yes[e->from])
+        return false;
+      model->yes[e->from] = id;
+      ++bridges;
+      break;
+    case SHELL_DEP_IF_LIST_CONDITION:
+    case SHELL_DEP_IF_LIST_ELSE:
+      if (connector != CONTROL_ON_FAILURE || model->no[e->from])
+        return false;
+      model->no[e->from] = id;
+      ++bridges;
+      break;
+    default:
+      return false;
+    }
+  }
+
+  /* Internal links never enter a tagged head. Check the disjoint lists once
+   * and attach branch bridges to condition tails. This does not depend on
+   * publication order (compound nodes are emitted before command nodes). */
+  unsigned visited = 0;
+  uint8_t case_tail[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    if (stage[i] != CONTROL_STAGE) {
+      if (stage[i] == CONTROL_CASE_EXCLUDED && !parent[i])
+        return false;
+      continue;
+    }
+    const shell_dep_node_t *node = &g->nodes[i];
+    uint8_t entry = control_entry(node), id = (uint8_t)(i + 1u);
+    if (node->type == SHELL_NODE_GROUP &&
+        members[i] != node->group.status_stage_count)
+      return false;
+    if (node->type == SHELL_NODE_CMD &&
+        (node->cmd.group_depth != 0) != (parent[i] != 0))
+      return false;
+    if (!parent[i]) {
+      if (entry)
+        return false;
+      if (incoming[i])
+        continue;
+      if (model->head)
+        return false;
+      model->head = id;
+      if (!has_groups)
+        continue; /* The emitter checks the size of the single root list. */
+    } else {
+      if (!entry && incoming[i])
+        continue;
+      uint8_t gidx = parent[i] - 1u;
+      uint8_t kind = model->stages[gidx].kind;
+      if (kind == CONTROL_ORDERED_CASE) {
+        /* A predecessor ID is independent of graph publication order. */
+        if (entry & SHELL_DEP_STATUS_CASE_PREVIOUS) {
+          uint8_t previous = entry & (SHELL_DEP_STATUS_CASE_PREVIOUS - 1u);
+          if (previous >= g->node_count || stage[previous] != CONTROL_STAGE ||
+              parent[previous] != parent[i] || incoming[previous] ||
+              model->case_next_body[previous])
+            return false;
+          model->case_next_body[previous] = id;
+        } else {
+          if (entry || model->body[gidx])
+            return false;
+          model->body[gidx] = id;
+        }
+      } else if (kind == CONTROL_CASE) {
+        if (entry)
+          return false;
+        uint8_t previous = case_tail[gidx];
+        if (previous)
+          model->case_next_body[previous - 1u] = id;
+        else
+          model->body[gidx] = id;
+        case_tail[gidx] = id;
+      } else if (kind != CONTROL_IF) {
+        if (entry || model->body[gidx])
+          return false;
+        model->body[gidx] = id;
+      } else {
+        if (!entry)
+          return false;
+        if (!incoming[i]) {
+          if (entry != SHELL_DEP_IF_LIST_CONDITION || model->body[gidx])
+            return false;
+          model->body[gidx] = id;
+        }
+      }
+    }
+    uint8_t tail;
+    do {
+      tail = id;
+      if (++visited > model->stage_count)
+        return false;
+      id = model->next[id - 1u];
+    } while (id);
+    if (entry == SHELL_DEP_IF_LIST_CONDITION) {
+      if (!model->yes[tail - 1u])
+        return false;
+      used_bridges += model->no[tail - 1u] ? 2 : 1;
+      model->tail[i] = tail;
+    }
+  }
+  return used_bridges == bridges &&
+         (!has_groups || visited == model->stage_count);
+}
