@@ -221,9 +221,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
-  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
-      r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
+  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
     return first_operand && !r->first.path && unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
+    return first_operand && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
@@ -2283,9 +2284,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       return error;
     if (match == FACT_NO)
       continue;
+    if (match == FACT_UNKNOWN || !flow) {
+      witness = owner;
+      break;
+    }
+    if (selector->path) {
+      /* The exact path comparison already resolved this identity. */
+      keys.count = labels[i] = 1;
+      continue;
+    }
     size_t length;
-    if (match == FACT_UNKNOWN || !flow ||
-        !resolved_effect_path(graph, doc, path, &length) ||
+    if (!resolved_effect_path(graph, doc, path, &length) ||
         !(labels[i] = file_target_label(&keys, path, (uint16_t)length))) {
       witness = owner;
       break;
