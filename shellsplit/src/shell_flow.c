@@ -57,13 +57,13 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
                                                     control_stage_t recipe,
                                                     uint16_t success,
                                                     uint16_t failure) {
+  bool setup = recipe.flags & CONTROL_SETUP;
+  uint16_t setup_point = stage;
+  if (setup) {
+    ++stage;
+    control_link(out, setup_point, stage);
+  }
   if (control_pipeline_variable_return(recipe)) {
-    bool setup = recipe.flags & CONTROL_SETUP;
-    uint16_t setup_point = stage;
-    if (setup) {
-      ++stage;
-      control_link(out, setup_point, stage);
-    }
     uint16_t raw_success = stage + 1u, raw_failure = stage + 2u;
     uint16_t status = stage + 3u;
     control_link(out, stage, raw_success);
@@ -93,6 +93,15 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     control_link(out, stage + 1u, stage + 2u);
     stage += 2u;
   }
+  if (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP) {
+    bool inverted = recipe.flags & CONTROL_PIPE_INVERTED_FIXED_SETUP;
+    control_link(out, setup_point, stage + 1u);
+    control_link(out, stage, inverted ? failure : success);
+    control_link(out, stage + 1u, inverted ? success : failure);
+    return;
+  }
+  if (setup)
+    control_link(out, setup_point, stage);
   control_return_status(out, stage, recipe.flags, success, failure);
 }
 
@@ -117,7 +126,8 @@ static SHELL_NONNULL(1) uint16_t
   }
   out->points[used++] =
       (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
-  if (recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN)
+  if (recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN ||
+      (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP))
     out->points[used++] =
         (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
   return used;

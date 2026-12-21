@@ -34,6 +34,10 @@ enum {
   CONTROL_RETURNS_FAILURE = 1u << 5,
   CONTROL_SCALAR_READ = 1u << 6,
   CONTROL_AGGREGATE = 1u << 7,
+  /* A fallible setup on a fixed-success tail is the only fixed return
+   * recipe that needs separate whole-pipeline completion observations. */
+  CONTROL_PIPE_SPLIT_FIXED_SETUP = CONTROL_EMPTY_CASE,
+  CONTROL_PIPE_INVERTED_FIXED_SETUP = CONTROL_TRAILING_EMPTY,
 };
 
 typedef enum {
