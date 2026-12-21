@@ -4972,7 +4972,10 @@ TEST(canonical_heredoc_delimiter_contract) {
     const char *first_delimiter;
   } cases[] = {
       {"{ cat; } << EOF\nbody\nEOF\n", 1, 0, "EOF"},
-      {"{ cat; } <<\"E\\qF\"\nbody\nE\\qF\n", 1, 1, "E\\qF"},
+      {"{ cat; } <<\"E\\qF\"\nbody\nE\\qF\n", 1, 1, "\"E\\qF\""},
+      {"{ cat; } <<\"E\\\"OF\"\nbody\nE\"OF\n", 1, 1, "\"E\\\"OF\""},
+      {"{ cat; } <<'E\\OF'\nbody\nE\\OF\n", 1, 1, "'E\\OF'"},
+      {"{ cat; } <<\"EOF\"\nbody\nEOF\n", 1, 1, "EOF"},
       {"{ cat; } <<$'EO\\x46'\nbody\nEOF\n", 1, 1, "$'EO\\x46'"},
       {"{ cat; } <<''\n\n", 1, 1, ""},
       {"{ cat; } << EOF <<-\"F\"\r\none\r\nEOF\n\ttwo\r\n\tF\r\n", 2, 1, "EOF"},
@@ -13468,7 +13471,8 @@ TEST(mixed_heredoc_delimiter_preserves_source) {
       "cat <<'A'B'C'\nbody\nABC\n", "cat <<\"A\"B\"C\"\nbody\nABC\n",
       "cat <<'A''B'\nbody\nAB\n", "cat <<\"A\\\"B\"\nbody\nA\"B\n",
       "cat <<'ABC'\nbody\nABC\n"};
-  const char *names[] = {"'A'B'C'", "\"A\"B\"C\"", "'A''B'", "A\\\"B", "ABC"};
+  const char *names[] = {"'A'B'C'", "\"A\"B\"C\"", "'A''B'", "\"A\\\"B\"",
+                         "ABC"};
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
     ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
     ASSERT(shell_dep_graph_validate(&graph).valid);

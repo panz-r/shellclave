@@ -3980,15 +3980,17 @@ static uint32_t prescan_heredocs(const char *cmd, size_t cmd_len,
     hd->delimiter = hd->pending.word;
     hd->delimiter_len = (uint32_t)hd->pending.word_length;
     /* Preserve the existing concise public delimiter span for the common
-     * fully quoted spelling. Mixed quoted words still borrow their raw span;
-     * the shared source scanner supplies their semantic comparison. */
+     * fully quoted spelling. Backslash and mixed quoted words still borrow
+     * their raw span; the shared source scanner supplies their semantic
+     * comparison. */
     size_t quoted_after = 0;
     if (hd->delimiter_len >= 2 &&
         (hd->delimiter[0] == '\'' || hd->delimiter[0] == '"') &&
         shell_source_skip_complete_quoted_text(hd->delimiter, hd->delimiter_len,
                                                0, hd->delimiter[0],
                                                &quoted_after) &&
-        quoted_after == hd->delimiter_len) {
+        quoted_after == hd->delimiter_len &&
+        !memchr(hd->delimiter + 1, '\\', hd->delimiter_len - 2)) {
       hd->delimiter++;
       hd->delimiter_len -= 2;
     }
