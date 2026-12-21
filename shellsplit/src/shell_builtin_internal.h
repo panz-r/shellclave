@@ -29,6 +29,8 @@ enum {
   /* A scalar word's read role or projected target requires captured entry
    * values. Source-only consumers cannot discharge this graph-context need. */
   SHELL_BUILTIN_ROLE_READ_CONTEXT = 256u,
+  /* A recognized declaration attribute outside the scalar model. */
+  SHELL_BUILTIN_ROLE_ATTRIBUTE = 512u,
 };
 
 enum {
@@ -588,7 +590,7 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_builtin_declaration_word(
         if (scan.unexports)
           state->promotes_prefix = false;
         if (scan.array || scan.attribute)
-          return SHELL_BUILTIN_ROLE_UNSUPPORTED;
+          return SHELL_BUILTIN_ROLE_UNSUPPORTED | SHELL_BUILTIN_ROLE_ATTRIBUTE;
       }
       return 0;
     }
@@ -609,7 +611,11 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_builtin_declaration_word(
     shell_builtin_variable_t variable = shell_builtin_variable(word, length);
     if (variable == SHELL_BUILTIN_VARIABLE_DYNAMIC)
       return SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_DYNAMIC |
-             SHELL_BUILTIN_ROLE_UNSUPPORTED;
+             SHELL_BUILTIN_ROLE_UNSUPPORTED |
+             (state->readonly || state->kind == SHELL_SOURCE_BUILTIN_READONLY ||
+                      (state->integer && !state->no_integer)
+                  ? SHELL_BUILTIN_ROLE_ATTRIBUTE
+                  : 0);
     if (variable == SHELL_BUILTIN_VARIABLE_INVALID)
       return SHELL_BUILTIN_ROLE_TARGET;
   }
@@ -625,9 +631,9 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_builtin_declaration_word(
         (shell_builtin_variable_properties(&target) & SHELL_VARIABLE_INTEGER) &&
         !(shell_builtin_variable_properties(&target) &
           SHELL_VARIABLE_DESPECIALIZES_ON_UNSET))))
-    return SHELL_BUILTIN_ROLE_UNSUPPORTED;
+    return SHELL_BUILTIN_ROLE_UNSUPPORTED | SHELL_BUILTIN_ROLE_ATTRIBUTE;
   if (state->readonly || state->kind == SHELL_SOURCE_BUILTIN_READONLY)
-    return SHELL_BUILTIN_ROLE_UNSUPPORTED;
+    return SHELL_BUILTIN_ROLE_UNSUPPORTED | SHELL_BUILTIN_ROLE_ATTRIBUTE;
   bool writable = assigned && shell_builtin_variable_candidate_write(
                                   shell_builtin_variable_properties(&target));
   return SHELL_BUILTIN_ROLE_TARGET | (writable ? SHELL_BUILTIN_ROLE_WRITE : 0) |

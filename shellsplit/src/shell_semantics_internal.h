@@ -41,9 +41,22 @@ typedef enum {
 shell_semantic_preflight_t
 shell_tokenizer_semantic_preflight(const char *input, size_t input_length);
 
-/* The unchanged strict parse supplies structural case records for source. */
-bool shell_tokenizer_parsed_has_unsupported_semantics(
-    const char *input, size_t input_length, const shell_parse_result_t *parsed)
+typedef enum {
+  SHELL_SEMANTIC_OK,
+  SHELL_SEMANTIC_UNSUPPORTED,
+  /* Recognized builtin behavior outside the model. Only classify it
+   * as such after the enclosing syntax has passed strict parsing. */
+  SHELL_SEMANTIC_UNMODELED,
+  SHELL_SEMANTIC_TRUNCATED,
+  SHELL_SEMANTIC_EWORKSPACE,
+} shell_semantic_result_t;
+
+/* The unchanged strict parse supplies structural case records for source.
+ * Allocation failure returns EWORKSPACE. Check the source operation's
+ * resource limits before using the finding. */
+shell_semantic_result_t
+shell_tokenizer_parsed_semantics(const char *input, size_t input_length,
+                                 const shell_parse_result_t *parsed)
     SHELL_NONNULL(1, 3);
 
 /* The same semantic boundary with token, read-FD, process, variable-name and
@@ -92,12 +105,6 @@ typedef void (*shell_semantic_variable_observer_t)(const char *word,
 typedef void (*shell_semantic_test_observer_t)(
     const char *command, const struct shell_test_program *program,
     void *context);
-typedef enum {
-  SHELL_SEMANTIC_OK,
-  SHELL_SEMANTIC_UNSUPPORTED,
-  SHELL_SEMANTIC_TRUNCATED,
-  SHELL_SEMANTIC_EWORKSPACE,
-} shell_semantic_result_t;
 /* Callback products borrow source or source-operation scratch. Non-OK results
  * may follow partial callbacks; consumers must discard incomplete inventories.
  * Admission continues after inventory capacity overflow. A failed traversal

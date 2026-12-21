@@ -207,7 +207,7 @@ typedef enum {
   SHELL_PROCESS_BLANK,
   /* Exact anomaly rendering is unavailable for abstract SAIR argv. */
   SHELL_PROCESS_EABSTRACT,
-  /* Graph-backed sequence construction could not model the script. */
+  /* Recognized builtin behavior or a graph-backed sequence is unmodeled. */
   SHELL_PROCESS_EUNMODELED
 } shell_process_status_t;
 
@@ -252,10 +252,12 @@ typedef struct {
  * It otherwise retains the full tokenizer's tolerant lexical handling for
  * incomplete parenthesized source, but rejects impossible list-operator chains
  * just like the structured APIs. shell_process_commands() requires a complete
- * form it can model. Loops, `select`, `coproc`, and function declarations,
- * shell-semantic array assignments, references, declarations, and element
- * targets (including `printf -v name[0]` and `read -a name`), and unmodeled
- * current-shell forms
+ * form it can model. Recognized unsupported declaration attributes (array,
+ * nameref, integer or readonly) and static shopt mutations return
+ * SHELL_PROCESS_EUNMODELED after strict syntax validation. Loops, `select`,
+ * `coproc`, and function declarations, shell-semantic array assignments,
+ * references and element targets (including `printf -v name[0]` and `read -a
+ * name`), and unmodeled current-shell forms
  * (`mapfile`/`readarray`, `wait -p`, `pushd`/`popd`, and dynamic or mutating
  * arithmetic expansions) return SHELL_PROCESS_EPARSE. Other unmodeled Bash
  * forms (wider `[[ … ]]` predicates, dynamic/mutating arithmetic commands,
@@ -282,11 +284,10 @@ shell_process_command(const char *command_line, size_t command_length,
  * Group contents may be simple-command lists, pipelines, and nested groups.
  * Redirect-only simple
  * operations are omitted from `result->commands` as documented on
- * shell_processed_commands_t. Unsupported constructs return
- * SHELL_PROCESS_EPARSE as described above.
- * Valid blank source (whitespace, comments, escaped line endings) has no
- * command record and returns SHELL_PROCESS_BLANK, not a parse error.
- * Zero-length input or a length above UINT32_MAX returns
+ * shell_processed_commands_t. Unsupported constructs use the status codes
+ * described above. Valid blank source (whitespace, comments, escaped line
+ * endings) has no command record and returns SHELL_PROCESS_BLANK, not a parse
+ * error. Zero-length input or a length above UINT32_MAX returns
  * SHELL_PROCESS_EINPUT before source traversal.
  * The result owns all returned storage and is cleared on failure or blank. */
 shell_process_status_t

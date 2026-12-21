@@ -303,6 +303,7 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
   bool source_only = false;
   bool definitely_unsupported = false;
   bool graph_unsupported = false;
+  bool unmodeled = false;
   bool semantic_scan_complete = false;
   size_t source_workspace_size = 0;
   static std::vector<std::max_align_t> semantic_workspace;
@@ -321,10 +322,11 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
         input, length, tokenizer_observe_semantic_token,
         tokenizer_observe_read_fd, tokenizer_observe_process, nullptr, nullptr,
         &source_only, nullptr);
-    definitely_unsupported = inspected == SHELL_SEMANTIC_UNSUPPORTED;
+    definitely_unsupported = inspected == SHELL_SEMANTIC_UNSUPPORTED ||
+                             inspected == SHELL_SEMANTIC_UNMODELED;
     graph_unsupported = definitely_unsupported;
-    semantic_scan_complete = inspected == SHELL_SEMANTIC_OK ||
-                             inspected == SHELL_SEMANTIC_UNSUPPORTED;
+    semantic_scan_complete =
+        inspected == SHELL_SEMANTIC_OK || definitely_unsupported;
     if (definitely_unsupported) {
       shell_parse_result_t fast;
       shell_limits_t strict = SHELL_LIMITS_DEFAULT;
@@ -334,9 +336,11 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
             input, length, tokenizer_observe_semantic_token,
             tokenizer_observe_read_fd, tokenizer_observe_process, nullptr,
             nullptr, &source_only, &fast);
-        graph_unsupported = inspected == SHELL_SEMANTIC_UNSUPPORTED;
-        semantic_scan_complete &= inspected == SHELL_SEMANTIC_OK ||
-                                  inspected == SHELL_SEMANTIC_UNSUPPORTED;
+        unmodeled = inspected == SHELL_SEMANTIC_UNMODELED;
+        graph_unsupported =
+            unmodeled || inspected == SHELL_SEMANTIC_UNSUPPORTED;
+        semantic_scan_complete &=
+            inspected == SHELL_SEMANTIC_OK || graph_unsupported;
       }
     }
     shell_source_workspace_end(&previous);
@@ -354,8 +358,10 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
   bool graph_contract =
       semantic_scan_complete &&
       (graph_unsupported && !loop_source
-           ? graph_status == SHELL_DEP_EPARSE && graph.node_count == 0 &&
-                 graph.edge_count == 0 && graph.status == SHELL_DEP_STATUS_ERROR
+           ? graph_status ==
+                     (unmodeled ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE) &&
+                 graph.node_count == 0 && graph.edge_count == 0 &&
+                 graph.status == SHELL_DEP_STATUS_ERROR
            : (loop_source || graph_status != SHELL_DEP_EWORKSPACE) &&
                  shellsplit_test_depgraph_invariants(
                      input, length, graph_status, &graph, &limits));
@@ -400,14 +406,14 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
   bool rejected =
       graph_contract &&
       shell_process_commands(input, length, nullptr, &processed) ==
-          SHELL_PROCESS_EPARSE &&
+          (unmodeled ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE) &&
       processed.commands == nullptr && processed.command_count == 0 &&
       processed.groups == nullptr && processed.group_count == 0 &&
       processed.group_io_ops == nullptr && processed.group_io_op_count == 0 &&
       processed.case_clauses == nullptr && processed.case_clause_count == 0 &&
       shell_build_netargv_sequence_buffer(input, length, nullptr, &sequence,
                                           &sequence_count, &has_features) ==
-          SHELL_PROCESS_EPARSE &&
+          (unmodeled ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE) &&
       sequence.data == nullptr && sequence_count == 0 && !has_features &&
       shell_transform_command_line(input, length, nullptr, &transformed,
                                    &transformed_count) ==
@@ -2743,10 +2749,10 @@ static int test_fixed_oracles(void) {
     shell_dep_graph_t &graph = *graph_storage;
     bool named_fd_readonly_ok =
         shell_process_commands(input, std::strlen(input), nullptr,
-                               &processed) == SHELL_PROCESS_EPARSE &&
+                               &processed) == SHELL_PROCESS_EUNMODELED &&
         processed.commands == nullptr && processed.command_count == 0 &&
         shell_dep_graph_parse(input, std::strlen(input), "/tmp", nullptr,
-                              &graph) == SHELL_DEP_EPARSE &&
+                              &graph) == SHELL_DEP_EUNMODELED &&
         graph.status == SHELL_DEP_STATUS_ERROR && graph.node_count == 0 &&
         graph.edge_count == 0;
     shell_processed_commands_free(&processed);
@@ -3048,13 +3054,6 @@ static int test_fixed_oracles(void) {
   static const char *const named_fd_snapshot_rejections[] = {
       "printf x {fd}<in \"$(cat <&$fd)\"",
       "printf > >(cat <&$fd) {fd}<in",
-      "shopt -s varredir_close; : {fd}<in; printf x \"$(cat <&$fd)\"",
-      "x+=value shopt -u varredir_close; : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
-      "x+\\\n=value shopt -s varredir_close; : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
-      "shopt -s lastpipe; printf source | : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
       "eval 'shopt -s lastpipe'; printf source | : {fd}<in; "
       "printf x \"$(cat <&$fd)\"",
       ". /tmp/shell-state; printf source | : {fd}<in; "
@@ -3065,8 +3064,6 @@ static int test_fixed_oracles(void) {
       "printf x \"$(cat <&$fd)\"",
       "alias change_scope='shopt -s lastpipe'; "
       "printf source | : {fd}<in; printf x \"$(cat <&$fd)\"",
-      "shopt -s expand_aliases; printf source | : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
       "history -s 'shopt -s lastpipe'; fc -s -1; "
       "printf source | : {fd}<in; printf x \"$(cat <&$fd)\"",
       "enable -f /tmp/shell-state change_scope; "
@@ -3085,6 +3082,26 @@ static int test_fixed_oracles(void) {
     std::unique_ptr<shell_dep_graph_t> graph(new shell_dep_graph_t{});
     if (shell_dep_graph_parse(closed_name, sizeof(closed_name) - 1, "/tmp",
                               NULL, graph.get()) != SHELL_DEP_EUNMODELED)
+      return fixed_oracle_failure(__LINE__);
+  }
+  static const char *const named_fd_option_mutations[] = {
+      "shopt -s varredir_close; : {fd}<in; printf x \"$(cat <&$fd)\"",
+      "x+=value shopt -u varredir_close; : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+      "x+\\\n=value shopt -s varredir_close; : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+      "shopt -s lastpipe; printf source | : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+      "shopt -s expand_aliases; printf source | : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+  };
+  for (const char *input : named_fd_option_mutations) {
+    std::unique_ptr<shell_dep_graph_t> graph_storage(new shell_dep_graph_t{});
+    shell_dep_graph_t &graph = *graph_storage;
+    if (shell_dep_graph_parse(input, strlen(input), "/tmp", NULL, &graph) !=
+            SHELL_DEP_EUNMODELED ||
+        graph.node_count != 0 || graph.edge_count != 0 ||
+        graph.status != SHELL_DEP_STATUS_ERROR)
       return fixed_oracle_failure(__LINE__);
   }
   for (const char *input : named_fd_snapshot_rejections) {
@@ -4434,14 +4451,16 @@ static int test_fixed_oracles(void) {
     }
     shell_netstring_buffer_free(&sequence);
   }
+  static const char redirect_declaration[] = "> <(cat)foo declare -a values";
   static const char *const redirect_followed_by_unsupported[] = {
-      "> <(cat)foo declare -a values",
+      redirect_declaration,
       "> <(cat)foo while true; do :; done",
   };
   for (const char *input : redirect_followed_by_unsupported) {
     shell_processed_commands_t result = {};
     if (shell_process_commands(input, strlen(input), NULL, &result) !=
-            SHELL_PROCESS_EPARSE ||
+            (input == redirect_declaration ? SHELL_PROCESS_EUNMODELED
+                                           : SHELL_PROCESS_EPARSE) ||
         result.commands != NULL || result.command_count != 0)
       return fixed_oracle_failure(__LINE__);
   }
@@ -4495,24 +4514,10 @@ static int test_fixed_oracles(void) {
   /* These Bash forms remain lexically visible for diagnostics, but every
    * semantic consumer must refuse a model it cannot faithfully provide.
    */
-  static const char *const unmodeled_semantic_cases[] = {
+  static const char *const unmodeled_builtins[] = {
       "readonly v<()=text",
-      "export POSIX<()LY_CORRECT=x",
-      SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x"),
-      "(( count += 1 ))",
-      "time eval echo hidden",
-      "time coproc echo hidden",
-      "time " SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x"),
-      "time (( count += 1 ))",
       "time shopt -s varredir_close",
       "time command declare -a values",
-      "echo \"$(time eval echo hidden)\"",
-      "printf '%s' $\"localized\"",
-      "echo \"${value:-$\"localized\"}\"",
-      "declare arr[0]",
-      "declare 'arr[0]'",
-      "declare arr\\[0\\]",
-      "declare arr$'[0]'",
       "\"declare\" -a values",
       "d\\eclare -a values",
       "de$'clare' -a values",
@@ -4520,6 +4525,22 @@ static int test_fixed_oracles(void) {
       "command -$'p' de$'clare' -a values",
       "declare \"-a\" values",
       "declare -$'a' values",
+  };
+  static const char *const unmodeled_semantic_cases[] = {
+      "export POSIX<()LY_CORRECT=x",
+      SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x"),
+      "(( count += 1 ))",
+      "time eval echo hidden",
+      "time coproc echo hidden",
+      "time " SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x"),
+      "time (( count += 1 ))",
+      "echo \"$(time eval echo hidden)\"",
+      "printf '%s' $\"localized\"",
+      "echo \"${value:-$\"localized\"}\"",
+      "declare arr[0]",
+      "declare 'arr[0]'",
+      "declare arr\\[0\\]",
+      "declare arr$'[0]'",
       "declare \"arr[0]=value\"",
       "readonly \"map[key]+=value\"",
       "typeset map[key]",
@@ -4532,7 +4553,13 @@ static int test_fixed_oracles(void) {
       "cat <<EOF\n$((items[0]))\nEOF\n",
       "echo $(( $(id) + 1 ))",
   };
-  for (const char *input : unmodeled_semantic_cases) {
+  constexpr size_t builtins =
+      sizeof(unmodeled_builtins) / sizeof(*unmodeled_builtins);
+  for (size_t i = 0; i < builtins + sizeof(unmodeled_semantic_cases) /
+                                        sizeof(*unmodeled_semantic_cases);
+       ++i) {
+    const char *input = i < builtins ? unmodeled_builtins[i]
+                                     : unmodeled_semantic_cases[i - builtins];
     shell_command_t *lexical = NULL;
     size_t lexical_count = 0;
     shell_processed_commands_t canonical = {};
@@ -4546,7 +4573,7 @@ static int test_fixed_oracles(void) {
                                 &lexical_count) == SHELL_TOKENIZE_OK &&
         lexical != NULL && lexical_count > 0 &&
         shell_process_commands(input, strlen(input), NULL, &canonical) ==
-            SHELL_PROCESS_EPARSE &&
+            (i < builtins ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE) &&
         canonical.commands == NULL && canonical.command_count == 0 &&
         shell_transform_command_line(input, strlen(input), NULL, &transformed,
                                      &transformed_count) ==
@@ -4556,7 +4583,7 @@ static int test_fixed_oracles(void) {
             SHELL_ABSTRACT_EPARSE &&
         abstract == NULL &&
         shell_dep_graph_parse(input, strlen(input), NULL, NULL, &graph) ==
-            SHELL_DEP_EPARSE &&
+            (i < builtins ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE) &&
         graph.node_count == 0 && graph.edge_count == 0;
     shell_commands_free(lexical, lexical_count);
     shell_processed_commands_free(&canonical);
@@ -5152,22 +5179,26 @@ static int test_plain_differential(const char *input, size_t length) {
    * other statically recognized current-shell builtins are intentionally
    * rejected by the semantic boundary. Compare strict APIs against that
    * boundary rather than claiming every such word must execute. */
-  bool unsupported = shell_tokenizer_has_unsupported_semantics(input, length);
   shell_parse_result_t fast = {};
-  shell_error_t fast_status = shell_parse_fast(input, length, NULL, &fast);
-  if (unsupported) {
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  if (shell_parse_fast(input, length, &strict, &fast) != SHELL_OK ||
+      fast.count != 1)
+    return 1;
+  shell_semantic_result_t finding =
+      shell_tokenizer_parsed_semantics(input, length, &fast);
+  if (finding != SHELL_SEMANTIC_OK) {
     shell_command_info_t *infos = NULL;
     size_t info_count = 0;
     shell_process_status_t status =
         shell_process_command(input, length, NULL, &infos, &info_count);
-    bool valid = fast_status == SHELL_OK && fast.count == 1 &&
-                 status == SHELL_PROCESS_EPARSE && infos == NULL &&
-                 info_count == 0;
+    shell_process_status_t expected = finding == SHELL_SEMANTIC_UNMODELED
+                                          ? SHELL_PROCESS_EUNMODELED
+                                          : SHELL_PROCESS_EPARSE;
+    bool valid = status == expected && infos == NULL && info_count == 0;
     shell_command_infos_free(infos, info_count);
     return valid ? 0 : 1;
   }
-  if (fast_status != SHELL_OK || fast.count != 1)
-    return 1;
   shell_command_t *commands = NULL;
   size_t command_count = 0;
   bool full_ok = (shell_tokenize_commands(input, strlen(input), &commands,
@@ -7814,6 +7845,7 @@ static int test_output_limits(const char *input, size_t input_length) {
       process_status != SHELL_PROCESS_BLANK &&
       process_status != SHELL_PROCESS_EINPUT &&
       process_status != SHELL_PROCESS_EPARSE &&
+      process_status != SHELL_PROCESS_EUNMODELED &&
       process_status != SHELL_PROCESS_ENOMEM &&
       process_status != SHELL_PROCESS_EOVERFLOW &&
       process_status != SHELL_PROCESS_EOUTPUT_LIMIT) {

@@ -378,9 +378,13 @@ static void semantics_test_builtin_option_semantics(void) {
         fprintf(stderr, "builtin option classification mismatch: %s\n", source);
       CHECK(shell_tokenizer_has_unsupported_semantics(source, (size_t)length) ==
             !syntax_supported);
+      shell_process_status_t refusal =
+          shellsplit_test_builtin_options[i].unmodeled
+              ? SHELL_PROCESS_EUNMODELED
+              : SHELL_PROCESS_EPARSE;
       shell_processed_commands_t processed = {0};
       CHECK(shell_process_commands(source, (size_t)length, NULL, &processed) ==
-            (syntax_supported ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE));
+            (syntax_supported ? SHELL_PROCESS_OK : refusal));
       if (!syntax_supported)
         CHECK(processed.commands == NULL && processed.command_count == 0 &&
               processed.groups == NULL && processed.group_count == 0);
@@ -412,8 +416,7 @@ static void semantics_test_builtin_option_semantics(void) {
                            strchr(contexts[c].prefix, '$') == NULL;
       CHECK(shell_build_netargv_sequence_buffer(source, (size_t)length, NULL,
                                                 &sequence, &count, &features) ==
-            (syntax_supported && !redirect_only ? SHELL_PROCESS_OK
-                                                : SHELL_PROCESS_EPARSE));
+            (syntax_supported && !redirect_only ? SHELL_PROCESS_OK : refusal));
       if (!syntax_supported || redirect_only)
         CHECK(sequence.data == NULL && sequence.length == 0 && count == 0 &&
               !features);
@@ -421,7 +424,7 @@ static void semantics_test_builtin_option_semantics(void) {
       shell_netstring_buffer_t raw = {0}, type = {0};
       CHECK(shell_build_anomaly_netseqs_buffer(source, (size_t)length, NULL,
                                                &raw, &type, &count) ==
-            (syntax_supported ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE));
+            (syntax_supported ? SHELL_PROCESS_OK : refusal));
       if (!syntax_supported)
         CHECK(raw.data == NULL && type.data == NULL && count == 0);
       shell_netstring_buffer_free(&raw);
@@ -2645,6 +2648,23 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
           limited.commands == NULL && limited.command_count == 0);
   }
 
+  static const char *const unmodeled[] = {
+      "time shopt -s varredir_close",
+      "time command declare -a values",
+      "declare -a values",
+      "command -p -- declare -a values",
+      "\"declare\" -a values",
+      "d\\eclare -a values",
+      "$'declare' -a values",
+      "de$'clare' -a values",
+      "command \"declare\" -a values",
+      "command \"-p\" \"declare\" \"-a\" values",
+      "command -$'p' de$'clare' -a values",
+      "builtin d\\eclare -a values",
+      "declare \"-a\" values",
+      "declare \\-a values",
+      "declare -$'a' values",
+  };
   static const char *const rejected[] = {
       "items=(one two)",
       "echo \"$( (time;) )\"",
@@ -2668,8 +2688,6 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "time coproc echo hidden",
       "time " SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x"),
       "time (( count += 1 ))",
-      "time shopt -s varredir_close",
-      "time command declare -a values",
       "echo \"$(time eval echo hidden)\"",
       "printf '%s' $\"localized\"",
       "printf '%s' prefix$\"localized\"suffix",
@@ -2686,19 +2704,6 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "worker\\\n() { :; }",
       "function worker () { :; }",
       "function worker ( ) ( : )",
-      "declare -a values",
-      "command -p -- declare -a values",
-      "\"declare\" -a values",
-      "d\\eclare -a values",
-      "$'declare' -a values",
-      "de$'clare' -a values",
-      "command \"declare\" -a values",
-      "command \"-p\" \"declare\" \"-a\" values",
-      "command -$'p' de$'clare' -a values",
-      "builtin d\\eclare -a values",
-      "declare \"-a\" values",
-      "declare \\-a values",
-      "declare -$'a' values",
       "declare arr[0]",
       "declare 'arr[0]'",
       "declare arr\\[0\\]",
@@ -2709,8 +2714,14 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "command -- declare \"arr[$(printf 0)]\"",
       "printf '%s' \"${values[0]}\"",
   };
-  for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
-    const char *input = rejected[i];
+  const size_t count_unmodeled = sizeof(unmodeled) / sizeof(*unmodeled);
+  for (size_t i = 0; i < count_unmodeled + sizeof(rejected) / sizeof(*rejected);
+       i++) {
+    bool unmodeled_case = i < count_unmodeled;
+    const char *input =
+        unmodeled_case ? unmodeled[i] : rejected[i - count_unmodeled];
+    shell_process_status_t expected =
+        unmodeled_case ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE;
     shell_parse_result_t fast = {0};
     shell_processed_commands_t processed = {0};
     shell_command_info_t *flat = NULL;
@@ -2732,12 +2743,14 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
     shell_dep_error_t graph_status =
         shell_dep_graph_parse(input, strlen(input), ".", NULL, &graph);
     bool rejected_everywhere =
-        process_status == SHELL_PROCESS_EPARSE && processed.commands == NULL &&
-        processed.command_count == 0 && flat_status == SHELL_PROCESS_EPARSE &&
+        process_status == expected && processed.commands == NULL &&
+        processed.command_count == 0 && flat_status == expected &&
         flat == NULL && flat_count == 0 &&
         transform_status == SHELL_TRANSFORM_EPARSE && transformed == NULL &&
         transformed_count == 0 && abstract_status == SHELL_ABSTRACT_EPARSE &&
-        abstract == NULL && graph_status == SHELL_DEP_EPARSE &&
+        abstract == NULL &&
+        graph_status ==
+            (unmodeled_case ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE) &&
         graph.node_count == 0 && graph.edge_count == 0 &&
         (fast_status == SHELL_OK || fast_status == SHELL_EPARSE);
     if (!rejected_everywhere)
@@ -2770,7 +2783,7 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       shell_processed_commands_t nested = {0};
       bool refused = written > 0 && (size_t)written < sizeof(embedded) &&
                      shell_process_commands(embedded, (size_t)written, NULL,
-                                            &nested) == SHELL_PROCESS_EPARSE;
+                                            &nested) == expected;
       if (!refused)
         fprintf(stderr, "accepted after a command position: %s\n", embedded);
       CHECK(refused);

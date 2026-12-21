@@ -33100,9 +33100,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
    * semantic inspection began. */
   if (shell_source_allocation_failed())
     return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-  if (inspected == SHELL_SEMANTIC_UNSUPPORTED) {
+  if (inspected == SHELL_SEMANTIC_UNSUPPORTED ||
+      inspected == SHELL_SEMANTIC_UNMODELED) {
     out->status = SHELL_DEP_STATUS_ERROR;
-    return SHELL_DEP_EPARSE;
+    return inspected == SHELL_SEMANTIC_UNMODELED && fast_err == SHELL_OK
+               ? SHELL_DEP_EUNMODELED
+               : SHELL_DEP_EPARSE;
   }
   if (inspected == SHELL_SEMANTIC_EWORKSPACE) {
     out->status = SHELL_DEP_STATUS_ERROR;

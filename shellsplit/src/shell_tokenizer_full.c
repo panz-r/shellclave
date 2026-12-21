@@ -6831,7 +6831,8 @@ __attribute__((noinline))
 #endif
 static SHELL_NONNULL(1) shell_tokenize_status_t
     full_semantic_preflight_status(const char *input, size_t input_length,
-                                   shell_semantic_preflight_t preflight) {
+                                   shell_semantic_preflight_t preflight,
+                                   shell_tokenize_details_t *details) {
   shell_parse_result_t parsed;
   shell_limits_t strict = SHELL_LIMITS_DEFAULT;
   strict.strict_mode = true;
@@ -6842,10 +6843,14 @@ static SHELL_NONNULL(1) shell_tokenize_status_t
     return preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED
                ? SHELL_TOKENIZE_EPARSE
                : SHELL_TOKENIZE_EOVERFLOW;
-  if (error != SHELL_OK || shell_tokenizer_parsed_has_unsupported_semantics(
-                               input, input_length, &parsed))
+  if (error != SHELL_OK)
     return SHELL_TOKENIZE_EPARSE;
-  return SHELL_TOKENIZE_OK;
+  shell_semantic_result_t finding =
+      shell_tokenizer_parsed_semantics(input, input_length, &parsed);
+  if (details)
+    details->unmodeled = finding == SHELL_SEMANTIC_UNMODELED;
+  return finding == SHELL_SEMANTIC_OK ? SHELL_TOKENIZE_OK
+                                      : SHELL_TOKENIZE_EPARSE;
 }
 
 /* Required output storage and a borrowed input span are caller preconditions.
@@ -6855,7 +6860,8 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
                                  shell_command_t **commands,
                                  size_t *command_count, bool allow_initial_time,
                                  bool require_complete, bool reject_unsupported,
-                                 bool *closed_group, bool *semantic_rejected) {
+                                 shell_tokenize_details_t *details,
+                                 bool *semantic_rejected) {
   *commands = NULL;
   *command_count = 0;
   if (semantic_rejected)
@@ -6903,7 +6909,7 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
   }
   if (preflight != SHELL_SEMANTIC_PREFLIGHT_NO_FINDING) {
     shell_tokenize_status_t status =
-        full_semantic_preflight_status(input, input_length, preflight);
+        full_semantic_preflight_status(input, input_length, preflight, details);
     if (status != SHELL_TOKENIZE_OK)
       return status;
     structure_case = true;
@@ -6911,7 +6917,7 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
 
   return shell_tokenize_prevalidated_commands(
       input, input_length, allow_initial_time, commands, command_count,
-      structure_case, NULL, closed_group);
+      structure_case, NULL, details ? &details->closed_group : NULL);
 }
 
 /* A complete word token may contain several expansion forms regardless of its
@@ -8423,14 +8429,14 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
 shell_tokenize_status_t shell_tokenize_supported_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     bool require_complete, shell_command_t **commands, size_t *command_count,
-    bool *closed_group) {
+    shell_tokenize_details_t *details) {
+  if (details)
+    *details = (shell_tokenize_details_t){0};
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   shell_error_t begin =
       SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input, input_length);
   if (begin != SHELL_OK) {
-    if (closed_group)
-      *closed_group = false;
     *commands = NULL;
     *command_count = 0;
     return begin == SHELL_ENOMEM ? SHELL_TOKENIZE_ENOMEM
@@ -8439,7 +8445,7 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
   bool semantic_rejected;
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, allow_initial_time,
-      require_complete, true, closed_group, &semantic_rejected);
+      require_complete, true, details, &semantic_rejected);
   status = normalize_tokenizer_result(status, semantic_rejected, commands,
                                       command_count);
   shell_source_operation_end();

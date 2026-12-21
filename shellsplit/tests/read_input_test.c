@@ -4078,7 +4078,10 @@ static void empty_process_words(void) {
       "<() eval 'printf payload'",  "<()>() eval 'printf payload'",
       "<()eval 'printf payload'",   "<() command <() eval '$source'",
       "builtin <() eval '$source'", "<() read -e value",
-      "<() shopt -s lastpipe"};
+  };
+  current_source = "<() shopt -s lastpipe";
+  CHECK(shell_dep_graph_parse(current_source, strlen(current_source), "/",
+                              &limits, graph) == SHELL_DEP_EUNMODELED);
   for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
     current_source = rejected[i];
     CHECK(shell_dep_graph_parse(current_source, strlen(current_source), "/",
@@ -4240,33 +4243,36 @@ static void elided_declarations(void) {
 
   static const struct {
     const char *source;
-    bool stateful;
-  } rejected[] = {{"export OPT<()IND='x[$(printf ARITH >&2)0]'", true},
-                  {"declare OPT<()IND=1", true},
-                  {"typeset RAN<()DOM=1", true},
-                  {"command export POSIX<()LY_CORRECT=x", false},
-                  {"builtin export BASH<()_COMPAT=x", false},
-                  {"export BASH_X<()TRACEFD=2", false},
-                  {"readonly v<()=text", false},
-                  {"declare -r v<()=text", false}};
+    shell_process_status_t status;
+  } rejected[] = {
+      {"export OPT<()IND='x[$(printf ARITH >&2)0]'", SHELL_PROCESS_OK},
+      {"declare OPT<()IND=1", SHELL_PROCESS_OK},
+      {"typeset RAN<()DOM=1", SHELL_PROCESS_OK},
+      {"command export POSIX<()LY_CORRECT=x", SHELL_PROCESS_EPARSE},
+      {"builtin export BASH<()_COMPAT=x", SHELL_PROCESS_EPARSE},
+      {"export BASH_X<()TRACEFD=2", SHELL_PROCESS_EPARSE},
+      {"readonly v<()=text", SHELL_PROCESS_EUNMODELED},
+      {"declare -r v<()=text", SHELL_PROCESS_EUNMODELED}};
   for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
     current_source = rejected[i].source;
     CHECK(shell_dep_graph_parse(current_source, strlen(current_source), "/",
-                                &limits, graph) == SHELL_DEP_EPARSE);
+                                &limits, graph) ==
+          (rejected[i].status == SHELL_PROCESS_EUNMODELED ? SHELL_DEP_EUNMODELED
+                                                          : SHELL_DEP_EPARSE));
     shell_processed_commands_t structured = {0};
     CHECK(shell_process_commands(current_source, strlen(current_source), NULL,
-                                 &structured) ==
-          (rejected[i].stateful ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE));
-    CHECK((rejected[i].stateful && structured.command_count != 0) ||
-          (!rejected[i].stateful && structured.commands == NULL &&
-           structured.command_count == 0));
+                                 &structured) == rejected[i].status);
+    CHECK((rejected[i].status == SHELL_PROCESS_OK &&
+           structured.command_count != 0) ||
+          (rejected[i].status != SHELL_PROCESS_OK &&
+           structured.commands == NULL && structured.command_count == 0));
     shell_command_info_t *flat = NULL;
     size_t count = 0;
     CHECK(shell_process_command(current_source, strlen(current_source), NULL,
-                                &flat, &count) ==
-          (rejected[i].stateful ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE));
-    CHECK((rejected[i].stateful && count != 0) ||
-          (!rejected[i].stateful && flat == NULL && count == 0));
+                                &flat, &count) == rejected[i].status);
+    CHECK(
+        (rejected[i].status == SHELL_PROCESS_OK && count != 0) ||
+        (rejected[i].status != SHELL_PROCESS_OK && flat == NULL && count == 0));
     shell_processed_commands_free(&structured);
     shell_command_infos_free(flat, count);
   }

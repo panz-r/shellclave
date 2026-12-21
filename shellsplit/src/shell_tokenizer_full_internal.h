@@ -319,20 +319,26 @@ bool shell_tokenizer_compound_prefix_span(const char *input,
                                           size_t input_length, size_t start,
                                           size_t *prefix_end);
 
+typedef struct {
+  bool closed_group;
+  bool unmodeled;
+} shell_tokenize_details_t;
+
 /* Semantic tokenizer boundary. Unlike the public diagnostic tokenizer, this
  * rejects syntax outside Shellclave's supported one-shot command model. Set
  * require_complete for consumers which cannot use an unfinished diagnostic
  * prefix; allow_initial_time is false for a slice known to begin after `|` or
  * `|&`. Validation precedes allocation and is performed with the selected
  * grammar policy rather than by a second caller-side scan. On success,
- * optional closed_group reports whether a closing compound delimiter was
- * encountered, including a compound with no retained command records. A
+ * optional details->closed_group reports a closing compound delimiter,
+ * including a compound with no retained command records. On EPARSE,
+ * details->unmodeled distinguishes recognized unsupported builtins. A
  * temporary traversal allocation failure returns SHELL_TOKENIZE_ENOMEM,
  * with NULL and 0 outputs. */
 shell_tokenize_status_t shell_tokenize_supported_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     bool require_complete, shell_command_t **commands, size_t *command_count,
-    bool *closed_group) SHELL_NONNULL(1, 5, 6);
+    shell_tokenize_details_t *details) SHELL_NONNULL(1, 5, 6);
 
 /* Construct borrowed records from a supported, syntax-validated immutable
  * list (or nested executable body) within the current source operation. The

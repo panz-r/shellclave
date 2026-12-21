@@ -1515,9 +1515,8 @@ static const struct {
   bool supported;
   /* Lexing/processing is valid, but graph support depends on prior state. */
   bool stateful;
-  /* Bash accepts the syntax, but the reached builtin reports an error, or an
-   * operand the graph cannot prove valid: no dependency model
-   * (SHELL_DEP_EUNMODELED). */
+  /* A recognized builtin outside the model, a reached builtin error or an
+   * operand the graph cannot prove valid returns SHELL_DEP_EUNMODELED. */
   bool unmodeled;
 } shellsplit_test_builtin_options[] = {
     /* LC_ALL is fixed and readonly in trusted executor startup. All writing
@@ -1885,12 +1884,16 @@ static const struct {
     {"printf $'prefix\\0'%n out", true},
     {"printf $'prefix\\0%n' out", true},
     {"printf '%'$'\\0x'n out", true},
-    {"declare -i scratch='out=2'", false},
-    {"typeset -i scratch='out=2'", false},
-    {"declare -i scratch", false},
-    {"declare -i $'scratch\\0suffix'", false},
-    {"typeset -i $'scratch\\0suffix'", false},
-    {"declare -$'i\\0suffix' scratch", false},
+    {"declare -a a", false, false, true},
+    {"declare -r r", false, false, true},
+    {"readonly r=1", false, false, true},
+    {"shopt -s lastpipe", false, false, true},
+    {"declare -i scratch='out=2'", false, false, true},
+    {"typeset -i scratch='out=2'", false, false, true},
+    {"declare -i scratch", false, false, true},
+    {"declare -i $'scratch\\0suffix'", false, false, true},
+    {"typeset -i $'scratch\\0suffix'", false, false, true},
+    {"declare -$'i\\0suffix' scratch", false, false, true},
     {"declare $'--\\0suffix' scratch=1", true},
     {"printf -v scratch $'--\\0suffix' '%n' out", true},
     {"read -$'r\\0suffix' out <<<one", true},
@@ -1900,7 +1903,7 @@ static const struct {
     {"unset -n $'out\\0suffix'", true},
     {"unset -f $'out\\0suffix'", true},
     {"read -t0 $'out\\0suffix'", true},
-    {"declare -gi scratch", false},
+    {"declare -gi scratch", false, false, true},
     {"declare -- scratch=literal", true},
     {"declare -i", true},
     {"declare -i -p scratch", true},
@@ -1909,7 +1912,7 @@ static const struct {
     {"typeset -i -F scratch", true},
     {"declare -i -Z scratch", true},
     {"declare -i bad-name", true},
-    {"declare -i bad-name scratch", false},
+    {"declare -i bad-name scratch", false, false, true},
     {"declare -i +i scratch='out=2'", true},
     {"declare +i -i scratch='out=2'", true},
     {"local -i scratch='out=2'", true},
@@ -1955,8 +1958,8 @@ static const struct {
     {"export -f fd=changed", true},
     {"export -p fd=changed", true},
     {"readonly --", true},
-    {"command -p readonly -n fd=changed", false},
-    {"builtin command readonly -n fd=changed", false},
+    {"command -p readonly -n fd=changed", false, false, true},
+    {"builtin command readonly -n fd=changed", false, false, true},
     {"read -xra \"values[0]\" <<<one", true, false, true},
     {"unset -f \"values[0]\"", true},
     {"unset -n \"values[0]\"", true},
@@ -2503,7 +2506,7 @@ static const struct {
     {"exec {fd}>/tmp/read-route; printf '%n' fd >&$fd; printf x >&$fd", false,
      false},
     {"exec {fd}>/tmp/read-route; declare -i scratch='fd=2'; printf x >&$fd",
-     false, false},
+     false, true},
     {"exec {fd}>/tmp/read-route; declare SECONDS='fd=2'; printf x >&$fd", false,
      false},
     {"exec {fd}>/tmp/read-route; typeset 'OPTIND=fd=2'; printf x >&$fd", false,
@@ -2523,10 +2526,10 @@ static const struct {
      false, false},
     {"exec {fd}>/tmp/read-route; declare -i $'scratch\\0suffix'; "
      "read scratch <<<fd=2; printf x >&$fd",
-     false, false},
+     false, true},
     {"exec {fd}>/tmp/read-route; declare -$'i\\0suffix' scratch; "
      "read scratch <<<fd=2; printf x >&$fd",
-     false, false},
+     false, true},
     {"exec {fd}>/tmp/read-route; read $'fd\\0suffix' <<<one; "
      "printf x >&$fd",
      false, false},
@@ -2534,10 +2537,10 @@ static const struct {
      false},
     {"exec {fd}>/tmp/read-route; declare -i scratch; read scratch <<<fd=2; "
      "printf x >&$fd",
-     false, false},
+     false, true},
     {"exec {fd}>/tmp/read-route; typeset -i scratch; "
      "printf -v scratch %s fd=2; printf x >&$fd",
-     false, false},
+     false, true},
     {"exec {fd}>/tmp/read-route; declare -ip fd; printf x >&$fd", true, false},
     {"exec {fd}>/tmp/read-route; declare -i +i scratch='fd=2'; "
      "printf x >&$fd",
@@ -2580,7 +2583,7 @@ static const struct {
      false},
     {"exec {fd}>/tmp/read-route; readonly --; printf x >&$fd", true, false},
     {"exec {fd}>/tmp/read-route; readonly -n fd=changed; printf x >&$fd", false,
-     false},
+     true},
     {"exec {fd}>/tmp/read-route; declare -- '-p' fd=changed; printf x >&$fd",
      false, false},
     {"exec {fd}>/tmp/read-route; declare other -p fd=changed; printf x >&$fd",

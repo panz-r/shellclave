@@ -3144,7 +3144,6 @@ static void tokenizer_test_modern_bash_syntax_contract(void) {
       "command command builtin shopt -s lastpipe",
       "sh'opt' '-s' varredir_close",
       "sh'opt' '-u' lastpipe",
-      "shopt $mode varredir_close",
       "x+=value shopt -s varredir_close",
       "x+\\\n=value shopt -u varredir_close",
   };
@@ -3158,10 +3157,11 @@ static void tokenizer_test_modern_bash_syntax_contract(void) {
         valid &&
         shell_process_validate_supported_source(
             named_fd_scope_mutations[i], strlen(named_fd_scope_mutations[i]),
-            NULL) == SHELL_PROCESS_EPARSE &&
-        shell_process_command(
-            named_fd_scope_mutations[i], strlen(named_fd_scope_mutations[i]),
-            NULL, &rejected_infos, &rejected_count) == SHELL_PROCESS_EPARSE &&
+            NULL) == SHELL_PROCESS_EUNMODELED &&
+        shell_process_command(named_fd_scope_mutations[i],
+                              strlen(named_fd_scope_mutations[i]), NULL,
+                              &rejected_infos,
+                              &rejected_count) == SHELL_PROCESS_EUNMODELED &&
         rejected_infos == NULL && rejected_count == 0;
   }
   valid = valid &&
@@ -3384,12 +3384,15 @@ static void tokenizer_test_modern_bash_syntax_contract(void) {
       {"items[0]=one", SHELL_PROCESS_EPARSE},
       {"map[key]+=one", SHELL_PROCESS_EPARSE},
       {"printf '%s' \"${items[0]}\"", SHELL_PROCESS_EPARSE},
-      {"declare -a items", SHELL_PROCESS_EPARSE},
-      {"FOO=bar declare -a items", SHELL_PROCESS_EPARSE},
-      {"FOO+=bar declare -a items", SHELL_PROCESS_EPARSE},
-      {"command typeset -A items", SHELL_PROCESS_EPARSE},
-      {"command -p -- declare -a items", SHELL_PROCESS_EPARSE},
-      {"builtin -- typeset -A items", SHELL_PROCESS_EPARSE},
+      {"declare -a items |", SHELL_PROCESS_EPARSE},
+      {"readonly r=1 &&", SHELL_PROCESS_EPARSE},
+      {"shopt -s lastpipe >", SHELL_PROCESS_EPARSE},
+      {"declare -a items", SHELL_PROCESS_EUNMODELED},
+      {"FOO=bar declare -a items", SHELL_PROCESS_EUNMODELED},
+      {"FOO+=bar declare -a items", SHELL_PROCESS_EUNMODELED},
+      {"command typeset -A items", SHELL_PROCESS_EUNMODELED},
+      {"command -p -- declare -a items", SHELL_PROCESS_EUNMODELED},
+      {"builtin -- typeset -A items", SHELL_PROCESS_EUNMODELED},
       {"echo item[0]=one", SHELL_PROCESS_OK},
       {"echo one ;& echo two", SHELL_PROCESS_EPARSE},
       {"echo one ;;& echo two", SHELL_PROCESS_EPARSE},
@@ -7328,6 +7331,23 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
    * current-shell program, defer one to a handler, replay one, or alter later
    * command lookup. Quote removal, prefixes, and wrappers do not hide that
    * role. */
+  static const char *const unmodeled[] = {
+      "shopt -s expand_aliases",
+      "shopt -u expand_aliases",
+      "shopt -s extglob",
+      "shopt -u execfail",
+      "shopt -s -o posix",
+      "shopt -so posix",
+      "shopt -os posix",
+      "command shopt -s -o posix",
+      "builtin command shopt '-so' po'six'",
+      "shopt -s -o po\\\nsix",
+      "declare -n ref=fd",
+      "typeset +n ref=fd",
+      "cat <(declare -n ref=fd)",
+      "command -p readonly -n ref=fd",
+      "builtin command readonly -n ref=fd",
+  };
   static const char *const unsupported[] = {
       "eval 'shopt -s lastpipe'",
       "let result=1",
@@ -7339,10 +7359,6 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "unalias change_scope",
       "history -s 'shopt -s lastpipe'; fc -s -1",
       "enable -f /tmp/shell-state change_scope",
-      "shopt -s expand_aliases",
-      "shopt -u expand_aliases",
-      "shopt -s extglob",
-      "shopt -u execfail",
       "state=1 eval 'shopt -u varredir_close'",
       "command eval 'shopt -s lastpipe'",
       "builtin source /tmp/shell-state",
@@ -7364,12 +7380,7 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "command -p set -o posix",
       "builtin set '-o' po'six'",
       "s'et' -o po\\\nsix",
-      "shopt -s -o posix",
-      "shopt -so posix",
-      "shopt -os posix",
-      "command shopt -s -o posix",
-      "builtin command shopt '-so' po'six'",
-      "shopt -s -o po\\\nsix",
+      "shopt $mode varredir_close",
       "shopt -s -o \"$option\"",
       /* A dynamic option name may expand to `posix`, so the conservative
        * source gate must reject it before the current shell can change mode. */
@@ -7451,10 +7462,6 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "popd",
       "command pushd /tmp",
       "builtin popd",
-      "declare -n ref=fd",
-      "typeset +n ref=fd",
-      "command -p readonly -n ref=fd",
-      "builtin command readonly -n ref=fd",
       /* Declaration operands retain array meaning after quote removal and
        * across nested or dynamic subscript syntax. These are unsupported even
        * though each outer declaration is otherwise a simple command. */
@@ -7464,33 +7471,36 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "declare values[$((slot))]=value",
       "declare values[$(printf slot)]=value",
       "printf \"$(set -o posix)\"",
-      "cat <(declare -n ref=fd)",
       "cat <<EOF\n$(printf -v POSIXLY_CORRECT enabled)\nEOF\n",
   };
   bool valid = true;
-  for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+  const size_t count_unmodeled = sizeof(unmodeled) / sizeof(*unmodeled);
+  for (size_t i = 0;
+       i < count_unmodeled + sizeof(unsupported) / sizeof(*unsupported); i++) {
+    bool unmodeled_case = i < count_unmodeled;
+    const char *input =
+        unmodeled_case ? unmodeled[i] : unsupported[i - count_unmodeled];
+    shell_process_status_t expected =
+        unmodeled_case ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE;
     shell_command_info_t *infos = NULL;
     size_t info_count = 0;
     shell_processed_commands_t processed = {0};
     shell_transformed_command_t **transformed = NULL;
     size_t transformed_count = 0;
-    valid =
-        valid &&
-        shell_tokenizer_has_unsupported_semantics(unsupported[i],
-                                                  strlen(unsupported[i])) &&
-        shell_process_validate_supported_source(unsupported[i],
-                                                strlen(unsupported[i]),
-                                                NULL) == SHELL_PROCESS_EPARSE &&
-        shell_process_command(unsupported[i], strlen(unsupported[i]), NULL,
-                              &infos, &info_count) == SHELL_PROCESS_EPARSE &&
-        infos == NULL && info_count == 0 &&
-        shell_process_commands(unsupported[i], strlen(unsupported[i]), NULL,
-                               &processed) == SHELL_PROCESS_EPARSE &&
-        processed.commands == NULL && processed.command_count == 0 &&
-        shell_transform_command_line(unsupported[i], strlen(unsupported[i]),
-                                     NULL, &transformed, &transformed_count) ==
-            SHELL_TRANSFORM_EPARSE &&
-        transformed == NULL && transformed_count == 0;
+    valid = valid &&
+            shell_tokenizer_has_unsupported_semantics(input, strlen(input)) &&
+            shell_process_validate_supported_source(input, strlen(input),
+                                                    NULL) == expected &&
+            shell_process_command(input, strlen(input), NULL, &infos,
+                                  &info_count) == expected &&
+            infos == NULL && info_count == 0 &&
+            shell_process_commands(input, strlen(input), NULL, &processed) ==
+                expected &&
+            processed.commands == NULL && processed.command_count == 0 &&
+            shell_transform_command_line(input, strlen(input), NULL,
+                                         &transformed, &transformed_count) ==
+                SHELL_TRANSFORM_EPARSE &&
+            transformed == NULL && transformed_count == 0;
     shell_command_infos_free(infos, info_count);
     shell_processed_commands_free(&processed);
     shell_transformed_command_list_free(transformed, transformed_count);
@@ -7588,10 +7598,11 @@ static void tokenizer_test_readonly_named_fd_semantic_contract(void) {
         shell_tokenizer_has_unsupported_semantics(unsupported[i],
                                                   strlen(unsupported[i])) &&
         shell_process_validate_supported_source(unsupported[i],
-                                                strlen(unsupported[i]),
-                                                NULL) == SHELL_PROCESS_EPARSE &&
+                                                strlen(unsupported[i]), NULL) ==
+            SHELL_PROCESS_EUNMODELED &&
         shell_process_command(unsupported[i], strlen(unsupported[i]), NULL,
-                              &infos, &info_count) == SHELL_PROCESS_EPARSE &&
+                              &infos,
+                              &info_count) == SHELL_PROCESS_EUNMODELED &&
         infos == NULL && info_count == 0 &&
         shell_transform_command_line(unsupported[i], strlen(unsupported[i]),
                                      NULL, &transformed, &transformed_count) ==
@@ -18182,6 +18193,7 @@ TEST(malformed_syntax_is_rejected_atomically) {
  * argv records. This test runs against both Shellsplit library variants. */
 TEST(unsupported_semantics_are_rejected_atomically) {
   static const char infinite_loop[] = "while true; do :; done";
+  static const char array_declaration[] = "declare -a items";
   static const char *const cases[] = {
       "worker () { :; }",
       "worker ( ) { :; }",
@@ -18193,7 +18205,7 @@ TEST(unsupported_semantics_are_rejected_atomically) {
       infinite_loop,
       "coproc worker { :; }",
       "items=(one two)",
-      "declare -a items",
+      array_declaration,
       "declare arr[0]",
       "declare 'arr[0]'",
       "declare arr\\[0\\]",
@@ -18249,20 +18261,22 @@ TEST(unsupported_semantics_are_rejected_atomically) {
     CHECK(lexical != NULL && lexical_count != 0);
     shell_commands_free(lexical, lexical_count);
 
-    CHECK(shell_process_commands(input, length, NULL, &processed) ==
-          SHELL_PROCESS_EPARSE);
+    const shell_process_status_t refusal = input == array_declaration
+                                               ? SHELL_PROCESS_EUNMODELED
+                                               : SHELL_PROCESS_EPARSE;
+    CHECK(shell_process_commands(input, length, NULL, &processed) == refusal);
     CHECK(processed.commands == NULL && processed.command_count == 0 &&
           processed.groups == NULL && processed.group_count == 0 &&
           processed.group_io_ops == NULL && processed.group_io_op_count == 0);
     CHECK(shell_build_netargv_sequence_buffer(input, length, NULL, &netargv,
-                                              &count, &features) ==
-          SHELL_PROCESS_EPARSE);
+                                              &count, &features) == refusal);
     CHECK(netargv.data == NULL && netargv.length == 0 && count == 0 &&
           !features);
     count = SIZE_MAX;
     const shell_process_status_t sequence_status =
-        input == infinite_loop ? SHELL_PROCESS_EUNMODELED
-                               : SHELL_PROCESS_EPARSE;
+        (input == infinite_loop || input == array_declaration)
+            ? SHELL_PROCESS_EUNMODELED
+            : SHELL_PROCESS_EPARSE;
     CHECK(shell_build_command_netseq_buffer(
               input, length, NULL, &command_netseq, &count) == sequence_status);
     CHECK(command_netseq.data == NULL && command_netseq.length == 0 &&
@@ -18286,7 +18300,9 @@ TEST(unsupported_semantics_are_rejected_atomically) {
           SHELL_ABSTRACT_EPARSE);
     CHECK(abstract == NULL);
     CHECK(shell_dep_graph_parse(input, length, ".", NULL, &graph) ==
-          (input == infinite_loop ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE));
+          ((input == infinite_loop || input == array_declaration)
+               ? SHELL_DEP_EUNMODELED
+               : SHELL_DEP_EPARSE));
     CHECK(graph.node_count == 0 && graph.edge_count == 0 &&
           graph.cwd_buf.len == 0 &&
           (graph.status & SHELL_DEP_STATUS_ERROR) != 0);

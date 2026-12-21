@@ -1396,9 +1396,11 @@ typedef struct {
  * changes. Skipped descriptor-duplication operands retain nested substitution
  * syntax without inventing a FILE resource or an effective
  * descriptor/substitution edge. Active runtime-expanded duplication targets
- * remain unsupported. Loops, `select`, `coproc`, function declarations,
- * shell-semantic array forms
- * (including array element targets), and unmodeled current-shell forms
+ * remain unsupported. Recognized unsupported declaration attributes (array,
+ * nameref, integer or readonly) and static shopt mutations return
+ * SHELL_DEP_EUNMODELED after strict syntax validation. Loops, `select`,
+ * `coproc`, function declarations, array assignments, references and element
+ * targets, and unmodeled current-shell forms
  * (`mapfile`/`readarray`, `wait -p`, Readline-enabled `read -e`/`-E`, and
  * mutating arithmetic expansions) return SHELL_DEP_EPARSE, as do active
  * parameter-assignment operators (=/:=), prompt transformations

@@ -1921,7 +1921,7 @@ void run_semantic_reference_oracles() {
     eval_buffer_for(named_fd_buffer, std::strlen(input));
     if (sg_gate_evaluate(named_fd_prefix_gate, input, std::strlen(input),
                          named_fd_buffer.data(), named_fd_buffer.size(),
-                         &named_fd_result) != SG_ERR_PARSE ||
+                         &named_fd_result) != SG_ERR_UNMODELED ||
         named_fd_result.verdict != SG_VERDICT_REJECT)
       invariant_failure("named-fd readonly oracle mismatch");
   }
@@ -2239,13 +2239,6 @@ void run_semantic_reference_oracles() {
       "printf x >&[[.a.]]",
       "printf x >&\\\n~",
       "printf > >(cat <&$fd) {fd}<in",
-      "shopt -u varredir_close; : {fd}<in; printf x \"$(cat <&$fd)\"",
-      "x+=value shopt -s varredir_close; : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
-      "x+\\\n=value shopt -u varredir_close; : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
-      "shopt -s lastpipe; printf source | : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
       "eval 'shopt -s lastpipe'; printf source | : {fd}<in; "
       "printf x \"$(cat <&$fd)\"",
       ". /tmp/shell-state; printf source | : {fd}<in; "
@@ -2256,8 +2249,6 @@ void run_semantic_reference_oracles() {
       "printf x \"$(cat <&$fd)\"",
       "alias change_scope='shopt -s lastpipe'; "
       "printf source | : {fd}<in; printf x \"$(cat <&$fd)\"",
-      "shopt -s expand_aliases; printf source | : {fd}<in; "
-      "printf x \"$(cat <&$fd)\"",
       "history -s 'shopt -s lastpipe'; fc -s -1; "
       "printf source | : {fd}<in; printf x \"$(cat <&$fd)\"",
       "enable -f /tmp/shell-state change_scope; "
@@ -2278,6 +2269,28 @@ void run_semantic_reference_oracles() {
                          buffer.data(), buffer.size(),
                          &result) != SG_ERR_UNMODELED)
       invariant_failure("closed named-fd use was not rejected");
+  }
+  static const char *const named_fd_option_mutations[] = {
+      "shopt -u varredir_close; : {fd}<in; printf x \"$(cat <&$fd)\"",
+      "x+=value shopt -s varredir_close; : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+      "x+\\\n=value shopt -u varredir_close; : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+      "shopt -s lastpipe; printf source | : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+      "shopt -s expand_aliases; printf source | : {fd}<in; "
+      "printf x \"$(cat <&$fd)\"",
+  };
+  for (const char *input : named_fd_option_mutations) {
+    reusable_eval_buffer &buffer =
+        eval_buffer_for(g_eval_buffers.result, std::strlen(input));
+    sg_result_t result = {};
+    if (sg_gate_evaluate(named_fd_gate, input, std::strlen(input),
+                         buffer.data(), buffer.size(),
+                         &result) != SG_ERR_UNMODELED ||
+        result.verdict != SG_VERDICT_REJECT || result.subcommand_count != 1 ||
+        result.truncated)
+      invariant_failure("named-fd option mutation mismatch");
   }
   for (const char *input : named_fd_snapshot_rejections) {
     reusable_eval_buffer &buffer =

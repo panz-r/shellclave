@@ -34,8 +34,9 @@ static _Thread_local const char *semantic_case_source;
 static _Thread_local const shell_parse_result_t *semantic_case_parse;
 static _Thread_local bool semantic_needs_grammar;
 
-static bool unsupported_semantics_scan(const char *input, size_t input_length,
-                                       bool parenthesized_substitution);
+static shell_semantic_result_t
+semantic_classify(const char *input, size_t input_length,
+                  bool parenthesized_substitution);
 
 /* Bash arithmetic accepts indexed and associative array references.  They do
  * not become ordinary scalar words merely because the outer lexer represents
@@ -57,8 +58,9 @@ bool shell_tokenizer_arithmetic_has_array_semantics(const char *input,
     if (!shell_source_executable_body_span(input, length, start, after, kind,
                                            &content_start, &content_length))
       return true;
-    if (unsupported_semantics_scan(input + content_start, content_length,
-                                   kind != SHELL_SOURCE_SUBST_BACKTICK))
+    if (semantic_classify(input + content_start, content_length,
+                          kind != SHELL_SOURCE_SUBST_BACKTICK) !=
+        SHELL_SEMANTIC_OK)
       return true;
   }
   return scan.has_arrays;
@@ -861,6 +863,7 @@ typedef struct {
 
 typedef enum {
   SEMANTIC_TASK_DONE,
+  SEMANTIC_TASK_UNMODELED,
   SEMANTIC_TASK_YIELD,
 } semantic_task_step_t;
 
@@ -1091,10 +1094,12 @@ semantic_expansion_step(semantic_expansion_task_t *expansion,
   return SEMANTIC_TASK_DONE;
 }
 
-static bool semantic_run(semantic_task_t *root) {
+static shell_semantic_result_t semantic_run(semantic_task_t *root) {
   semantic_task_t *current = root;
-  bool unsupported = false;
-  while (current) {
+  /* A rejected child stops its enclosing expansion. Preserve the reason
+   * while unwinding each task and restoring its source scope. */
+  bool unmodeled = false;
+  for (;;) {
     semantic_task_step_t step =
         current->kind == SEMANTIC_TASK_COMMAND
             ? semantic_command_step((semantic_command_task_t *)current,
@@ -1105,7 +1110,8 @@ static bool semantic_run(semantic_task_t *root) {
       continue;
     semantic_task_t *completed = current;
     semantic_task_t *parent = completed->parent;
-    bool result = completed->unsupported;
+    unmodeled |= step == SEMANTIC_TASK_UNMODELED;
+    bool result = completed->unsupported || unmodeled;
     if (completed->kind == SEMANTIC_TASK_COMMAND) {
       semantic_command_task_t *command = (semantic_command_task_t *)completed;
       if (command->initialized)
@@ -1114,23 +1120,25 @@ static bool semantic_run(semantic_task_t *root) {
     shell_source_stack_mark_t mark = completed->mark;
     shell_source_stack_rewind(mark);
     current = parent;
-    if (parent)
-      parent->child_unsupported = result;
-    else
-      unsupported = result;
+    if (!parent) {
+      if (unmodeled)
+        return SHELL_SEMANTIC_UNMODELED;
+      return result ? SHELL_SEMANTIC_UNSUPPORTED : SHELL_SEMANTIC_OK;
+    }
+    parent->child_unsupported = result;
   }
-  return unsupported;
 }
 
-static bool unsupported_semantics_scan(const char *input, size_t input_length,
-                                       bool parenthesized_substitution) {
+static shell_semantic_result_t
+semantic_classify(const char *input, size_t input_length,
+                  bool parenthesized_substitution) {
   if (!input)
-    return true;
+    return SHELL_SEMANTIC_UNSUPPORTED;
   semantic_task_t *root = NULL;
   /* The root task's storage is as indispensable as any nested frame. */
   if (!semantic_push_command(&root, NULL, input, input_length,
                              parenthesized_substitution, 0))
-    return true;
+    return SHELL_SEMANTIC_UNSUPPORTED;
   return semantic_run(root);
 }
 
@@ -1878,7 +1886,7 @@ semantic_command_step(semantic_command_task_t *command,
        * later syntax as support grows, so accept inspection-only shopt forms
        * and reject every static mutation attempt uniformly. */
       if (builtin.shopt_mutates)
-        SEMANTIC_COMMAND_DONE(true);
+        return SEMANTIC_TASK_UNMODELED;
     }
     if (builtin.declaration) {
       if (semantic_word_end <= token.position)
@@ -1886,6 +1894,8 @@ semantic_command_step(semantic_command_task_t *command,
       size_t length = semantic_word_end - token.position;
       unsigned roles = shell_builtin_declaration_word(
           &builtin.declaration_state, input + token.position, length);
+      if (roles & SHELL_BUILTIN_ROLE_ATTRIBUTE)
+        return SEMANTIC_TASK_UNMODELED;
       if ((roles & SHELL_BUILTIN_ROLE_UNSUPPORTED) ||
           ((roles & SHELL_BUILTIN_ROLE_TARGET) &&
            word_has_array_designator_after(input + token.position, length, 0)))
@@ -1931,7 +1941,8 @@ semantic_command_step(semantic_command_task_t *command,
  * operation. A stopped scan is not evidence that the whole source is modeled;
  * an incomplete arithmetic or conditional proof can also look unsupported. */
 typedef struct {
-  bool unsupported, allocation_failed, scratch_exhausted, bounded;
+  shell_semantic_result_t finding;
+  bool allocation_failed, scratch_exhausted, bounded;
 } semantic_scan_result_t;
 
 static semantic_scan_result_t
@@ -1942,9 +1953,10 @@ semantic_scan_source(const char *input, size_t input_length,
   semantic_case_source = input;
   semantic_case_parse = parsed;
   shell_source_operation_begin(input ? input : "", input_length);
-  bool unsupported = unsupported_semantics_scan(input, input_length, false);
+  shell_semantic_result_t finding =
+      semantic_classify(input, input_length, false);
   semantic_scan_result_t result = {
-      .unsupported = unsupported,
+      .finding = finding,
       .allocation_failed = shell_source_allocation_failed(),
       .scratch_exhausted = shell_source_scratch_exhausted(),
       .bounded =
@@ -1966,7 +1978,7 @@ shell_tokenizer_semantic_preflight(const char *input, size_t input_length) {
   semantic_needs_grammar = previous_needs_grammar;
   if (result.allocation_failed || result.scratch_exhausted || result.bounded)
     return SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR;
-  if (!result.unsupported)
+  if (result.finding == SHELL_SEMANTIC_OK)
     return SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
   return needs_grammar ? SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR
                        : SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED;
@@ -1976,15 +1988,15 @@ bool shell_tokenizer_has_unsupported_semantics(const char *input,
                                                size_t input_length) {
   semantic_scan_result_t result =
       semantic_scan_source(input, input_length, NULL);
-  return result.unsupported || result.allocation_failed;
+  return result.finding != SHELL_SEMANTIC_OK || result.allocation_failed;
 }
 
-bool shell_tokenizer_parsed_has_unsupported_semantics(
-    const char *input, size_t input_length,
-    const shell_parse_result_t *parsed) {
+shell_semantic_result_t
+shell_tokenizer_parsed_semantics(const char *input, size_t input_length,
+                                 const shell_parse_result_t *parsed) {
   semantic_scan_result_t result =
       semantic_scan_source(input, input_length, parsed);
-  return result.unsupported || result.allocation_failed;
+  return result.allocation_failed ? SHELL_SEMANTIC_EWORKSPACE : result.finding;
 }
 
 shell_semantic_result_t
@@ -2019,8 +2031,8 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
     result = SHELL_SEMANTIC_EWORKSPACE;
   else if (scan.bounded)
     result = SHELL_SEMANTIC_TRUNCATED;
-  else if (scan.unsupported)
-    result = SHELL_SEMANTIC_UNSUPPORTED;
+  else if (scan.finding != SHELL_SEMANTIC_OK)
+    result = scan.finding;
   else if (scan.scratch_exhausted)
     result = SHELL_SEMANTIC_EWORKSPACE;
   else if (semantic_inventory_truncated)

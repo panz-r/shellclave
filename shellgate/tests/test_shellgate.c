@@ -1499,10 +1499,8 @@ TEST(named_fd_process_substitution_policy_contract) {
   /* The descriptor is not visible to a word expansion in the command which
    * allocates it. Under Bash's default `varredir_close` behavior, however, a
    * preceding ordinary command does retain an open named descriptor. */
-  static const char *const snapshot_rejections[] = {
-      "printf payload {fd}</tmp/in \"$(cat <&$fd)\"",
+  static const char *const unmodeled_snapshots[] = {
       "exec {fd}</tmp/in; exec {fd}<&-; printf payload \"$(cat <&$fd)\"",
-      "printf > >(cat <&$fd) {fd}</tmp/in",
       ("shopt -s varredir_close; : {fd}</tmp/in; "
        "printf payload \"$(cat <&$fd)\""),
       ("x+=value shopt -u varredir_close; : {fd}</tmp/in; "
@@ -1515,6 +1513,33 @@ TEST(named_fd_process_substitution_policy_contract) {
        "printf payload \"$(cat <&$fd)\""),
       ("command shopt -u lastpipe; printf source | : {fd}</tmp/in; "
        "printf payload \"$(cat <&$fd)\""),
+      ("shopt -s expand_aliases; printf source | : {fd}</tmp/in; "
+       "printf payload \"$(cat <&$fd)\""),
+      "shopt -s -o posix; printf payload",
+      "shopt -so posix; printf payload",
+      "command shopt -s -o posix; printf payload",
+      ("exec {fd}>/tmp/readonly-first; readonly fd; "
+       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
+      ("exec {fd}>/tmp/readonly-first; declare -r fd; "
+       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
+      ("exec {fd}>/tmp/readonly-first; typeset -r fd; "
+       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
+      ("exec {fd}>/tmp/readonly-first; command -p readonly fd; "
+       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
+  };
+  for (size_t i = 0;
+       i < sizeof(unmodeled_snapshots) / sizeof(*unmodeled_snapshots); ++i) {
+    const char *input = unmodeled_snapshots[i];
+    ASSERT(sg_gate_evaluate(gate, input, strlen(input), eval_buf,
+                            sizeof(eval_buf), &result) == SG_ERR_UNMODELED);
+    ASSERT(result.verdict == SG_VERDICT_REJECT &&
+           result.subcommand_count == 1 &&
+           result.subcommands[0].verdict == SG_VERDICT_REJECT &&
+           strcmp(eval_buf, "no safe dependency model") == 0);
+  }
+  static const char *const snapshot_rejections[] = {
+      "printf payload {fd}</tmp/in \"$(cat <&$fd)\"",
+      "printf > >(cat <&$fd) {fd}</tmp/in",
       ("eval 'shopt -s lastpipe'; printf source | : {fd}</tmp/in; "
        "printf payload \"$(cat <&$fd)\""),
       (". /tmp/shell-state; printf source | : {fd}</tmp/in; "
@@ -1525,8 +1550,6 @@ TEST(named_fd_process_substitution_policy_contract) {
        "printf payload \"$(cat <&$fd)\""),
       ("alias change_scope='shopt -s lastpipe'; "
        "printf source | : {fd}</tmp/in; printf payload \"$(cat <&$fd)\""),
-      ("shopt -s expand_aliases; printf source | : {fd}</tmp/in; "
-       "printf payload \"$(cat <&$fd)\""),
       ("history -s 'shopt -s lastpipe'; fc -s -1; "
        "printf source | : {fd}</tmp/in; printf payload \"$(cat <&$fd)\""),
       ("enable -f /tmp/shell-state change_scope; "
@@ -1535,9 +1558,6 @@ TEST(named_fd_process_substitution_policy_contract) {
        * mode-changing variable. Shellgate must reject them before policy
        * evaluation, regardless of the eventual expansion value. */
       "set -o \"$option\"; printf payload",
-      "shopt -s -o posix; printf payload",
-      "shopt -so posix; printf payload",
-      "command shopt -s -o posix; printf payload",
       "shopt -s -o \"$option\"; printf payload",
       "printf -v \"$target\" enabled; printf payload",
       ": $((fd1++)); printf payload",
@@ -1550,14 +1570,6 @@ TEST(named_fd_process_substitution_policy_contract) {
       ("exec {fd}>/tmp/out; wait -p fd; printf payload >&$fd"),
       ("exec {fd}>/tmp/out; : $((fd=9)); printf payload >&$fd"),
       "mapfile -c 1 -C 'printf callback' values </tmp/input; printf payload",
-      ("exec {fd}>/tmp/readonly-first; readonly fd; "
-       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
-      ("exec {fd}>/tmp/readonly-first; declare -r fd; "
-       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
-      ("exec {fd}>/tmp/readonly-first; typeset -r fd; "
-       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
-      ("exec {fd}>/tmp/readonly-first; command -p readonly fd; "
-       "exec {fd}>/tmp/readonly-second; printf payload >&$fd"),
       ("( printf payload >&$fd ) {fd}>/tmp/subshell-out; "
        "printf payload >&$fd"),
       ("false && { :; exec {fd}</tmp/skipped; }; "
@@ -1567,16 +1579,6 @@ TEST(named_fd_process_substitution_policy_contract) {
   };
   for (size_t i = 0;
        i < sizeof(snapshot_rejections) / sizeof(snapshot_rejections[0]); i++) {
-    /* A bound-then-closed name still resolves, so reading it is a certain
-     * descriptor failure (unmodeled), unlike an unbound name, which is a
-     * parse error. */
-    if (i == 1) {
-      ASSERT(sg_gate_evaluate(gate, snapshot_rejections[i],
-                              strlen(snapshot_rejections[i]), eval_buf,
-                              sizeof(eval_buf), &result) == SG_ERR_UNMODELED);
-      ASSERT(result.verdict == SG_VERDICT_REJECT);
-      continue;
-    }
     ASSERT(sg_gate_evaluate(gate, snapshot_rejections[i],
                             strlen(snapshot_rejections[i]), eval_buf,
                             sizeof(eval_buf), &result) == SG_ERR_PARSE);
@@ -1835,15 +1837,18 @@ TEST(named_fd_builtin_ordered_assignment_policy_contract) {
       "exec {fd}>/tmp/builtin-route; printf '%b%n' '\\c' fd; printf x >&$fd",
   };
   sg_result_t result = {0};
-  /* A readonly read target is a reported read error: no dependency model. */
-  static const char *const readonly_targets[] = {
+  /* Both a readonly read target and an integer declaration prevent modeling. */
+  static const char *const unmodeled_targets[] = {
+      "exec {fd}>/tmp/builtin-route; declare -i tmp='fd=2'; printf x >&$fd",
       "exec {fd}>/tmp/builtin-route; read UID fd <<<one; printf x >&$fd",
       "exec {fd}>/tmp/builtin-route; read EUID fd <<<one; printf x >&$fd",
   };
-  for (size_t i = 0; i < sizeof(readonly_targets) / sizeof(readonly_targets[0]);
-       i++)
-    ASSERT(eval_cmd(gate, readonly_targets[i], &result) == SG_ERR_UNMODELED &&
-           result.verdict == SG_VERDICT_REJECT);
+  for (size_t i = 0;
+       i < sizeof(unmodeled_targets) / sizeof(unmodeled_targets[0]); i++)
+    ASSERT(eval_cmd(gate, unmodeled_targets[i], &result) == SG_ERR_UNMODELED &&
+           result.verdict == SG_VERDICT_REJECT &&
+           result.subcommand_count == 1 &&
+           result.subcommands[0].verdict == SG_VERDICT_REJECT);
   for (size_t i = 0; i < sizeof(preserved) / sizeof(preserved[0]); i++) {
     ASSERT_SG_OK(eval_cmd(gate, preserved[i], &result));
     ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 3);
@@ -1860,8 +1865,6 @@ TEST(named_fd_builtin_ordered_assignment_policy_contract) {
       "exec {fd}>/tmp/builtin-route; printf -v scratch 'abc%n' fd; "
       "printf x >&$fd",
       "exec {fd}>/tmp/builtin-route; printf '%s%n' x other y fd; "
-      "printf x >&$fd",
-      "exec {fd}>/tmp/builtin-route; declare -i scratch='fd=2'; "
       "printf x >&$fd",
       "exec {fd}>/tmp/builtin-route; OPTIND='fd=2'; printf x >&$fd",
       "exec {fd}>/tmp/builtin-route; OPTIND+='fd=2' printf x; printf x >&$fd",

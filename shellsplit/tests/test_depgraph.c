@@ -1150,19 +1150,19 @@ TEST(named_fd_route_cross_product_matrix) {
       {"exec {out}>/tmp/out; printf \"$format\"; printf x >&$out",
        SHELL_DEP_EPARSE},
       {"exec {out}>/tmp/out; declare -n ref=out; ref=1; printf x >&$out",
-       SHELL_DEP_EPARSE},
+       SHELL_DEP_EUNMODELED},
       {"exec {out}>/tmp/first; readonly out; exec {out}>/tmp/second; "
        "printf x >&$out",
-       SHELL_DEP_EPARSE},
+       SHELL_DEP_EUNMODELED},
       {"exec {out}>/tmp/first; declare -r out; exec {out}>/tmp/second; "
        "printf x >&$out",
-       SHELL_DEP_EPARSE},
+       SHELL_DEP_EUNMODELED},
       {"exec {out}>/tmp/first; typeset -r out; exec {out}>/tmp/second; "
        "printf x >&$out",
-       SHELL_DEP_EPARSE},
+       SHELL_DEP_EUNMODELED},
       {"exec {out}>/tmp/first; command -p readonly out; "
        "exec {out}>/tmp/second; printf x >&$out",
-       SHELL_DEP_EPARSE},
+       SHELL_DEP_EUNMODELED},
       {"exec {out}>/tmp/out; set -o posix; out=1 export marker=1; "
        "printf x >&$out",
        SHELL_DEP_EPARSE},
@@ -2845,7 +2845,7 @@ TEST(bash_stdin_code_mutated_exported_startup_files) {
   };
   for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
     shell_dep_graph_t graph;
-    ASSERT(parse(unsupported[i], &graph) == SHELL_DEP_EPARSE);
+    ASSERT(parse(unsupported[i], &graph) == SHELL_DEP_EUNMODELED);
   }
 
   static const struct {

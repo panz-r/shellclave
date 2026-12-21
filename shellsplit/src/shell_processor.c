@@ -525,14 +525,16 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   /* Syntax analysis completed before any range-capacity stop. Inspect the
    * entire source so a retained prefix cannot hide unsupported semantics. */
-  bool unsupported = shell_tokenizer_parsed_has_unsupported_semantics(
-      command_line, command_length, parsed);
+  shell_semantic_result_t finding =
+      shell_tokenizer_parsed_semantics(command_line, command_length, parsed);
   if (shell_source_allocation_failed())
     return SHELL_PROCESS_ENOMEM;
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted())
     return SHELL_PROCESS_EOUTPUT_LIMIT;
-  if (unsupported)
+  if (finding == SHELL_SEMANTIC_UNMODELED && error == SHELL_OK)
+    return SHELL_PROCESS_EUNMODELED;
+  if (finding != SHELL_SEMANTIC_OK)
     return SHELL_PROCESS_EPARSE;
   if (error == SHELL_OK)
     return parsed->count == 0 && parsed->group_count == 0 ? SHELL_PROCESS_BLANK
@@ -587,16 +589,16 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
         shell_tokenized_compound_events_t *events, bool *closed_group) {
   *commands = NULL;
   *count = 0;
-  bool closed = false;
+  shell_tokenize_details_t details = {0};
 
   shell_tokenize_status_t tokenized =
       prevalidated
-          ? shell_tokenize_prevalidated_commands(command_line, command_length,
-                                                 allow_initial_time, commands,
-                                                 count, true, events, &closed)
+          ? shell_tokenize_prevalidated_commands(
+                command_line, command_length, allow_initial_time, commands,
+                count, true, events, &details.closed_group)
           : shell_tokenize_supported_commands(command_line, command_length,
                                               allow_initial_time, false,
-                                              commands, count, &closed);
+                                              commands, count, &details);
   switch (tokenized) {
   case SHELL_TOKENIZE_OK:
   case SHELL_TOKENIZE_BLANK:
@@ -608,8 +610,7 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
   case SHELL_TOKENIZE_EINPUT:
     return SHELL_PROCESS_EINPUT;
   case SHELL_TOKENIZE_EPARSE:
-  default:
-    return SHELL_PROCESS_EPARSE;
+    return details.unmodeled ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE;
   }
   shell_process_status_t redirects = process_complete_status(
       validate_legacy_output_redirects(*commands, *count)
@@ -622,8 +623,9 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
     return redirects;
   }
   if (group_io_remaining &&
-      (closed || (*count != 0 &&
-                  tokenized_commands_have_complete_group(*commands, *count)))) {
+      (details.closed_group ||
+       (*count != 0 &&
+        tokenized_commands_have_complete_group(*commands, *count)))) {
     shell_process_status_t status = consume_group_io_budget(
         command_line, command_length, group_io_remaining, prevalidated);
     if (status != SHELL_PROCESS_OK) {
@@ -634,7 +636,7 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
     }
   }
   if (closed_group)
-    *closed_group = closed;
+    *closed_group = details.closed_group;
   return SHELL_PROCESS_OK;
 }
 
