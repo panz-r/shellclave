@@ -52,4 +52,13 @@ static inline bool shell_dep_pipeline_tail(uint8_t mark) {
   return mark >= SHELL_DEP_PIPE_STATUS_SUCCESS;
 }
 
+/* A certified simple member is an invocation. Test and arithmetic
+ * owners in the same run contribute status without an invocation. */
+static inline SHELL_NONNULL(1) bool shell_dep_pipeline_invocation(
+    const shell_dep_cmd_t *cmd) {
+  return cmd->kind == SHELL_COMMAND_SIMPLE &&
+         cmd->status_pipeline >= SHELL_DEP_PIPE_STATUS_HEAD &&
+         cmd->status_pipeline <= SHELL_DEP_PIPE_STATUS_EITHER;
+}
+
 #endif

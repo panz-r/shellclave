@@ -191,15 +191,20 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         stage[i] = CONTROL_PIPE_MEMBER;
         model->stages[i] = recipe;
       }
-      if (node->cmd.status_builtin_return) {
+      if (shell_dep_pipeline_invocation(&node->cmd)) {
         uint32_t head_id = open_pipe - 1u;
         if (model->pipeline_phase_owner[head_id])
           return false;
         model->pipeline_phase_owner[head_id] = (uint8_t)(i + 1u);
-        model->stages[head_id].pipeline_kind =
-            node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS
-                ? CONTROL_PIPE_FIXED_SUCCESS
-                : CONTROL_PIPE_FIXED_FAILURE;
+        uint8_t kind = CONTROL_PIPE_INDEPENDENT_RETURN;
+        if (node->cmd.status_builtin_return)
+          kind = node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS
+                     ? CONTROL_PIPE_FIXED_SUCCESS
+                     : CONTROL_PIPE_FIXED_FAILURE;
+        else if (shell_dep_pipeline_tail(pipe))
+          kind = node->cmd.pipeline_negated ? CONTROL_PIPE_TAIL_INVERTED
+                                            : CONTROL_PIPE_TAIL_RETURN;
+        model->stages[head_id].pipeline_kind = kind;
       }
       if (shell_dep_pipeline_tail(pipe)) {
         control_stage_t *head = &model->stages[open_pipe - 1u];
@@ -326,10 +331,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         pipe_head[e->from] == pipe_head[e->to] &&
         parent[e->from] == parent[e->to])
       continue;
-    /* A fixed builtin can retain its original write endpoint even if no
+    /* An invocation can retain its original write endpoint even if no
      * predicate consumes the pipe. A terminal is not another status stage. */
     if (e->type == SHELL_EDGE_PIPE && pipe_head[e->from] &&
-        from->cmd.status_builtin_return && shell_dep_is_terminal_pipe(to) &&
+        shell_dep_pipeline_invocation(&from->cmd) &&
+        shell_dep_is_terminal_pipe(to) &&
         (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0)
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
