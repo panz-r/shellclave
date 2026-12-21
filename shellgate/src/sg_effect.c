@@ -3370,41 +3370,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   sg_error_t error = SG_OK;
   *owner_out = SHELL_FLOW_NO_OWNER;
   uint8_t witness = SHELL_FLOW_NO_OWNER;
-  shell_flow_owner_set_t can_succeed = {0};
-  for (uint16_t j = 0; j < commands->success_count; ++j)
-    shell_flow_owner_insert(&can_succeed,
-                            flow->points[commands->success[j]].owner);
-  uint8_t created[SHELL_DEP_MAX_NODES] = {0};
   uint8_t observe[SHELL_FLOW_MAX_POINTS], stop[SHELL_FLOW_MAX_POINTS];
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint8_t owner = flow->points[commands->invocation[j]].owner;
-    const shell_dep_doc_t *doc;
-    fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.first, &storage, &doc, &error, subjects);
+  memset(observe, 0, size);
+  /* A creation obligation begins at a reachable raw success, not at
+   * setup or invocation. This already excludes certified failures. */
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    uint8_t owner = flow->points[at].owner;
+    uint8_t key = classified_route_key(graph, owner, &step->rule.first, &keys,
+                                       &storage, &error, subjects, true);
     if (error != SG_OK)
       return error;
-    if (match == FACT_NO)
-      continue;
-    if (match != FACT_YES) {
+    if (key == ROUTE_KEY_UNRESOLVED) {
       witness = owner;
       goto done;
     }
-    if (!shell_flow_owner_contains(&can_succeed, owner))
-      continue; /* A known failed creation cannot incur this obligation. */
-    created[owner] = projected_file_target(graph, doc, &keys, true);
-    if (!created[owner]) {
-      witness = owner;
-      goto done;
-    }
+    observe[at] = key;
   }
   if (!keys.count)
     return SG_OK;
 
-  memset(observe, 0, size);
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t p = commands->success[j];
-    observe[p] = created[flow->points[p].owner];
-  }
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += size;
@@ -3412,14 +3397,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   memset(stop, 0, size);
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t p = commands->invocation[j];
-    const shell_dep_doc_t *doc;
-    fact_truth_t match =
-        selected_file_operand(graph, flow->points[p].owner, &step->rule.second,
-                              &storage, &doc, &error, subjects);
+    uint8_t key =
+        classified_route_key(graph, flow->points[p].owner, &step->rule.second,
+                             &keys, &storage, &error, subjects, false);
     if (error != SG_OK)
       return error;
-    if (match == FACT_YES)
-      stop[p] = projected_file_target(graph, doc, &keys, false);
+    if (key != ROUTE_KEY_UNRESOLVED)
+      stop[p] = key;
   }
 
   /* One identity reduces exactly to the existing cut-set query. Preserve
