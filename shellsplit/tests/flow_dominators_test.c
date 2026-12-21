@@ -1242,6 +1242,16 @@ static void launch_stdin_alternatives(void) {
                      true) == SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker <\"$file\"", true) ==
         SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
+  CHECK(launch_stdin("worker <left <right", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker <left 0<&-", true) ==
+        SHELL_DEP_LAUNCH_STDIN_NO_READ);
+  CHECK(launch_stdin("worker 3<&0 <left 0<&3", true) ==
+        SHELL_DEP_LAUNCH_STDIN_INHERITED);
+  CHECK(launch_stdin("worker 3<left 0<&3 3<&-", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("{ { worker; }; } <params", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker &", true) == 0);
 }
 
