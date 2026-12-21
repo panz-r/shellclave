@@ -1333,6 +1333,8 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "true | >receipt",
       ">receipt | worker",
       "NAME=value true | [[ a == a ]]",
+      "true \"$operand\" | [[ a == a ]]",
+      "[[ a == a ]] | true $(printf text)",
       "command true | [[ a == a ]]",
       "time true | [[ a == a ]]",
       "true | [[ a == a ]] & proceed",
