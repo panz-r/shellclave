@@ -236,6 +236,11 @@ typedef enum {
    * policies still see the final argv, including when that word disappears.
    * No filesystem query is performed. */
   SG_EFFECT_COMMAND_WORD_FIELDS,
+  /* Unary REQUIRE. Selected reached invocations must have all the required
+   * umask bits set on every modeled route. Select creators whose modes are
+   * governed by inherited umask; no external utility behavior is implied.
+   * This observes launch state, not earlier shell redirects. */
+  SG_EFFECT_COMMAND_UMASK,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -308,6 +313,8 @@ typedef struct {
     const char *argument_marker;
     /* Inclusive field-count bounds for WORD_FIELDS. Zero is a count. */
     size_t minimum_fields;
+    /* Nonzero bit mask in 0001..0777 for COMMAND_UMASK. */
+    size_t required_umask;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
      * may be empty. No shell quotation is applied. */

@@ -17,6 +17,7 @@ enum {
   SG_FLOW_CLEANUP = 1u << 3,
   SG_FLOW_ROUTE = 1u << 4,
   SG_FLOW_FRESH = 1u << 5,
+  SG_FLOW_UMASK = 1u << 6,
 };
 
 typedef enum {
@@ -53,6 +54,11 @@ static bool destination_kind(sg_effect_kind_t kind) {
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
+}
+
+static bool numeric_clause_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
+         kind == SG_EFFECT_COMMAND_UMASK;
 }
 
 static bool operand_kind(sg_effect_kind_t kind) {
@@ -168,6 +174,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
+  if (c->kind == SG_EFFECT_COMMAND_UMASK)
+    return c->owner_policy && c->required_umask &&
+           c->required_umask <= SHELL_DEP_UMASK_BITS && !c->path_length;
   if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
@@ -243,9 +252,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+      r->second.kind == SG_EFFECT_COMMAND_UMASK ||
       argv_property_kind(r->second.kind))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+      r->first.kind == SG_EFFECT_COMMAND_UMASK ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
@@ -391,6 +402,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_FRESH;
   case SG_EFFECT_REQUIRE:
+    if (rule->first.kind == SG_EFFECT_COMMAND_UMASK)
+      return SG_FLOW_UMASK;
     if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
       return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
@@ -437,8 +450,7 @@ static SHELL_NONNULL(1) uint16_t
  * against the plan byte count before allocation. */
 static SHELL_NONNULL(1, 2) size_t
     compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
-  size_t text =
-      clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS ? 0 : clause->path_length;
+  size_t text = numeric_clause_kind(clause->kind) ? 0 : clause->path_length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -460,7 +472,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     c->operand_model = model;
   }
-  if (c->kind != SG_EFFECT_COMMAND_WORD_FIELDS && c->path) {
+  if (!numeric_clause_kind(c->kind) && c->path) {
     memcpy(*next_text, c->path, c->path_length);
     c->path = *next_text;
     *next_text += c->path_length;
@@ -1563,6 +1575,52 @@ static SHELL_NONNULL(3, 4) uint32_t
   *visits += charge;
   *next = end;
   return owner == node_count ? EFFECT_OWNER_END : owner;
+}
+
+/* NULL evidence means a possible subject remains unproved. An entirely
+ * unobserved launch in a successful CFG index is not a subject. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
+    eval_required_umask(const sg_effect_step_t *step,
+                        const shell_dep_graph_t *graph,
+                        const shell_flow_command_index_t *reachable,
+                        const shell_flow_umask_index_t *umask,
+                        command_subject_index_t *subjects, uint32_t *visits,
+                        sg_effect_result_t *best, int *rank, bool *decided) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  uint16_t required = (uint16_t)clause->required_umask;
+  sg_error_t error = SG_OK;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(reachable, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    shell_flow_umask_bits_t bits =
+        umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
+    if ((bits.set & required) == required)
+      continue;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    fact_truth_t violation = subject == FACT_YES && (bits.clear & required)
+                                 ? FACT_YES
+                                 : FACT_UNKNOWN;
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
 }
 
 static fact_truth_t
@@ -3422,6 +3480,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   prior_success_results_t results = {0};
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
+  bool umask_indexed = false;
+  shell_flow_umask_index_t umask;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
@@ -3472,6 +3532,21 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
+    }
+    if (queries & SG_FLOW_UMASK) {
+      if (modeled && !umask_indexed) {
+        shell_flow_umask_index_build(graph, &flow, &commands, &umask);
+        umask_indexed = true;
+      }
+      bool decided = false;
+      error = eval_required_umask(step, graph, modeled ? &commands : NULL,
+                                  modeled ? &umask : NULL, &subjects, &visits,
+                                  &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
     }
     if (queries & SG_FLOW_CLEANUP) {
       if (modeled && !step->rule.first.path)
