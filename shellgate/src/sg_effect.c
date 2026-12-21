@@ -410,6 +410,27 @@ static SHELL_NONNULL(1, 2) size_t
          operand_text_bytes(clause->operand_model);
 }
 
+/* Copy one validated clause into the immutable plan's shared pools. The
+ * command policies remain borrowed; all declarative text is plan-owned. */
+static SHELL_NONNULL(1, 2, 3) void compile_clause(
+    sg_effect_clause_t *c, sg_effect_operand_model_t **next_model,
+    char **next_text) {
+  if (c->operand_model) {
+    sg_effect_operand_model_t *model = (*next_model)++;
+    *model = *c->operand_model;
+    copy_operand_bytes(&model->command, next_text);
+    copy_operand_bytes(&model->file_prefix, next_text);
+    copy_operand_bytes(&model->no_file, next_text);
+    copy_operand_bytes(&model->unresolved_prefix, next_text);
+    c->operand_model = model;
+  }
+  if (c->path) {
+    memcpy(*next_text, c->path, c->path_length);
+    c->path = *next_text;
+    *next_text += c->path_length;
+  }
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -449,23 +470,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->flow_queries = flow_queries(&step->rule);
     step->route_query = (uint8_t)compiled_route_query(step->rule.action);
     step->env_name_length = compiled_environment_name_length(&step->rule.first);
-    sg_effect_clause_t *clauses[] = {&step->rule.first, &step->rule.second};
-    for (size_t k = 0; k < 2; ++k) {
-      sg_effect_clause_t *c = clauses[k];
-      if (c->operand_model) {
-        *model = *c->operand_model;
-        copy_operand_bytes(&model->command, &paths);
-        copy_operand_bytes(&model->file_prefix, &paths);
-        copy_operand_bytes(&model->no_file, &paths);
-        copy_operand_bytes(&model->unresolved_prefix, &paths);
-        c->operand_model = model++;
-      }
-      if (c->path) {
-        memcpy(paths, c->path, c->path_length);
-        c->path = paths;
-        paths += c->path_length;
-      }
-    }
+    compile_clause(&step->rule.first, &model, &paths);
+    compile_clause(&step->rule.second, &model, &paths);
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), id_cmp);
   for (size_t i = 1; i < count; ++i) {
