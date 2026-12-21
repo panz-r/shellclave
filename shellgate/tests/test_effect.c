@@ -5952,6 +5952,7 @@ static void test_setup_umask_policy(void) {
   add_command_pattern(commands, "emit *");
   add_command_pattern(commands, "inspect *");
   add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true note");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "probe");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -6117,6 +6118,11 @@ static void test_setup_umask_policy(void) {
   check_with_limits(gate, "umask 022; [[ a == a ]] | >vault", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 022; >vault >elsewhere | [[ b == b ]]",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; [[ a == a ]] | true note >vault",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "umask 022; true note >vault >elsewhere | [[ a == a ]]",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   sg_gate_free(gate);
   st_policy_free(emitter);
