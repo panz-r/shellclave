@@ -4467,6 +4467,16 @@ static void test_declared_source_fields(void) {
   model.shape_policy = shape;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(singleton_shape);
+  sg_effect_rule_t batch[] = {rule, rule, rule};
+  batch[0].id = 841;
+  batch[1].id = 842;
+  batch[2].id = 843;
+  batch[2].first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 3) == SG_OK);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 843);
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
