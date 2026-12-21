@@ -455,6 +455,42 @@ static void component_capacity(void) {
     CHECK(index.component[v] == 0);
 }
 
+static void component_cross_edges(void) {
+  /* A reachable SCC enters two already-completed SCCs in the DFS's
+   * numbering order. Parallel edges must not join distinct components.
+   * Another SCC, with a matching label, can enter but is not root-reachable. */
+  shell_flow_graph_t graph = {
+      .point_count = 8,
+      .points = {{.successor = {1, 1}, .successor_count = 2},
+                 {.successor = {0, 7}, .successor_count = 2},
+                 {.successor = {2, 7}, .successor_count = 2},
+                 {.successor = {0, 4}, .successor_count = 2},
+                 {.successor = {3, 2}, .successor_count = 2},
+                 {.successor = {6, 3}, .successor_count = 2},
+                 {.successor = {5}, .successor_count = 1},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached;
+  shell_flow_components_t index;
+  shell_flow_forward_index(&graph, 4, &reached);
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(index.count == 4);
+  CHECK(index.component[5] == SHELL_FLOW_NO_POINT &&
+        index.component[6] == SHELL_FLOW_NO_POINT);
+  CHECK(index.component[3] == index.component[4]);
+  CHECK(index.component[0] == index.component[1]);
+  CHECK(index.component[0] < index.component[3]);
+  CHECK(index.component[2] < index.component[4]);
+  CHECK(index.component[7] < index.component[0] &&
+        index.component[7] < index.component[2]);
+  CHECK(shell_flow_component_is_cyclic(&index, index.component[2]));
+  CHECK(!shell_flow_component_is_cyclic(&index, index.component[7]));
+  uint8_t labels[8] = {0, 0, 0, 0, 0, 5, 5, 5};
+  CHECK(shell_flow_label_repeat_components(&graph, &index, labels) ==
+        SHELL_FLOW_NO_POINT);
+  labels[2] = 9;
+  CHECK(shell_flow_label_repeat_components(&graph, &index, labels) == 2);
+}
+
 static void multi_plane_retries(void) {
   /* Each diamond picks exactly one of two equal labels. No route visits
    * both occurrences until the extra final point repeats the last label. */
@@ -2357,6 +2393,7 @@ int main(void) {
   larger_budget_oracle();
   all_four_point_graphs();
   component_capacity();
+  component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
   larger_graphs();
