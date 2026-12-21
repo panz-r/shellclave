@@ -3738,6 +3738,25 @@ static inline SHELL_NONNULL(1, 3) void route_seed_after(
 
 /* Entry has no available key. A proved successful return restores
  * only its own key. Command-declared resets apply after invocation. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    classify_command_phases(const shell_dep_graph_t *graph,
+                            const shell_flow_graph_t *flow,
+                            const uint16_t *phases,
+                            const sg_effect_clause_t *selector,
+                            route_keys_t *keys, uint8_t *labels,
+                            command_subject_index_t *subjects, uint16_t count) {
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < count; ++j) {
+    uint8_t owner = flow->points[phases[j]].owner;
+    labels[owner] = classified_command_key(&graph->nodes[owner], selector, keys,
+                                           &storage, &error, subjects, false);
+    if (error != SG_OK)
+      return error;
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     keyed_availability_witness(const sg_effect_step_t *step,
                                const shell_dep_graph_t *graph,
@@ -3789,14 +3808,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_OK;
 
   uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint8_t owner = flow->points[commands->success[j]].owner;
-    producer[owner] =
-        classified_command_key(&graph->nodes[owner], &step->rule.second, &keys,
-                               &storage, &error, subjects, false);
-    if (error != SG_OK)
-      return error;
-  }
+  error = classify_command_phases(graph, flow, commands->success,
+                                  &step->rule.second, &keys, producer, subjects,
+                                  commands->success_count);
+  if (error != SG_OK)
+    return error;
   uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t p =
       route_missing_barrier(flow, commands, observe, producer, barrier);
