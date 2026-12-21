@@ -293,3 +293,9 @@ file(WRITE "${aux_move_path}" "first\nstill-available\n")
 check_pipeline(+o 0
   "{ read -r a && [[ \"\$a\" == first ]] && ! { read -r b <&8; } 2>/dev/null; } 9<${aux_move_path} 8<&9- 0<&8-")
 file(REMOVE "${aux_move_path}")
+
+# A here string overrides the pipeline input and supplies one literal line.
+check_pipeline(+o 0 [=[false | { read -r line && [[ "$line" == "one two" ]]; } <<<"one two"]=])
+check_pipeline(+o 0 [=[read -r line <<<'' && [[ -z "$line" ]] ]=])
+check_pipeline(+o 0 [=[read -r line <<<a* && [[ "$line" == "a*" ]] ]=])
+check_pipeline(+o 0 [=[if true <<<literal; then true; else false; fi]=])

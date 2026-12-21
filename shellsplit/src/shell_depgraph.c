@@ -15060,8 +15060,15 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     int32_t g = dep_range_group(pipeline, r);
     if (g < 0 || !eligible[g])
       continue;
-    uint32_t owner = context->range_node[r];
-    if (owner == UINT32_MAX || context->execution->owner[r] != r ||
+    uint32_t stage_range = context->execution->owner[r];
+    uint32_t owner = context->range_node[stage_range];
+    /* The existing owner mapping attaches the lexical document to this
+     * command. Only its admitted setup can absorb the nonstage range. */
+    if (stage_range != r && owner != UINT32_MAX &&
+        shell_execution_document(&fast->cmds[r]) &&
+        graph->nodes[owner].cmd.status_file_redirections)
+      continue;
+    if (owner == UINT32_MAX || stage_range != r ||
         !context->execution->stage[r]) {
       eligible[g] = false;
       continue;
@@ -35110,6 +35117,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
          exec_analysis.kind == DEP_EXEC_NONE);
     bool local_file_bindings =
         file_redirections && (setup_in_pipeline || direct_setup_owner);
+    bool has_ordinary_redirection = false;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35117,6 +35125,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         redirect_only = false;
         continue;
       }
+      has_ordinary_redirection = true;
       node->cmd.has_redirections = true;
       if (file_redirections) {
         if (kind == DEP_REDIRECT_DUP && local_file_bindings &&
@@ -35219,12 +35228,21 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Install each inline document once before expanding later redirect
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
+    bool single_input_setup =
+        setup_foreground && direct_setup_owner && !has_ordinary_redirection &&
+        (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
+    bool seen_document = false;
     for (uint32_t fragment = si;
          fragment < fast->count && execution->owner[fragment] == si;
          fragment++) {
       const shell_range_t *document_range = &lexical_documents[fragment];
       if (!shell_execution_document(document_range))
         continue;
+      single_input_setup &= !seen_document;
+      seen_document = true;
+      node->cmd.has_redirections = true;
+      node->cmd.status_file_redirections = false;
+      node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
       const char *value = NULL, *name = NULL;
       uint32_t value_len = 0, name_len = 0;
@@ -35264,9 +35282,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (argv_presence == DEP_ARGV_EMPTY &&
           (fd == 0 || fd == SHELL_DEP_FD_NAMED))
         expansion_status[source_event].isolated_setup = true;
-      node->cmd.has_redirections = true;
-      node->cmd.status_file_redirections = false;
-      node->cmd.status_redirect_only = false;
       if (!add_document_read(out, max_nodes, max_edges, cmd_node_idx, kind,
                              name, name_len, value, value_len, fd, flags,
                              &out->status, &stage_document[fragment],
@@ -35275,6 +35290,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         continue;
       }
+      /* A single literal input supplies bytes before invocation. Keep
+       * routing in the document edge; it is not a named-file read. Mixed
+       * setup needs a joint ordering proof and stays outside this slice. */
+      if (single_input_setup && shell_dep_setup_fd(fd) &&
+          kind == SHELL_DOC_HERESTRING && value_len &&
+          !shell_source_word_has_dynamic_syntax_in_context(
+              value, value_len, SHELL_SOURCE_WORD_HERESTRING))
+        node->cmd.status_file_redirections = true;
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;
         uint32_t fd_name_len = 0;

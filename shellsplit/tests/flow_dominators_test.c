@@ -1316,14 +1316,14 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "umask 077 | [[ a == a ]]",
       "true <\"$input\" | [[ a == a ]]",
       "[[ a == a ]] | false 1>&2",
-      "[[ a == a ]] | true <<<literal",
+      "[[ a == a ]] | true <<<\"$payload\"",
       "true <fixture | false | [[ a == a ]]",
       "[[ a == a ]] <fixture | true <another",
       "[[ a == a ]] <fixture | true",
       "worker | [[ a == a ]] <fixture",
       "[[ a == a ]] <fixture | (( 1 )) <another",
       "[[ a == a ]] 1>&2 | [[ b == b ]]",
-      "[[ a == a ]] | (( 1 )) <<<literal",
+      "[[ a == a ]] | (( 1 )) <<<\"$payload\"",
       "[[ a == a ]] | >\"$DEST\"",
       "[[ a == a ]] | 10>receipt",
       "[[ a == a ]] | <<<literal",
@@ -1397,7 +1397,7 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | true >receipt 1<fixture 2>&1",
       "[[ a == a ]] | true >&receipt",
       "[[ a == a ]] &>first | &>>second",
-      "[[ a == a ]] | worker <<<literal",
+      "[[ a == a ]] | worker <<<\"$payload\"",
       "[[ a == a ]] | command worker",
       "time worker | [[ a == a ]]",
       "worker | [[ a == a ]] & proceed",
@@ -1597,6 +1597,14 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("true <<<input | [[ a == a ]]", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("false <<<input | [[ a != a ]]", false,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true <<<literal", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true <<<''", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture operand", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture", true,
@@ -1749,6 +1757,12 @@ static void expect_passive_pipeline_setup(const char *source,
 }
 
 static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) <<<literal",
+                                SHELL_COMMAND_ARITHMETIC, false,
+                                SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("[[ a == a ]] <<<literal | (( 1 ))",
+                                SHELL_COMMAND_CONDITIONAL, true,
+                                SHELL_STATUS_SUCCESS);
   expect_passive_pipeline_setup("[[ a == a ]] | [[ b == b ]] <fixture",
                                 SHELL_COMMAND_CONDITIONAL, false,
                                 SHELL_STATUS_EITHER);
@@ -2107,6 +2121,8 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker <<<literal", true, false,
+                             SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker 3<input | [[ a == a ]]", false, false,
                              SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("worker 9<>input | [[ a == a ]]", false, false,
@@ -2742,6 +2758,8 @@ static void compact_routes(void) {
       {"! verify <config || deploy", 11, 12},
       {"{ verify; } && deploy", 11, 11},
       {"{ verify; } >log && deploy", 11, 12},
+      {"if verify <<<input; then deploy; fi", 11, 12},
+      {"{ verify <<<input; } && deploy", 12, 13},
       {"if verify; then deploy; fi", 10, 10},
       {"if verify; then deploy; fi >log", 10, 11},
       {"case build in build) verify;; esac && deploy", 11, 11},
@@ -3061,6 +3079,9 @@ static void uncertified_compounds(void) {
       "{ { verify; } 0<&9; } 9<config && deploy",
       "{ verify; } 9<input 9<&9- && deploy",
       "{ verify; } 9<input {holder}<&9 && deploy",
+      "{ verify; } <<'EOF' && deploy\ntext\nEOF\n",
+      "{ verify <<<\"$payload\"; } && deploy",
+      "{ verify <<<data >receipt; } && deploy",
       "{ verify; } 10>log && deploy",
       "{ verify; } <<<data && deploy",
       "{ verify; } >log 2>&1 <<<data && deploy",
@@ -3824,6 +3845,8 @@ static void predicate_file_setup_points(void) {
       "(( 0 )) 9>>trace 8>& 9- 2>&8-",
       "[[ -n ready ]] 9<input 9<&- 9>receipt 8>&9",
       "(( 0 )) 9>trace 9>&- 9<input 0<&9",
+      "[[ -n ready ]] <<<\"one two\"",
+      "(( 0 )) 8<<<literal",
       "[[ -n ready ]] >receipt",
       "[[ -z ready ]] <config",
       "(( 1 )) 2>>trace",
@@ -4010,11 +4033,17 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 9<>state 9>&- 9<&- && next",
       "[[ -n x ]] 9<input 9>output 0<&9 && next",
       "[[ -n x ]] 9>output 9<input 8>&9 && next",
+      "[[ -n x ]] <<<first <<<second && next",
+      "[[ -n x ]] <<<first >receipt && next",
+      "[[ -n x ]] 10<<<value && next",
+      "[[ -n x ]] <<<~user && next",
+      "[[ -n x ]] <<<\"${payload:-literal}\" && next",
+      "[[ -n x ]] <<EOF && next\n$payload\nEOF\n",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
       "[[ -n x ]] >receipt 1<config 2>&1 && next",
-      "[[ -n x ]] <<< text && next",
+      "[[ -n x ]] <<<\"$payload\" && next",
       "[[ -n x ]] >\"$DEST\" && next",
       "time (( 1 )) >receipt && next",
       "[[ -z x ]] >receipt | [[ -n x ]] >other && next",

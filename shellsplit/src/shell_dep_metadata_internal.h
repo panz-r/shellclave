@@ -12,6 +12,10 @@ static inline bool shell_dep_setup_fd(uint32_t fd) {
   return fd <= DEP_SETUP_FD_MAX;
 }
 
+static inline bool shell_dep_inline_input(shell_dep_doc_kind_t kind) {
+  return kind == SHELL_DOC_HERESTRING || kind == SHELL_DOC_HEREDOC;
+}
+
 /* The reserved endpoint representation belongs to Shellsplit. */
 enum {
   DEP_ENDPOINT_TERMINAL_PIPE = 1,

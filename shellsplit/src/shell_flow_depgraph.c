@@ -55,6 +55,11 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
                                                    const shell_dep_node_t *to) {
   if (edge->dir != SHELL_DIR_FORWARD)
     return false;
+  if ((edge->type == SHELL_EDGE_READ || edge->type == SHELL_EDGE_FD_OPEN) &&
+      !edge->flags && from->type == SHELL_NODE_DOC &&
+      shell_dep_inline_input(from->doc.kind) &&
+      shell_dep_setup_fd(edge->target_fd) && control_file_owner(to))
+    return true;
   bool setup = edge->type == SHELL_EDGE_FD_OPEN;
   if (setup && (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
     return false;
@@ -155,7 +160,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         shell_dep_is_terminal_pipe(node) ||
         (node->type == SHELL_NODE_DOC &&
          (node->doc.kind == SHELL_DOC_FILE ||
-          node->doc.kind == SHELL_DOC_ENVVAR)) ||
+          node->doc.kind == SHELL_DOC_ENVVAR ||
+          shell_dep_inline_input(node->doc.kind))) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
       continue;
     if (control_case_excluded(node)) {

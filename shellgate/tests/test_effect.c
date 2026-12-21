@@ -315,6 +315,10 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ worker --batch; } <<'END'\ntext\nEND\n", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exit 0; worker --batch 3<<<payload", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker --batch 3<<<payload", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker --batch </dev/null", &limits, SG_EFFECT_MATCH,
@@ -5940,6 +5944,15 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ true signed >receipt 1>&-; deploy; }", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
+                        SHELL_FEAT_CONDITIONALS | SHELL_FEAT_CASE)) == SG_OK);
+  check(gate, "true signed <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true signed <<<receipt || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "if true signed <<<receipt; then deploy; fi", SG_EFFECT_NO_MATCH,
+        0, 0);
   check(gate, "{ true signed; } 9>receipt 1>&9 && deploy", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "{ true signed; } 9>receipt 1>&9 || deploy", SG_EFFECT_UNKNOWN,
@@ -6368,6 +6381,12 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; ! [[ -n x ]] >vault 2>&1", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_HERESTRING |
+                                            SHELL_FEAT_HEREDOC |
+                                            SHELL_FEAT_CONDITIONALS)) == SG_OK);
+  check_with_limits(gate, "umask 000; emit row <<<vault", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; { umask 077; emit row; } 9>vault 8>&9-",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 077; { umask 000; emit row; } 9>vault 8>&9-",
