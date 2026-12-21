@@ -20990,6 +20990,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
+      node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
@@ -34853,6 +34854,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
     node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
+    node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
     node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
@@ -37018,6 +37020,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
+      node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       if (node->cmd.effective_command_known &&
           node->cmd.effective_command_token >= node->cmd.token_count) {
         node->cmd.effective_command_known = false;

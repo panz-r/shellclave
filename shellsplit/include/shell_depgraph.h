@@ -601,6 +601,18 @@ enum {
   SHELL_DEP_UMASK_COPY = 1u << 27,
 };
 
+/* Invocation environment behavior in the supported current-shell CFG.
+ * Zero leaves inherited-export facts unproved across invocation. */
+enum {
+  SHELL_DEP_ENV_OPAQUE = 0,
+  SHELL_DEP_ENV_PRESERVE,
+  SHELL_DEP_ENV_EXTERNAL,
+  SHELL_DEP_ENV_NAME_BITS = (1u << 14) - 1u,
+  SHELL_DEP_ENV_EXPORT = 1u << 14,
+  SHELL_DEP_ENV_REMOVE_EXPORT = 2u << 14,
+  SHELL_DEP_ENV_UNSET = 3u << 14,
+};
+
 typedef enum {
   SHELL_DEP_IF_LIST_NONE = 0,
   SHELL_DEP_IF_LIST_CONDITION,
@@ -739,6 +751,10 @@ typedef struct {
   /* A foreground list stage made solely of certified pathname opens.
    * There is no assignment, argument evaluation, or command invocation. */
   bool status_redirect_only;
+  /* Static invocation environment certificate. A name-changing opcode
+   * includes the length of the identifier prefix on its retained operand.
+   * Isolated, imported and lowered commands do not export this fact. */
+  uint16_t status_env;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
