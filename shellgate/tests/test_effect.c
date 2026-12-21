@@ -3349,6 +3349,26 @@ static void test_pipe_environment_precedence(void) {
   sg_deciding_policy_t deciding = sg_result_deciding_policy(&result);
   CHECK(deciding.kind == SG_DECIDING_POLICY_EFFECT &&
         deciding.effect_rule_id == 167);
+  rules[0] = rule;
+  rules[1] = rule;
+  rules[1].id = 168;
+  rules[1].first.environment_precedence = "JOB_COLLATE:JOB_ALL:JOB_LANG";
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate,
+        "JOB_ALL=C JOB_COLLATE=alpha sort_rows | "
+        "JOB_ALL=C JOB_COLLATE=beta join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 168);
+  rules[1].action = SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
+  rules[1].first.kind = SG_EFFECT_COMMAND_ENV_PREFIX;
+  rules[1].first.environment_name = "JOB_COLLATE";
+  rules[1].first.environment_name_length = sizeof("JOB_COLLATE") - 1u;
+  rules[1].second = rules[1].first;
+  rules[1].second.owner_policy = join;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate,
+        "JOB_ALL=C JOB_COLLATE=alpha sort_rows | "
+        "JOB_ALL=C JOB_COLLATE=beta join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 168);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
