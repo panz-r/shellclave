@@ -633,6 +633,42 @@ uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t shell_flow_label_barrier_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    const uint64_t *seeds, const uint8_t *observe, const uint8_t *barrier,
+    uint8_t first_label) {
+  uint64_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, 0, graph->point_count * sizeof(*incoming));
+  flow_label_work_t work;
+  flow_label_work_reset(&work, graph->point_count);
+  for (uint16_t c = index->count; c; --c) {
+    for (uint16_t j = index->offsets[c - 1u]; j < index->offsets[c]; ++j) {
+      uint16_t at = index->points[j];
+      if (incoming[at] | seeds[at])
+        flow_label_push(&work, at);
+    }
+    while (work.count) {
+      uint16_t at = flow_label_pop(&work);
+      uint64_t bits = flow_label_transfer(incoming[at], seeds[at], barrier[at],
+                                          first_label);
+      if (bits & shell_flow_label_bit(observe[at], first_label))
+        return at;
+      if (!bits)
+        continue;
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+      for (uint16_t e = 0; e < next.count; ++e) {
+        uint16_t to = next.points[e];
+        if (bits & ~incoming[to]) {
+          incoming[to] |= bits;
+          if (index->component[to] == c - 1u)
+            flow_label_push(&work, to);
+        }
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 typedef struct {
   uint8_t lane[UINT8_MAX + 1u];
   bool seen[UINT8_MAX + 1u];

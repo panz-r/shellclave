@@ -441,6 +441,16 @@ uint16_t shell_flow_label_barrier_ordered(
     const uint64_t *seeds, const uint8_t *observe, const uint8_t *barrier,
     uint8_t first_label) SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Same plane semantics scheduled by the strong components of the
+ * intended root's closure. Inter-component transfers happen in one forward
+ * pass; only edges within a component can put a processed point back on the
+ * worklist. Each bit can enter a point's incoming state at most once.
+ * The unchanged index belongs to graph. No recursion or allocation. */
+uint16_t shell_flow_label_barrier_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    const uint64_t *seeds, const uint8_t *observe, const uint8_t *barrier,
+    uint8_t first_label) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Same plane semantics on arbitrary topology. reached is the full
  * forward closure of a root in graph. Seeds outside it are ignored.
  * Transfers are monotone, each point has at most one queued occurrence,
