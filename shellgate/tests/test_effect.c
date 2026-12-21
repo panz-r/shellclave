@@ -3937,6 +3937,24 @@ static void test_declared_key_cleanup(void) {
   clean.argument = 1;
   clean.operand_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Independent two-arm oracle: a reached arm covers A only if it
+   * attempts A's release, regardless of which modeled exit it reaches. */
+  static const char *arms[] = {"release_job A", "release_job B", "exit 1"};
+  static const char *conds[] = {"true", "false", "probe"};
+  for (unsigned c = 0; c < 3; ++c) {
+    for (unsigned l = 0; l < 3; ++l) {
+      for (unsigned r = 0; r < 3; ++r) {
+        char source[256];
+        int n = snprintf(source, sizeof source,
+                         "reserve_job A && { if %s; then %s; else %s; fi; }",
+                         conds[c], arms[l], arms[r]);
+        CHECK(n > 0 && (size_t)n < sizeof source);
+        bool unclear = (c != 1 && l != 0) || (c != 0 && r != 0);
+        check(gate, source, unclear ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+              unclear ? SG_VERDICT_DENY : 0, unclear ? 953 : 0);
+      }
+    }
+  }
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
