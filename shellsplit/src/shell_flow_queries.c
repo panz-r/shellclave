@@ -715,6 +715,51 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t
+shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
+                                   const shell_flow_components_t *index,
+                                   const uint8_t *labels) {
+  flow_repeat_lanes_t lanes = {0};
+  for (uint16_t c = 0; c < index->count; ++c) {
+    if (shell_flow_component_is_cyclic(index, c)) {
+      for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j)
+        if (labels[index->points[j]])
+          return index->points[j];
+    } else {
+      flow_repeat_register(&lanes, labels[index->points[index->offsets[c]]]);
+    }
+  }
+
+  /* All remaining observations are in singleton, noncyclic components.
+   * Any path entering a label-free component can reach each of its exits.
+   * The OR join tracks possible prior observations, not visit counts. */
+  for (unsigned base = 1; base <= lanes.count; base += 64u) {
+    uint64_t before[SHELL_FLOW_MAX_POINTS];
+    memset(before, 0, index->count * sizeof(*before));
+    for (uint16_t i = index->count; i; --i) {
+      uint16_t c = i - 1u, first = index->offsets[c], end = index->offsets[i];
+      uint16_t point = index->points[first];
+      uint64_t bits = before[c];
+      uint64_t own = shell_flow_label_bit(lanes.lane[labels[point]], base);
+      if (bits & own)
+        return point;
+      bits |= own;
+      if (!bits)
+        continue;
+      for (uint16_t j = first; j < end; ++j) {
+        shell_flow_adjacency_t next =
+            shell_flow_outgoing(graph, index->points[j]);
+        for (uint16_t e = 0; e < next.count; ++e) {
+          uint16_t to = index->component[next.points[e]];
+          if (to != c)
+            before[to] |= bits;
+        }
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  const shell_flow_order_t *order,

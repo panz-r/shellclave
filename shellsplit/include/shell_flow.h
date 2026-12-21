@@ -546,6 +546,15 @@ uint16_t shell_flow_label_third_distinct_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
 
+/* Retry query using existing strongly connected components of the intended
+ * root's full forward closure. labels is a separate point_count-byte array;
+ * zero means no observation. A label in a cyclic component can repeat even
+ * with no other occurrence. Otherwise at most four linear 64-label passes
+ * over the condensation suffice. Returns a model witness or NO_POINT. */
+uint16_t shell_flow_label_repeat_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
