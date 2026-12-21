@@ -1597,6 +1597,10 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true <<'EOF'\ntext\nEOF\n", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true <<'EOF'\nEOF\n", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("true <<<input | [[ a == a ]]", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("false <<<input | [[ a != a ]]", false,
@@ -3847,6 +3851,8 @@ static void predicate_file_setup_points(void) {
       "(( 0 )) 9>trace 9>&- 9<input 0<&9",
       "[[ -n ready ]] <<<\"one two\"",
       "(( 0 )) 8<<<literal",
+      "[[ -n ready ]] <<'EOF'\n$raw\nEOF\n",
+      "(( 0 )) 9<<-'EOF'\n\tliteral\n\tEOF\n",
       "[[ -n ready ]] >receipt",
       "[[ -z ready ]] <config",
       "(( 1 )) 2>>trace",

@@ -743,7 +743,7 @@ typedef struct {
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
   /* A supported foreground stage whose explicit setup consists of one static
-   * here-string or static pathname opens: input,
+   * here-string, one quoted here-document, or static pathname opens: input,
    * output, append or read-write on numbered fd 0 through 9, and combined
    * output or append on fd 1 and 2. A combined or read-write redirect can have
    * two bindings for a single file open. In a certified stage a numeric

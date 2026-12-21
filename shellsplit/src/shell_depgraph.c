@@ -35294,9 +35294,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
        * routing in the document edge; it is not a named-file read. Mixed
        * setup needs a joint ordering proof and stays outside this slice. */
       if (single_input_setup && shell_dep_setup_fd(fd) &&
-          kind == SHELL_DOC_HERESTRING && value_len &&
-          !shell_source_word_has_dynamic_syntax_in_context(
-              value, value_len, SHELL_SOURCE_WORD_HERESTRING))
+          ((kind == SHELL_DOC_HEREDOC &&
+            (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
+           (kind == SHELL_DOC_HERESTRING && value_len &&
+            !shell_source_word_has_dynamic_syntax_in_context(
+                value, value_len, SHELL_SOURCE_WORD_HERESTRING))))
         node->cmd.status_file_redirections = true;
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;

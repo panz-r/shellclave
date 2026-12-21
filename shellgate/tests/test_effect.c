@@ -319,6 +319,8 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch 3<<<payload", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "exit 0; worker --batch 3<<'END'\ntext\nEND\n",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker --batch </dev/null", &limits, SG_EFFECT_MATCH,
@@ -6387,6 +6389,8 @@ static void test_setup_umask_policy(void) {
                                             SHELL_FEAT_CONDITIONALS)) == SG_OK);
   check_with_limits(gate, "umask 000; emit row <<<vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row <<'EOF'\nvault\nEOF\n",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; { umask 077; emit row; } 9>vault 8>&9-",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 077; { umask 000; emit row; } 9>vault 8>&9-",

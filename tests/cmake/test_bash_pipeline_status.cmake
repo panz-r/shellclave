@@ -298,4 +298,10 @@ file(REMOVE "${aux_move_path}")
 check_pipeline(+o 0 [=[false | { read -r line && [[ "$line" == "one two" ]]; } <<<"one two"]=])
 check_pipeline(+o 0 [=[read -r line <<<'' && [[ -z "$line" ]] ]=])
 check_pipeline(+o 0 [=[read -r line <<<a* && [[ "$line" == "a*" ]] ]=])
+
+# Quoting the delimiter preserves dollar signs; <<- strips leading tabs.
+check_pipeline(+o 0 [=[read -r line <<-'EOF'
+	$literal
+	EOF
+[[ "$line" == '$literal' ]] ]=])
 check_pipeline(+o 0 [=[if true <<<literal; then true; else false; fi]=])
