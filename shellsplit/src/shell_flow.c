@@ -32,6 +32,19 @@ typedef struct {
   uint8_t head;
 } control_list_job_t;
 
+/* A returning status recipe consumes the status possibilities as supplied
+ * by its producer, regardless of which observation precedes this point. */
+static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
+                                                   uint16_t stage,
+                                                   uint8_t flags,
+                                                   uint16_t success,
+                                                   uint16_t failure) {
+  if (flags & CONTROL_RETURNS_SUCCESS)
+    control_link(out, stage, success);
+  if (flags & CONTROL_RETURNS_FAILURE)
+    control_link(out, stage, failure);
+}
+
 /* A status-list head is scheduled once; all its stages then share the two
  * enclosing continuations. The explicit worklist bounds stack use even for
  * deeply nested conditionals. */
@@ -88,10 +101,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage, setup_failure);
           ++stage;
         }
-        if (recipe.flags & CONTROL_RETURNS_SUCCESS)
-          control_link(out, stage, success);
-        if (recipe.flags & CONTROL_RETURNS_FAILURE)
-          control_link(out, stage, failure);
+        control_return_status(out, stage, recipe.flags, success, failure);
         continue;
       }
       if (recipe.kind <= CONTROL_MUST_EXIT) {
