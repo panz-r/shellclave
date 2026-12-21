@@ -13832,6 +13832,9 @@ static SHELL_NONNULL(1) uint16_t
     const dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
     if (export_target && dep_token_static_equals(&option, "-n"))
       return dep_environment_removal(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+    if (dep_token_static_equals(&target, "unset") &&
+        dep_token_static_equals(&option, "-v"))
+      return dep_environment_removal(cmd, SHELL_DEP_ENV_UNSET);
   }
   return SHELL_DEP_ENV_OPAQUE;
 }
