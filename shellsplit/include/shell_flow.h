@@ -413,6 +413,18 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       const uint8_t *stop, uint8_t label_count)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Component-scheduled exit bypass on the intended root's closure.
+ * reverse must belong to graph, and index describes its unchanged topology.
+ * Observations and exits outside the closure do not participate. Incoming
+ * edges stay in the closure, and only intra-component transfers can
+ * reactivate a point in the worklist. Each label enters a point's state at
+ * most once; no allocation or recursion. */
+uint16_t shell_flow_label_exit_bypass_components(
+    const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
+    const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
+    const uint8_t *observe, const uint8_t *stop, uint8_t label_count)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Encode a nonzero label in a plane starting at first_label (nonzero).
  * Labels outside it have no bit. A plane may end at label 255. */
 static inline uint64_t shell_flow_label_bit(uint8_t label,

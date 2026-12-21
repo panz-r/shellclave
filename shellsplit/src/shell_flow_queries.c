@@ -571,6 +571,49 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t shell_flow_label_exit_bypass_components(
+    const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
+    const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
+    const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
+  uint16_t n = graph->point_count;
+  for (unsigned base = 1; base <= label_count; base += 64u) {
+    uint64_t exits_mask = shell_flow_label_plane(base, label_count);
+    uint64_t state[SHELL_FLOW_MAX_POINTS];
+    flow_label_work_t work;
+    memset(state, 0, n * sizeof(*state));
+    flow_label_work_reset(&work, n);
+    for (uint16_t c = 0; c < index->count; ++c) {
+      for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j) {
+        uint16_t at = index->points[j];
+        if (shell_flow_point_contains(exits, at))
+          state[at] |= exits_mask & ~shell_flow_label_bit(stop[at], base);
+        if (state[at])
+          flow_label_push(&work, at);
+      }
+      while (work.count) {
+        uint16_t at = flow_label_pop(&work);
+        uint64_t bits = state[at];
+        if (bits & shell_flow_label_bit(observe[at], base))
+          return at;
+        shell_flow_adjacency_t pred = shell_flow_incoming(reverse, at);
+        for (uint16_t e = 0; e < pred.count; ++e) {
+          uint16_t from = pred.points[e], component = index->component[from];
+          if (component == SHELL_FLOW_NO_POINT)
+            continue;
+          uint64_t added =
+              bits & ~state[from] & ~shell_flow_label_bit(stop[from], base);
+          if (added) {
+            state[from] |= added;
+            if (component == c)
+              flow_label_push(&work, from);
+          }
+        }
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
                                            uint8_t barrier, uint8_t base) {
   return (before | seed) & ~shell_flow_label_bit(barrier, base);
