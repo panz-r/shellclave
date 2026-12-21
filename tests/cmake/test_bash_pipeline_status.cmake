@@ -72,3 +72,12 @@ check_pipeline(+o 0 [=[{ ! [[ a == a ]] | [[ b == b ]] </dev/null/missing; } 2>/
 check_pipeline(+o 0 [=[{ [[ a == a ]] </dev/null/missing | (( 1 )); } 2>/dev/null]=])
 check_pipeline(-o 1 [=[{ [[ a == a ]] </dev/null/missing | (( 1 )); } 2>/dev/null]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | (( 1 )) </dev/null]=])
+
+# A redirect-only stage returns setup status, with no executable command.
+check_pipeline(+o 0 [=[[[ a == a ]] | >/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | >/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | >/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ >/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ >/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+# Bash can run a commandless stdin open in a separate child.
+check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing; } 2>/dev/null]=])
