@@ -4138,6 +4138,22 @@ static void test_declared_fresh_key(void) {
   produce.operand_prefix = consume.operand_prefix =
       (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t bad = rule;
+  bad.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.second.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  sg_effect_clause_t file_invalid = invalidator;
+  file_invalid.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  bad.invalidator = &file_invalid;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  check(gate, "build_job A && { build_job A || send_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
