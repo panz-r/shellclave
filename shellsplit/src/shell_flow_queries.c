@@ -430,13 +430,16 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
   if (point->kind != SHELL_FLOW_INVOKE &&
       point->kind != SHELL_FLOW_RETURN_SUCCESS)
     return before;
-  uint16_t effect = dep->nodes[point->owner].cmd.status_umask;
+  uint32_t effect = dep->nodes[point->owner].cmd.status_umask;
   if (point->kind == SHELL_FLOW_INVOKE)
     return effect == SHELL_DEP_UMASK_UNKNOWN ? 0 : before;
-  if (effect < SHELL_DEP_UMASK_EXACT_BASE)
+  if (effect < SHELL_DEP_UMASK_TRANSFER)
     return before;
-  uint16_t mask = effect - SHELL_DEP_UMASK_EXACT_BASE;
-  return mask | ((uint32_t)(SHELL_DEP_UMASK_BITS ^ mask) << 16);
+  /* Transfer payload and point state use identical set/clear lanes. */
+  uint32_t forced = effect ^ SHELL_DEP_UMASK_TRANSFER;
+  uint32_t changed = forced | (forced >> SHELL_DEP_UMASK_CLEAR_SHIFT);
+  return (before & ~(changed | (changed << SHELL_DEP_UMASK_CLEAR_SHIFT))) |
+         forced;
 }
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
@@ -454,15 +457,15 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
 }
 
 /* Both phases read the same point-state plane. NULL is the constant
- * unknown-entry solution when there is no reachable exact setter. */
+ * unknown-entry solution when no reachable transition can add a guarantee. */
 static SHELL_NONNULL(1, 2, 5) void flow_umask_project(
     const shell_flow_graph_t *graph, const uint16_t *points, uint16_t count,
     const uint32_t *incoming, shell_flow_umask_bits_t *owners) {
   for (uint16_t j = 0; j < count; ++j) {
     uint16_t id = points[j];
     uint32_t value = incoming ? incoming[id] : 0;
-    owners[graph->points[id].owner] =
-        (shell_flow_umask_bits_t){(uint16_t)value, (uint16_t)(value >> 16)};
+    owners[graph->points[id].owner] = (shell_flow_umask_bits_t){
+        (uint16_t)value, (uint16_t)(value >> SHELL_DEP_UMASK_CLEAR_SHIFT)};
   }
 }
 
@@ -473,11 +476,11 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   shell_flow_umask_index_t *out,
                                   shell_flow_umask_setup_index_t *setup) {
   /* Unknown entry cannot gain bits through an unchanged or opaque
-   * transition. Most scripts contain no reached exact setter at all. */
+   * transition. Most scripts have no reachable transfer of known bits. */
   uint16_t j = 0;
   for (; j < commands->success_count; ++j) {
     uint8_t owner = graph->points[commands->success[j]].owner;
-    if (dep->nodes[owner].cmd.status_umask >= SHELL_DEP_UMASK_EXACT_BASE)
+    if (dep->nodes[owner].cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER)
       break;
   }
   if (j == commands->success_count) {

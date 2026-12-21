@@ -588,12 +588,14 @@ typedef enum {
 } shell_dep_return_status_t;
 
 /* Current-shell umask effect of a certified reached builtin invocation.
- * Exact states use EXACT_BASE + mode, with 0000..0777 as the mode domain. */
+ * A precise transfer contains disjoint forced-set and forced-clear bits.
+ * Untouched bits keep their incoming values. Apply it on raw success. */
 enum {
   SHELL_DEP_UMASK_NONE = 0, /* No modeled mutation. */
   SHELL_DEP_UMASK_UNKNOWN,  /* May mutate; no precise transition. */
-  SHELL_DEP_UMASK_EXACT_BASE,
   SHELL_DEP_UMASK_BITS = 0777u,
+  SHELL_DEP_UMASK_CLEAR_SHIFT = 16,
+  SHELL_DEP_UMASK_TRANSFER = 1u << (SHELL_DEP_UMASK_CLEAR_SHIFT + 9),
 };
 
 typedef enum {
@@ -734,14 +736,14 @@ typedef struct {
   /* A foreground list stage made solely of certified pathname opens.
    * There is no assignment, argument evaluation, or command invocation. */
   bool status_redirect_only;
-  /* Applies to the current shell, not its isolated children. Imported and
-   * lowered owners carry no transition into the enclosing analysis unit. */
-  uint16_t status_umask;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
   uint32_t token_lens[SHELL_DEP_MAX_TOKENS];
   uint32_t token_count;
+  /* Applies to the current shell, not its isolated children. Imported and
+   * lowered owners carry no transition into the enclosing analysis unit. */
+  uint32_t status_umask;
   /* Only the opt-in abstract predicate entry APIs sets these fields. Each
    * bit indexes tokens[] (not an expanded or synthetic argv). Both masks
    * are disjoint, exclude bit zero, and establish exactly one argument:

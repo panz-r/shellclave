@@ -11938,8 +11938,13 @@ static SHELL_NONNULL(1) bool dep_umask_presentation_option(
          seen;
 }
 
+static inline uint32_t dep_umask_transfer(unsigned set, unsigned clear) {
+  return SHELL_DEP_UMASK_TRANSFER | (clear << SHELL_DEP_UMASK_CLEAR_SHIFT) |
+         set;
+}
+
 typedef struct {
-  uint16_t transition;
+  uint32_t transition;
   bool bad_number;
 } dep_umask_mode_t;
 
@@ -11975,8 +11980,9 @@ static SHELL_NONNULL(1) dep_umask_mode_t
     for (uint32_t j = i + 1; j < tokens->count; ++j)
       if (!dep_skip_nonargument(tokens, &j))
         return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
-    return (dep_umask_mode_t){.transition =
-                                  SHELL_DEP_UMASK_EXACT_BASE + number.value};
+    return (dep_umask_mode_t){
+        .transition = dep_umask_transfer(number.value,
+                                         SHELL_DEP_UMASK_BITS ^ number.value)};
   }
   return (dep_umask_mode_t){0};
 }
@@ -36087,7 +36093,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_foreground_transfer(&node->cmd) &&
           dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)) {
         node->cmd.status_umask = mode.transition;
-        if (mode.transition >= SHELL_DEP_UMASK_EXACT_BASE)
+        if (mode.transition >= SHELL_DEP_UMASK_TRANSFER)
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
       if (effective_builtin &&

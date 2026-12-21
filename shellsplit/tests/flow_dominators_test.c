@@ -3114,10 +3114,11 @@ static void umask_certificate_boundary(void) {
     shell_dep_node_t *node = &graph.nodes[i];
     if (node->type != SHELL_NODE_CMD)
       continue;
-    uint16_t old = node->cmd.status_umask;
-    node->cmd.status_umask = SHELL_DEP_UMASK_EXACT_BASE + 022;
+    uint32_t old = node->cmd.status_umask;
+    node->cmd.status_umask = SHELL_DEP_UMASK_TRANSFER |
+                             (0755u << SHELL_DEP_UMASK_CLEAR_SHIFT) | 022u;
     CHECK(!shell_dep_graph_validate(&graph).valid);
-    node->cmd.status_umask = UINT16_MAX;
+    node->cmd.status_umask = UINT32_MAX;
     CHECK(!shell_dep_graph_validate(&graph).valid);
     node->cmd.status_umask = old;
     ++checked;

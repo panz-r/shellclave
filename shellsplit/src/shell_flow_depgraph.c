@@ -20,7 +20,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          node->cmd.effective_command_known &&
          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
           node->cmd.status_builtin_return ||
-          node->cmd.status_umask >= SHELL_DEP_UMASK_EXACT_BASE ||
+          node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
            node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
          !node->cmd.backgrounded &&
@@ -101,7 +101,7 @@ static SHELL_NONNULL(1) control_stage_t
       kind = CONTROL_MUST_EXIT;
     uint8_t raw = SHELL_STATUS_EITHER;
     if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS ||
-        node->cmd.status_umask >= SHELL_DEP_UMASK_EXACT_BASE)
+        node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER)
       raw = SHELL_STATUS_SUCCESS;
     else if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_FAILURE)
       raw = SHELL_STATUS_FAILURE;
