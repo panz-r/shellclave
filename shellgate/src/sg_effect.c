@@ -264,8 +264,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
-      (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-       r->first.kind == SG_EFFECT_COMMAND_KEY))
+      (r->first.kind == SG_EFFECT_COMMAND_KEY &&
+       (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+        r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)))
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
@@ -3348,9 +3349,32 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Without a certified CFG, any possible creator leaves keyed cleanup
+ * unproved. Retained operands do not establish exit coverage. */
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    unmodeled_key_cleanup(const shell_dep_graph_t *graph,
+                          const sg_effect_clause_t *creator,
+                          command_subject_index_t *subjects,
+                          uint8_t *owner_out) {
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t i = 0; i < graph->node_count; ++i) {
+    sg_effect_operand_bytes_t key;
+    fact_truth_t match = selected_command_key(&graph->nodes[i], creator,
+                                              &storage, &key, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (match != FACT_NO) {
+      *owner_out = (uint8_t)i;
+      break;
+    }
+  }
+  return SG_OK;
+}
+
 /* Both selectors are path-free. Intern only keys mentioned by creators;
  * a cleanup for any other key cannot discharge a selected obligation. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     keyed_cleanup_witness(const sg_effect_step_t *step,
                           const shell_dep_graph_t *graph,
                           const shell_flow_graph_t *flow,
@@ -3360,15 +3384,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           flow_order_cache_t *schedule, uint32_t *visits,
                           uint8_t *owner_out,
                           command_subject_index_t *subjects) {
-  unsigned size = flow->point_count;
+  unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += size;
+  *owner_out = SHELL_FLOW_NO_OWNER;
+  if (!flow)
+    return unmodeled_key_cleanup(graph, &step->rule.first, subjects, owner_out);
   route_keys_t keys;
   route_keys_init(&keys);
   operand_storage_t storage;
   sg_error_t error = SG_OK;
-  *owner_out = SHELL_FLOW_NO_OWNER;
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   uint8_t observe[SHELL_FLOW_MAX_POINTS], stop[SHELL_FLOW_MAX_POINTS];
   memset(observe, 0, size);
@@ -3453,7 +3479,7 @@ done:
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     eval_keyed_cleanup(const sg_effect_step_t *step,
                        const shell_dep_graph_t *graph,
                        const shell_flow_graph_t *flow,
@@ -4152,10 +4178,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (queries & SG_FLOW_CLEANUP) {
-      if (modeled && !step->rule.first.path)
-        error = eval_keyed_cleanup(step, graph, &flow, &commands, &reached,
-                                   &cleanup_index, &schedule, &cleanup_memo,
-                                   &visits, &best, &rank, &subjects);
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
+          (modeled && !step->rule.first.path))
+        error =
+            eval_keyed_cleanup(step, graph, modeled ? &flow : NULL, &commands,
+                               &reached, &cleanup_index, &schedule,
+                               &cleanup_memo, &visits, &best, &rank, &subjects);
       else
         error = eval_cleanup(step, graph, modeled ? &flow : NULL, &commands,
                              &cleanup_index, &visits, &best, &rank, &subjects);

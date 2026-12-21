@@ -404,8 +404,9 @@ typedef enum {
    * unsupported route or possible bypass leaves the requirement unproved.
    * This compares declared operands, not artifact versions. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
-  /* first describes creation, second cleanup; join must be JOIN_FILE.
-   * After a matched creator's successful return, every route to a modeled
+  /* first describes creation, second cleanup. For COMMAND_FILE_OPERAND,
+   * join must be JOIN_FILE. After a matched creator's successful return,
+   * every route to a modeled
    * exit must encounter an invocation matching the cleanup clause. The
    * owner policies select relevant forms; the shape policies certify the
    * operands. With neither path configured, the proof uses the resolved
@@ -413,7 +414,12 @@ typedef enum {
    * the proof unknown. An unknown creator, unsupported flow, or possible bypass
    * contributes UNKNOWN and the configured outcome. This tests an attempt
    * for an exact lexical path, not deletion success, filesystem identity,
-   * cleanup after a failed creator, or unmodeled runtime termination. */
+   * cleanup after a failed creator, or unmodeled runtime termination.
+   * Alternatively both clauses are COMMAND_KEY, with no join. Every
+   * modeled exit route after raw creation success must pass a later cleanup
+   * invocation of the same declared byte key. Unresolved cleanup operands
+   * cannot discharge a known obligation. Keys are not normalized as paths;
+   * this does not prove resource existence or cleanup success. */
   SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
   /* One COMMAND_FILE_OPERAND clause, no path, second clause, or join.
    * On each modeled route, selected invocations may name at most one
