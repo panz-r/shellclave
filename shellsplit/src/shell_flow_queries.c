@@ -67,21 +67,26 @@ uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
   return cursor->previous;
 }
 
-bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
-                     shell_flow_visit_fn visit, void *context) {
-  shell_flow_cursor_t cursor;
-  shell_flow_cursor_init(&cursor, graph, start);
+static SHELL_NONNULL(1, 2) bool walk_cursor(shell_flow_cursor_t *cursor,
+                                            shell_flow_visit_fn visit,
+                                            void *context) {
   bool follow = true;
   for (;;) {
-    uint16_t id = shell_flow_cursor_next(&cursor, follow);
+    uint16_t id = shell_flow_cursor_next(cursor, follow);
     if (id == SHELL_FLOW_NO_POINT)
-      break;
-    shell_flow_visit_t action = visit(id, &graph->points[id], context);
+      return true;
+    shell_flow_visit_t action = visit(id, &cursor->graph->points[id], context);
     if (action == SHELL_FLOW_STOP)
       return false;
     follow = action != SHELL_FLOW_CUT;
   }
-  return true;
+}
+
+bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
+                     shell_flow_visit_fn visit, void *context) {
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init(&cursor, graph, start);
+  return walk_cursor(&cursor, visit, context);
 }
 
 _Static_assert(2u * SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
@@ -222,23 +227,9 @@ bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
                              const shell_flow_reverse_t *index,
                              const uint16_t *roots, uint16_t root_count,
                              shell_flow_visit_fn visit, void *context) {
-  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
-  memset(seen, 0, (graph->point_count + 7u) / 8u);
-  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
-  while (root_count)
-    flow_push_unseen(seen, pending, &count, roots[--root_count]);
-  while (count) {
-    uint16_t id = pending[--count];
-    shell_flow_visit_t action = visit(id, &graph->points[id], context);
-    if (action == SHELL_FLOW_STOP)
-      return false;
-    if (action == SHELL_FLOW_CUT)
-      continue;
-    uint16_t start = index->offsets[id];
-    for (uint16_t edge = index->offsets[id + 1u]; edge > start;)
-      flow_push_unseen(seen, pending, &count, index->predecessors[--edge]);
-  }
-  return true;
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init_reverse(&cursor, graph, index, roots, root_count);
+  return walk_cursor(&cursor, visit, context);
 }
 
 static inline SHELL_NONNULL(1, 2, 3, 6) void flow_reverse_close(
