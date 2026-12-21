@@ -497,6 +497,12 @@ static void test_declared_pipe_producer(void) {
                     SG_VERDICT_DENY, 986);
   check_with_limits(gate, "feed; other | worker --batch", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed >sink | worker --batch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed | worker --batch <params", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed | worker --batch 0<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
