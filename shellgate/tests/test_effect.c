@@ -3516,6 +3516,18 @@ static void test_setup_umask_policy(void) {
   check_with_limits(gate, mixed, &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     8559);
 
+  /* A legacy retained graph can have only the byte relation. It must not
+   * turn missing setup evidence into permission or a definite violation. */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char legacy[] = "umask 000; emit row >vault";
+  CHECK(shell_dep_graph_parse(legacy, sizeof legacy - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t uncertain;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncertain) ==
+        SG_OK);
+  CHECK(uncertain.status == SG_EFFECT_UNKNOWN && uncertain.rule_id == 4792);
+
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);

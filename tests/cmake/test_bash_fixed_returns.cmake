@@ -68,4 +68,15 @@ check_return(0 TRUE "umask 077; umask 000 <missing; [[ $(umask) == 0077 ]]")
 check_return(0 FALSE "umask 022; ( umask 077 ); [[ $(umask) == 0022 ]]")
 check_return(0 FALSE "umask 022; umask 077 | :; [[ $(umask) == 0022 ]]")
 check_return(0 FALSE "umask 000; ! umask 077 || [[ $(umask) == 0077 ]]")
+# Redirect-only commands have the status of setup, including inversion.
+# A setter with its own redirection cannot change the prior setup phase.
+check_return(1 FALSE "! >redirect-only")
+check_return(0 TRUE "! >missing-dir/failed")
+check_return(0 FALSE "umask 000; umask 077 >setter-output; >after-setter; [[ $(umask) == 0077 ]]")
+check_return(0 TRUE "umask 077; umask 000 >missing-dir/failed; [[ $(umask) == 0077 ]]")
+if(NOT EXISTS "${fixture}/redirect-only" OR
+   NOT EXISTS "${fixture}/setter-output" OR
+   NOT EXISTS "${fixture}/after-setter")
+  message(FATAL_ERROR "Expected output pathname opens were not performed")
+endif()
 file(REMOVE_RECURSE "${fixture}")
