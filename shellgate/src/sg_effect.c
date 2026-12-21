@@ -1675,6 +1675,9 @@ typedef struct {
   const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
   /* Zero: untested. 1..count: selected row. UINT8_MAX: unknown. */
   uint8_t effective[SHELL_DEP_MAX_NODES];
+  /* Zero means untested; otherwise stores fact_truth_t plus one. */
+  uint8_t agreement[SHELL_DEP_MAX_EDGES];
+  bool agreement_ready;
   shell_flow_env_index_t inherited;
   bool inherited_ready;
 } env_prefix_index_t;
@@ -1723,6 +1726,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   if (count > 1)
     memset(index->effective, 0, graph->node_count * sizeof(*index->effective));
   index->inherited_ready = false;
+  index->agreement_ready = false;
   return SG_OK;
 }
 
@@ -2349,13 +2353,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       continue;
     fact_truth_t proof = FACT_YES;
     if (agreement) {
-      const shell_dep_doc_t *left = precedence
-                                        ? effective_env_prefix(index, owner[0])
-                                        : index->latest[0][owner[0]];
-      const shell_dep_doc_t *right = precedence
-                                         ? effective_env_prefix(index, owner[1])
-                                         : index->latest[0][owner[1]];
-      proof = literal_prefix_equal(left, right);
+      if (!index->agreement_ready) {
+        memset(index->agreement, 0,
+               graph->edge_count * sizeof(*index->agreement));
+        index->agreement_ready = true;
+      }
+      uint8_t memo = index->agreement[i];
+      if (!memo) {
+        const shell_dep_doc_t *left =
+            precedence ? effective_env_prefix(index, owner[0])
+                       : index->latest[0][owner[0]];
+        const shell_dep_doc_t *right =
+            precedence ? effective_env_prefix(index, owner[1])
+                       : index->latest[0][owner[1]];
+        memo = (uint8_t)(literal_prefix_equal(left, right) + 1u);
+        index->agreement[i] = memo;
+      }
+      proof = (fact_truth_t)(memo - 1u);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
         if (literal[owner[j]] == EFFECT_SUBJECT_UNTESTED)
