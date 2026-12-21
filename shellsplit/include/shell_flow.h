@@ -114,6 +114,26 @@ typedef enum {
 typedef shell_flow_visit_t (*shell_flow_visit_fn)(
     uint16_t id, const shell_flow_point_t *point, void *context);
 
+/* A pausable, allocation-free ordered walk over a borrowed CFG. Initialize
+ * with a valid start in an unchanged graph; the graph must outlive the walk.
+ * Keep the cursor opaque to the caller. */
+typedef struct {
+  const shell_flow_graph_t *graph;
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count, previous;
+  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
+} shell_flow_cursor_t;
+
+void shell_flow_cursor_init(shell_flow_cursor_t *cursor,
+                            const shell_flow_graph_t *graph, uint16_t start)
+    SHELL_NONNULL(1, 2);
+
+/* Return the next point ID, or NO_POINT after exhaustion. The previous
+ * point's successors are scheduled only if follow_previous is true. That
+ * flag is ignored on the first step and after exhaustion. Point order
+ * matches shell_flow_walk, with one visit per reached point. */
+uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
+                                bool follow_previous) SHELL_NONNULL(1);
+
 /* Visit each reached point at most once in O(points + edges) time. start
  * must name a point in a successfully built, unchanged graph. The callback
  * borrows point during the call, must not modify graph, and receives context

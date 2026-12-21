@@ -15,6 +15,28 @@ static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
   }
 }
 
+void shell_flow_cursor_init(shell_flow_cursor_t *cursor,
+                            const shell_flow_graph_t *graph, uint16_t start) {
+  cursor->graph = graph;
+  cursor->count = 0;
+  cursor->previous = SHELL_FLOW_NO_POINT;
+  memset(cursor->seen, 0, (graph->point_count + 7u) / 8u);
+  flow_push_unseen(cursor->seen, cursor->pending, &cursor->count, start);
+}
+
+uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
+                                bool follow_previous) {
+  if (follow_previous && cursor->previous != SHELL_FLOW_NO_POINT) {
+    const shell_flow_point_t *point = &cursor->graph->points[cursor->previous];
+    for (uint8_t i = point->successor_count; i; --i)
+      flow_push_unseen(cursor->seen, cursor->pending, &cursor->count,
+                       point->successor[i - 1u]);
+  }
+  cursor->previous =
+      cursor->count ? cursor->pending[--cursor->count] : SHELL_FLOW_NO_POINT;
+  return cursor->previous;
+}
+
 bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context) {
   uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
