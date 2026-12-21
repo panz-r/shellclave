@@ -112,6 +112,51 @@ static sg_effect_operand_model_t mode_model(const st_policy_t *policy) {
                                      .from_end = true};
 }
 
+static void test_explicit_launch_stdin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker --batch");
+  add_command_pattern(commands, "producer");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "exit 1");
+  st_policy_t *worker = command_policy("worker --batch");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_rule_t rule = {
+      .id = 701,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_EXPLICIT,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  const char *const covered[] = {
+      "worker --batch <params",       "worker --batch </dev/null",
+      "worker --batch 3<params 0<&3", "{ worker --batch; } <params",
+      "producer | worker --batch",    "producer >sink | worker --batch",
+      "exit 0; worker --batch",       "probe",
+  };
+  for (size_t i = 0; i < sizeof covered / sizeof *covered; ++i)
+    check_with_limits(gate, covered[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char *const unproved[] = {
+      "worker --batch",
+      "worker --batch 0<&-",
+      "producer | worker --batch 0<&-",
+  };
+  for (size_t i = 0; i < sizeof unproved / sizeof *unproved; ++i) {
+    check_with_limits(gate, unproved[i], &limits, SG_EFFECT_MATCH,
+                      SG_VERDICT_DENY, 701);
+    CHECK(sg_result_deciding_policy(&result).effect_rule_id == 701);
+  }
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_paths_and_atomic_install(sg_gate_t *gate) {
   char path[] = "/project/protected";
   sg_effect_rule_t rules[] = {
@@ -3489,6 +3534,7 @@ int main(void) {
   test_occurrence_local_effect_arguments();
   test_declared_expanded_operand();
   test_static_effect_argument_shape();
+  test_explicit_launch_stdin();
   test_paths_and_atomic_install(gate);
   test_pipe(gate);
   test_join(gate);
