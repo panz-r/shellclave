@@ -3079,6 +3079,29 @@ static void umask_branch_oracle(void) {
     }
 }
 
+static void umask_preserves_scope(void) {
+  shell_flow_umask_bits_t got = last_umask("umask 077; ./umask 000; create");
+  CHECK(got.set == 077 && got.clear == 0700);
+  const char *const scripts[] = {
+      "(umask 077); create",
+      "umask 077 | create",
+      "umask 077 & create",
+      "print \"$(umask 077)\"; create",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(!shell_flow_graph_build(&graph, &flow) && !flow.point_count);
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        CHECK(graph.nodes[j].cmd.status_umask == SHELL_DEP_UMASK_NONE);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3090,6 +3113,7 @@ int main(void) {
   joined_umask_facts();
   umask_setup_outcomes();
   umask_branch_oracle();
+  umask_preserves_scope();
   fixed_builtin_skips();
   fixed_return_omissions();
   fixed_return_boundary();
