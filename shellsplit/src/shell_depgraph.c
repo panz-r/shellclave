@@ -7117,130 +7117,151 @@ static SHELL_NONNULL(
   return false;
 }
 
+typedef enum {
+  DEP_DUP_SKIP,       /* Not a descriptor operation; it may consume a word. */
+  DEP_DUP_INCOMPLETE, /* An operand is absent or not modeled. */
+  DEP_DUP_PARSED,
+} dep_dup_parse_t;
+
+/* Decode one attached or separated descriptor operation. Update the caller's
+ * token index when the operator consumes an operand. The operation retains
+ * the same source position used by the setup journal. */
+static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
+    dep_decode_dup_operation(const char *cmd, const dep_token_list_t *tokens,
+                             uint32_t *i, dep_fd_op_t *op) {
+  bool close;
+  bool move = false;
+  bool failed = false;
+  uint32_t fd;
+  uint32_t target_fd;
+  dep_fd_access_t access;
+  const char *fd_name = NULL;
+  uint32_t fd_name_len = 0;
+  const char *target_fd_name = NULL;
+  uint32_t target_fd_name_len = 0;
+  bool target_unquoted = false;
+  if (!dep_parse_dup_redirect(&tokens->tokens[*i], &fd, &target_fd, &fd_name,
+                              &fd_name_len, &target_fd_name,
+                              &target_fd_name_len, &close, &access,
+                              &target_unquoted, &move)) {
+    const dep_token_t *redirect = &tokens->tokens[*i];
+    dep_redirect_t kind = classify_redirect(redirect);
+    if (kind == DEP_REDIRECT_DUP && *i + 1 < tokens->count &&
+        dep_redirect_is_legacy_combined_output(redirect,
+                                               &tokens->tokens[*i + 1])) {
+      /* The main graph pass emits both FILE operations for this spelling.
+       * It is not a descriptor duplication for effective-route purposes. */
+      ++*i;
+      return DEP_DUP_SKIP;
+    }
+    bool bare_operand =
+        kind == DEP_REDIRECT_DUP &&
+        shell_source_redirection_consumes_word(redirect->start, redirect->len);
+    if (!bare_operand)
+      return DEP_DUP_SKIP;
+    if (++*i >= tokens->count) {
+      return DEP_DUP_INCOMPLETE;
+    }
+    const dep_token_t *target = &tokens->tokens[*i];
+    size_t move_prefix = 0;
+    move =
+        shell_source_fd_move_prefix(target->start, target->len, &move_prefix);
+    if (dep_parse_fd_parameter(target->start, 0,
+                               move ? (uint32_t)move_prefix : target->len,
+                               &target_fd_name, &target_fd_name_len)) {
+      target_unquoted = target->start[0] != '"';
+      target_fd = SHELL_DEP_FD_NAMED;
+      close = false;
+    } else {
+      shell_process_fd_target_t target_kind =
+          shell_process_classify_static_fd_target(target->start, target->len,
+                                                  &target_fd);
+      if (target_kind == SHELL_PROCESS_FD_TARGET_CLOSE) {
+        target_fd = SHELL_DEP_FD_NONE;
+        close = true;
+      } else if (target_kind == SHELL_PROCESS_FD_TARGET_FD ||
+                 target_kind == SHELL_PROCESS_FD_TARGET_MOVE) {
+        close = false;
+        move = target_kind == SHELL_PROCESS_FD_TARGET_MOVE;
+      } else if ((target_kind == SHELL_PROCESS_FD_TARGET_PATH ||
+                  target_kind == SHELL_PROCESS_FD_TARGET_MOVE_INVALID) &&
+                 !shell_source_argument_has_dynamic_syntax(target->start,
+                                                           target->len)) {
+        failed = true;
+        close = false;
+        move = false;
+        target_fd = SHELL_DEP_FD_NONE;
+      } else {
+        return DEP_DUP_INCOMPLETE;
+      }
+    }
+    size_t operator_pos = 0;
+    uint32_t ignored_fd = 0;
+    shell_source_io_number_t source_number = shell_source_parse_io_number(
+        redirect->start, 0, redirect->len, &operator_pos, &ignored_fd);
+    if (source_number == SHELL_SOURCE_IO_NUMBER_NONE &&
+        shell_source_parse_named_fd_redirect(redirect->start, 0, redirect->len,
+                                             &operator_pos)) {
+      /* `operator_pos` now names the direction byte. */
+    }
+    access =
+        operator_pos < redirect->len && redirect->start[operator_pos] == '<'
+            ? DEP_FD_ACCESS_READ
+            : DEP_FD_ACCESS_WRITE;
+    fd = redirect_fd(redirect, kind);
+    if (fd == SHELL_DEP_FD_NAMED &&
+        !dep_named_fd_name(redirect, &fd_name, &fd_name_len)) {
+      return DEP_DUP_INCOMPLETE;
+    }
+  }
+  *op = (dep_fd_op_t){
+      (uint32_t)(tokens->tokens[*i].start - cmd),
+      failed  ? DEP_FD_OP_FAILED
+      : close ? DEP_FD_OP_CLOSE
+      : move  ? DEP_FD_OP_MOVE
+              : DEP_FD_OP_DUP,
+      fd,
+      target_fd,
+      fd_name,
+      fd_name_len,
+      target_fd_name,
+      target_fd_name_len,
+      UINT32_MAX,
+      close ? DEP_FD_ACCESS_BOTH : access,
+      false,
+      false,
+      target_unquoted,
+      NULL,
+      false,
+      false,
+      false,
+      NULL,
+      0,
+      0,
+  };
+  return DEP_DUP_PARSED;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
     const char *cmd, const dep_token_list_t *tokens, dep_fd_op_t *ops,
     uint32_t *op_count, uint32_t op_capacity, bool *invalid) {
   if (invalid)
     *invalid = false;
   for (uint32_t i = 0; i < tokens->count; i++) {
-    bool close;
-    bool move = false;
-    bool failed = false;
-    uint32_t fd;
-    uint32_t target_fd;
-    dep_fd_access_t access;
-    const char *fd_name = NULL;
-    uint32_t fd_name_len = 0;
-    const char *target_fd_name = NULL;
-    uint32_t target_fd_name_len = 0;
-    bool target_unquoted = false;
-    if (!dep_parse_dup_redirect(&tokens->tokens[i], &fd, &target_fd, &fd_name,
-                                &fd_name_len, &target_fd_name,
-                                &target_fd_name_len, &close, &access,
-                                &target_unquoted, &move)) {
-      const dep_token_t *redirect = &tokens->tokens[i];
-      dep_redirect_t kind = classify_redirect(redirect);
-      if (kind == DEP_REDIRECT_DUP && i + 1 < tokens->count &&
-          dep_redirect_is_legacy_combined_output(redirect,
-                                                 &tokens->tokens[i + 1])) {
-        /* The main graph pass emits both FILE operations for this spelling.
-         * It is not a descriptor duplication for effective-route purposes. */
-        i++;
-        continue;
-      }
-      bool bare_operand =
-          kind == DEP_REDIRECT_DUP && shell_source_redirection_consumes_word(
-                                          redirect->start, redirect->len);
-      if (!bare_operand)
-        continue;
-      if (++i >= tokens->count) {
-        if (invalid)
-          *invalid = true;
-        return true;
-      }
-      const dep_token_t *target = &tokens->tokens[i];
-      size_t move_prefix = 0;
-      move =
-          shell_source_fd_move_prefix(target->start, target->len, &move_prefix);
-      if (dep_parse_fd_parameter(target->start, 0,
-                                 move ? (uint32_t)move_prefix : target->len,
-                                 &target_fd_name, &target_fd_name_len)) {
-        target_unquoted = target->start[0] != '"';
-        target_fd = SHELL_DEP_FD_NAMED;
-        close = false;
-      } else {
-        shell_process_fd_target_t target_kind =
-            shell_process_classify_static_fd_target(target->start, target->len,
-                                                    &target_fd);
-        if (target_kind == SHELL_PROCESS_FD_TARGET_CLOSE) {
-          target_fd = SHELL_DEP_FD_NONE;
-          close = true;
-        } else if (target_kind == SHELL_PROCESS_FD_TARGET_FD ||
-                   target_kind == SHELL_PROCESS_FD_TARGET_MOVE) {
-          close = false;
-          move = target_kind == SHELL_PROCESS_FD_TARGET_MOVE;
-        } else if ((target_kind == SHELL_PROCESS_FD_TARGET_PATH ||
-                    target_kind == SHELL_PROCESS_FD_TARGET_MOVE_INVALID) &&
-                   !shell_source_argument_has_dynamic_syntax(target->start,
-                                                             target->len)) {
-          failed = true;
-          close = false;
-          move = false;
-          target_fd = SHELL_DEP_FD_NONE;
-        } else {
-          if (invalid)
-            *invalid = true;
-          return true;
-        }
-      }
-      size_t operator_pos = 0;
-      uint32_t ignored_fd = 0;
-      shell_source_io_number_t source_number = shell_source_parse_io_number(
-          redirect->start, 0, redirect->len, &operator_pos, &ignored_fd);
-      if (source_number == SHELL_SOURCE_IO_NUMBER_NONE &&
-          shell_source_parse_named_fd_redirect(redirect->start, 0,
-                                               redirect->len, &operator_pos)) {
-        /* `operator_pos` now names the direction byte. */
-      }
-      access =
-          operator_pos < redirect->len && redirect->start[operator_pos] == '<'
-              ? DEP_FD_ACCESS_READ
-              : DEP_FD_ACCESS_WRITE;
-      fd = redirect_fd(redirect, kind);
-      if (fd == SHELL_DEP_FD_NAMED &&
-          !dep_named_fd_name(redirect, &fd_name, &fd_name_len)) {
-        if (invalid)
-          *invalid = true;
-        return true;
-      }
+    dep_fd_op_t op;
+    switch (dep_decode_dup_operation(cmd, tokens, &i, &op)) {
+    case DEP_DUP_INCOMPLETE:
+      if (invalid)
+        *invalid = true;
+      return true;
+    case DEP_DUP_SKIP:
+      continue;
+    case DEP_DUP_PARSED:
+      if (*op_count >= op_capacity)
+        return false;
+      ops[(*op_count)++] = op;
+      break;
     }
-    if (*op_count >= op_capacity)
-      return false;
-    ops[(*op_count)++] = (dep_fd_op_t){
-        (uint32_t)(tokens->tokens[i].start - cmd),
-        failed  ? DEP_FD_OP_FAILED
-        : close ? DEP_FD_OP_CLOSE
-        : move  ? DEP_FD_OP_MOVE
-                : DEP_FD_OP_DUP,
-        fd,
-        target_fd,
-        fd_name,
-        fd_name_len,
-        target_fd_name,
-        target_fd_name_len,
-        UINT32_MAX,
-        close ? DEP_FD_ACCESS_BOTH : access,
-        false,
-        false,
-        target_unquoted,
-        NULL,
-        false,
-        false,
-        false,
-        NULL,
-        0,
-        0,
-    };
   }
   return true;
 }
