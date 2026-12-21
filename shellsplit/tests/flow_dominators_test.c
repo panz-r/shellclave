@@ -708,7 +708,8 @@ static void unknown_local_predicates(void) {
   static const char *const scripts[] = {
       "[[ -o noclobber ]] && next_step", "! [[ -o noclobber ]] || next_step",
       "[[ -v setting ]] && next_step",   "[[ -R setting ]] && next_step",
-      "[[ -v 1 ]] && next_step",
+      "[[ -v 1 ]] && next_step",         "[[ a < b ]] && next_step",
+      "[[ a > b ]] || next_step",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {

@@ -93,6 +93,8 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
   case SHELL_CONDITIONAL_POSITIONAL_SET:
+  case SHELL_CONDITIONAL_STRING_LESS:
+  case SHELL_CONDITIONAL_STRING_GREATER:
     return true;
   default:
     return false;
