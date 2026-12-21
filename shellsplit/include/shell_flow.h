@@ -252,6 +252,7 @@ typedef struct {
   uint16_t component[SHELL_FLOW_MAX_POINTS];
   uint16_t points[SHELL_FLOW_MAX_POINTS];
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u], count;
+  shell_flow_point_set_t cyclic; /* Indexed by component ID. */
 } shell_flow_components_t;
 
 /* Build from a full forward closure of one valid root, in O(points + edges)
@@ -261,6 +262,13 @@ void shell_flow_components_build(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  shell_flow_components_t *out)
     SHELL_NONNULL(1, 2, 3);
+
+/* True when this reached component contains a positive-length cycle.
+ * component must be less than index->count. */
+static inline SHELL_NONNULL(1) bool shell_flow_component_is_cyclic(
+    const shell_flow_components_t *index, uint16_t component) {
+  return shell_flow_point_contains(&index->cyclic, component);
+}
 
 /* A subset of dependency owners in one unchanged flow graph. Zero before
  * inserting. Owners are valid dependency IDs, not control point IDs. */

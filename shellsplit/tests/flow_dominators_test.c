@@ -371,6 +371,7 @@ static void check_four_point_components(const shell_flow_graph_t *g,
       CHECK(v < 4 && !(members & (1u << v)));
       members |= 1u << v;
       CHECK(index.component[v] == c);
+      CHECK(shell_flow_component_is_cyclic(&index, c) == path[v][v]);
     }
   }
   for (uint16_t v = 0; v < 4; ++v) {

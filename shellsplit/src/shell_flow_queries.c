@@ -357,6 +357,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
         out->component[v] = out->count;
         out->points[(*members)++] = v;
       } while (v != from);
+      unsigned size = *members - out->offsets[out->count];
+      bool cyclic = size > 1u;
+      if (!cyclic)
+        for (uint16_t e = 0; e < next.count; ++e)
+          cyclic |= next.points[e] == from;
+      if (cyclic)
+        shell_flow_point_insert(&out->cyclic, out->count);
       out->offsets[++out->count] = *members;
     }
     if (depth && low[from] < low[stack[depth - 1u]])
@@ -371,6 +378,7 @@ void shell_flow_components_build(const shell_flow_graph_t *graph,
   uint16_t discovery[SHELL_FLOW_MAX_POINTS];
   memset(discovery, 0, n * sizeof(*discovery));
   memset(out->component, 0xff, n * sizeof(*out->component));
+  memset(out->cyclic.bits, 0, (n + 7u) / 8u);
   out->count = out->offsets[0] = 0;
   for (uint16_t v = 0; v < n; ++v)
     if (!discovery[v] && shell_flow_point_contains(reached, v))
