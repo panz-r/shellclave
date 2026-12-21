@@ -1070,6 +1070,39 @@ static void test_file_retry_routes(void) {
   st_policy_free(commands);
 }
 
+static void test_command_retry_class(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("publish new");
+  add_command_pattern(commands, "submit new");
+  add_command_pattern(commands, "publish deduplicated");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *transition = command_policy("publish new");
+  add_command_pattern(transition, "submit new");
+  sg_effect_rule_t rule = {
+      .id = 403,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = transition},
+      .action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "if probe; then publish new; else submit new; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish deduplicated; publish new; publish deduplicated",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish new || submit new", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        403);
+  check(gate, "publish new; submit new", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        403);
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(transition);
+  st_policy_free(commands);
+}
+
 static void test_protected_declared_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3269,6 +3302,7 @@ int main(void) {
   test_cleanup_many_singletons();
   test_single_file_budget();
   test_file_retry_routes();
+  test_command_retry_class();
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
