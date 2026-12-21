@@ -2041,6 +2041,18 @@ static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
   return &index->uncut;
 }
 
+/* The same operand selection drives role queries; this helper does not
+ * require callers to keep the extracted document after checking it. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
+    file_role_match(const shell_dep_graph_t *graph, uint8_t owner,
+                    const sg_effect_clause_t *clause,
+                    operand_storage_t *storage, sg_error_t *error,
+                    command_subject_index_t *subjects) {
+  const shell_dep_doc_t *unused;
+  return selected_file_operand(graph, owner, clause, storage, &unused, error,
+                               subjects);
+}
+
 /* A NULL flow selects the conservative retained-occurrence fallback, which
  * does not read commands or the cleanup index. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
@@ -2067,9 +2079,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   for (uint16_t j = 0; j < candidates; ++j) {
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
-    const shell_dep_doc_t *unused;
-    fact_truth_t creation = selected_file_operand(
-        graph, owner, create, &storage, &unused, &error, subjects);
+    fact_truth_t creation =
+        file_role_match(graph, owner, create, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
     if (creation == FACT_UNKNOWN || (creation == FACT_YES && !flow)) {
@@ -2092,9 +2103,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     for (uint16_t j = 0; j < commands->invocation_count; ++j) {
       uint16_t i = commands->invocation[j];
       const shell_flow_point_t *point = &flow->points[i];
-      const shell_dep_doc_t *unused;
-      fact_truth_t cleanup = selected_file_operand(
-          graph, point->owner, clean, &storage, &unused, &error, subjects);
+      fact_truth_t cleanup = file_role_match(graph, point->owner, clean,
+                                             &storage, &error, subjects);
       if (error != SG_OK)
         return error;
       if (cleanup == FACT_YES) {
@@ -2213,7 +2223,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   *visits += size;
   sg_error_t error = SG_OK;
   operand_storage_t storage;
-  const shell_dep_doc_t *unused;
   uint8_t witness = SHELL_FLOW_NO_OWNER, candidate = SHELL_FLOW_NO_OWNER;
   uint8_t first_consumer = SHELL_FLOW_NO_OWNER;
   shell_flow_point_set_t consumers = {0};
@@ -2221,8 +2230,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   for (uint16_t j = 0; j < candidates; ++j) {
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
-    fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.first, &storage, &unused, &error, subjects);
+    fact_truth_t match = file_role_match(graph, owner, &step->rule.first,
+                                         &storage, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -2249,9 +2258,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t i = commands->invocation[j];
     const shell_flow_point_t *point = &flow->points[i];
-    fact_truth_t match =
-        selected_file_operand(graph, point->owner, &step->rule.second, &storage,
-                              &unused, &error, subjects);
+    fact_truth_t match = file_role_match(
+        graph, point->owner, &step->rule.second, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match != FACT_NO) {
