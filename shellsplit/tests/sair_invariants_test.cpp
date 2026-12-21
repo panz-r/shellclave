@@ -1558,6 +1558,8 @@ bool next_boundaries(arena &workspace) {
   };
   for (const std::string source :
        {"for x in a; do if false; then ( break; ); fi; done",
+        "for x in; do ( bre\\\nak ); done", "for x in; do ( \"br\"eak ); done",
+        "for x in a; do ( for g in b; do break; done ); done",
         "for x in; do ( 'continue' ); done"})
     if (!expect_status(source, limits, SHELL_DEP_EUNMODELED, 0))
       return false;

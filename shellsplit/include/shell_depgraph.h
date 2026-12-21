@@ -1769,8 +1769,10 @@ typedef struct {
  * to copy the new route to the other stream. Each target must resolve to
  * one pathname.
  * Brace groups preserve bindings and loop targets. Subshell groups and
- * redirects on the group itself are unsupported. Analysis rejects break
- * and continue in subshells even in skipped branches.
+ * redirects on the group itself are unsupported. Analysis returns
+ * SHELL_DEP_EUNMODELED for break
+ * and continue in subshells even in skipped branches and even when the
+ * target loop is local to the subshell.
  * Assignment-only commands bind ordinary scalars from left to right.
  * A reached scalar assignment or for binding to a name marked readonly
  * returns SHELL_DEP_EPARSE. The declaration itself remains unsupported.
