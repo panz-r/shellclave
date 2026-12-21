@@ -365,10 +365,52 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
+/* On a DAG, a unique occurrence cannot repeat. Map only labels that
+ * occur twice to dense lanes; process one 64-label plane at a time. The
+ * OR join records possible prior labels, without combining path counts. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    flow_repeat_ordered(const shell_flow_graph_t *graph,
+                        const shell_flow_order_t *order,
+                        const uint8_t *labels) {
+  uint8_t lane[UINT8_MAX + 1u] = {0};
+  bool seen[UINT8_MAX + 1u] = {0};
+  unsigned lanes = 0;
+  for (uint16_t j = 0; j < order->count; ++j) {
+    uint8_t label = labels[order->points[j]];
+    if (label && !lane[label]) {
+      if (seen[label])
+        lane[label] = (uint8_t)++lanes;
+      else
+        seen[label] = true;
+    }
+  }
+  for (unsigned base = 1; base <= lanes; base += 64u) {
+    uint64_t before[SHELL_FLOW_MAX_POINTS];
+    memset(before, 0, graph->point_count * sizeof(*before));
+    for (uint16_t j = 0; j < order->count; ++j) {
+      uint16_t id = order->points[j];
+      uint64_t bits = before[id];
+      unsigned offset = (unsigned)lane[labels[id]] - base;
+      if (offset < 64u) {
+        uint64_t own = UINT64_C(1) << offset;
+        if (bits & own)
+          return id;
+        bits |= own;
+      }
+      if (!bits)
+        continue;
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+      for (uint16_t e = 0; e < next.count; ++e)
+        before[next.points[e]] |= bits;
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  const shell_flow_order_t *order,
                                  const uint8_t *labels) {
-  (void)order;
-  return flow_repeat_walks(graph, reached, labels);
+  return order->acyclic ? flow_repeat_ordered(graph, order, labels)
+                        : flow_repeat_walks(graph, reached, labels);
 }

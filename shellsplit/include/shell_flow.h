@@ -396,7 +396,10 @@ static inline SHELL_NONNULL(1) bool shell_flow_dominates(
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
  * closure and its order for the same root in graph. labels has point_count
- * bytes (zero means no observation). The result is a model witness,
+ * bytes (zero means no observation). DAG queries take at most four
+ * linear passes after counting repeated labels. Cyclic graphs use at most
+ * one linear closure per reached label. No heap storage is needed. The
+ * result is a model witness,
  * not a claim that the corresponding script route is feasible. */
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
