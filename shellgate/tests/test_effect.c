@@ -1598,6 +1598,27 @@ static void test_keyed_command_retry(void) {
   model.argument = 1;
   rule.first.owner_policy = owner;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = "/project/A";
+  invalid.first.path_length = sizeof("/project/A") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  sg_effect_operand_model_t no_file = model;
+  no_file.no_file = (sg_effect_operand_bytes_t)OPERAND_TEXT("-");
+  invalid.first.operand_model = &no_file;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "submit_job A; submit_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        404);
   sg_gate_free(gate);
   st_policy_free(narrow);
   st_policy_free(shape);
