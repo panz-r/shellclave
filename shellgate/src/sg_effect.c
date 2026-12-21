@@ -1576,14 +1576,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
-/* A finished cut walk depends on the borrowed verifier, not the target.
- * Cache one ordered invocation trace per evaluation. Relative visit offsets
- * preserve the work-limit boundary even when replay skips routing points. */
+/* A cut walk depends on the borrowed verifier, not the target. Preserve
+ * its ordered invocation prefix and suspended cursor for another target.
+ * Relative visit offsets preserve the logical work-limit boundary. */
 typedef struct {
-  const st_policy_t *verifier; /* NULL until a complete trace is available. */
+  const st_policy_t *verifier; /* NULL until initialized. */
+  shell_flow_cursor_t cursor;
   uint16_t at[SHELL_DEP_MAX_NODES];
   uint8_t owner[SHELL_DEP_MAX_NODES];
   uint16_t count, total;
+  bool complete;
 } prior_success_trace_t;
 
 /* A repeated pair has the same first witness (or none) and logical visit
@@ -1602,7 +1604,6 @@ typedef struct {
   const shell_dep_graph_t *graph;
   uint32_t *visits;
   sg_error_t error;
-  prior_success_trace_t *trace;
   command_subject_index_t *subjects;
   uint32_t visit_base;
   uint8_t witness;
@@ -1617,35 +1618,6 @@ static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
     return false;
   q->witness = owner;
   return true;
-}
-
-/* Cut only actual successful returns of definitely matching verifiers.
- * Reachability of any remaining candidate target leaves the proof unknown. */
-static SHELL_NONNULL(2, 3) shell_flow_visit_t
-    prior_success_visit(uint16_t id, const shell_flow_point_t *point,
-                        void *data) {
-  (void)id;
-  prior_success_query_t *q = data;
-  if (++*q->visits > SG_EFFECT_MAX_VISITS) {
-    q->error = SG_ERR_TRUNC;
-    return SHELL_FLOW_STOP;
-  }
-  if (point->kind == SHELL_FLOW_INVOKE) {
-    if (prior_success_target(q, point->owner) || q->error != SG_OK)
-      return SHELL_FLOW_STOP;
-    uint16_t slot = q->trace->count++;
-    q->trace->owner[slot] = point->owner;
-    q->trace->at[slot] = (uint16_t)(*q->visits - q->visit_base);
-  } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
-    fact_truth_t guard =
-        memoized_command_test(q->subjects, &q->graph->nodes[point->owner],
-                              q->step->rule.second.owner_policy, &q->error);
-    if (q->error != SG_OK)
-      return SHELL_FLOW_STOP;
-    if (guard == FACT_YES)
-      return SHELL_FLOW_CUT;
-  }
-  return SHELL_FLOW_FOLLOW;
 }
 
 /* Charge the original logical prefix even when its physical walk can be
@@ -1671,6 +1643,38 @@ static SHELL_NONNULL(1, 2) sg_error_t
   return prior_charge_through(q, t->total);
 }
 
+static SHELL_NONNULL(1, 2) sg_error_t
+    prior_success_extend(prior_success_query_t *q, prior_success_trace_t *t) {
+  /* Any suspended point was an invocation, so it follows its edges. A cut
+   * is not a pause: use it only to advance to the next point now. */
+  bool follow = true;
+  for (;;) {
+    uint16_t id = shell_flow_cursor_next(&t->cursor, follow);
+    if (id == SHELL_FLOW_NO_POINT) {
+      t->complete = true;
+      return SG_OK;
+    }
+    sg_error_t error = prior_charge_through(q, ++t->total);
+    if (error != SG_OK)
+      return error;
+    const shell_flow_point_t *point = &t->cursor.graph->points[id];
+    follow = true;
+    if (point->kind == SHELL_FLOW_INVOKE) {
+      uint16_t slot = t->count++;
+      t->owner[slot] = point->owner;
+      t->at[slot] = t->total;
+      if (prior_success_target(q, point->owner) || q->error != SG_OK)
+        return q->error;
+    } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+      fact_truth_t guard = memoized_command_test(
+          q->subjects, &q->graph->nodes[point->owner], t->verifier, &q->error);
+      if (q->error != SG_OK)
+        return q->error;
+      follow = guard != FACT_YES;
+    }
+  }
+}
+
 /* flow is NULL when Shellsplit could not certify the graph shape. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_prior_success(const sg_effect_step_t *step, const shell_dep_graph_t *g,
@@ -1692,26 +1696,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                                .graph = g,
                                .visits = visits,
                                .error = SG_OK,
-                               .trace = trace,
                                .subjects = subjects,
                                .visit_base = *visits,
                                .witness = SHELL_FLOW_NO_OWNER};
     if (flow) {
-      if (trace->verifier && trace->verifier == verifier) {
-        sg_error_t error = prior_success_replay(&q, trace);
+      if (!trace->verifier || trace->verifier != verifier) {
+        trace->verifier = verifier;
+        trace->count = trace->total = 0;
+        trace->complete = false;
+        shell_flow_cursor_init(&trace->cursor, flow, SHELL_FLOW_ENTRY_ID);
+      }
+      sg_error_t error = prior_success_replay(&q, trace);
+      if (error != SG_OK)
+        return error;
+      if (q.witness == SHELL_FLOW_NO_OWNER && !trace->complete) {
+        error = prior_success_extend(&q, trace);
         if (error != SG_OK)
           return error;
-      } else {
-        trace->verifier = NULL;
-        trace->count = 0;
-        /* An early target match or error stops traversal. Its partial trace
-         * cannot stand in for the reachable invocations of a different target.
-         */
-        if (shell_flow_walk(flow, SHELL_FLOW_ENTRY_ID, prior_success_visit,
-                            &q)) {
-          trace->total = (uint16_t)(*visits - q.visit_base);
-          trace->verifier = verifier;
-        }
       }
     } else {
       for (uint32_t i = 0; i < g->node_count; ++i) {
