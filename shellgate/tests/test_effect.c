@@ -2409,6 +2409,53 @@ static void test_required_explicit_environment(void) {
   st_policy_free(commands);
 }
 
+static void test_launch_environment_absence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("build");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "export -n *");
+  add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "false");
+  st_policy_t *worker = command_policy("build");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 611,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .environment_name = "TRACK",
+                .environment_name_length = 5,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "build", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    611);
+  check_with_limits(gate, "export TRACK=demo && build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 611);
+  check_with_limits(gate, "export TRACK='' && build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export -n TRACK && build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo; build", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "false && build", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo && inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_pipe_environment_literal(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -5010,6 +5057,7 @@ int main(void) {
   test_keyed_fresh_file();
   test_requested_staging_path();
   test_required_explicit_environment();
+  test_launch_environment_absence();
   test_pipe_environment_literal();
   test_child_environment_prefix();
   test_prior_success();
