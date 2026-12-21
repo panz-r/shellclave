@@ -65,14 +65,14 @@ typedef struct {
  * Under the fixed executor’s default pipefail setting, a certified
  * synchronous pipeline of local status predicates is one continuation
  * step. Co-running predicates remain dependency owners, without invocation
- * points. At most one bare direct external command or fixed-return builtin
+ * points. At most one direct external command or fixed-return builtin
  * may participate. Its invocation and raw return precede the head's
  * composite status. A direct external command can return either status.
  * If its return determines the tail result, distinct composite points retain
- * that correlation. Both invocation kinds may have certified pathname opens;
- * only the external form admits literal arguments. Failed setup reaches
- * the same aggregate route
- * as a failed stage, without reaching its invocation or raw-return points.
+ * that correlation. Both invocation kinds may have literal arguments and
+ * certified pathname opens. Failed setup reaches the same aggregate route
+ * as a failed stage without reaching invocation or raw return. An argument
+ * that requires expansion does not qualify for the literal-argument proof.
  * An otherwise passive run may have one certified pathname setup on a
  * predicate or a redirect-only stage, instead of a command invocation.
  * The original owner is recorded at the setup point, with aggregate

@@ -1317,7 +1317,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "true <\"$input\" | [[ a == a ]]",
       "[[ a == a ]] | false 1>&2",
       "[[ a == a ]] | true <<<literal",
-      "[[ a == a ]] | true <fixture operand",
       "true <fixture | false | [[ a == a ]]",
       "[[ a == a ]] <fixture | true <another",
       "[[ a == a ]] <fixture | true",
@@ -1334,7 +1333,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "true | >receipt",
       ">receipt | worker",
       "NAME=value true | [[ a == a ]]",
-      "true operand | [[ a == a ]]",
       "command true | [[ a == a ]]",
       "time true | [[ a == a ]]",
       "true | [[ a == a ]] & proceed",
@@ -1466,6 +1464,8 @@ static void mixed_builtin_pipelines(void) {
   CHECK(dep.nodes[0].cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED);
   CHECK(dep.nodes[0].cmd.status_builtin_return == SHELL_DEP_RETURN_UNPROVED);
 
+  expect_builtin_pipeline("true operand | [[ a == a ]]", true,
+                          SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("false | [[ a == a ]]", false, SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("[[ a != a ]] | true", true, SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("[[ a == a ]] | true | [[ z != z ]]", true,
@@ -1530,6 +1530,8 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture operand", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("! [[ a == a ]] | true <fixture", true,

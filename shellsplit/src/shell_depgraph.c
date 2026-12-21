@@ -13793,13 +13793,6 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
   return !cmd->has_redirections || cmd->status_file_redirections;
 }
 
-/* This slice does not admit argument expansion on fixed builtins. */
-static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
-    const shell_dep_cmd_t *cmd) {
-  return dep_pipeline_direct_argv(cmd) && cmd->token_count == 1 &&
-         dep_pipeline_supported_setup(cmd);
-}
-
 /* Shared by launch descriptor and environment publication. The command
  * lookup and builtin registry belong to Shellsplit, not to effect rules. */
 static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
@@ -13824,6 +13817,14 @@ static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
       return false;
   }
   return true;
+}
+
+/* A fixed return does not imply its arguments can be evaluated.
+ * Reuse the same literal-only proof as for the opaque external form. */
+static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
+    const shell_dep_cmd_t *cmd) {
+  return dep_pipeline_direct_argv(cmd) && dep_pipeline_supported_setup(cmd) &&
+         dep_pipeline_literal_arguments(cmd);
 }
 
 static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
@@ -36368,7 +36369,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           bool bounded_return =
               in_pipeline
                   ? command == 0 &&
-                        (tokens->count == 1 ||
+                        (tokens->count == node->cmd.token_count ||
                          node->cmd.status_file_redirections) &&
                         dep_pipeline_fixed_shape(&node->cmd)
                   : !cwd_isolated && dep_builtin_return_wrapper(
