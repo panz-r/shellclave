@@ -471,23 +471,12 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
-/* A zero or out-of-plane label has no active bit. */
-static inline uint64_t flow_label_lane(uint8_t label, unsigned base) {
-  unsigned offset = (unsigned)label - base;
-  return offset < 64u ? UINT64_C(1) << offset : 0;
-}
-
-static inline uint64_t flow_label_plane(unsigned base, uint8_t label_count) {
-  unsigned width = (unsigned)label_count - base + 1u;
-  return width >= 64u ? UINT64_MAX : (UINT64_C(1) << width) - 1u;
-}
-
 uint16_t shell_flow_label_exit_bypass_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const shell_flow_point_set_t *exits, const uint8_t *observe,
     const uint8_t *stop, uint8_t label_count) {
   for (unsigned base = 1; base <= label_count; base += 64u) {
-    uint64_t exits_mask = flow_label_plane(base, label_count);
+    uint64_t exits_mask = shell_flow_label_plane(base, label_count);
     uint64_t before[SHELL_FLOW_MAX_POINTS];
     for (uint16_t j = order->count; j; --j) {
       uint16_t id = order->points[j - 1u];
@@ -499,8 +488,8 @@ uint16_t shell_flow_label_exit_bypass_ordered(
         for (uint16_t e = 0; e < next.count; ++e)
           routes |= before[next.points[e]];
       }
-      routes &= ~flow_label_lane(stop[id], base);
-      if (routes & flow_label_lane(observe[id], base))
+      routes &= ~shell_flow_label_bit(stop[id], base);
+      if (routes & shell_flow_label_bit(observe[id], base))
         return id;
       before[id] = routes;
     }
@@ -516,7 +505,7 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       uint8_t label_count) {
   uint16_t n = graph->point_count;
   for (unsigned base = 1; base <= label_count; base += 64u) {
-    uint64_t exits_mask = flow_label_plane(base, label_count);
+    uint64_t exits_mask = shell_flow_label_plane(base, label_count);
     uint64_t state[SHELL_FLOW_MAX_POINTS];
     flow_label_work_t work;
     memset(state, 0, n * sizeof(*state));
@@ -524,7 +513,7 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
     for (uint16_t id = 0; id < n; ++id) {
       if (!shell_flow_point_contains(exits, id))
         continue;
-      uint64_t seed = exits_mask & ~flow_label_lane(stop[id], base);
+      uint64_t seed = exits_mask & ~shell_flow_label_bit(stop[id], base);
       if (seed) {
         state[id] = seed;
         flow_label_push(&work, id);
@@ -533,13 +522,13 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
     while (work.count) {
       uint16_t id = flow_label_pop(&work);
       uint64_t routes = state[id];
-      if (routes & flow_label_lane(observe[id], base))
+      if (routes & shell_flow_label_bit(observe[id], base))
         return id;
       shell_flow_adjacency_t pred = shell_flow_incoming(reverse, id);
       for (uint16_t e = 0; e < pred.count; ++e) {
         uint16_t from = pred.points[e];
         uint64_t added =
-            routes & ~state[from] & ~flow_label_lane(stop[from], base);
+            routes & ~state[from] & ~shell_flow_label_bit(stop[from], base);
         if (added) {
           state[from] |= added;
           flow_label_push(&work, from);
@@ -552,7 +541,7 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
 
 static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
                                            uint8_t barrier, uint8_t base) {
-  return (before | seed) & ~flow_label_lane(barrier, base);
+  return (before | seed) & ~shell_flow_label_bit(barrier, base);
 }
 
 uint16_t shell_flow_label_barrier_ordered(const shell_flow_graph_t *graph,
@@ -567,7 +556,7 @@ uint16_t shell_flow_label_barrier_ordered(const shell_flow_graph_t *graph,
     uint16_t id = order->points[j];
     uint64_t bits =
         flow_label_transfer(incoming[id], seeds[id], barrier[id], first_label);
-    if (bits & flow_label_lane(observe[id], first_label))
+    if (bits & shell_flow_label_bit(observe[id], first_label))
       return id;
     if (!bits)
       continue;
@@ -595,7 +584,7 @@ uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
     uint16_t id = flow_label_pop(&work);
     uint64_t bits =
         flow_label_transfer(incoming[id], seeds[id], barrier[id], first_label);
-    if (bits & flow_label_lane(observe[id], first_label))
+    if (bits & shell_flow_label_bit(observe[id], first_label))
       return id;
     if (!bits)
       continue;
@@ -637,7 +626,7 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
     for (uint16_t j = 0; j < order->count; ++j) {
       uint16_t id = order->points[j];
       uint64_t bits = before[id];
-      uint64_t own = flow_label_lane(lane[labels[id]], base);
+      uint64_t own = shell_flow_label_bit(lane[labels[id]], base);
       if (own) {
         if (bits & own)
           return id;

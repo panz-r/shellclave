@@ -386,6 +386,21 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       const uint8_t *stop, uint8_t label_count)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Encode a nonzero label in a plane starting at first_label (nonzero).
+ * Labels outside it have no bit. A plane may end at label 255. */
+static inline uint64_t shell_flow_label_bit(uint8_t label,
+                                            unsigned first_label) {
+  unsigned offset = (unsigned)label - first_label;
+  return offset < 64u ? UINT64_C(1) << offset : 0;
+}
+
+/* Bits for labels through label_count, with 1 <= first_label <= label_count. */
+static inline uint64_t shell_flow_label_plane(unsigned first_label,
+                                              uint8_t label_count) {
+  unsigned width = (unsigned)label_count - first_label + 1u;
+  return width >= 64u ? UINT64_MAX : (UINT64_C(1) << width) - 1u;
+}
+
 /* Stale-version witness for one plane of up to 64 dense labels. The
  * arrays seeds, observe and barrier have point_count entries; a seed bit
  * generates the corresponding label. A barrier removes its own label

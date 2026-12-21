@@ -2896,10 +2896,7 @@ enum { FRESH_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
 
 static inline uint64_t keyed_fresh_seed(uint8_t key, unsigned base,
                                         uint64_t all) {
-  unsigned offset = (unsigned)key - base;
-  if (key == FILE_TARGET_UNRESOLVED)
-    return all;
-  return offset < 64u ? UINT64_C(1) << offset : 0;
+  return key == FILE_TARGET_UNRESOLVED ? all : shell_flow_label_bit(key, base);
 }
 
 /* Return UNKNOWN for an unplaceable possible output. Exact outputs for
@@ -3033,8 +3030,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   ensure_flow_order(flow, reached, schedule);
   for (unsigned base = 1; base <= keys.count; base += 64u) {
     unsigned lane = (base - 1u) / 64u;
-    unsigned width = keys.count - base + 1u;
-    uint64_t all = width >= 64u ? UINT64_MAX : (UINT64_C(1) << width) - 1u;
+    uint64_t all = shell_flow_label_plane(base, keys.count);
     uint64_t seed[SHELL_FLOW_MAX_POINTS];
     memset(seed, 0, size * sizeof(*seed));
     seed[SHELL_FLOW_ENTRY_ID] = all;
