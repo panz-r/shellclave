@@ -589,13 +589,16 @@ typedef enum {
 
 /* Current-shell umask effect of a certified reached builtin invocation.
  * A precise transfer contains disjoint forced-set and forced-clear bits.
- * Untouched bits keep their incoming values. Apply it on raw success. */
+ * Untouched bits keep their incoming values. A copy transfer may also
+ * refer to permission bits in another class of the incoming mask.
+ * Apply either transfer on raw success. */
 enum {
   SHELL_DEP_UMASK_NONE = 0, /* No modeled mutation. */
   SHELL_DEP_UMASK_UNKNOWN,  /* May mutate; no precise transition. */
   SHELL_DEP_UMASK_BITS = 0777u,
   SHELL_DEP_UMASK_CLEAR_SHIFT = 16,
   SHELL_DEP_UMASK_TRANSFER = 1u << (SHELL_DEP_UMASK_CLEAR_SHIFT + 9),
+  SHELL_DEP_UMASK_COPY = 1u << 27,
 };
 
 typedef enum {

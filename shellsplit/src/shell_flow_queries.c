@@ -1,5 +1,6 @@
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_budget_internal.h"
+#include "shell_umask_internal.h"
 
 #include "shell_bits_internal.h"
 
@@ -424,6 +425,29 @@ static inline SHELL_NONNULL(1) void flow_label_work_start(
   flow_label_push(work, start);
 }
 
+static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
+  uint32_t after = 0;
+  for (unsigned i = 0; i < SHELL_UMASK_BIT_COUNT;
+       ++i, effect >>= SHELL_UMASK_SELECTOR_BITS) {
+    unsigned selector = effect & SHELL_UMASK_SELECTOR_MASK;
+    if (selector == SHELL_UMASK_FORCE_SET) {
+      after |= UINT32_C(1) << i;
+    } else if (selector == SHELL_UMASK_FORCE_CLEAR) {
+      after |= UINT32_C(1) << (i + SHELL_DEP_UMASK_CLEAR_SHIFT);
+    } else {
+      unsigned src = selector == SHELL_UMASK_KEEP
+                         ? i
+                         : (selector - SHELL_UMASK_FROM_OTHER) *
+                                   SHELL_UMASK_PERMISSION_BITS +
+                               i % SHELL_UMASK_PERMISSION_BITS;
+      uint32_t lanes =
+          UINT32_C(1) | (UINT32_C(1) << SHELL_DEP_UMASK_CLEAR_SHIFT);
+      after |= ((before >> src) & lanes) << i;
+    }
+  }
+  return after;
+}
+
 static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
                                         const shell_flow_point_t *point,
                                         uint32_t before) {
@@ -435,6 +459,8 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
     return effect == SHELL_DEP_UMASK_UNKNOWN ? 0 : before;
   if (effect < SHELL_DEP_UMASK_TRANSFER)
     return before;
+  if (effect & SHELL_DEP_UMASK_COPY)
+    return flow_umask_copy(effect, before);
   /* Transfer payload and point state use identical set/clear lanes. */
   uint32_t forced = effect ^ SHELL_DEP_UMASK_TRANSFER;
   uint32_t changed = forced | (forced >> SHELL_DEP_UMASK_CLEAR_SHIFT);
@@ -476,12 +502,19 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   shell_flow_umask_index_t *out,
                                   shell_flow_umask_setup_index_t *setup) {
   /* Unknown entry cannot gain bits through an unchanged or opaque
-   * transition. A certified identity return also cannot generate bits. */
+   * transition, a certified identity, or a copy without any constants. */
   uint16_t j = 0;
   for (; j < commands->success_count; ++j) {
     uint8_t owner = graph->points[commands->success[j]].owner;
-    if (dep->nodes[owner].cmd.status_umask > SHELL_DEP_UMASK_TRANSFER)
+    uint32_t transfer = dep->nodes[owner].cmd.status_umask;
+    /* In a copy selector, only FORCE_SET/CLEAR have the third bit set.
+     * The leading format bit is outside this nine-selector mask. */
+    if (transfer & SHELL_DEP_UMASK_COPY) {
+      if (transfer & UINT32_C(0444444444))
+        break;
+    } else if (transfer > SHELL_DEP_UMASK_TRANSFER) {
       break;
+    }
   }
   if (j == commands->success_count) {
     flow_umask_project(graph, commands->invocation, commands->invocation_count,

@@ -11,6 +11,7 @@
 
 #include "shell_depgraph.h"
 #include "shell_source_scan_work_internal.h"
+#include "shell_umask_internal.h"
 #define SHELL_PMAP_CHARGE(units) shell_source_work_charge(units)
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 /* Count persistent-map structural steps (shell_pmap_internal.h). */
@@ -11897,7 +11898,8 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
 typedef struct {
   unsigned who, perm;
   unsigned set, clear;
-  unsigned char op;
+  unsigned copies[3]; /* By source class: other, group, user. */
+  unsigned char op, copy;
   bool invalid, opaque;
 } dep_umask_symbolic_t;
 
@@ -11911,9 +11913,19 @@ static SHELL_NONNULL(1) void dep_umask_finish_action(
   unsigned set = mode->op == '+' ? 0 : selected;
   if (mode->op == '=')
     set = mode->who ^ selected;
-  unsigned keep = SHELL_DEP_UMASK_BITS ^ (set | clear);
+  if (mode->copy)
+    set = 0; /* A copy is an assignment, not a constant restriction. */
+  unsigned changed = mode->copy ? mode->who : set | clear;
+  unsigned keep = SHELL_DEP_UMASK_BITS ^ changed;
   mode->set = (mode->set & keep) | set;
   mode->clear = (mode->clear & keep) | clear;
+  for (unsigned i = 0; i < 3; ++i)
+    mode->copies[i] &= keep;
+  if (mode->copy) {
+    unsigned i = mode->copy - SHELL_UMASK_FROM_OTHER;
+    /* Copying a class to itself restores that portion of the input. */
+    mode->copies[i] |= mode->who & ~(7u << (i * SHELL_UMASK_PERMISSION_BITS));
+  }
 }
 
 static SHELL_NONNULL(1) void dep_umask_action_boundary(
@@ -11960,6 +11972,7 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case '=':
     dep_umask_action_boundary(mode);
     mode->perm = 0;
+    mode->copy = 0;
     if (byte == ',') {
       mode->who = 0;
       mode->op = 0;
@@ -11970,6 +11983,7 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case 'r':
   case 'w':
   case 'x':
+    mode->opaque |= mode->copy != 0;
     mode->perm |= byte == 'r' ? 0444 : byte == 'w' ? 0222 : 0111;
     return;
   case 'X':
@@ -11982,7 +11996,11 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case 'o':
   case 'g':
   case 'u':
-    mode->opaque = true;
+    /* Only a sole class on the right of = is represented precisely. */
+    mode->opaque |= mode->op != '=' || mode->copy || mode->perm;
+    mode->copy = byte == 'o'   ? SHELL_UMASK_FROM_OTHER
+                 : byte == 'g' ? SHELL_UMASK_FROM_GROUP
+                               : SHELL_UMASK_FROM_USER;
     return;
   default:
     mode->invalid = true;
@@ -12048,6 +12066,24 @@ static inline uint32_t dep_umask_transfer(unsigned set, unsigned clear) {
          set;
 }
 
+static SHELL_NONNULL(1) uint32_t
+    dep_umask_symbolic_transfer(const dep_umask_symbolic_t *mode) {
+  if (!(mode->copies[0] | mode->copies[1] | mode->copies[2]))
+    return dep_umask_transfer(mode->set, mode->clear);
+  uint32_t effect = SHELL_DEP_UMASK_COPY;
+  for (unsigned i = 0; i < SHELL_UMASK_BIT_COUNT; ++i) {
+    unsigned bit = 1u << i;
+    unsigned src = (mode->set & bit)         ? SHELL_UMASK_FORCE_SET
+                   : (mode->clear & bit)     ? SHELL_UMASK_FORCE_CLEAR
+                   : (mode->copies[0] & bit) ? SHELL_UMASK_FROM_OTHER
+                   : (mode->copies[1] & bit) ? SHELL_UMASK_FROM_GROUP
+                   : (mode->copies[2] & bit) ? SHELL_UMASK_FROM_USER
+                                             : SHELL_UMASK_KEEP;
+    effect |= src << (i * SHELL_UMASK_SELECTOR_BITS);
+  }
+  return effect;
+}
+
 typedef struct {
   uint32_t transition;
   bool bad_operand;
@@ -12099,8 +12135,7 @@ static SHELL_NONNULL(1) dep_umask_mode_t
           .transition = dep_umask_transfer(operand.value, SHELL_DEP_UMASK_BITS ^
                                                               operand.value)};
     return (dep_umask_mode_t){
-        .transition =
-            dep_umask_transfer(operand.symbolic.set, operand.symbolic.clear)};
+        .transition = dep_umask_symbolic_transfer(&operand.symbolic)};
   }
   return (dep_umask_mode_t){0};
 }
