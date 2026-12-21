@@ -1897,6 +1897,71 @@ static void uncertified_compounds(void) {
   }
 }
 
+/* Compare phase projection to a point scan instead of the phase lists
+ * it consumes. Include an absent invocation, a compound setup, and a
+ * successful return with abrupt exits on other modeled paths. */
+static void owner_phase_projection(void) {
+  static const char *const scripts[] = {
+      "exit 0; next_step",
+      "setup_step >output && use_step",
+      "if probe; then build_step; else other_step; fi && use_step",
+      "{ probe; } >output <input || fallback_step",
+      "probe && exit 1; next_step",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    const char *script = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t index;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &index);
+    const uint16_t *span[] = {index.invocation, index.success, index.setup};
+    const uint16_t count[] = {index.invocation_count, index.success_count,
+                              index.setup_count};
+    const uint8_t kind[] = {SHELL_FLOW_INVOKE, SHELL_FLOW_RETURN_SUCCESS,
+                            SHELL_FLOW_FILE_SETUP};
+    CHECK(dep.node_count < 16);
+    for (unsigned mask = 0; mask < (1u << dep.node_count); ++mask) {
+      shell_flow_owner_set_t owners = {0};
+      shell_flow_point_set_t combined = {0};
+      shell_flow_point_insert(&combined, SHELL_FLOW_ENTRY_ID);
+      for (uint8_t owner = 0; owner < dep.node_count; ++owner)
+        if (mask & (1u << owner))
+          shell_flow_owner_insert(&owners, owner);
+      for (unsigned phase = 0; phase < 3; ++phase) {
+        shell_flow_point_set_t projected = {0};
+        bool found = shell_flow_project_owners(&flow, span[phase], count[phase],
+                                               &owners, &projected);
+        bool any = false;
+        for (uint16_t p = 0; p < flow.point_count; ++p) {
+          const shell_flow_point_t *point = &flow.points[p];
+          bool expected = point->kind == kind[phase] &&
+                          shell_flow_point_contains(&reached, p) &&
+                          (mask & (1u << point->owner));
+          CHECK(shell_flow_point_contains(&projected, p) == expected);
+          any |= expected;
+        }
+        CHECK(found == any);
+        shell_flow_point_union(&flow, &combined, &projected);
+      }
+      shell_flow_point_union(&flow, &combined, &combined);
+      for (uint16_t p = 0; p < flow.point_count; ++p) {
+        const shell_flow_point_t *point = &flow.points[p];
+        bool phase = point->kind == kind[0] || point->kind == kind[1] ||
+                     point->kind == kind[2];
+        bool expected = p == SHELL_FLOW_ENTRY_ID ||
+                        (phase && shell_flow_point_contains(&reached, p) &&
+                         (mask & (1u << point->owner)));
+        CHECK(shell_flow_point_contains(&combined, p) == expected);
+      }
+    }
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -1920,6 +1985,7 @@ int main(void) {
   replacement_routes();
   compact_routes();
   command_phase_index();
+  owner_phase_projection();
   first_point_overlap();
   literal_local_predicate();
   nested_local_predicate();
