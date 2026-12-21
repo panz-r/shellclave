@@ -4437,6 +4437,16 @@ static void test_declared_source_fields(void) {
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   fields.fields = NULL;
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 840);
+  unsigned calls = fields.calls;
+  check_source_fields(gate, "catalog_fixture './*.fixture' tail", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, 840);
+  check_source_fields(gate, "catalog_fixture \"./*.fixture\" tail", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 840);
+  CHECK(fields.calls == calls);
+  fields.unresolved = true;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 840);
+  CHECK(fields.calls == calls + 1);
+  fields.unresolved = false;
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
