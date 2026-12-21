@@ -3195,6 +3195,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   return FACT_YES;
 }
 
+/* Project one declared command key into the shared table. A lookup-only
+ * projection does not add unrelated identities. Callers give unresolved
+ * operands or an exhausted insertion arena their query-specific meaning. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
+    classified_command_key(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *selector,
+                           route_keys_t *keys, operand_storage_t *storage,
+                           sg_error_t *error, command_subject_index_t *subjects,
+                           bool create) {
+  sg_effect_operand_bytes_t key;
+  fact_truth_t match =
+      selected_command_key(node, selector, storage, &key, error, subjects);
+  if (match == FACT_YES) {
+    uint16_t len = (uint16_t)key.length;
+    if (!create)
+      return route_key_lookup(keys, key.data, len);
+    uint8_t label = route_key_label(keys, key.data, len);
+    return label ? label : ROUTE_KEY_UNRESOLVED;
+  }
+  return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a proof with a possible subject. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
@@ -3691,22 +3713,6 @@ done:
   return SG_OK;
 }
 
-/* Consult the target's byte-key table without adding irrelevant identities.
- * Callers decide whether unresolved evidence can seed a loss of proof. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
-    classified_command_key(const shell_dep_node_t *node,
-                           const sg_effect_clause_t *selector,
-                           const route_keys_t *keys, operand_storage_t *storage,
-                           sg_error_t *error,
-                           command_subject_index_t *subjects) {
-  sg_effect_operand_bytes_t key;
-  fact_truth_t match =
-      selected_command_key(node, selector, storage, &key, error, subjects);
-  if (match == FACT_YES)
-    return route_key_lookup(keys, key.data, (uint16_t)key.length);
-  return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
-}
-
 /* Invocation observations precede effects of that invocation. Seed its
  * outgoing continuation so a query tests strictly later occurrences. */
 static inline SHELL_NONNULL(1, 3) void route_seed_after(
@@ -3770,7 +3776,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
     uint8_t owner = flow->points[commands->success[j]].owner;
     producer[owner] =
         classified_command_key(&graph->nodes[owner], &step->rule.second, &keys,
-                               &storage, &error, subjects);
+                               &storage, &error, subjects, false);
     if (error != SG_OK)
       return error;
   }
@@ -3787,7 +3793,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
         uint8_t owner = flow->points[at].owner;
         uint8_t key =
             classified_command_key(&graph->nodes[owner], step->rule.invalidator,
-                                   &keys, &storage, &error, subjects);
+                                   &keys, &storage, &error, subjects, false);
         if (error != SG_OK)
           return error;
         if (key) {
@@ -3838,18 +3844,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint16_t at = commands->invocation[j];
     uint8_t owner = flow->points[at].owner;
     for (unsigned r = 0; r < 2; ++r) {
-      sg_effect_operand_bytes_t bytes;
-      fact_truth_t match = selected_command_key(
-          &graph->nodes[owner], role[r], &storage, &bytes, &error, subjects);
+      uint8_t key = classified_command_key(&graph->nodes[owner], role[r], keys,
+                                           &storage, &error, subjects, true);
       if (error != SG_OK)
         return error;
-      if (match == FACT_NO)
+      if (!key)
         continue;
-      uint8_t key = match == FACT_YES ? route_key_label(keys, bytes.data,
-                                                        (uint16_t)bytes.length)
-                                      : 0;
-      labels[r][at] = key ? key : ROUTE_KEY_UNRESOLVED;
-      if (key) {
+      labels[r][at] = key;
+      if (key != ROUTE_KEY_UNRESOLVED) {
         unsigned lane = (key - 1u) / 64u;
         present[r][lane] |= shell_flow_label_bit(key, 1u + 64u * lane);
       } else {
