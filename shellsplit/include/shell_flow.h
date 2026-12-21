@@ -399,6 +399,16 @@ uint16_t shell_flow_label_barrier_ordered(
     const uint64_t *seeds, const uint8_t *observe, const uint8_t *barrier,
     uint8_t first_label) SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Same plane semantics on arbitrary topology. reached is the full
+ * forward closure of a root in graph. Seeds outside it are ignored.
+ * Transfers are monotone, each point has at most one queued occurrence,
+ * and every bit can enter a point's incoming state at most once. */
+uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
+                                  const shell_flow_point_set_t *reached,
+                                  const uint64_t *seeds, const uint8_t *observe,
+                                  const uint8_t *barrier, uint8_t first_label)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and
