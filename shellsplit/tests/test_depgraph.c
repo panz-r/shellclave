@@ -40915,6 +40915,8 @@ TEST(control_flow_reachability) {
       {"if verify; then inspect; fi >log || deploy", SHELL_FLOW_INVOKE, true,
        true},
       {"if verify; then inspect; fi >log 2>&1 && deploy",
+       SHELL_FLOW_RETURN_SUCCESS, true, true},
+      {"if verify; then inspect; fi 2>&1 >log && deploy",
        SHELL_FLOW_RETURN_SUCCESS, false, false},
   };
   static shell_dep_graph_t graph;

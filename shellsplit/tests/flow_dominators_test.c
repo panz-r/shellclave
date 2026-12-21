@@ -2820,9 +2820,9 @@ static void compact_routes(void) {
  * and publication of its compound census. The evidence must survive it. */
 static void resumed_compound_setup(void) {
   static const char *scripts[] = {
-      "if verify; then inspect; fi >log; inspect \"$(probe)\"",
+      "if verify; then inspect; fi >log 2>&1; inspect \"$(probe)\"",
       "if verify; then inspect; fi; inspect \"$(probe)\"",
-      "case build in build) verify;; esac >log; inspect \"$(probe)\"",
+      "case build in build) verify;; esac >log 1>&-; inspect \"$(probe)\"",
       "case build in build) verify;; esac; inspect \"$(probe)\"",
   };
   static shell_dep_graph_t dep;
@@ -2887,6 +2887,16 @@ static void negated_file_setup(void) {
       {"! ! if probe; then verify; else inspect; fi <config", false, false},
       {"! ! case build in build) verify;; esac <config", false, false},
       {"! ! case a in a) inspect;& b) verify;& c) ;; esac >log", false, true},
+      {"! { verify; } >log 2>&1", true, false},
+      {"! if probe; then verify; else inspect; fi 2<config 0<&2-", true, false},
+      {"! case build in build) verify;; esac >log 1>&-", true, false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac >>log 2>&1", true,
+       true},
+      {"! ! { verify; } >log 2>&1-", false, false},
+      {"! ! if probe; then verify; else inspect; fi 2<config 2<&-", false,
+       false},
+      {"! case a in a) inspect;& b) ;& c) verify;; esac >log 2>&1-", true,
+       false},
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -2994,24 +3004,28 @@ static void wide_case_routes(void) {
 
 static void uncertified_compounds(void) {
   static const char *scripts[] = {
-      "! { verify; } >log 2>&1 && deploy",
       "{ verify; } | inspect && deploy",
       "{ verify; } & deploy",
       "time { verify; } && deploy",
       "(verify) && deploy",
       "{ verify; } 2>&1 && deploy",
+      "{ verify; } 2>&1 >log && deploy",
+      "{ verify; } >log 1<input 2>&1 && deploy",
+      "{ verify; } >log 2>&- && deploy",
+      "{ { verify; } 2>&1; } >log && deploy",
+      "{ verify; } >log 1>&1- && deploy",
       "exec >receipt 2>&1; deploy",
       "command true >receipt 2>&1 && deploy",
       ">receipt 2>&1 && deploy",
       "{ verify; } >\"$DEST\" && deploy",
-      "{ verify; } >log 2>&1 && deploy",
       "{ verify; } 3>log && deploy",
       "{ verify; } <<<data && deploy",
+      "{ verify; } >log 2>&1 <<<data && deploy",
+      "{ verify; } >log 2>&1 <<'END' && deploy\ntext\nEND",
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
       "case \"${mode:-build}\" in build) verify;; esac && deploy",
       "case build in build) verify;; other) (inspect);; esac && deploy",
-      "case build in build) verify;; esac >log 2>&1 && deploy",
       "case build in build) verify;; esac <\"$INPUT\" && deploy",
       "case build in build) verify;; esac 3<config && deploy",
   };
