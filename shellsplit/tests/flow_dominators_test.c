@@ -1231,6 +1231,20 @@ static void launch_stdin_pipes(void) {
         SHELL_DEP_LAUNCH_STDIN_PIPE);
 }
 
+static void launch_stdin_alternatives(void) {
+  CHECK(launch_stdin("{ worker; } <input", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(
+      launch_stdin("if probe; then exec <input || exit 1; fi; worker", true) ==
+      (SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_INHERITED));
+  CHECK(launch_stdin("if probe; then exec <left || exit 1; else "
+                     "exec <right || exit 1; fi; worker",
+                     true) == SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker <\"$file\"", true) ==
+        SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
+  CHECK(launch_stdin("worker &", true) == 0);
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1889,6 +1903,7 @@ int main(void) {
   many_status_pipelines();
   launch_stdin_basic();
   launch_stdin_pipes();
+  launch_stdin_alternatives();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
