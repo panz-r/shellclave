@@ -110,5 +110,17 @@ check_pipeline(+o 1 [=[{ [[ a == a ]] | true row &>/dev/null/missing; } 2>/dev/n
 check_pipeline(+o 0 [=[{ true row &>>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
 check_pipeline(+o 1 [=[{ [[ a == a ]] | (( 1 )) &>/dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ ! [[ a == a ]] | (( 1 )) &>/dev/null/missing; } 2>/dev/null]=])
-# Bash can run a commandless stdin open in a separate child.
+
+# Read-write setup can determine the tail status, but not an unrelated tail.
+check_pipeline(+o 0 [=[[[ a == a ]] | 1<>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | 1<>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | 2<>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ 0<>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ 1<>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+# A commandless fd-0 open can run in another child. Its failure is not
+# reported as the pipeline member’s result, even with pipefail enabled.
+check_pipeline(-o 0 [=[{ 0<>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ [[ a == a ]] | <>/dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row 2<>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[[[ a == a ]] | false row 1<>/dev/null]=])
