@@ -438,6 +438,22 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   const shell_flow_graph_t *graph,
                                   const shell_flow_command_index_t *commands,
                                   shell_flow_umask_index_t *out) {
+  /* Unknown entry cannot gain bits through an unchanged or opaque
+   * transition. Most scripts contain no reached exact setter at all. */
+  uint16_t j = 0;
+  for (; j < commands->success_count; ++j) {
+    uint8_t owner = graph->points[commands->success[j]].owner;
+    if (dep->nodes[owner].cmd.status_umask >= SHELL_DEP_UMASK_EXACT_BASE)
+      break;
+  }
+  if (j == commands->success_count) {
+    for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+      uint8_t owner = graph->points[commands->invocation[i]].owner;
+      out->launch[owner] = (shell_flow_umask_bits_t){0};
+    }
+    return;
+  }
+
   uint32_t incoming[SHELL_FLOW_MAX_POINTS];
   /* All ones represents no incoming route, not a possible actual mask.
    * After first arrival, each packed guarantee can only be removed. */
