@@ -538,6 +538,13 @@ static void test_declared_pipe_producer(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
   check_with_limits(gate, "feed | worker --batch <\"$input\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  const char missing[] = "feed | worker --batch";
+  CHECK(shell_dep_graph_parse(missing, sizeof missing - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t absent;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &absent) == SG_OK);
+  CHECK(absent.status == SG_EFFECT_UNKNOWN && absent.rule_id == 986);
+  CHECK(absent.first_edge == UINT32_MAX && absent.second_owner == UINT32_MAX);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
