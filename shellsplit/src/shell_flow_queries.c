@@ -4,13 +4,23 @@
 
 #include <string.h>
 
+static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
+                                                           uint16_t *pending,
+                                                           uint16_t *count,
+                                                           uint16_t id) {
+  uint8_t bit = (uint8_t)(1u << (id % 8u));
+  if (!(seen[id / 8u] & bit)) {
+    seen[id / 8u] |= bit;
+    pending[(*count)++] = id;
+  }
+}
+
 bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context) {
-  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u] = {0};
-  uint16_t pending[SHELL_FLOW_MAX_POINTS];
-  uint16_t count = 0;
-  seen[start / 8u] |= (uint8_t)(1u << (start % 8u));
-  pending[count++] = start;
+  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
+  memset(seen, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  flow_push_unseen(seen, pending, &count, start);
   while (count) {
     uint16_t id = pending[--count];
     const shell_flow_point_t *point = &graph->points[id];
@@ -19,14 +29,8 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
       return false;
     if (action == SHELL_FLOW_CUT)
       continue;
-    for (uint8_t i = point->successor_count; i; --i) {
-      uint16_t next = point->successor[i - 1u];
-      uint8_t bit = (uint8_t)(1u << (next % 8u));
-      if (!(seen[next / 8u] & bit)) {
-        seen[next / 8u] |= bit;
-        pending[count++] = next;
-      }
-    }
+    for (uint8_t i = point->successor_count; i; --i)
+      flow_push_unseen(seen, pending, &count, point->successor[i - 1u]);
   }
   return true;
 }
@@ -55,17 +59,6 @@ void shell_flow_reverse_build(const shell_flow_graph_t *graph,
    * their boundary slots, avoiding a separate per-point cursor array. */
   memmove(offset + 1, offset, n * sizeof(*offset));
   offset[0] = 0;
-}
-
-static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
-                                                           uint16_t *pending,
-                                                           uint16_t *count,
-                                                           uint16_t id) {
-  uint8_t bit = (uint8_t)(1u << (id % 8u));
-  if (!(seen[id / 8u] & bit)) {
-    seen[id / 8u] |= bit;
-    pending[(*count)++] = id;
-  }
 }
 
 void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
