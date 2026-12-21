@@ -1012,15 +1012,15 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
 
 /* Violation of subject -> predicate. An unknown subject can't produce a
  * proven violation, and cannot matter when the predicate already holds. */
-static fact_truth_t
-requirement_test(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
-                 uint32_t owner, sg_error_t *error,
-                 const shell_command_arguments_t *arguments) {
+static fact_truth_t requirement_test(const shell_dep_graph_t *g,
+                                     const sg_effect_clause_t *c,
+                                     uint32_t owner, sg_error_t *error,
+                                     command_subject_index_t *subjects) {
   fact_truth_t predicate = property_test(g, c, owner);
   if (predicate == FACT_YES)
     return FACT_NO;
   fact_truth_t subject =
-      command_test(&g->nodes[owner], c->owner_policy, error, arguments);
+      memoized_command_test(subjects, &g->nodes[owner], c->owner_policy, error);
   if (subject == FACT_NO)
     return FACT_NO;
   return subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
@@ -2131,7 +2131,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       ka.length = FILE_KEY_UNREAD;
       fact_truth_t first = step->rule.action == SG_EFFECT_REQUIRE
                                ? requirement_test(graph, &step->rule.first,
-                                                  a.owner, &error, arguments)
+                                                  a.owner, &error, &subjects)
                                : clause_test(graph, &step->rule.first, &a, &ka,
                                              &error, &subjects);
       if (error != SG_OK)
