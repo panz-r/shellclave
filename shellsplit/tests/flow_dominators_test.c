@@ -365,6 +365,23 @@ static void larger_graphs(void) {
   CHECK(reverse.offsets[g.point_count] == 2u * g.point_count);
   CHECK(reverse.offsets[1] == g.point_count + 1u);
   uint16_t duplicate_roots[] = {0, 0};
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init_reverse(&cursor, &g, &reverse, duplicate_roots, 2);
+  bool paused_seen[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t id = shell_flow_cursor_next(&cursor, false);
+  CHECK(id == 0);
+  uint16_t traversed = 0;
+  while (id != SHELL_FLOW_NO_POINT) {
+    CHECK(!paused_seen[id]);
+    paused_seen[id] = true;
+    ++traversed;
+    id = shell_flow_cursor_next(&cursor, true);
+  }
+  CHECK(traversed == g.point_count);
+  shell_flow_cursor_init(&cursor, &g, 0);
+  for (uint16_t v = 0; v < g.point_count; ++v)
+    CHECK(shell_flow_cursor_next(&cursor, true) == v);
+  CHECK(shell_flow_cursor_next(&cursor, true) == SHELL_FLOW_NO_POINT);
   backward_probe_t probe = {0};
   CHECK(shell_flow_walk_reverse(&g, &reverse, duplicate_roots, 2,
                                 record_backward, &probe));
