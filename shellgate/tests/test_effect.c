@@ -872,6 +872,18 @@ static void test_cleanup_attempt(void) {
     CHECK(sg_result_deciding_policy(&result).effect_rule_id == 142);
   }
 
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  check(gate,
+        "make_token scratch && { ! (( 1 )) >receipt || clear_token scratch; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "make_token scratch && { [[ -n ready ]] >receipt && clear_token "
+        "scratch; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
+
   rule.second.path = "/project/mismatch";
   rule.second.path_length = sizeof("/project/mismatch") - 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
