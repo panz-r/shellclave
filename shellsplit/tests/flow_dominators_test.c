@@ -2891,6 +2891,41 @@ static void unsupported_predicate_setup(void) {
   }
 }
 
+static void aggregate_passive_observations(void) {
+  static const char *const scripts[] = {
+      "[[ -f config && -z y ]] >receipt && next",
+      "[[ a -nt b && -z y ]] >receipt && next",
+      "[[ -v setting && -z y ]] >receipt && next",
+  };
+  const uint8_t kinds[] = {SHELL_EDGE_FILE_TEST, SHELL_EDGE_FILE_COMPARE,
+                           SHELL_EDGE_ENV};
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.setup_count == 1 && phases.invocation_count == 0);
+    uint8_t owner = flow.points[phases.setup[0]].owner;
+    CHECK(graph.nodes[owner].cmd.conditional_predicate ==
+          SHELL_CONDITIONAL_PREDICATE_NONE);
+    CHECK(graph.nodes[owner].cmd.conditional_truth == SHELL_CONDITIONAL_FALSE);
+    bool observed = false;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      if (edge->type == kinds[t])
+        observed |= t == 2 ? edge->to == owner : edge->from == owner;
+    }
+    CHECK(observed);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2936,6 +2971,7 @@ int main(void) {
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();
+  aggregate_passive_observations();
   redirected_metadata_predicates();
   predicate_setup_dominance();
   nested_predicate_setup();
