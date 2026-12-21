@@ -86,10 +86,17 @@ static bool stdin_requirement_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_STDIN_ROUTES;
 }
 
+/* These properties are checked on simple command occurrences. Use the
+ * same reached-invocation census; the descriptor/CWD facts stay owned
+ * by Shellsplit's dependency projection. */
+static bool launch_requirement_kind(sg_effect_kind_t kind) {
+  return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
+         cwd_kind(kind);
+}
+
 static bool total_property(sg_effect_kind_t kind) {
-  return cwd_kind(kind) || launch_file_kind(kind) ||
-         kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_FILE_IS || stdin_requirement_kind(kind) ||
+  return launch_requirement_kind(kind) || kind == SG_EFFECT_ASYNC_COMMAND ||
+         destination_kind(kind) || kind == SG_EFFECT_COMMAND_FILE_IS ||
          argv_property_kind(kind);
 }
 
@@ -460,7 +467,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
         rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
-        stdin_requirement_kind(rule->first.kind) ||
+        launch_requirement_kind(rule->first.kind) ||
         argv_property_kind(rule->first.kind))
       return SG_FLOW_UNARY_COMMAND;
     return 0;
@@ -1928,7 +1935,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
   bool argv_property = argv_property_kind(clause->kind);
-  bool input_requirement = stdin_requirement_kind(clause->kind);
+  bool launch_property = launch_requirement_kind(clause->kind);
   operand_storage_t storage;
   uint32_t next = 0;
   sg_error_t error = SG_OK;
@@ -1944,7 +1951,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t violation =
-        input_requirement
+        launch_property
             ? requirement_test(graph, clause, owner, &error, subjects)
         : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
                                                  &storage, &error, subjects)
