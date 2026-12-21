@@ -546,6 +546,14 @@ uint16_t shell_flow_label_third_distinct_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
 
+/* Retry query using an acyclic order of the intended root's closure.
+ * labels is a separate point_count-byte array, with zero meaning no
+ * observation. Returns any model witness or NO_POINT. No allocations. */
+uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
+                                         const shell_flow_order_t *order,
+                                         const uint8_t *labels)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Retry query using existing strongly connected components of the intended
  * root's full forward closure. labels is a separate point_count-byte array;
  * zero means no observation. A label in a cyclic component can repeat even

@@ -652,10 +652,9 @@ static inline SHELL_NONNULL(1) void flow_repeat_register(
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */
-static SHELL_NONNULL(1, 2, 3) uint16_t
-    flow_repeat_ordered(const shell_flow_graph_t *graph,
-                        const shell_flow_order_t *order,
-                        const uint8_t *labels) {
+uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
+                                         const shell_flow_order_t *order,
+                                         const uint8_t *labels) {
   flow_repeat_lanes_t lanes = {0};
   for (uint16_t j = 0; j < order->count; ++j)
     flow_repeat_register(&lanes, labels[order->points[j]]);
@@ -731,7 +730,7 @@ uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_order_t *order,
                                  const uint8_t *labels) {
   if (order->acyclic)
-    return flow_repeat_ordered(graph, order, labels);
+    return shell_flow_label_repeat_ordered(graph, order, labels);
   shell_flow_components_t components;
   shell_flow_components_build(graph, reached, &components);
   return shell_flow_label_repeat_components(graph, &components, labels);
