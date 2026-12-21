@@ -569,6 +569,14 @@ static void check_third_distinct(const shell_flow_graph_t *graph,
   shell_flow_forward_index(graph, start, &reached);
   shell_flow_order_t order;
   shell_flow_order_build(graph, &reached, &order);
+  shell_flow_components_t index;
+  shell_flow_components_build(graph, &reached, &index);
+  got =
+      shell_flow_label_third_distinct_components(graph, &index, start, labels);
+  if (got == SHELL_FLOW_NO_POINT)
+    CHECK(!witness);
+  else
+    CHECK(got < graph->point_count && (witness & (1u << got)));
   if (order.acyclic) {
     got = shell_flow_label_third_distinct_ordered(graph, &order, labels);
     if (got == SHELL_FLOW_NO_POINT)
