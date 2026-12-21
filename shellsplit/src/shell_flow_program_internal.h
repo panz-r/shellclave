@@ -1,0 +1,52 @@
+#ifndef SHELL_FLOW_PROGRAM_INTERNAL_H
+#define SHELL_FLOW_PROGRAM_INTERNAL_H
+
+#include "shell_flow.h"
+
+/* Keep the normalization boundary separate from point layout and linking.
+ * Both consume the same status recipe, not separate readings of the node. */
+typedef enum {
+  CONTROL_NONE,
+  CONTROL_RETURN,
+  CONTROL_MAY_EXIT,
+  CONTROL_MUST_EXIT,
+  CONTROL_LIST,
+  CONTROL_IF,
+  CONTROL_CASE,
+  CONTROL_ORDERED_CASE,
+} control_stage_kind_t;
+
+enum {
+  CONTROL_SETUP = 1u << 0,
+  CONTROL_NEGATED = 1u << 1,
+  CONTROL_EMPTY_CASE = 1u << 2,
+  CONTROL_TRAILING_EMPTY = 1u << 3,
+};
+
+typedef struct {
+  uint8_t kind, flags, case_bodies;
+} control_stage_t;
+
+/* The emitter consumes control semantics, not depgraph edge encodings.
+ * A zero connector is a list head; sequence enters regardless of status. */
+typedef enum {
+  CONTROL_HEAD,
+  CONTROL_SEQUENCE,
+  CONTROL_ON_SUCCESS,
+  CONTROL_ON_FAILURE,
+} control_connector_t;
+
+/* IDs are biased by one so zero means no stage. A group is one root-list
+ * stage; its status lists are not successive commands in that list. */
+_Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
+typedef struct {
+  uint8_t head, stage_count;
+  control_stage_t stages[SHELL_DEP_MAX_NODES];
+  uint8_t next[SHELL_DEP_MAX_NODES];
+  uint8_t connector[SHELL_DEP_MAX_NODES];
+  uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];
+  uint8_t yes[SHELL_DEP_MAX_NODES], no[SHELL_DEP_MAX_NODES];
+  uint8_t tail[SHELL_DEP_MAX_NODES];
+} control_shape_t;
+
+#endif
