@@ -3619,6 +3619,22 @@ static void test_shared_key_route(void) {
   archive.operand_prefix = archive.unresolved_prefix =
       (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_t *setup = command_policy("true A");
+  const sg_effect_operand_model_t always = {
+      .shape_policy = setup,
+      .command = OPERAND_TEXT("true"),
+      .argument = 1,
+  };
+  sg_effect_clause_t old = rule.first;
+  rule.first.owner_policy = setup;
+  rule.first.operand_model = &always;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true A <config || archive_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true A <config && archive_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  rule.first = old;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(setup);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
