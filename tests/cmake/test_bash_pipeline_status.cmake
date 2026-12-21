@@ -205,3 +205,19 @@ file(WRITE "${copy_read_path}" "first\nsecond\n")
 check_pipeline(+o 0
   "[[ a == a ]] | { read -r first; read -r second <&1; [[ \"\$first\" == first && \"\$second\" == second ]]; } 2<${copy_read_path} 1<&2 0<&1")
 file(REMOVE "${copy_read_path}")
+
+# A local close does not undo a successful pathname open or its status.
+check_pipeline(+o 0 [=[[[ a == a ]] | true row >/dev/null 1>&-]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row >/dev/null/missing 1>&-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true row >/dev/null/missing 1>&-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ >/dev/null/missing 1>&- | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ >/dev/null/missing 1>&- | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing 0<&-; } 2>/dev/null]=])
+
+# Closing one descriptor leaves another alias readable; the path remains open.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" copy_close_nonce)
+set(copy_close_path "shellclave-copy-close-${copy_close_nonce}.txt")
+file(WRITE "${copy_close_path}" "retained\n")
+check_pipeline(+o 0
+  "[[ a == a ]] | { read -r line; [[ \"\$line\" == retained ]]; } 2<${copy_close_path} 0<&2 2<&-")
+file(REMOVE "${copy_close_path}")
