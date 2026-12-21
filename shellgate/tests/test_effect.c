@@ -2709,12 +2709,117 @@ static void test_effect_argument_view(void) {
   st_policy_free(selector);
 }
 
+static void test_occurrence_local_effect_arguments(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *selector = command_policy("echo second");
+  sg_effect_rule_t rule = {
+      .id = 703,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = selector}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char source[] = "for x in first second; do echo \"$x\"; done";
+  size_t size = sg_gate_evaluate_size_hint(sizeof(source) - 1);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, source, sizeof(source) - 1, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.subcommand_count == 2);
+  CHECK(result.effect.status == SG_EFFECT_MATCH);
+  CHECK(result.effect.rule_id == rule.id);
+  CHECK(strcmp(result.subcommands[0].netargv, "4:echo,5:first,") == 0);
+  CHECK(strcmp(result.subcommands[1].netargv, "4:echo,6:second,") == 0);
+
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+}
+
+typedef struct {
+  const char *argv;
+  unsigned calls;
+} field_resolution_t;
+
+static shell_expand_status_t
+resolve_effect_fields(const shell_expand_word_request_t *request,
+                      const char **argv, size_t *length, void *context) {
+  field_resolution_t *fields = context;
+  CHECK(request->purpose == SHELL_EXPAND_WORD_ARGUMENT);
+  CHECK(request->word_length == 7);
+  CHECK(!memcmp(request->source + request->word_offset, "$fields", 7));
+  ++fields->calls;
+  *argv = fields->argv;
+  *length = fields->argv ? strlen(fields->argv) : 0;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void test_declared_expanded_operand(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("archive_tool unpack * tail");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("archive_tool"),
+      .operand_prefix = OPERAND_TEXT("--output="),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 702,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_IS,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  const char split[] = "archive_tool $fields tail";
+  const char erased[] = "archive_tool $fields unpack --output=elsewhere tail";
+  size_t size = sg_gate_evaluate_size_hint(sizeof(erased) - 1);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  field_resolution_t fields = {0};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  for (unsigned from_end = 0; from_end < 2; ++from_end) {
+    model.from_end = from_end != 0;
+    model.argument = from_end ? 1 : 2;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    fields.argv = "6:unpack,14:--output=stage,";
+    CHECK(sg_gate_evaluate(gate, split, sizeof(split) - 1, buffer, size,
+                           &result) == SG_OK);
+    CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+    fields.argv = "6:unpack,18:--output=elsewhere,";
+    CHECK(sg_gate_evaluate(gate, split, sizeof(split) - 1, buffer, size,
+                           &result) == SG_OK);
+    CHECK(result.effect.status == SG_EFFECT_MATCH);
+    CHECK(result.effect.rule_id == rule.id &&
+          result.verdict == SG_VERDICT_DENY);
+    fields.argv = NULL;
+    CHECK(sg_gate_evaluate(gate, erased, sizeof(erased) - 1, buffer, size,
+                           &result) == SG_OK);
+    CHECK(result.effect.status == SG_EFFECT_MATCH);
+    CHECK(result.effect.rule_id == rule.id);
+  }
+  CHECK(fields.calls == 6);
+
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 int main(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   test_effect_argument_view();
+  test_occurrence_local_effect_arguments();
+  test_declared_expanded_operand();
   test_paths_and_atomic_install(gate);
   test_pipe(gate);
   test_join(gate);

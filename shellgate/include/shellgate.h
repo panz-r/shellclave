@@ -240,9 +240,10 @@ typedef struct {
  * SG_EFFECT_MAX_OPERAND_TEXT bytes each, with no embedded NUL. Empty
  * optional spans use NULL and zero. The nonempty command and shape policy
  * are required. The latter is borrowed under the command-policy lifetime
- * contract. Only direct static argv is projected; a known wrapped scope
- * hit and unresolved argv are unknown. No promise of runtime reachability
- * or successful I/O follows from a matched operand. */
+ * contract. Only exact argv of a statically identified direct command is
+ * projected. A known wrapped scope hit and unresolved argv are unknown. No
+ * promise of runtime reachability or successful I/O follows from a matched
+ * operand. */
 #define SG_EFFECT_MAX_OPERAND_TEXT 256u
 
 typedef struct {

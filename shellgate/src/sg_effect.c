@@ -474,12 +474,10 @@ static bool write_word_byte(unsigned char byte, size_t offset, void *context) {
 
 /* Return only established single argv words, not dynamic expressions or
  * erased source words. Apply the same context guard as command policies. */
-static bool decode_arg(const shell_dep_node_t *node, uint32_t i, char *out,
-                       size_t cap, size_t *len,
-                       const shell_command_arguments_t *arguments) {
-  const shell_dep_cmd_t *cmd = &node->cmd;
-  const shell_dep_word_value_t *value =
-      shell_command_argument_value(node, arguments, i);
+static SHELL_NONNULL(1, 3,
+                     5) bool decode_arg(const shell_dep_cmd_t *cmd, uint32_t i,
+                                        char *out, size_t cap, size_t *len,
+                                        const shell_dep_word_value_t *value) {
   if (value && value->resolved) {
     if (value->count != 1 || value->first_length > cap ||
         memchr(value->first, 0, value->first_length))
@@ -502,27 +500,44 @@ static bool decode_arg(const shell_dep_node_t *node, uint32_t i, char *out,
          (n == 2 && (!memcmp(token, "''", 2) || !memcmp(token, "\"\"", 2)));
 }
 
-static fact_truth_t command_test(const shell_dep_node_t *node,
-                                 const st_policy_t *policy, sg_error_t *error,
-                                 const shell_command_arguments_t *arguments) {
-  if (!policy)
-    return FACT_YES;
-  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !node->cmd.token_count)
-    return FACT_UNKNOWN;
-  const shell_dep_cmd_t *cmd = &node->cmd;
-  unsigned char argv[8192];
-  size_t used = 0;
-  char word[8192];
-  for (uint32_t i = 0; i < cmd->token_count; ++i) {
+enum { EFFECT_ARGV_CAPACITY = 8192 };
+
+/* Copy certified expansion records directly. Unresolved words cannot add
+ * an exact field, and a resolved zero-field word adds no record at all. */
+static SHELL_NONNULL(1, 3, 4, 5) bool encode_effect_argv(
+    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
+    unsigned char *argv, size_t *length, size_t *count) {
+  size_t used = 0, fields = 0;
+  char word[EFFECT_ARGV_CAPACITY];
+  for (uint32_t i = 0; i < node->cmd.token_count; ++i) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, arguments, i);
+    if (value && value->resolved) {
+      if (value->length > EFFECT_ARGV_CAPACITY - used)
+        return false;
+      if (value->length)
+        memcpy(argv + used, value->netargv, value->length);
+      used += value->length;
+      fields += value->count;
+      continue;
+    }
     size_t decoded, encoded;
-    if (!decode_arg(node, i, word, sizeof(word), &decoded, arguments) ||
-        shell_netstring_write(argv + used, sizeof(argv) - used,
+    if (!decode_arg(&node->cmd, i, word, sizeof(word), &decoded, value) ||
+        shell_netstring_write(argv + used, EFFECT_ARGV_CAPACITY - used,
                               (const unsigned char *)word, decoded,
                               &encoded) != SHELL_NETSTRING_OK)
-      return FACT_UNKNOWN;
+      return false;
     used += encoded;
+    ++fields;
   }
+  *length = used;
+  *count = fields;
+  return fields != 0;
+}
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    match_effect_argv(const st_policy_t *policy, const unsigned char *argv,
+                      size_t used, sg_error_t *error) {
   bool matches = false;
   st_error_t status = st_policy_match_view(
       policy, (st_netargv_view_t){.data = (const char *)argv, .length = used},
@@ -534,6 +549,21 @@ static fact_truth_t command_test(const shell_dep_node_t *node,
     return FACT_UNKNOWN;
   }
   return matches ? FACT_YES : FACT_NO;
+}
+
+static fact_truth_t command_test(const shell_dep_node_t *node,
+                                 const st_policy_t *policy, sg_error_t *error,
+                                 const shell_command_arguments_t *arguments) {
+  if (!policy)
+    return FACT_YES;
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_UNKNOWN;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  size_t length, count;
+  if (!encode_effect_argv(node, arguments, argv, &length, &count))
+    return FACT_UNKNOWN;
+  return match_effect_argv(policy, argv, length, error);
 }
 
 static bool same_operand_word(const char *p, size_t n,
@@ -560,23 +590,42 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   uint32_t head =
       cmd->effective_command_known ? cmd->effective_command_token : 0;
   size_t len;
-  if (!decode_arg(node, head, word, capacity, &len, arguments) ||
+  if (!decode_arg(cmd, head, word, capacity, &len,
+                  shell_command_argument_value(node, arguments, head)) ||
       !cmd->effective_command_known)
     return true;
   if (!same_operand_word(word, len, model->command))
     return false;
-  if (head || cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-      command_test(node, model->shape_policy, error, arguments) != FACT_YES)
+  if (head || cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return true;
-  if (model->argument >= cmd->token_count)
+
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  size_t length_bytes, count;
+  if (!encode_effect_argv(node, arguments, argv, &length_bytes, &count) ||
+      match_effect_argv(model->shape_policy, argv, length_bytes, error) !=
+          FACT_YES ||
+      model->argument >= count)
     return true;
-  uint32_t index = model->from_end ? cmd->token_count - 1 - model->argument
-                                   : model->argument;
-  if (index && decode_arg(node, index, word, capacity, &len, arguments)) {
-    *length = len;
-    if (slot)
-      *slot = index;
-  }
+
+  /* The shape and operand position refer to the same actual argv, not
+   * to the lexical tokens (which can each supply zero or multiple fields). */
+  size_t index =
+      model->from_end ? count - 1 - model->argument : model->argument;
+  if (!index)
+    return true;
+  shell_netstring_iter_t iter;
+  shell_netstring_view_t field;
+  shell_netstring_iter_init(&iter, argv, length_bytes);
+  for (size_t i = 0; i <= index; ++i)
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+      return true;
+  if (field.payload_length > capacity ||
+      memchr(field.payload, 0, field.payload_length))
+    return true;
+  memcpy(word, field.payload, field.payload_length);
+  *length = field.payload_length;
+  if (slot)
+    *slot = (uint32_t)index;
   return true;
 }
 
