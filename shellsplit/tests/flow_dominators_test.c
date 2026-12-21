@@ -1176,6 +1176,48 @@ static void many_status_pipelines(void) {
   CHECK(pipelines == RUNS);
 }
 
+static uint8_t launch_stdin(const char *source, bool capture) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = capture;
+  if (shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                      &limits, &graph) != SHELL_DEP_OK) {
+    fprintf(stderr, "stdin fixture did not parse: %s\n", source);
+    CHECK(false);
+  }
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type == SHELL_NODE_CMD && node->cmd.token_count &&
+        node->cmd.token_lens[0] == 6 &&
+        !memcmp(node->cmd.tokens[0], "worker", 6))
+      return node->cmd.launch_stdin_routes;
+  }
+  CHECK(false);
+  return 0;
+}
+
+static void launch_stdin_basic(void) {
+  CHECK(launch_stdin("worker", false) == 0);
+  CHECK(launch_stdin("worker <input", false) == 0);
+  CHECK(launch_stdin("worker", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);
+  CHECK(launch_stdin("worker <input", true) == SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker </dev/null", true) == SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker </dev/stdin", true) ==
+        SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
+  CHECK(launch_stdin("worker </dev/tty", true) ==
+        SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
+  CHECK(launch_stdin("worker <<<data", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("worker <<END\ndata\nEND\n", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("worker 0<&-", true) == SHELL_DEP_LAUNCH_STDIN_NO_READ);
+  CHECK(launch_stdin("worker 0<&0", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);
+  CHECK(launch_stdin("worker 3<input 0<&3", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("exit 0; worker <input", true) == 0);
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1832,6 +1874,7 @@ int main(void) {
   pipeline_status_keeps_effects_and_unknown_routes();
   uncertified_pipelines_are_not_ordinary_steps();
   many_status_pipelines();
+  launch_stdin_basic();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
