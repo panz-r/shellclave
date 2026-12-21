@@ -3181,6 +3181,31 @@ static void setup_coverage_classification(void) {
   CHECK(skipped == 1);
 }
 
+static void redirect_only_setup(void) {
+  const char *const scripts[] = {">vault", "! >vault", ">vault <config"};
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(flow.point_count == 4 && phases.setup_count == 1);
+    CHECK(phases.invocation_count == 0 && phases.success_count == 0);
+    const shell_flow_point_t *at = &flow.points[phases.setup[0]];
+    CHECK(at->kind == SHELL_FLOW_FILE_SETUP && at->successor_count == 2);
+    CHECK(at->successor[0] ==
+          (t == 1 ? SHELL_FLOW_EXIT_FAILURE_ID : SHELL_FLOW_EXIT_SUCCESS_ID));
+    CHECK(at->successor[1] ==
+          (t == 1 ? SHELL_FLOW_EXIT_SUCCESS_ID : SHELL_FLOW_EXIT_FAILURE_ID));
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3193,6 +3218,7 @@ int main(void) {
   umask_setup_outcomes();
   pre_open_umask_projection();
   setup_coverage_classification();
+  redirect_only_setup();
   umask_branch_oracle();
   umask_preserves_scope();
   umask_certificate_boundary();
