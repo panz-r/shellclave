@@ -14965,8 +14965,7 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
                                   : pipeline->range_connector[slot];
     uint16_t successor = compound ? pipeline->group_successor[slot]
                                   : pipeline->range_successor[slot];
-    if (scope < 0 &&
-        (connector == SHELL_TYPE_PIPELINE || successor == SHELL_TYPE_PIPELINE))
+    if (connector == SHELL_TYPE_PIPELINE || successor == SHELL_TYPE_PIPELINE)
       dep_status_pipeline_event(graph, context, &run, event, target, scope,
                                 connector == SHELL_TYPE_PIPELINE,
                                 successor == SHELL_TYPE_PIPELINE);
