@@ -3308,6 +3308,17 @@ static void test_keyed_verification_reset(void) {
   check(gate, "verify_job A && { publish_job A; revise_job A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "revise_job A; exit 0; publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A && { if probe; then revise_job A; else publish_job A; "
+        "fi; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A && { if probe; then revise_job A; fi; publish_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate,
+        "verify_job A && { if probe; then revise_job A; exit 0; fi; "
+        "publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
