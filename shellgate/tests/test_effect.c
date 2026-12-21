@@ -3213,6 +3213,43 @@ static void test_pipe_environment_literal(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_environment_precedence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("sort_rows");
+  add_command_pattern(commands, "join_rows");
+  add_command_pattern(commands, "inspect");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *sort = command_policy("sort_rows");
+  st_policy_t *join = command_policy("join_rows");
+  const sg_effect_rule_t rule = {
+      .id = 164,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                .environment_precedence = "JOB_ALL:JOB_COLLATE:JOB_LANG",
+                .environment_precedence_length =
+                    sizeof("JOB_ALL:JOB_COLLATE:JOB_LANG") - 1u,
+                .owner_policy = sort},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = join},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL='C' join_rows", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_effect_result_t evidence =
+      check(gate, "JOB_ALL=C sort_rows | JOB_ALL=POSIX join_rows",
+            SG_EFFECT_MATCH, SG_VERDICT_DENY, 164);
+  CHECK(graph.edges[evidence.first_edge].type == SHELL_EDGE_PIPE &&
+        graph.edges[evidence.first_edge].from == evidence.first_owner &&
+        graph.edges[evidence.first_edge].to == evidence.second_owner);
+  sg_gate_free(gate);
+  st_policy_free(join);
+  st_policy_free(sort);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -7280,6 +7317,7 @@ int main(void) {
   test_required_explicit_environment();
   test_launch_environment_absence();
   test_pipe_environment_literal();
+  test_pipe_environment_precedence();
   test_child_environment_prefix();
   test_prior_command_key();
   test_shared_key_route();
