@@ -1346,6 +1346,8 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
 static void status_pipelines_in_compounds(void) {
   static const char *const source[] = {
       "if [[ a == a ]] | [[ b != b ]]; then skipped; else reached; fi",
+      "if false | [[ a == a ]] | [[ b != b ]]; then skipped; else reached; fi",
+      "case a in a) true | [[ b != b ]] && skipped || reached;; esac",
       "if [[ a != a ]] | [[ b != b ]]; then skipped; "
       "elif [[ a != a ]] | [[ b == b ]]; then reached; fi",
       "{ [[ a == a ]] | [[ b != b ]] && skipped || reached; }",
@@ -1368,9 +1370,10 @@ static void status_pipelines_in_compounds(void) {
     shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_command_index_t phases;
     shell_flow_command_index_build(&graph, &reached, &phases);
-    CHECK(phases.invocation_count == 1);
+    bool mixed = t == 1 || t == 2;
+    CHECK(phases.invocation_count == (mixed ? 2 : 1));
     const shell_dep_cmd_t *cmd =
-        &dep.nodes[graph.points[phases.invocation[0]].owner].cmd;
+        &dep.nodes[graph.points[phases.invocation[mixed ? 1 : 0]].owner].cmd;
     CHECK(cmd->token_lens[0] == 7 && !memcmp(cmd->tokens[0], "reached", 7));
   }
 }
