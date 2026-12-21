@@ -1522,7 +1522,7 @@ typedef struct {
   uint32_t *visits;
   sg_error_t error;
   prior_success_trace_t *trace;
-  const shell_command_arguments_t *arguments;
+  command_subject_index_t *subjects;
   uint32_t visit_base;
   uint8_t witness;
 } prior_success_query_t;
@@ -1530,8 +1530,8 @@ typedef struct {
 static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
                                                   uint8_t owner) {
   fact_truth_t target =
-      command_test(&q->graph->nodes[owner], q->step->rule.first.owner_policy,
-                   &q->error, q->arguments);
+      memoized_command_test(q->subjects, &q->graph->nodes[owner],
+                            q->step->rule.first.owner_policy, &q->error);
   if (q->error != SG_OK || target == FACT_NO)
     return false;
   q->witness = owner;
@@ -1556,9 +1556,9 @@ static SHELL_NONNULL(2, 3) shell_flow_visit_t
     q->trace->owner[slot] = point->owner;
     q->trace->at[slot] = (uint16_t)(*q->visits - q->visit_base);
   } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
-    fact_truth_t guard = command_test(&q->graph->nodes[point->owner],
-                                      q->step->rule.second.owner_policy,
-                                      &q->error, q->arguments);
+    fact_truth_t guard =
+        memoized_command_test(q->subjects, &q->graph->nodes[point->owner],
+                              q->step->rule.second.owner_policy, &q->error);
     if (q->error != SG_OK)
       return SHELL_FLOW_STOP;
     if (guard == FACT_YES)
@@ -1592,7 +1592,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                        sg_effect_result_t *best, int *rank,
                        prior_success_trace_t *trace,
                        prior_success_result_t *memo,
-                       const shell_command_arguments_t *arguments) {
+                       command_subject_index_t *subjects) {
   const st_policy_t *target = step->rule.first.owner_policy;
   const st_policy_t *verifier = step->rule.second.owner_policy;
   uint8_t witness;
@@ -1607,7 +1607,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                                .visits = visits,
                                .error = SG_OK,
                                .trace = trace,
-                               .arguments = arguments,
+                               .subjects = subjects,
                                .visit_base = *visits,
                                .witness = SHELL_FLOW_NO_OWNER};
     if (flow) {
@@ -2026,7 +2026,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_PRIOR) {
       error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
-                                 &best, &rank, &trace, &memo, arguments);
+                                 &best, &rank, &trace, &memo, &subjects);
       if (error != SG_OK)
         return error;
       continue;
