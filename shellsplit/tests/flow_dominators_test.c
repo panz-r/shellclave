@@ -399,6 +399,8 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
   shell_flow_forward_index(g, start, &reached);
   shell_flow_order_t order;
   shell_flow_order_build(g, &reached, &order);
+  shell_flow_components_t index;
+  shell_flow_components_build(g, &reached, &index);
   for (unsigned sample = 0; sample < 81; ++sample) {
     unsigned code = sample;
     uint8_t label[4], witness = 0;
@@ -414,6 +416,11 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
           witness |= (uint8_t)(1u << to);
     }
     uint16_t got = shell_flow_label_repeat(g, &reached, &order, label);
+    if (got == SHELL_FLOW_NO_POINT)
+      CHECK(!witness);
+    else
+      CHECK(got < 4 && (witness & (1u << got)));
+    got = shell_flow_label_repeat_components(g, &index, label);
     if (got == SHELL_FLOW_NO_POINT)
       CHECK(!witness);
     else
