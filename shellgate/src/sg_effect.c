@@ -171,7 +171,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
-           !model->operand_prefix.length && !model->no_file.length;
+           !model->no_file.length &&
+           (!model->literal_fallback.length || model->source_spelling.length);
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -1603,6 +1604,23 @@ source_fields_requirement(const shell_dep_node_t *node,
       count >= clause->minimum_fields && count <= clause->maximum_fields
           ? FACT_YES
           : FACT_NO;
+  if (proved == FACT_YES && count == 1 && model->literal_fallback.length) {
+    const char *only;
+    size_t n;
+    if (value && value->resolved) {
+      only = value->first;
+      n = value->first_length;
+    } else if (decode_arg(&node->cmd, (uint32_t)token, storage->data,
+                          sizeof(storage->data), &n, value)) {
+      only = storage->data;
+    } else {
+      only = NULL;
+      n = 0;
+      proved = FACT_UNKNOWN;
+    }
+    if (only && same_operand_word(only, n, model->literal_fallback))
+      proved = FACT_UNKNOWN;
+  }
   return operand_requirement_violation(node, clause, certified, proved, error,
                                        subjects);
 }

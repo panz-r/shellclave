@@ -275,6 +275,10 @@ typedef struct {
   union {
     sg_effect_operand_bytes_t file_prefix;
     sg_effect_operand_bytes_t operand_prefix;
+    /* WORD_FIELDS can name the unresolved pattern's literal result.
+     * Requires source_spelling. A sole equal field does not prove a
+     * match rather than literal fallback. No glob interpreter is used. */
+    sg_effect_operand_bytes_t literal_fallback;
   };
   sg_effect_operand_bytes_t no_file;
   union {
