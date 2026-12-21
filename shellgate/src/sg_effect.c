@@ -1,6 +1,5 @@
 #include "sg_alloc.h"
 #include "sg_effect_internal.h"
-#include "shell_depgraph_pipe_internal.h"
 #include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"

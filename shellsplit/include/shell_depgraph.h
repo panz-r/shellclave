@@ -1244,6 +1244,39 @@ typedef struct {
 
 /* --- API --- */
 
+/* Compact edge IDs ordered by the original graph. Slot zero is stdout,
+ * slot one stderr. The two ordered spans grow from opposite ends of the
+ * same array: an edge belongs to at most one stream. */
+typedef struct {
+  uint16_t ids[SHELL_DEP_MAX_EDGES];
+  uint16_t count[2];
+} shell_dep_pipe_streams_t;
+
+/* stream is 0 or 1 and index is less than count[stream]. */
+static inline SHELL_NONNULL(1) uint16_t
+    shell_dep_pipe_stream_edge(const shell_dep_pipe_streams_t *streams,
+                               unsigned stream, unsigned index) {
+  return streams->ids[stream ? SHELL_DEP_MAX_EDGES - 1u - index : index];
+}
+
+/* Project a complete, validated retained graph without reconstructing
+ * syntax or interpreting a utility. Index only direct standard-stream PIPE
+ * edges whose endpoints are named simple CMDs. This is post-setup topology,
+ * not invocation reachability, byte provenance, or a scheduler.
+ * graph and out do not overlap. The index borrows edge IDs, not pointers. */
+void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
+                                  shell_dep_pipe_streams_t *out)
+    SHELL_NONNULL(1, 2);
+
+/* Require the unchanged graph and its streams index. mate references
+ * SHELL_DEP_MAX_EDGES writable uint16_t slots and overlaps neither input.
+ * For each indexed edge, zero means no opposite stream on that directed
+ * pair; otherwise mate is the earliest opposite graph edge ID plus one.
+ * Other slots are unspecified. Build in O(V+E), without allocations. */
+void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
+                                 const shell_dep_pipe_streams_t *streams,
+                                 uint16_t *mate) SHELL_NONNULL(1, 2, 3);
+
 /**
  * Parse a shell command into a dependency graph.
  *
