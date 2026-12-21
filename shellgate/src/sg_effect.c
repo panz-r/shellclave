@@ -2500,18 +2500,29 @@ static SHELL_NONNULL(1, 2) uint8_t
   return label;
 }
 
-/* The exact same path codec normalizes retry, budget and cleanup keys. */
+/* Keep unresolved separate from a known identity absent from the table.
+ * Cleanup needs a proved key, whereas an unresolved write can spoil any. */
+enum { FILE_TARGET_UNRESOLVED = UINT8_MAX };
+
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    classified_file_target(const shell_dep_graph_t *graph,
+                           const shell_dep_doc_t *doc, file_target_keys_t *keys,
+                           bool create) {
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  if (!resolved_effect_path(graph, doc, path, &length))
+    return FILE_TARGET_UNRESOLVED;
+  uint16_t n = (uint16_t)length;
+  return create ? file_target_label(keys, path, n)
+                : keys->slots[file_target_slot(keys, path, n)].label;
+}
+
 static SHELL_NONNULL(1, 2, 3) uint8_t
     projected_file_target(const shell_dep_graph_t *graph,
                           const shell_dep_doc_t *doc, file_target_keys_t *keys,
                           bool create) {
-  char path[SG_EFFECT_MAX_PATH + 1u];
-  size_t length;
-  if (!resolved_effect_path(graph, doc, path, &length))
-    return 0;
-  uint16_t n = (uint16_t)length;
-  return create ? file_target_label(keys, path, n)
-                : keys->slots[file_target_slot(keys, path, n)].label;
+  uint8_t key = classified_file_target(graph, doc, keys, create);
+  return key == FILE_TARGET_UNRESOLVED ? 0 : key;
 }
 
 typedef struct {
