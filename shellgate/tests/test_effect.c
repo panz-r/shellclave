@@ -4529,6 +4529,14 @@ static void test_declared_source_fields(void) {
   check_source_fields(gate, pair, buffer, bytes, SG_EFFECT_MATCH, 840);
   CHECK(fields.calls == calls + 2);
   fields.use_later = false;
+  /* An empty field is one argument. This property does not certify that
+   * its bytes denote any valid filename. */
+  rule.first.minimum_fields = rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "0:,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = NULL;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 840);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
