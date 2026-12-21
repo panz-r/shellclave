@@ -80,6 +80,7 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
     return cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN;
   case SHELL_CONDITIONAL_OPTION_SET:
   case SHELL_CONDITIONAL_VARIABLE_SET:
+  case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
     return true;
   default:
     return false;

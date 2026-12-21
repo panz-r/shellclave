@@ -85,12 +85,17 @@ static SHELL_NONNULL(1) bool control_case_excluded(
   return control_entry(node) == SHELL_DEP_STATUS_CASE_EXCLUDED;
 }
 
+static bool control_predicate_reads_scalar(shell_conditional_predicate_t p) {
+  return p == SHELL_CONDITIONAL_VARIABLE_SET ||
+         p == SHELL_CONDITIONAL_VARIABLE_NAMEREF;
+}
+
 static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD) {
     if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL) {
       shell_conditional_truth_t truth =
-          node->cmd.conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET
+          control_predicate_reads_scalar(node->cmd.conditional_predicate)
               ? SHELL_CONDITIONAL_UNKNOWN
               : node->cmd.conditional_truth;
       return (control_stage_t){
@@ -200,7 +205,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
         model->stages[e->to].kind == CONTROL_PREDICATE &&
-        to->cmd.conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET)
+        control_predicate_reads_scalar(to->cmd.conditional_predicate))
       continue;
     /* Direct external prefix assignment is command setup, not another
      * status-list stage. Its effect remains available on the depgraph. */
