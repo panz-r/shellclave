@@ -466,6 +466,12 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
+/* A zero or out-of-plane label has no active bit. */
+static inline uint64_t flow_label_lane(uint8_t label, unsigned base) {
+  unsigned offset = (unsigned)label - base;
+  return offset < 64u ? UINT64_C(1) << offset : 0;
+}
+
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */
@@ -491,9 +497,8 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
     for (uint16_t j = 0; j < order->count; ++j) {
       uint16_t id = order->points[j];
       uint64_t bits = before[id];
-      unsigned offset = (unsigned)lane[labels[id]] - base;
-      if (offset < 64u) {
-        uint64_t own = UINT64_C(1) << offset;
+      uint64_t own = flow_label_lane(lane[labels[id]], base);
+      if (own) {
         if (bits & own)
           return id;
         bits |= own;
