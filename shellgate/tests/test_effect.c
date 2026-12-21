@@ -2812,6 +2812,27 @@ static void test_declared_expanded_operand(void) {
   st_policy_free(shape);
 }
 
+static void test_static_effect_argument_shape(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *selector = command_policy("echo *");
+  sg_effect_rule_t rule = {
+      .id = 704,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_FILE_OUTPUT, .owner_policy = selector}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "echo ''\"\" >out", SG_EFFECT_MATCH, SG_VERDICT_DENY, 704);
+  check(gate, "echo $'' >out", SG_EFFECT_MATCH, SG_VERDICT_DENY, 704);
+  check(gate, "echo >out", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "echo 'tag=~' >out", SG_EFFECT_MATCH, SG_VERDICT_DENY, 704);
+  check(gate, "echo tag=~ >out", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+}
+
 int main(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2820,6 +2841,7 @@ int main(void) {
   test_effect_argument_view();
   test_occurrence_local_effect_arguments();
   test_declared_expanded_operand();
+  test_static_effect_argument_shape();
   test_paths_and_atomic_install(gate);
   test_pipe(gate);
   test_join(gate);

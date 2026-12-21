@@ -3,6 +3,7 @@
 #include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
+#include "shell_word_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -490,14 +491,12 @@ static SHELL_NONNULL(1, 3,
     return false;
   const char *token = cmd->tokens[i];
   size_t n = cmd->token_lens[i];
-  if (n > 8192 || (memchr(token, '=', n) && memchr(token, '~', n)))
+  if (n > 8192)
     return false;
   effect_word_t word = {.data = out, .capacity = cap};
-  if (!shell_visit_static_word(token, n, write_word_byte, &word, len) ||
-      word.incomplete || *len != word.length)
-    return false;
-  return *len ||
-         (n == 2 && (!memcmp(token, "''", 2) || !memcmp(token, "\"\"", 2)));
+  return shell_word_visit_static_argument(token, n, write_word_byte, &word,
+                                          len) &&
+         !word.incomplete && *len == word.length;
 }
 
 enum { EFFECT_ARGV_CAPACITY = 8192 };

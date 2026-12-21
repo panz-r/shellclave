@@ -148,9 +148,9 @@ bool shell_word_visit_static_value(const char *text, size_t length,
                                         decoded_length) == SHELL_PROCESS_OK;
 }
 
-bool shell_visit_static_word(const char *text, size_t length,
-                             shell_decoded_word_visitor_t visitor,
-                             void *context, size_t *decoded_length) {
+static SHELL_NONNULL(1, 5) bool visit_static_word(
+    const char *text, size_t length, shell_decoded_word_visitor_t visitor,
+    void *context, size_t *decoded_length, bool argument) {
   *decoded_length = 0;
   shell_source_index_t *index;
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
@@ -169,9 +169,13 @@ bool shell_visit_static_word(const char *text, size_t length,
       length != 0 && (first == length || text[first] != '#') &&
       shell_source_bytes_status(text, length) == SHELL_SOURCE_COMPLETE &&
       shell_source_skip_complete_shell_word(text, length, 0, &after) &&
-      after == length && !shell_source_complete_word_is_dynamic(text, length) &&
+      after == length &&
+      !(argument ? shell_source_argument_has_dynamic_syntax(text, length)
+                 : shell_source_complete_word_is_dynamic(text, length)) &&
       shell_process_visit_word_value(text, length, NULL, NULL,
-                                     decoded_length) == SHELL_PROCESS_OK;
+                                     decoded_length) == SHELL_PROCESS_OK &&
+      (!argument || *decoded_length ||
+       !shell_source_word_is_elided(text, length));
   /* A successful prefix is meaningful only after establishing that the
    * complete static value exists. The low-level decoder deliberately permits
    * early termination before a later unsupported ANSI-C escape. */
@@ -188,6 +192,20 @@ bool shell_visit_static_word(const char *text, size_t length,
   if (status != SHELL_PROCESS_OK)
     *decoded_length = 0;
   return status == SHELL_PROCESS_OK;
+}
+
+bool shell_visit_static_word(const char *text, size_t length,
+                             shell_decoded_word_visitor_t visitor,
+                             void *context, size_t *decoded_length) {
+  return visit_static_word(text, length, visitor, context, decoded_length,
+                           false);
+}
+
+bool shell_word_visit_static_argument(const char *text, size_t length,
+                                      shell_decoded_word_visitor_t visitor,
+                                      void *context, size_t *decoded_length) {
+  return visit_static_word(text, length, visitor, context, decoded_length,
+                           true);
 }
 
 typedef struct {

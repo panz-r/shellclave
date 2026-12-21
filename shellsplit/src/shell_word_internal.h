@@ -85,4 +85,13 @@ bool shell_word_visit_static_value(const char *text, size_t length,
                                    void *context, size_t *decoded_length)
     SHELL_NONNULL(1, 5);
 
+/* Validate and visit one isolated static argv field. Argument-context tilde
+ * syntax is dynamic, an elided word is not a field, and a quoted empty word
+ * is one field. Visitor and lifetime rules are those of
+ * shell_visit_static_word. */
+bool shell_word_visit_static_argument(const char *text, size_t length,
+                                      shell_decoded_word_visitor_t visitor,
+                                      void *context, size_t *decoded_length)
+    SHELL_NONNULL(1, 5);
+
 #endif
