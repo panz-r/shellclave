@@ -391,10 +391,23 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
 
 typedef enum { FACT_NO, FACT_UNKNOWN, FACT_YES } fact_truth_t;
 
+typedef enum {
+  SHAPE_UNPROVED, /* Must be zero for ordinary, non-operand projections. */
+  SHAPE_EXCLUDED,
+  SHAPE_MATCHED,
+} operand_shape_t;
+
+typedef struct {
+  size_t length; /* SIZE_MAX until a field is extracted. */
+  uint32_t slot;
+  operand_shape_t shape;
+} operand_selection_t;
+
 typedef struct {
   uint32_t owner, peer, operand_slot;
   const shell_dep_doc_t *document;
   fact_truth_t certainty;
+  operand_shape_t shape;
 } effect_fact_t;
 
 typedef struct {
@@ -670,10 +683,11 @@ static bool operand_prefix(const char *p, size_t n,
  * names, or operand conventions are encoded here. */
 static bool read_modeled_operand(const shell_dep_node_t *node,
                                  const sg_effect_operand_model_t *model,
-                                 char *word, size_t capacity, size_t *length,
-                                 uint32_t *slot, sg_error_t *error,
+                                 char *word, size_t capacity,
+                                 operand_selection_t *selection,
+                                 sg_error_t *error,
                                  const shell_command_arguments_t *arguments) {
-  *length = SIZE_MAX;
+  *selection = (operand_selection_t){.length = SIZE_MAX};
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint32_t head =
       cmd->effective_command_known ? cmd->effective_command_token : 0;
@@ -691,10 +705,15 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   if (!append_effect_word(argv, &cursor, head_value, word, len) ||
-      !append_effect_argv(node, arguments, 1, argv, &cursor) ||
-      match_effect_argv(model->shape_policy, argv, cursor.used, error) !=
-          FACT_YES ||
-      model->argument >= cursor.fields)
+      !append_effect_argv(node, arguments, 1, argv, &cursor))
+    return true;
+  fact_truth_t shape =
+      match_effect_argv(model->shape_policy, argv, cursor.used, error);
+  if (shape == FACT_NO)
+    selection->shape = SHAPE_EXCLUDED;
+  else if (shape == FACT_YES)
+    selection->shape = SHAPE_MATCHED;
+  if (shape != FACT_YES || model->argument >= cursor.fields)
     return true;
 
   /* The shape and operand position refer to the same actual argv, not
@@ -713,9 +732,8 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
       memchr(field.payload, 0, field.payload_length))
     return true;
   memcpy(word, field.payload, field.payload_length);
-  *length = field.payload_length;
-  if (slot)
-    *slot = (uint32_t)index;
+  selection->length = field.payload_length;
+  selection->slot = (uint32_t)index;
   return true;
 }
 
@@ -728,11 +746,14 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
     return false;
-  size_t len;
+  operand_selection_t selection;
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &len, &out->operand_slot, error, arguments))
+                            &selection, error, arguments))
     return false;
+  out->shape = selection.shape;
+  out->operand_slot = selection.slot;
+  size_t len = selection.length;
   if (len == SIZE_MAX)
     return true;
   const shell_dep_cmd_t *cmd = &node->cmd;
@@ -852,6 +873,19 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   return (same != (c->kind == SG_EFFECT_CWD_IS_NOT)) ? FACT_YES : FACT_NO;
 }
 
+/* Shape membership and extraction are distinct facts about one argv.
+ * Only reuse a definite membership result for the identical policy. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    file_operand_subject(const shell_dep_node_t *node,
+                         const sg_effect_clause_t *clause,
+                         operand_shape_t shape, sg_error_t *error,
+                         const shell_command_arguments_t *arguments) {
+  if (shape != SHAPE_UNPROVED &&
+      clause->owner_policy == clause->operand_model->shape_policy)
+    return shape == SHAPE_MATCHED ? FACT_YES : FACT_NO;
+  return command_test(node, clause->owner_policy, error, arguments);
+}
+
 /* A destination is an exact static operand, not a document or network
  * effect. A missing operand/prefix cannot discharge the requirement. */
 static fact_truth_t
@@ -861,10 +895,11 @@ destination_requirement(const shell_dep_node_t *node,
                         const shell_command_arguments_t *arguments) {
   const sg_effect_operand_model_t *model = c->operand_model;
   const char *word = storage->data;
-  size_t len;
+  operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &len, NULL, error, arguments))
+                            &selection, error, arguments))
     return FACT_NO;
+  size_t len = selection.length;
   size_t skip = model->operand_prefix.length;
   bool known = len != SIZE_MAX && len > skip &&
                (!skip || operand_prefix(word, len, model->operand_prefix)) &&
@@ -876,7 +911,8 @@ destination_requirement(const shell_dep_node_t *node,
       node->cmd.effective_command_token ||
       node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return FACT_UNKNOWN;
-  fact_truth_t subject = command_test(node, c->owner_policy, error, arguments);
+  fact_truth_t subject =
+      file_operand_subject(node, c, selection.shape, error, arguments);
   if (subject == FACT_NO)
     return FACT_NO;
   return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
@@ -898,7 +934,8 @@ file_requirement(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
       node->cmd.effective_command_token ||
       node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return FACT_UNKNOWN;
-  fact_truth_t subject = command_test(node, c->owner_policy, error, arguments);
+  fact_truth_t subject =
+      file_operand_subject(node, c, fact.shape, error, arguments);
   if (subject == FACT_NO)
     return FACT_NO;
   return path == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
@@ -939,8 +976,8 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
   if (fact->certainty < result)
     result = fact->certainty;
   if (result != FACT_NO && c->owner_policy) {
-    fact_truth_t cond =
-        command_test(&g->nodes[fact->owner], c->owner_policy, error, arguments);
+    fact_truth_t cond = file_operand_subject(&g->nodes[fact->owner], c,
+                                             fact->shape, error, arguments);
     if (cond < result)
       result = cond;
   }
@@ -1466,11 +1503,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
       clause->path ? path_test(graph, fact.document, clause) : fact.certainty;
   if (path == FACT_NO)
     return FACT_NO;
-  if (fact.document &&
-      clause->owner_policy == clause->operand_model->shape_policy)
-    return path; /* Projection already matched this exact borrowed policy. */
   fact_truth_t subject =
-      command_test(node, clause->owner_policy, error, arguments);
+      file_operand_subject(node, clause, fact.shape, error, arguments);
   return subject < path ? subject : path;
 }
 

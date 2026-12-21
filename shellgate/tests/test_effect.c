@@ -660,6 +660,29 @@ static void test_explicit_destination(void) {
   model.no_file = (sg_effect_operand_bytes_t)OPERAND_TEXT("default");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate, mismatch, SG_EFFECT_MATCH, SG_VERDICT_DENY, 141);
+  /* The exact argv membership result is useful even if no operand could
+   * be extracted. One borrowed match, not a second trie walk for scope. */
+  rule.first.owner_policy = shape;
+  expected[8] = 'i';
+  prefix[2] = 'r';
+  model.no_file = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char shape_miss[] = "pkgtool inspect default";
+  const char unusable[] = "pkgtool publish --registry=";
+  const char *const probes[] = {shape_miss, unusable};
+  const sg_effect_status_t outcomes[] = {SG_EFFECT_NO_MATCH, SG_EFFECT_UNKNOWN};
+  for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); ++i) {
+    CHECK(shell_dep_graph_parse(probes[i], strlen(probes[i]), "/project", NULL,
+                                &graph) == SHELL_DEP_OK);
+    st_policy_stats_t before, after;
+    st_policy_get_stats(shape, &before);
+    sg_effect_result_t effect;
+    CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+          SG_OK);
+    st_policy_get_stats(shape, &after);
+    CHECK(effect.status == outcomes[i]);
+    CHECK(after.eval_count == before.eval_count + 1);
+  }
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(subject);
