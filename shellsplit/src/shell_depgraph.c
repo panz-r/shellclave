@@ -36067,6 +36067,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                    dep_token_static_equals(effective_builtin, "umask");
       dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
                                     : (dep_umask_mode_t){0};
+      if (umask && !depth && !cwd_isolated &&
+          execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
+          execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+          dep_foreground_transfer(&node->cmd) &&
+          dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)) {
+        node->cmd.status_umask = mode.transition;
+        if (mode.transition >= SHELL_DEP_UMASK_EXACT_BASE)
+          outcomes = DEP_STATUS_MAY_SUCCEED;
+      }
       if (effective_builtin &&
           ((dep_token_static_equals(effective_builtin, "pwd") &&
             dep_bad_short_options(tokens, effective_command, "LP", false,
@@ -45093,6 +45102,22 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
              dep_exact_builtin_return(dep_static_command_status(&target));
 }
 
+static SHELL_NONNULL(1) bool dep_validation_umask(
+    const shell_dep_node_t *node) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  dep_token_list_t argv;
+  return !node->execution_ordinal && !cmd->status_pipeline &&
+         dep_foreground_transfer(cmd) &&
+         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+         cmd->effective_command_token < cmd->token_count &&
+         cmd->token_count <= SHELL_DEP_MAX_TOKENS &&
+         dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+         dep_token_static_equals(&argv.tokens[cmd->effective_command_token],
+                                 "umask") &&
+         cmd->status_umask ==
+             dep_umask_mode(&argv, cmd->effective_command_token).transition;
+}
+
 /* Check the positive transfer certificate at the external graph boundary.
  * Imported and lowered commands have no certificate to validate. */
 static SHELL_NONNULL(1) bool dep_validation_shell_exit(
@@ -52180,6 +52205,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
+      if (n->cmd.status_umask && !dep_validation_umask(n))
+        dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
       if (n->cmd.status_builtin_return && !dep_validation_builtin_return(n))
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
