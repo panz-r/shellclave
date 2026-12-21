@@ -28,3 +28,10 @@ check_stdin("replacement" [=[printf 'pipe
 ' | { IFS= read -r line; printf %s "$line"; } <<<replacement]=])
 check_stdin("copied" [=[{ IFS= read -r line; printf %s "$line"; } 3<<<copied 0<&3 3<&-]=])
 check_stdin("closed" [=[{ IFS= read -r line || printf closed; } <<<replacement 0<&- 2>/dev/null]=])
+
+# A document can be moved through auxiliary descriptors, and an explicit
+# fd-0 replacement wins over pipe setup. Only fixed builtins are executed.
+check_stdin("right" [=[{ IFS= read -r line; printf %s "$line"; } 3<<<left 4<<<right 0<&3 0<&4]=])
+check_stdin("document" [=[printf 'pipe
+' | { IFS= read -r line; printf %s "$line"; } 3<<<document 0<&3 3<&-]=])
+check_stdin("EOF" [=[{ IFS= read -r line || printf EOF; } <<<replacement </dev/null]=])
