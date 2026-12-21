@@ -29,7 +29,7 @@ typedef enum {
   SHELL_FLOW_FILE_SETUP,
   /* A local status test, not a command invocation or successful return. */
   SHELL_FLOW_PREDICATE,
-  /* A complete status-only pipeline's continuation; owner is its head. */
+  /* A completed synchronous pipeline's continuation; owner is its head. */
   SHELL_FLOW_PIPELINE_STATUS,
 } shell_flow_point_kind_t;
 
@@ -64,9 +64,11 @@ typedef struct {
  * point, with ordinary simple-command inversion and no invocation.
  * Under the fixed executor’s default pipefail setting, a certified
  * synchronous pipeline of local status predicates is one continuation
- * step. Its co-running predicates remain dependency owners, but the
- * control graph exposes only the head's composite status point. It
- * does not claim a stage invocation, stage order, or a numeric status.
+ * step. Co-running predicates remain dependency owners, without invocation
+ * points. At most one bare fixed-return builtin may participate; its own
+ * invocation and raw return are recorded before the head's composite
+ * status point. No ordering among co-running stages or numeric status
+ * is established.
  * Unknown truth keeps both routes. The dependency graph's executor
  * preconditions still apply; no runtime option or variable value is assumed
  * for queries the producer could not resolve.

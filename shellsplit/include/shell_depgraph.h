@@ -474,7 +474,7 @@ typedef enum {
   SHELL_CONDITIONAL_TRUE,
 } shell_conditional_truth_t;
 
-/* Status-only synchronous pipeline publication. NONE is an ordinary owner;
+/* Synchronous pipeline status publication. NONE is an ordinary owner;
  * UNSUPPORTED marks a syntactic pipeline member without a flow certificate.
  * A certified run has a head, zero or more middle members, and one tail
  * carrying its whole normal result, after pipeline negation. The marks refer

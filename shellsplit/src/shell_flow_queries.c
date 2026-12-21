@@ -615,6 +615,11 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
     uint8_t owner = graph->points[commands->invocation[i]].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     uint16_t effect = cmd->status_env;
+    /* A certified pipeline-owned fixed builtin has no parent-shell
+     * mutation. Reuse its invocation certificate rather than creating a
+     * second per-pipeline environment transfer fact. */
+    if (cmd->status_pipeline && cmd->status_builtin_return)
+      continue;
     if (!effect) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;
