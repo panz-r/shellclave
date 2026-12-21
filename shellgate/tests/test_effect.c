@@ -4318,6 +4318,13 @@ static void test_expanded_data_argument(void) {
                          size, &result) == SG_OK);
   CHECK(result.effect.status == SG_EFFECT_MATCH &&
         result.effect.rule_id == 838);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(shell_dep_graph_parse(split_marker, sizeof split_marker - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t retained;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN && retained.rule_id == 838);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(long_shape);
