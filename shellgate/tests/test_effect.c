@@ -2091,6 +2091,63 @@ static void test_fresh_file_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_keyed_fresh_file(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble *");
+  add_command_pattern(commands, "submit *");
+  add_command_pattern(commands, "replace_artifact *");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *build = command_policy("assemble *");
+  st_policy_t *send = command_policy("submit *");
+  st_policy_t *replace = command_policy("replace_artifact *");
+  const sg_effect_operand_model_t producer = {.shape_policy = build,
+                                              .command =
+                                                  OPERAND_TEXT("assemble"),
+                                              .argument = 1};
+  const sg_effect_operand_model_t consumer = {
+      .shape_policy = send, .command = OPERAND_TEXT("submit"), .argument = 1};
+  const sg_effect_operand_model_t writer = {
+      .shape_policy = replace,
+      .command = OPERAND_TEXT("replace_artifact"),
+      .argument = 1};
+  const sg_effect_clause_t clobber = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                      .owner_policy = replace,
+                                      .operand_model = &writer};
+  sg_effect_rule_t rule = {
+      .id = 822,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = send,
+                .operand_model = &consumer},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = build,
+                 .operand_model = &producer},
+      .join = SG_EFFECT_JOIN_FILE,
+      .invalidating_write = &clobber,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble ./alpha && assemble beta && "
+        "{ submit /project/alpha; submit ./beta; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t wrong =
+      check(gate, "assemble alpha && { submit alpha; submit beta; }",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  const shell_dep_cmd_t *bad = &graph.nodes[wrong.first_owner].cmd;
+  CHECK(bad->token_count == 2 && bad->token_lens[1] == 4 &&
+        !memcmp(bad->tokens[1], "beta", 4));
+  sg_gate_free(gate);
+  st_policy_free(replace);
+  st_policy_free(send);
+  st_policy_free(build);
+  st_policy_free(commands);
+}
+
 static void test_requested_staging_path(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -4010,6 +4067,7 @@ int main(void) {
   test_stdout_only_pipe();
   test_inherited_stdin();
   test_fresh_file_policy();
+  test_keyed_fresh_file();
   test_requested_staging_path();
   test_required_explicit_environment();
   test_pipe_environment_literal();
