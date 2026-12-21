@@ -6085,6 +6085,9 @@ static void test_setup_umask_policy(void) {
                     &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 022; [[ a == a ]] >vault | [[ b == b ]]",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate,
+                    "umask 022; [[ a == a ]] | [[ b == b ]] >vault >elsewhere",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
