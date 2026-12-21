@@ -1554,6 +1554,8 @@ static void external_pipeline_file_setup(void) {
                              SHELL_STATUS_FAILURE);
   expect_pipeline_file_setup("worker <fixture | [[ -f config ]]", false, false,
                              SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("[[ a == a ]] | worker row >receipt", true, false,
+                             SHELL_STATUS_EITHER);
 }
 
 static void external_predicate_pipelines(void) {
