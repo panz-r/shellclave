@@ -3162,6 +3162,20 @@ static void test_prior_command_key(void) {
   check(gate, "verify_job A | publish_job A", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 941);
   check(gate, "verify_job A | probe", SG_EFFECT_NO_MATCH, 0, 0);
+  produce.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("check=");
+  consume.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("job=");
+  produce.unresolved_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("check=?");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job check=7 && publish_job job=7", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "verify_job check=7 && publish_job job=8", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job 'check=?' && publish_job 'job=?'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  produce.operand_prefix = produce.unresolved_prefix = consume.operand_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
