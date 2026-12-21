@@ -311,6 +311,47 @@ static void check_four_point_labels(const shell_flow_graph_t *g,
   }
 }
 
+/* Floyd–Warshall over positive-length paths is independent of the
+ * indegree queue. Reflexive reachability here means a real cycle. */
+static void check_four_point_order(const shell_flow_graph_t *g,
+                                   uint16_t start) {
+  bool path[4][4] = {0};
+  for (uint16_t from = 0; from < 4; ++from)
+    for (uint8_t e = 0; e < g->points[from].successor_count; ++e)
+      path[from][g->points[from].successor[e]] = true;
+  for (uint16_t via = 0; via < 4; ++via)
+    for (uint16_t from = 0; from < 4; ++from)
+      for (uint16_t to = 0; to < 4; ++to)
+        path[from][to] |= path[from][via] && path[via][to];
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(g, start, &reached);
+  shell_flow_order_t order;
+  shell_flow_order_build(g, &reached, &order);
+  bool cyclic = false;
+  unsigned count = 0;
+  for (uint16_t v = 0; v < 4; ++v) {
+    if (v == start || path[start][v]) {
+      ++count;
+      cyclic |= path[v][v];
+    }
+  }
+  CHECK(order.acyclic == !cyclic);
+  CHECK(order.count == (cyclic ? 0u : count));
+  if (cyclic)
+    return;
+  uint8_t rank[4] = {0};
+  for (uint16_t i = 0; i < order.count; ++i) {
+    uint16_t v = order.points[i];
+    CHECK(v < 4 && !rank[v] && (v == start || path[start][v]));
+    rank[v] = (uint8_t)(i + 1u);
+  }
+  for (uint16_t v = 0; v < 4; ++v)
+    if (rank[v])
+      for (uint16_t to = 0; to < 4; ++to)
+        if (path[v][to])
+          CHECK(rank[v] < rank[to]);
+}
+
 static void all_four_point_graphs(void) {
   /* Each point can have no successors, one of four, or one of six pairs.
    * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
@@ -326,8 +367,10 @@ static void all_four_point_graphs(void) {
         if (mask & (1u << t))
           g.points[v].successor[g.points[v].successor_count++] = t;
     }
-    for (uint16_t start = 0; start < g.point_count; ++start)
+    for (uint16_t start = 0; start < g.point_count; ++start) {
       check_index(&g, start);
+      check_four_point_order(&g, start);
+    }
     check_four_point_cuts(&g, 1u + sample % 15u);
     check_four_point_labels(&g, (uint16_t)(sample % 4u));
   }
