@@ -1546,6 +1546,8 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 static void external_pipeline_file_setup(void) {
   expect_pipeline_file_setup("[[ a == a ]] | worker <fixture", true, false,
                              SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("! [[ a == a ]] | worker <fixture", true, true,
+                             SHELL_STATUS_EITHER);
 }
 
 static void external_predicate_pipelines(void) {
