@@ -3380,6 +3380,26 @@ static shell_flow_env_presence_t last_export(const char *source,
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
 
+static void env_join_and_key_isolation(void) {
+  CHECK(last_export("if probe; then export TRACK=first; else "
+                    "export TRACK=second; fi && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("if probe; then export TRACK=demo; else "
+                    "unset -v TRACK; fi && build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("if probe; then export -n TRACK; else "
+                    "unset -v TRACK; fi && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && unset -v OTHER && ! false && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset -v TRACK && export TRACK_MORE=demo && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && build", "OTHER") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("unset -v TRACK && builtin true && build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+}
+
 static void env_setter_routes(void) {
   CHECK(last_export("build", "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("export TRACK=demo && build", "TRACK") ==
@@ -3398,6 +3418,7 @@ static void env_setter_routes(void) {
 
 int main(void) {
   env_setter_routes();
+  env_join_and_key_isolation();
   all_three_point_budgets();
   two_target_alternatives();
   larger_budget_oracle();
