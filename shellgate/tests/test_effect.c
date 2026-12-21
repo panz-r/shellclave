@@ -4521,6 +4521,20 @@ static void test_declared_attempt_limit(void) {
   model.operand_prefix = model.unresolved_prefix =
       (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_clause_t original = rule.first;
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job A; submit_job ./A; submit_job /project/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 973);
+  check(gate, "submit_job A; submit_job ./A; submit_job /project/B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/A";
+  rule.first.path_length = sizeof("/project/A") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job B; submit_job B; submit_job B; submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
