@@ -1020,6 +1020,21 @@ static void test_two_file_budget(void) {
     CHECK(graph.nodes[got.first_owner].cmd.tokens[0] == last);
     CHECK(sg_result_deciding_policy(&result).effect_rule_id == 405);
   }
+  check(gate, "discard_item \"$target\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        405);
+  check(gate, "discard_item a | discard_item b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 405);
+  rule.first.path = "/project/a";
+  rule.first.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.join = 0;
+  /* A failed replacement leaves the installed rule intact. */
+  check(gate, "discard_item a; discard_item b; discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
