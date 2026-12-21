@@ -3303,6 +3303,11 @@ static void test_keyed_verification_reset(void) {
   check(gate,
         "verify_job A && { revise_job A; ! verify_job A || publish_job A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && { false && revise_job A; publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && { publish_job A; revise_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "revise_job A; exit 0; publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
