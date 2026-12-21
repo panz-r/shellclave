@@ -3925,6 +3925,18 @@ static void test_declared_key_cleanup(void) {
         SG_VERDICT_REVIEW, 954);
   check(gate, "reserve_job A; release_job A A", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  char prefix[] = "id=";
+  clean.operand_prefix =
+      (sg_effect_operand_bytes_t){prefix, sizeof(prefix) - 1};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  prefix[0] = 'x';
+  clean.argument = 2;
+  check(gate, "reserve_job A; release_job id=A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reserve_job A; release_job id=B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  clean.argument = 1;
+  clean.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
