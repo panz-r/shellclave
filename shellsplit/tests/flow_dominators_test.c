@@ -1374,6 +1374,11 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "(( 1 )) | <input",
       "[[ a == a ]] | <>input",
       "0<>input | (( 1 ))",
+      "0>receipt | (( 1 ))",
+      "[[ a == a ]] | 0>>receipt",
+      "[[ a == a ]] | true 1<\"$PATHNAME\"",
+      "[[ a == a ]] | true 0>receipt 2>&1",
+      "[[ a == a ]] 1<fixture | 2<other",
       "[[ a == a ]] | true >&2",
       "[[ a == a ]] | true >&receipt",
       "[[ a == a ]] | true &>receipt 2>&1",
@@ -1610,6 +1615,14 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup(": note 1<>receipt | (( 0 ))", true,
                               SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true row 0>receipt", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | false row 1<fixture", false,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup(": note 0>>receipt | (( 0 ))", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! (( 1 )) | true row 2<fixture", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
@@ -1701,6 +1714,12 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup("! (( 1 )) | [[ b != b ]] 1<>trace",
                                 SHELL_COMMAND_CONDITIONAL, false,
                                 SHELL_STATUS_SUCCESS);
+  expect_passive_pipeline_setup("[[ a == a ]] | [[ b == b ]] 0>>receipt",
+                                SHELL_COMMAND_CONDITIONAL, false,
+                                SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("(( 1 )) 2<fixture | [[ -f config ]]",
+                                SHELL_COMMAND_ARITHMETIC, true,
+                                SHELL_STATUS_EITHER);
 }
 
 static void redirect_only_pipeline_opens(void) {
@@ -1751,6 +1770,15 @@ static void redirect_only_pipeline_opens(void) {
                                 SHELL_STATUS_FAILURE);
   expect_passive_pipeline_setup("! (( 1 )) | 2<>receipt", SHELL_COMMAND_SIMPLE,
                                 false, SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("[[ a == a ]] | 1<fixture",
+                                SHELL_COMMAND_SIMPLE, false,
+                                SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("2<'run journal' | (( 1 ))",
+                                SHELL_COMMAND_SIMPLE, true,
+                                SHELL_STATUS_SUCCESS);
+  expect_passive_pipeline_setup("(( 1 )) | 1<fixture | [[ a != a ]]",
+                                SHELL_COMMAND_SIMPLE, false,
+                                SHELL_STATUS_FAILURE);
 }
 
 static void many_passive_pipeline_opens(void) {
@@ -1775,7 +1803,7 @@ static void many_passive_pipeline_opens(void) {
 static void many_commandless_pipeline_opens(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
-  static const char run[] = "1<>receipt | (( 1 )); ";
+  static const char run[] = "2<fixture | (( 1 )); ";
   char source[RUNS * (sizeof run - 1u)];
   for (unsigned i = 0; i < RUNS; ++i)
     memcpy(source + i * (sizeof run - 1u), run, sizeof run - 1u);
@@ -1903,6 +1931,10 @@ static void external_pipeline_file_setup(void) {
                              SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("! [[ a == a ]] | worker row 2<>receipt", true,
                              true, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("[[ a == a ]] | worker row 0>>receipt", true,
+                             false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker row 1<fixture | [[ a == a ]]", false,
+                             false, SHELL_STATUS_SUCCESS);
 }
 
 static void external_predicate_pipelines(void) {
@@ -3455,6 +3487,7 @@ static void predicate_file_setup_points(void) {
       "(( 1 )) 2>>trace",         "(( 0 )) <config >receipt",
       "[[ -n ready ]] &>receipt", "(( 0 )) &>>trace",
       "[[ -n ready ]] <>receipt", "(( 0 )) 2<>trace",
+      "[[ -n ready ]] 2<fixture", "(( 0 )) 0>receipt",
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {

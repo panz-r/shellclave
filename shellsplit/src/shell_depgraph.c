@@ -1812,18 +1812,8 @@ static SHELL_NONNULL(1, 3) uint8_t
   uint8_t bindings;
   switch (kind) {
   case DEP_REDIRECT_IN:
-    if (redirect_fd(op, kind) != 0)
-      return 0;
-    bindings = 1u;
-    break;
   case DEP_REDIRECT_OUT:
-  case DEP_REDIRECT_APPEND: {
-    uint32_t fd = redirect_fd(op, kind);
-    if (fd != 1 && fd != 2)
-      return 0;
-    bindings = (uint8_t)(1u << fd);
-    break;
-  }
+  case DEP_REDIRECT_APPEND:
   case DEP_REDIRECT_READ_WRITE: {
     uint32_t fd = redirect_fd(op, kind);
     if (fd > 2)
