@@ -1958,6 +1958,16 @@ static void test_prior_success(void) {
   check(gate, "[[ -n ready ]] && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         121);
   check(gate, "[[ -z ready ]] && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | [[ b != b ]] && deploy", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "! [[ a == a ]] | [[ b != b ]] && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate,
+        "if [[ a == a ]] | [[ b != b ]]; then deploy; "
+        "else verify a && deploy; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a; [[ a == a ]] | [[ b == b ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "if [[ -v ready ]]; then verify a; else verify b; fi && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
