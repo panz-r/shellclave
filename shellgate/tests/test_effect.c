@@ -4605,6 +4605,31 @@ static void test_declared_attempt_limit(void) {
   check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
         SG_VERDICT_REVIEW, 981);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Compare both budget thresholds against concrete counts for the two
+   * routes. The arm entered is independent of the final attempt's key. */
+  static const char *arms[] = {"true", "submit_job A", "submit_job B"};
+  for (unsigned bound = 1; bound <= 2; ++bound) {
+    rule.action = bound == 1 ? SG_EFFECT_REQUIRE_NO_COMMAND_RETRY
+                             : SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned l = 0; l < 3; ++l) {
+      for (unsigned r = 0; r < 3; ++r) {
+        for (unsigned k = 0; k < 3; ++k) {
+          char fixture[256];
+          int n = snprintf(fixture, sizeof fixture,
+                           "submit_job A; if probe; then %s; else %s; fi; %s",
+                           arms[l], arms[r], arms[k]);
+          CHECK(n > 0 && (size_t)n < sizeof fixture);
+          unsigned common_a = 1u + (k == 1), common_b = k == 2;
+          bool unclear =
+              common_a + (l == 1) > bound || common_a + (r == 1) > bound ||
+              common_b + (l == 2) > bound || common_b + (r == 2) > bound;
+          check(gate, fixture, unclear ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+                unclear ? SG_VERDICT_DENY : 0, unclear ? 973 : 0);
+        }
+      }
+    }
+  }
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
