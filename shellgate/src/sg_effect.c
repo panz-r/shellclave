@@ -1602,44 +1602,66 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   return SG_OK;
 }
 
+enum { ENV_PREFIX_WIDTH = 4 };
 typedef struct {
-  const char *name; /* NULL until a complete scan of this evaluation's graph. */
-  size_t length;
-  const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
+  sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+  size_t count;
+  const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
   shell_flow_env_index_t inherited;
   bool inherited_ready;
 } env_prefix_index_t;
 
-/* Both unary and pipe requirements use the same last explicit assignment.
- * The plan owns the name bytes and the unchanged graph owns the documents.
- * Preserve the logical cost of a complete edge census on a cache hit. */
+/* A single graph census collects the rightmost explicit assignment per
+ * requested name and owner. Preserve the logical cost on a warm cache. */
 static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
-    index_env_prefixes(const shell_dep_graph_t *graph, const char *name,
-                       size_t length, env_prefix_index_t *index,
-                       uint32_t *visits) {
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    index_env_profile(const shell_dep_graph_t *graph,
+                      const sg_effect_operand_bytes_t *names, size_t count,
+                      env_prefix_index_t *index, uint32_t *visits) {
+  /* Each edge can require one comparison per declared profile name.
+   * The same logical charge applies when the projection is already warm. */
+  uint32_t charge = (uint32_t)(graph->edge_count * count);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  if (index->name && index->length == length &&
-      memcmp(index->name, name, length) == 0)
-    return SG_OK;
-  memset(index->latest, 0, graph->node_count * sizeof(*index->latest));
+  *visits += charge;
+  if (index->count && index->count == count) {
+    size_t same = 0;
+    for (; same < count; ++same)
+      if (index->names[same].length != names[same].length ||
+          memcmp(index->names[same].data, names[same].data, names[same].length))
+        break;
+    if (same == count)
+      return SG_OK;
+  }
+  for (size_t j = 0; j < count; ++j)
+    memset(index->latest[j], 0, graph->node_count * sizeof(*index->latest[j]));
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (edge->type != SHELL_EDGE_ENV ||
         edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
       continue;
     const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
-    const shell_dep_doc_t *old = index->latest[edge->to];
-    /* Use physical source order, not graph edge order. */
-    if ((!old || (uintptr_t)doc->name > (uintptr_t)old->name) &&
-        prefix_name_matches(doc, name, length))
-      index->latest[edge->to] = doc;
+    for (size_t j = 0; j < count; ++j) {
+      const shell_dep_doc_t *old = index->latest[j][edge->to];
+      /* Use physical source order, not graph edge order. */
+      if (prefix_name_matches(doc, names[j].data, names[j].length)) {
+        if (!old || (uintptr_t)doc->name > (uintptr_t)old->name)
+          index->latest[j][edge->to] = doc;
+        break;
+      }
+    }
   }
-  index->name = name;
-  index->length = length;
+  memcpy(index->names, names, count * sizeof(*names));
+  index->count = count;
   index->inherited_ready = false;
   return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
+    index_env_prefixes(const shell_dep_graph_t *graph, const char *name,
+                       size_t length, env_prefix_index_t *index,
+                       uint32_t *visits) {
+  sg_effect_operand_bytes_t one = {name, length};
+  return index_env_profile(graph, &one, 1, index, visits);
 }
 
 /* A NULL document means the command has no explicit setting for this name. */
@@ -2099,14 +2121,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       continue;
     fact_truth_t predicate;
     if (need_absence) {
-      uint8_t state = index->latest[i]         ? SHELL_FLOW_ENV_PRESENT
+      uint8_t state = index->latest[0][i]      ? SHELL_FLOW_ENV_PRESENT
                       : index->inherited_ready ? index->inherited.launch[i]
                                                : SHELL_FLOW_ENV_UNKNOWN;
       predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
     } else {
-      predicate = literal_prefix_test(index->latest[i], value, value_length);
+      predicate = literal_prefix_test(index->latest[0][i], value, value_length);
     }
     if (predicate == FACT_YES)
       continue;
@@ -2219,13 +2241,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       continue;
     fact_truth_t proof = FACT_YES;
     if (agreement) {
-      proof = literal_prefix_equal(index->latest[owner[0]],
-                                   index->latest[owner[1]]);
+      proof = literal_prefix_equal(index->latest[0][owner[0]],
+                                   index->latest[0][owner[1]]);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
         if (literal[owner[j]] == EFFECT_SUBJECT_UNTESTED)
           literal[owner[j]] = (uint8_t)literal_prefix_test(
-              index->latest[owner[j]], value, value_length);
+              index->latest[0][owner[j]], value, value_length);
         if (literal[owner[j]] < proof)
           proof = literal[owner[j]];
       }
@@ -4263,7 +4285,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
-  env_prefix.name = NULL;
+  env_prefix.count = 0;
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   argv_property_memo_t data_form = {0};
   pipe_endpoint_index_t pipes;
