@@ -1804,7 +1804,8 @@ static bool dep_process_redirect_maybe_start(const dep_token_t *target) {
 }
 
 /* Return the standard descriptors bound by a certified static pathname
- * open, or zero for any other setup. */
+ * open, or zero for any other setup. Combined output binds both descriptors
+ * with the same open; this mask does not claim two file operations. */
 static SHELL_NONNULL(1, 3) uint8_t
     dep_status_file_bindings(const dep_token_t *op, dep_redirect_t kind,
                              const dep_token_t *target) {
@@ -1823,6 +1824,14 @@ static SHELL_NONNULL(1, 3) uint8_t
     bindings = (uint8_t)(1u << fd);
     break;
   }
+  case DEP_REDIRECT_BOTH:
+  case DEP_REDIRECT_BOTH_APPEND:
+    /* Modern combined output opens one pathname; legacy >&word can denote
+     * a descriptor copy. */
+    if (op->start[0] != '&')
+      return 0;
+    bindings = (1u << 1) | (1u << 2);
+    break;
   default:
     return 0;
   }

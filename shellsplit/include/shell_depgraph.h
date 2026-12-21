@@ -742,8 +742,10 @@ typedef struct {
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
   /* A supported foreground stage whose explicit redirections are only
-   * static pathname opens: stdin input, stdout/stderr
-   * output or append. A failed open precedes body evaluation. Simple command
+   * static pathname opens: stdin input, output or append to either standard
+   * output descriptor, and combined output or append to both. A combined
+   * redirect binds both descriptors to a single file open. A failed open
+   * precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
    * not inverted. Other effects are not certified by this bit. Imported or
    * lowered commands do not carry the certificate. */

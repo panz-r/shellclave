@@ -70,7 +70,8 @@ typedef struct {
  * composite status. A direct external command can return either status.
  * If its return determines the tail result, distinct composite points retain
  * that correlation. Both invocation kinds may have literal arguments and
- * certified pathname opens. Failed setup reaches the same aggregate route
+ * certified pathname opens, including modern combined output. Failed setup
+ * reaches the same aggregate route
  * as a failed stage without reaching invocation or raw return. An argument
  * that requires expansion does not qualify for the literal-argument proof.
  * An otherwise passive run may have one certified pathname setup on a
