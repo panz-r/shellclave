@@ -3857,7 +3857,7 @@ typedef struct {
    * a Bash no-op, including on a closed descriptor, and cannot fail setup. */
   bool setup_can_fail;
   /* A foreground if/brace chain supported for auxiliary launch evidence. */
-  bool launch_files_supported;
+  bool launch_bindings_supported;
   /* Retained across parser yields until the status-list census. */
   bool status_file_setup;
   /* Parent-before-child preparation makes both lookups constant-time. */
@@ -4876,7 +4876,7 @@ typedef struct {
   uint32_t *owner_setup_stop;
   const uint32_t *owner_assignment_stop;
   bool effects_active;
-  bool capture_launch_fds;
+  bool capture_launch_fds, capture_launch_stdin;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -19347,18 +19347,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
            ops[reached_op_count].pos < context->owner_setup_stop[owner])
       reached_op_count++;
     dep_route_state_t local_route_state = frame->event_executed[source_event];
-    if (context->capture_launch_fds &&
+    if ((context->capture_launch_fds || context->capture_launch_stdin) &&
         graph->nodes[owner].type == SHELL_NODE_CMD &&
         context->owner_setup_stop[owner] == UINT32_MAX) {
       uint32_t range = node_range[owner];
-      if (control_group < 0 ||
-          (group_exec[control_group].launch_files_supported &&
-           pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
-           pipeline->range_successor[range] != SHELL_TYPE_PIPELINE &&
-           graph->nodes[owner].cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE))
+      const shell_dep_cmd_t *command = &graph->nodes[owner].cmd;
+      bool in_shell = control_group < 0 ||
+                      group_exec[control_group].launch_bindings_supported;
+      bool untimed = command->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
+      bool files = context->capture_launch_fds &&
+                   (control_group < 0 ||
+                    (in_shell && untimed &&
+                     pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
+                     pipeline->range_successor[range] != SHELL_TYPE_PIPELINE));
+      bool input = context->capture_launch_stdin && in_shell && untimed;
+      if (files || input)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,
-                                    &local_route_state, true, false);
+                                    &local_route_state, files, input);
     }
     dep_mark_dynamic_process_edges(
         process_routes, owner, stdin_source, context->owner_setup_stop[owner],
@@ -33607,6 +33613,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .owner_setup_stop = owner_setup_stop,
       .effects_active = effects_active,
       .capture_launch_fds = depth == 0 && limits->capture_launch_fds,
+      .capture_launch_stdin = depth == 0 && limits->capture_launch_stdin,
       .semantic_barrier = &locals->semantic_barrier,
       .input_unit_recovery = depth == 0,
       .process_routes = process_routes,
@@ -33631,13 +33638,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * temporary bindings and restoration. Only retain launch evidence for
      * known in-shell containment; never walk ancestors for each leaf. */
     uint8_t kind = fast->groups[group].kind;
-    group_exec[group].launch_files_supported =
-        parse_context.capture_launch_fds &&
+    group_exec[group].launch_bindings_supported =
+        (parse_context.capture_launch_fds ||
+         parse_context.capture_launch_stdin) &&
         (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE) &&
         !group_exec[group].isolated &&
         !group_exec[group].inherited_background &&
         fast->groups[group].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-        (parent == UINT16_MAX || group_exec[parent].launch_files_supported);
+        (parent == UINT16_MAX || group_exec[parent].launch_bindings_supported);
   }
 
   /* A compound command's trailing redirects are installed before its body
@@ -52071,6 +52079,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           break;
         }
       }
+      if ((n->cmd.launch_stdin_routes & ~SHELL_DEP_LAUNCH_STDIN_ALL) ||
+          (n->cmd.launch_stdin_routes &&
+           (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+            !n->cmd.token_count || !n->cmd.effective_command_known ||
+            n->cmd.backgrounded ||
+            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)))
+        dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
+                             i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
         dep_validation_error(&r, "CMD node %u: invalid shell-exit fact", i);
       if (n->cmd.kind != SHELL_COMMAND_SIMPLE &&
