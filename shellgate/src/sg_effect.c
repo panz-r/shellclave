@@ -175,6 +175,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
          (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
 }
 
+/* A no-join unary rule has no second selector or borrowed model. */
+static SHELL_NONNULL(1) bool unary_effect_rule(const sg_effect_rule_t *r) {
+  return !r->join && r->second.kind == SG_EFFECT_NONE && !r->second.path &&
+         !r->second.path_length && !r->second.owner_policy &&
+         !r->second.peer_policy && !r->second.operand_model;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   switch (r->outcome) {
   case SG_VERDICT_REVIEW:
@@ -211,17 +218,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
-    return r->action == SG_EFFECT_REQUIRE && !r->join &&
-           r->second.kind == SG_EFFECT_NONE && !r->second.path &&
-           !r->second.path_length && !r->second.owner_policy &&
-           !r->second.peer_policy && !r->second.operand_model;
+    return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
-    return first_operand && !r->first.path && !r->join &&
-           r->second.kind == SG_EFFECT_NONE && !r->second.path &&
-           !r->second.path_length && !r->second.owner_policy &&
-           !r->second.peer_policy && !r->second.operand_model;
+    return first_operand && !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
@@ -248,9 +249,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   }
   if (r->second.kind == SG_EFFECT_NONE)
-    return !r->join && !r->second.path && !r->second.path_length &&
-           !r->second.owner_policy && !r->second.peer_policy &&
-           !r->second.operand_model;
+    return unary_effect_rule(r);
   if (!valid_clause(&r->second) || !r->join)
     return false;
   if (r->join == SG_EFFECT_JOIN_SCOPE)
