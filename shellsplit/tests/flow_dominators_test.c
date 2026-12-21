@@ -964,6 +964,30 @@ static void pipeline_status_keeps_effects_and_unknown_routes(void) {
   CHECK(shell_flow_point_contains(&without, phases.invocation[0]));
 }
 
+static void uncertified_pipelines_are_not_ordinary_steps(void) {
+  static const char *const source[] = {
+      "[[ a == a ]] | reader && proceed",
+      "writer | [[ a == a ]] && proceed",
+      "[[ a == a ]] | reader | [[ a == a ]] | [[ b == b ]]",
+      "[[ a == a ]] <input | [[ b == b ]] && proceed",
+      "time [[ a == a ]] | [[ b == b ]] && proceed",
+      "[[ a == a ]] | [[ b == b ]] & proceed",
+      "{ [[ a == a ]] ; } | [[ b == b ]] && proceed",
+      "if [[ a == a ]] | reader; then proceed; fi",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof source / sizeof *source; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(source[t], strlen(source[t]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(!shell_flow_graph_build(&dep, &graph) && !graph.point_count);
+  }
+  const char setter[] = "set -o pipefail; [[ a == a ]] | [[ b == b ]]";
+  CHECK(shellsplit_test_dep_graph_parse(setter, sizeof setter - 1u, "/project",
+                                        NULL, &dep) != SHELL_DEP_OK);
+}
+
 static void status_pipelines_in_compounds(void) {
   static const char *const source[] = {
       "if [[ a == a ]] | [[ b != b ]]; then skipped; else reached; fi",
@@ -1647,6 +1671,7 @@ int main(void) {
   status_only_pipelines();
   status_pipelines_in_compounds();
   pipeline_status_keeps_effects_and_unknown_routes();
+  uncertified_pipelines_are_not_ordinary_steps();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
