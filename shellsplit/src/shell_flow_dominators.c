@@ -173,11 +173,14 @@ static inline SHELL_NONNULL(1, 2, 4) void build_dominator_view(
     w.label[v] = w.semi[v] = v;
   for (uint16_t v = count; v > 1; --v) {
     uint16_t point = w.vertex[v];
-    point_span_t predecessors = edge_span(graph, reverse, point, !backward);
-    for (uint16_t i = 0; i < predecessors.count; ++i)
-      consider_predecessor(&w, v, number[predecessors.points[i]]);
-    if (backward && shell_flow_point_contains(&completion, point))
+    if (backward && shell_flow_point_contains(&completion, point)) {
+      /* A direct virtual-root edge already gives the minimum DFS number. */
       w.semi[v] = 1;
+    } else {
+      point_span_t predecessors = edge_span(graph, reverse, point, !backward);
+      for (uint16_t i = 0; i < predecessors.count; ++i)
+        consider_predecessor(&w, v, number[predecessors.points[i]]);
+    }
     finish_vertex(&w, v);
   }
   publish_dominator_tree(out, &w, count);
