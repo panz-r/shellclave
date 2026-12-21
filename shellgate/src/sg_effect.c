@@ -2412,16 +2412,27 @@ static SHELL_NONNULL(1) void file_target_keys_init(file_target_keys_t *keys) {
   keys->used = keys->count = 0;
 }
 
+/* A lookup never creates an identity. The empty slot is also the insertion
+ * position when a caller is collecting new obligations. */
+static SHELL_NONNULL(1, 2) size_t
+    file_target_slot(const file_target_keys_t *keys, const char *path,
+                     uint16_t len) {
+  size_t slot = XXH3_64bits(path, len) & (FILE_TARGET_SLOTS - 1u);
+  while (keys->slots[slot].label) {
+    const file_target_slot_t *e = &keys->slots[slot];
+    if (e->length == len && !memcmp(keys->bytes + e->offset, path, len))
+      break;
+    slot = (slot + 1u) & (FILE_TARGET_SLOTS - 1u);
+  }
+  return slot;
+}
+
 static SHELL_NONNULL(1, 2) uint8_t
     file_target_label(file_target_keys_t *keys, const char *path,
                       uint16_t len) {
-  size_t slot = XXH3_64bits(path, len) & (FILE_TARGET_SLOTS - 1u);
-  while (keys->slots[slot].label) {
-    file_target_slot_t *e = &keys->slots[slot];
-    if (e->length == len && !memcmp(keys->bytes + e->offset, path, len))
-      return e->label;
-    slot = (slot + 1u) & (FILE_TARGET_SLOTS - 1u);
-  }
+  size_t slot = file_target_slot(keys, path, len);
+  if (keys->slots[slot].label)
+    return keys->slots[slot].label;
   if (len > FILE_TARGET_BYTES - keys->used)
     return 0;
   memcpy(keys->bytes + keys->used, path, len);
