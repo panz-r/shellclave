@@ -63,6 +63,15 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
 bool shell_flow_program_emit(const control_shape_t *program,
                              shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
+/* Normalize a producer's truth: unknown contributes both routes. A
+ * pipeline inversion is applied only once, while linking continuations. */
+static inline uint8_t
+shell_flow_predicate_flags(shell_conditional_truth_t truth, bool negated) {
+  return (truth != SHELL_CONDITIONAL_FALSE ? CONTROL_PREDICATE_TRUE : 0) |
+         (truth != SHELL_CONDITIONAL_TRUE ? CONTROL_PREDICATE_FALSE : 0) |
+         (negated ? CONTROL_NEGATED : 0);
+}
+
 /* Shared producer/adapter certificate. The producer's conditional truth
  * already includes internal !; the emitter applies pipeline ! separately. */
 static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(

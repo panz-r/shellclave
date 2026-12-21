@@ -98,12 +98,9 @@ static SHELL_NONNULL(1) control_stage_t
           control_predicate_reads_scalar(node->cmd.conditional_predicate)
               ? SHELL_CONDITIONAL_UNKNOWN
               : node->cmd.conditional_truth;
-      return (control_stage_t){
-          .kind = CONTROL_PREDICATE,
-          .flags =
-              (truth != SHELL_CONDITIONAL_FALSE ? CONTROL_PREDICATE_TRUE : 0) |
-              (truth != SHELL_CONDITIONAL_TRUE ? CONTROL_PREDICATE_FALSE : 0) |
-              (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+      return (control_stage_t){.kind = CONTROL_PREDICATE,
+                               .flags = shell_flow_predicate_flags(
+                                   truth, node->cmd.pipeline_negated)};
     }
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
