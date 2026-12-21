@@ -1582,7 +1582,24 @@ static void test_keyed_command_retry(void) {
   model.from_end = false;
   model.argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* A broad command policy can select forms the narrower key model
+   * cannot interpret. Only the owner policy can exclude those forms. */
+  st_policy_t *narrow = command_policy("submit_job keyed *");
+  model.shape_policy = narrow;
+  model.argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job keyed A; submit_job keyed B", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "submit_job opaque A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  rule.first.owner_policy = narrow;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job opaque A", SG_EFFECT_NO_MATCH, 0, 0);
+  model.shape_policy = shape;
+  model.argument = 1;
+  rule.first.owner_policy = owner;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
+  st_policy_free(narrow);
   st_policy_free(shape);
   st_policy_free(owner);
   st_policy_free(commands);
