@@ -689,6 +689,7 @@ static void literal_local_predicate(void) {
       {"[[ 3 -gt 4 ]] && next_step", false},
       {"[[ 3 -le 3 ]] && next_step", true},
       {"[[ 3 -ge 4 ]] || next_step", true},
+      {"[[ -f '' ]] || next_step", true},
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -716,7 +717,11 @@ static void unknown_local_predicates(void) {
       "[[ -v setting ]] && next_step",   "[[ -R setting ]] && next_step",
       "[[ -v 1 ]] && next_step",         "[[ a < b ]] && next_step",
       "[[ a > b ]] || next_step",        "[[ -t 0 ]] && next_step",
-      "[[ -e path ]] && next_step",
+      "[[ -e path ]] && next_step",      "[[ -f path ]] && next_step",
+      "[[ -d path ]] && next_step",      "[[ -L path ]] && next_step",
+      "[[ -s path ]] && next_step",      "[[ -b path ]] && next_step",
+      "[[ -c path ]] && next_step",      "[[ -p path ]] && next_step",
+      "[[ -S path ]] && next_step",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
