@@ -1648,22 +1648,27 @@ static SHELL_NONNULL(2, 3) shell_flow_visit_t
   return SHELL_FLOW_FOLLOW;
 }
 
+/* Charge the original logical prefix even when its physical walk can be
+ * skipped. The limit is checked before invoking the next policy test. */
+static SHELL_NONNULL(1) sg_error_t
+    prior_charge_through(prior_success_query_t *q, uint16_t offset) {
+  if (offset > SG_EFFECT_MAX_VISITS - q->visit_base)
+    return SG_ERR_TRUNC;
+  *q->visits = q->visit_base + offset;
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2) sg_error_t
     prior_success_replay(prior_success_query_t *q,
                          const prior_success_trace_t *t) {
-  uint32_t remaining = SG_EFFECT_MAX_VISITS - q->visit_base;
   for (uint16_t i = 0; i < t->count; ++i) {
-    if (t->at[i] > remaining)
-      return SG_ERR_TRUNC;
-    if (prior_success_target(q, t->owner[i]) || q->error != SG_OK) {
-      *q->visits = q->visit_base + t->at[i];
+    sg_error_t error = prior_charge_through(q, t->at[i]);
+    if (error != SG_OK)
+      return error;
+    if (prior_success_target(q, t->owner[i]) || q->error != SG_OK)
       return q->error;
-    }
   }
-  if (t->total > remaining)
-    return SG_ERR_TRUNC;
-  *q->visits = q->visit_base + t->total;
-  return SG_OK;
+  return prior_charge_through(q, t->total);
 }
 
 /* flow is NULL when Shellsplit could not certify the graph shape. */
