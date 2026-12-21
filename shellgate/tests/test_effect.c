@@ -3288,6 +3288,46 @@ static void test_fixed_builtin_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_umask_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("umask *");
+  add_command_pattern(commands, "create");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *creator = command_policy("create");
+  sg_effect_rule_t rule = {
+      .id = 4791,
+      .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                .required_umask = 0077,
+                .owner_policy = creator},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t bad =
+      check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
+  CHECK(graph.nodes[bad.first_owner].cmd.tokens[0] != NULL);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4791);
+  check(gate, "false && create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "probe && umask 077; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4791);
+  check(gate, "if probe; then umask 077; else umask 177; fi; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then umask 077; else umask 022; fi; create",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077; umask \"$mode\"; create", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4791);
+  sg_gate_free(gate);
+  st_policy_free(creator);
+  st_policy_free(commands);
+}
+
 static void test_prior_success_pair_reuse(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -4752,6 +4792,7 @@ int main(void) {
   test_pipe_environment_literal();
   test_child_environment_prefix();
   test_prior_success();
+  test_umask_policy();
   test_fixed_builtin_prior_success();
   test_prior_success_pair_reuse();
   test_prior_success_status_table(gate);
