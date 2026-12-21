@@ -4364,6 +4364,21 @@ static void test_declared_key_budget(void) {
   check(gate, "expire_job A; expire_job /project/B", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 964);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t bad = rule;
+  bad.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.first.path = "/project/A";
+  bad.first.path_length = sizeof("/project/A") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  check(gate, "expire_job A; expire_job B; expire_job C", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 964);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
