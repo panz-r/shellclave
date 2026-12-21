@@ -57,4 +57,15 @@ if(NOT EXISTS "${fixture}/metadata-output" OR
    EXISTS "${fixture}/skipped-output")
   message(FATAL_ERROR "Unexpected lifetime or order of predicate file opens")
 endif()
+# Current-shell masks change only when the builtin runs. These cases reset
+# entry explicitly and use only builtins; no ambient launcher mask is assumed.
+check_return(0 FALSE "umask 000; umask -- 077; [[ $(umask) == 0077 ]]")
+check_return(0 FALSE "umask 022; command -p umask 077; [[ $(umask) == 0077 ]]")
+check_return(0 FALSE "umask 077; umask -Sp; [[ $(umask) == 0077 ]]")
+check_return(0 FALSE "umask 077; umask -S 027; [[ $(umask) == 0027 ]]")
+check_return(0 TRUE "umask 077; umask 008; [[ $(umask) == 0077 ]]")
+check_return(0 TRUE "umask 077; umask 000 <missing; [[ $(umask) == 0077 ]]")
+check_return(0 FALSE "umask 022; ( umask 077 ); [[ $(umask) == 0022 ]]")
+check_return(0 FALSE "umask 022; umask 077 | :; [[ $(umask) == 0022 ]]")
+check_return(0 FALSE "umask 000; ! umask 077 || [[ $(umask) == 0077 ]]")
 file(REMOVE_RECURSE "${fixture}")
