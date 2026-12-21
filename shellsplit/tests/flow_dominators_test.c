@@ -422,22 +422,24 @@ static void multi_plane_retries(void) {
  * history, including the empty one, instead of using pair intersections. */
 static uint8_t third_distinct_oracle(const shell_flow_graph_t *graph,
                                      uint16_t start, const uint8_t *labels) {
-  uint8_t histories[4] = {0}, witness = 0;
+  uint16_t histories[8] = {0};
+  uint8_t witness = 0;
   histories[start] = 1u;
   bool changed;
   do {
     changed = false;
     for (uint16_t id = 0; id < graph->point_count; ++id) {
       unsigned at = labels[id] ? 1u << (labels[id] - 1u) : 0;
-      for (unsigned before = 0; before < 8; ++before) {
+      for (unsigned before = 0; before < 16; ++before) {
         if (!(histories[id] & (1u << before)))
           continue;
         unsigned after = before | at;
-        if (after == 7u) {
+        if (after && (after & (after - 1u)) &&
+            ((after & (after - 1u)) & ((after & (after - 1u)) - 1u))) {
           witness |= (uint8_t)(1u << id);
           continue;
         }
-        uint8_t budget = (uint8_t)(1u << after);
+        uint16_t budget = (uint16_t)(1u << after);
         const shell_flow_point_t *point = &graph->points[id];
         for (uint8_t e = 0; e < point->successor_count; ++e) {
           uint16_t to = point->successor[e];
@@ -558,6 +560,21 @@ static uint32_t next_random(uint32_t *state) {
   x ^= x >> 17;
   x ^= x << 5;
   return *state = x;
+}
+
+static void larger_budget_oracle(void) {
+  shell_flow_graph_t graph = {.point_count = 8};
+  uint32_t random = 0x7aff6209u;
+  for (unsigned trial = 0; trial < 8192; ++trial) {
+    uint8_t labels[8];
+    for (uint16_t id = 0; id < 8; ++id) {
+      graph.points[id].successor_count = (uint8_t)(next_random(&random) % 3u);
+      for (uint8_t e = 0; e < graph.points[id].successor_count; ++e)
+        graph.points[id].successor[e] = (uint16_t)(next_random(&random) % 8u);
+      labels[id] = (uint8_t)(next_random(&random) % 5u);
+    }
+    check_third_distinct(&graph, (uint16_t)(next_random(&random) % 8u), labels);
+  }
 }
 
 static void larger_graphs(void) {
@@ -1804,6 +1821,7 @@ static void uncertified_compounds(void) {
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
+  larger_budget_oracle();
   all_four_point_graphs();
   multi_plane_retries();
   larger_graphs();
