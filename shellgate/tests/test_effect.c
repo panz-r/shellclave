@@ -4344,6 +4344,17 @@ static void test_declared_key_budget(void) {
   check(gate, "expire_job A; expire_job B; expire_job C", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 965);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rules[0].action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY;
+  rules[0].id = 968;
+  rules[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  rules[1].action = SG_EFFECT_REQUIRE_SINGLE_KEY;
+  rules[1].id = 969;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "if probe; then expire_job A; else expire_job B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "expire_job A; expire_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        969);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
