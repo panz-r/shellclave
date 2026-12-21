@@ -2950,7 +2950,15 @@ static void test_declared_expanded_operand(void) {
   for (unsigned from_end = 0; from_end < 2; ++from_end) {
     model.from_end = from_end != 0;
     model.argument = from_end ? 1 : 2;
-    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    sg_effect_rule_t combined[] = {rule, rule};
+    /* Test the same resolved argv through two rules in one evaluation.
+     * The first computes a shape proof but its different path cannot match. */
+    combined[0].id = rule.id - 1u;
+    combined[0].action = SG_EFFECT_DENY_IF;
+    combined[0].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+    combined[0].first.path = "/project/not-stage";
+    combined[0].first.path_length = sizeof("/project/not-stage") - 1u;
+    CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
     fields.argv = "6:unpack,14:--output=stage,";
     CHECK(sg_gate_evaluate(gate, split, sizeof(split) - 1, buffer, size,
                            &result) == SG_OK);
