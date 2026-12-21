@@ -13773,11 +13773,16 @@ static SHELL_NONNULL(1) bool dep_pipeline_direct_argv(
          cmd->token_count <= SHELL_DEP_MAX_TOKENS;
 }
 
-/* Bare fixed builtins carry no independent expansion or setup. */
-static SHELL_NONNULL(1) bool dep_pipeline_bare_shape(
+static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
+    const shell_dep_cmd_t *cmd) {
+  return !cmd->has_redirections || cmd->status_file_redirections;
+}
+
+/* This slice does not admit argument expansion on fixed builtins. */
+static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
     const shell_dep_cmd_t *cmd) {
   return dep_pipeline_direct_argv(cmd) && cmd->token_count == 1 &&
-         !cmd->has_redirections;
+         dep_pipeline_supported_setup(cmd);
 }
 
 /* Shared by launch descriptor and environment publication. The command
@@ -13794,8 +13799,7 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
  * second command parse. Direct lookup already certifies argv[0]. */
 static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
     const shell_dep_cmd_t *cmd) {
-  if (!dep_pipeline_direct_argv(cmd) ||
-      (cmd->has_redirections && !cmd->status_file_redirections) ||
+  if (!dep_pipeline_direct_argv(cmd) || !dep_pipeline_supported_setup(cmd) ||
       !dep_direct_external(cmd))
     return false;
   for (uint32_t i = 1; i < cmd->token_count; ++i) {
@@ -36331,7 +36335,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           bool bounded_return =
               in_pipeline
                   ? command == 0 && tokens->count == 1 &&
-                        dep_pipeline_bare_shape(&node->cmd)
+                        dep_pipeline_fixed_shape(&node->cmd)
                   : !cwd_isolated && dep_builtin_return_wrapper(
                                          node->cmd.effective_command_wrapper);
           if (bounded_return) {
@@ -45380,7 +45384,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   if (node->execution_ordinal || cmd->status_shell_exit ||
       !dep_foreground_transfer(cmd) ||
       !(cmd->status_pipeline
-            ? dep_pipeline_bare_shape(cmd)
+            ? dep_pipeline_fixed_shape(cmd)
             : dep_builtin_return_wrapper(cmd->effective_command_wrapper)) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS ||
