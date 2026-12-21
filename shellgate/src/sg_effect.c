@@ -266,7 +266,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
-            (!r->invalidating_write && !r->first.path && !r->second.path));
+            (!r->first.path && !r->second.path));
   if (r->join & SG_EFFECT_JOIN_OPERANDS)
     return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
            valid_clause(&r->second) &&
@@ -2963,6 +2963,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   uint8_t observe[SHELL_FLOW_MAX_POINTS] = {0};
   uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
   uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t invalidator[SHELL_DEP_MAX_NODES] = {0};
+  const sg_effect_clause_t *writer = step->rule.invalidating_write;
+  bool distinct_writer =
+      writer && !same_file_flow_role(writer, &step->rule.second);
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j];
     uint8_t owner = flow->points[at].owner;
@@ -2999,6 +3003,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
                                        &storage, &error, subjects);
     if (error != SG_OK)
       return error;
+    if (distinct_writer) {
+      invalidator[owner] = keyed_fresh_role(graph, owner, writer, &keys,
+                                            &storage, &error, subjects);
+      if (error != SG_OK)
+        return error;
+    }
   }
   for (uint16_t j = 0; j < commands->success_count; ++j) {
     uint16_t at = commands->success[j];
@@ -3023,7 +3033,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       uint16_t p = commands->invocation[j];
       uint8_t owner = flow->points[p].owner;
       seed[p] = (writes[lane][owner] & all) |
-                keyed_fresh_seed(producer[owner], base, all);
+                keyed_fresh_seed(producer[owner], base, all) |
+                keyed_fresh_seed(invalidator[owner], base, all);
     }
     uint16_t p =
         schedule->order.acyclic

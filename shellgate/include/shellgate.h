@@ -423,7 +423,8 @@ typedef struct {
   sg_effect_action_t action;
   /* Optional only for REQUIRE_FRESH_FILE. A COMMAND_FILE_OPERAND clause
    * declaring a possible rewrite, removal or replacement. Leave its path
-   * and length unset: it inherits the required lexical path from first.
+   * and length unset. It inherits the path from first when configured;
+   * otherwise its lexical key is compared to the consumer's inferred key.
    * Any reached possible match invalidates at invocation, including a
    * failing invocation. This neither asserts damage nor interprets an
    * undeclared utility. Installation copies the clause and model/text;
