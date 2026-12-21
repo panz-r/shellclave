@@ -2614,6 +2614,42 @@ static void fixed_return_chain_size(void) {
                                SHELL_FLOW_EXIT_SUCCESS_ID));
 }
 
+static void unknown_return_controls(void) {
+  /* No external argv spelling is promoted into a Bash builtin. Query
+   * wrappers and genuine pipelines still lack an invocation recipe here. */
+  static const struct {
+    const char *source;
+    bool supported;
+  } cases[] = {
+      {"./true && later", true},
+      {"command ./false && later", false},
+      {"command -v false && later", false},
+      {"true | false && later", false},
+      {"true 1>&2 || later", false},
+      {"true >\"$DEST\" || later", false},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    CHECK(shellsplit_test_dep_graph_parse(cases[t].source,
+                                          strlen(cases[t].source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow) == cases[t].supported);
+    if (!cases[t].supported) {
+      CHECK(!flow.point_count);
+      continue;
+    }
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == 2);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2627,6 +2663,7 @@ int main(void) {
   fixed_return_preserves_setup();
   fixed_builtin_compound_routes();
   fixed_return_chain_size();
+  unknown_return_controls();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
