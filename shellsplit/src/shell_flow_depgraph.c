@@ -21,7 +21,7 @@ static SHELL_NONNULL(1) bool control_local_predicate(
     return false;
   const shell_dep_cmd_t *cmd = &node->cmd;
   return cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->group_depth &&
-         !cmd->backgrounded && !cmd->pipeline_negated &&
+         !cmd->backgrounded &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          !cmd->has_redirections && !cmd->conditional_unresolved &&
          !cmd->conditional_arithmetic_unresolved &&
@@ -100,11 +100,12 @@ static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD) {
     if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL)
-      return (control_stage_t){.kind = CONTROL_PREDICATE,
-                               .flags = node->cmd.conditional_truth ==
-                                                SHELL_CONDITIONAL_TRUE
-                                            ? CONTROL_PREDICATE_TRUE
-                                            : CONTROL_PREDICATE_FALSE};
+      return (control_stage_t){
+          .kind = CONTROL_PREDICATE,
+          .flags = (node->cmd.conditional_truth == SHELL_CONDITIONAL_TRUE
+                        ? CONTROL_PREDICATE_TRUE
+                        : CONTROL_PREDICATE_FALSE) |
+                   (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
       kind = CONTROL_MAY_EXIT;

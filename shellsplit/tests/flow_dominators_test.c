@@ -673,6 +673,9 @@ static void literal_local_predicate(void) {
       {"[[ -z ready ]] && next_step", false},
       {"[[ ! -z ready ]] || next_step", false},
       {"[[ -z ready ]] || next_step", true},
+      {"! [[ -n ready ]] && next_step", false},
+      {"! [[ ! -n ready ]] && next_step", true},
+      {"! ! [[ -n ready ]] && next_step", true},
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
