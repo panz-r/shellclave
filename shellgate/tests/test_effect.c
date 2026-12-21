@@ -3428,6 +3428,20 @@ static void test_keyed_verification_reset(void) {
   amend.operand_prefix = (sg_effect_operand_bytes_t){0};
   reset = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_operand_model_t last_slot = amend;
+  last_slot.argument = 2;
+  sg_effect_clause_t later_reset = reset;
+  later_reset.operand_model = &last_slot;
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  rules[0].id = 943;
+  rules[1].id = 944;
+  rules[2].id = 945;
+  rules[2].invalidator = &later_reset;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "verify_job A && revise_job B A && publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 945);
+  check(gate, "verify_job A && revise_job B C && publish_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
