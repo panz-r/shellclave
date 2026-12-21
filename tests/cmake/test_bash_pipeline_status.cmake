@@ -49,3 +49,9 @@ check_pipeline(+o 1 [=[! [[ a == a ]] | "$BASH" -p -c 'exit 0']=])
 check_pipeline(+o 0 [=[! [[ a == a ]] | "$BASH" -p -c 'exit 1']=])
 check_pipeline(+o 0 [=["$BASH" -p -c 'exit 1' | [[ a == a ]]]=])
 check_pipeline(+o 1 [=["$BASH" -p -c 'exit 0' | [[ a != a ]]]=])
+
+# ENOTDIR is deterministic here. Suppress only the expected setup diagnostic.
+check_pipeline(+o 1 [=[{ [[ a == a ]] | "$BASH" -p -c 'exit 0' </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | "$BASH" -p -c 'exit 0' </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ "$BASH" -p -c 'exit 0' </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | "$BASH" -p -c '[[ "$1" == "two words" && "$2" == "" ]]' child 'two words' '' </dev/null]=])
