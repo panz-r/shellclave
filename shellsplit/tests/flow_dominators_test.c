@@ -1381,6 +1381,10 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] 1<fixture | 2<other",
       "[[ a == a ]] | true >&2",
       "[[ a == a ]] | true 2>&1 >receipt",
+      "[[ a == a ]] | true 0<&2 2<input",
+      "[[ a == a ]] | true 2<input 2>receipt 0<&2",
+      "[[ a == a ]] | 2<input 0<&2",
+      "[[ a == a ]] | true 2<input 0<&2-",
       "[[ a == a ]] | true >receipt 1<fixture 2>&1",
       "[[ a == a ]] | true >receipt 2>&1-",
       "[[ a == a ]] | true >&receipt",
@@ -1644,6 +1648,8 @@ static void fixed_pipeline_file_setup(void) {
   expect_fixed_pipeline_setup("[[ a == a ]] | true &>receipt 2>&1", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true >receipt 2>&1 1>&2", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 2<fixture 0<&2", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
 }
 

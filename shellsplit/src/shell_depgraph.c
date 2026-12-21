@@ -7242,18 +7242,46 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
   return DEP_DUP_PARSED;
 }
 
-/* A literal output copy may use the other standard output already bound
- * by this stage. Use the same decoded kind and endpoints as its journal. */
-static SHELL_NONNULL(1, 2, 3) uint8_t
+typedef struct {
+  uint8_t read, write;
+} dep_setup_file_access_t;
+
+/* Update only the access evidence for this owner's freshly opened binding.
+ * The route journal owns the resource and its aliases. */
+static SHELL_NONNULL(1) void dep_status_record_file_bindings(
+    dep_setup_file_access_t *files, dep_redirect_t kind, uint8_t bindings) {
+  files->read =
+      (uint8_t)((files->read & ~bindings) |
+                ((kind == DEP_REDIRECT_IN || kind == DEP_REDIRECT_READ_WRITE)
+                     ? bindings
+                     : 0));
+  files->write = (uint8_t)((files->write & ~bindings) |
+                           (kind != DEP_REDIRECT_IN ? bindings : 0));
+}
+
+/* A literal copy must use a compatible standard descriptor bound by this
+ * setup. No resource identity is reconstructed here: the journal retains
+ * the actual binding. A successful copy inherits both access directions
+ * of its source, even though its spelling names one requested direction. */
+static SHELL_NONNULL(1, 2, 3, 4) uint8_t
     dep_status_file_copy(const char *cmd, const dep_token_list_t *tokens,
-                         uint32_t *i, uint8_t file_outputs) {
+                         uint32_t *i, dep_setup_file_access_t *files) {
   dep_fd_op_t op;
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
-      op.kind != DEP_FD_OP_DUP || op.access != DEP_FD_ACCESS_WRITE ||
-      op.fd < 1 || op.fd > 2 || op.target_fd < 1 || op.target_fd > 2 ||
-      op.fd == op.target_fd || !(file_outputs & (1u << op.target_fd)))
+      op.kind != DEP_FD_OP_DUP || op.fd > 2 || op.target_fd > 2 ||
+      op.fd == op.target_fd ||
+      (op.access == DEP_FD_ACCESS_WRITE && (!op.fd || !op.target_fd)))
     return 0;
-  return (uint8_t)(1u << op.fd);
+  uint8_t source = (uint8_t)(1u << op.target_fd);
+  uint8_t bound = op.access == DEP_FD_ACCESS_READ ? files->read : files->write;
+  if (!(bound & source))
+    return 0;
+  uint8_t dest = (uint8_t)(1u << op.fd);
+  files->read =
+      (uint8_t)((files->read & ~dest) | ((files->read & source) ? dest : 0));
+  files->write =
+      (uint8_t)((files->write & ~dest) | ((files->write & source) ? dest : 0));
+  return dest;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
@@ -35030,7 +35058,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !node->cmd.has_redirections && !range_backgrounded;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     bool redirects_fd_zero = false;
-    uint8_t file_outputs = 0;
+    dep_setup_file_access_t files = {0};
     bool setup_in_pipeline =
         execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
@@ -35043,10 +35071,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       node->cmd.has_redirections = true;
       if (file_redirections) {
-        if (kind == DEP_REDIRECT_DUP && setup_in_pipeline && file_outputs) {
-          uint8_t copied = dep_status_file_copy(cmd, tokens, &t, file_outputs);
+        if (kind == DEP_REDIRECT_DUP && setup_in_pipeline &&
+            (files.read || files.write)) {
+          uint8_t copied = dep_status_file_copy(cmd, tokens, &t, &files);
           file_redirections = copied != 0;
-          file_outputs |= copied;
+          redirects_fd_zero |= (copied & 1u) != 0;
           continue;
         }
         uint8_t bindings =
@@ -35055,10 +35084,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                 : 0;
         file_redirections = bindings != 0;
         redirects_fd_zero |= (bindings & 1u) != 0;
-        if (kind == DEP_REDIRECT_IN)
-          file_outputs &= (uint8_t)~bindings;
-        else
-          file_outputs |= bindings & ((1u << 1) | (1u << 2));
+        if (setup_in_pipeline)
+          dep_status_record_file_bindings(&files, kind, bindings);
         if (file_redirections)
           ++t;
       }

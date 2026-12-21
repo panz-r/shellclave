@@ -746,8 +746,9 @@ typedef struct {
    * static pathname opens: input, output, append or read-write on fd 0, 1 or 2,
    * and combined output or append on fd 1 and 2. A combined or read-write
    * redirect can have two bindings for a single file open. In a certified
-   * pipeline stage a numeric output copy can reuse the binding of an earlier
-   * static open in that stage. A copy is not a second file open. A failed setup
+   * pipeline stage a numeric descriptor copy can reuse the compatible binding
+   * of an earlier static open in that stage. A copy is not a second open.
+   * A failed setup
    * precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
    * not inverted. Other effects are not certified by this bit. Imported or
@@ -762,9 +763,9 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
-  /* A foreground stage made solely of certified pathname opens.
+  /* A foreground stage made solely of certified pathname setup and copies.
    * There is no assignment, argument evaluation, or command invocation.
-   * Commandless pipeline opens on fd 0 are not certified: Bash may detach
+   * Commandless pipeline redirects to fd 0 are not certified: Bash may detach
    * setup from the pipeline member’s status. */
   bool status_redirect_only;
   /* Static invocation environment certificate. A name-changing opcode
