@@ -1080,6 +1080,50 @@ static void test_two_file_budget(void) {
   st_policy_free(commands);
 }
 
+static void test_two_target_order_promotion(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("discard_item *");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *alternatives[2] = {command_policy("discard_item a"),
+                                  command_policy("discard_item a")};
+  add_command_pattern(alternatives[0], "discard_item b");
+  add_command_pattern(alternatives[1], "discard_item b");
+  add_command_pattern(alternatives[0], "discard_item c");
+  add_command_pattern(alternatives[1], "discard_item d");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("discard_item"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rules[17];
+  for (size_t j = 0; j < sizeof rules / sizeof *rules; ++j)
+    rules[j] = (sg_effect_rule_t){
+        .id = 600 + j,
+        .outcome = SG_VERDICT_DENY,
+        .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                  .owner_policy = alternatives[j % 2u],
+                  .operand_model = &model},
+        .action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
+    };
+  const char source[] = "if probe; then discard_item a; else discard_item b; "
+                        "fi; discard_item c; discard_item d";
+  CHECK(sg_gate_set_effect_rules(gate, rules, 16) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[16].first.owner_policy = commands;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 17) == SG_OK);
+  sg_effect_result_t got =
+      check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 616);
+  CHECK(graph.nodes[got.first_owner].cmd.tokens[0] == strrchr(source, ';') + 2);
+  sg_gate_free(gate);
+  st_policy_free(alternatives[0]);
+  st_policy_free(alternatives[1]);
+  st_policy_free(commands);
+}
+
 static void test_file_retry_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3458,6 +3502,7 @@ int main(void) {
   test_cleanup_many_singletons();
   test_single_file_budget();
   test_two_file_budget();
+  test_two_target_order_promotion();
   test_file_retry_routes();
   test_command_retry_class();
   test_many_route_selectors();
