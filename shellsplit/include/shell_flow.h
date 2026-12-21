@@ -691,6 +691,19 @@ uint16_t shell_flow_label_repeat_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
 
+/* Like the scheduled repeat queries above, but return the third
+ * occurrence of one label on a single modeled walk. Histories test
+ * thresholds separately; arrivals on different routes do not add visits.
+ * A reached cyclic component with a selected label can witness any finite
+ * bound. The order or component index belongs to the intended unchanged
+ * root closure, and labels has point_count bytes. No heap storage. */
+uint16_t shell_flow_label_third_occurrence_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
+uint16_t shell_flow_label_third_occurrence_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
