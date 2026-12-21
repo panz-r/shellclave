@@ -1332,6 +1332,8 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "worker {one,two} | [[ a == a ]]",
       "[[ a == a ]] | worker \"$operand\"",
       "KEY=override worker | [[ a == a ]]",
+      "KEY=override worker row <fixture | [[ a == a ]]",
+      "worker row >receipt | [[ a == a ]] | other",
       "[[ a == a ]] | worker <$input",
       "worker 1>&2 | [[ a == a ]]",
       "worker 3<input | [[ a == a ]]",
