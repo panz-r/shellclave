@@ -1579,6 +1579,14 @@ source_fields_requirement(const shell_dep_node_t *node,
   if (scope != FACT_YES)
     return scope == FACT_NO ? FACT_NO : FACT_UNKNOWN;
 
+  size_t token = operand_slot_for_width(model, node->cmd.token_count);
+  if (!token ||
+      (model->source_spelling.length &&
+       !same_operand_word(node->cmd.tokens[token], node->cmd.token_lens[token],
+                          model->source_spelling)))
+    return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
+                                         FACT_UNKNOWN, error, subjects);
+
   fact_truth_t shape =
       memoized_command_test(subjects, node, model->shape_policy, error);
   if (*error != SG_OK)
@@ -1586,14 +1594,7 @@ source_fields_requirement(const shell_dep_node_t *node,
   operand_shape_t certified = shape == FACT_YES  ? SHAPE_MATCHED
                               : shape == FACT_NO ? SHAPE_EXCLUDED
                                                  : SHAPE_UNPROVED;
-  size_t token = operand_slot_for_width(model, node->cmd.token_count);
-  if (shape != FACT_YES || !token)
-    return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
-                                         error, subjects);
-
-  if (model->source_spelling.length &&
-      !same_operand_word(node->cmd.tokens[token], node->cmd.token_lens[token],
-                         model->source_spelling))
+  if (shape != FACT_YES)
     return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
                                          error, subjects);
 
