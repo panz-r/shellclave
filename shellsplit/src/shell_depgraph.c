@@ -11962,7 +11962,6 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
     dep_umask_action_boundary(mode);
     mode->perm = 0;
     if (byte == ',') {
-      mode->opaque = true;
       mode->who = 0;
       mode->op = 0;
     } else {
