@@ -152,6 +152,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type == SHELL_NODE_FILE_COMPARISON ||
+        shell_dep_is_terminal_pipe(node) ||
         (node->type == SHELL_NODE_DOC &&
          (node->doc.kind == SHELL_DOC_FILE ||
           node->doc.kind == SHELL_DOC_ENVVAR)) ||
@@ -178,6 +179,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         if (open_pipe)
           return false;
         open_pipe = (uint8_t)(i + 1u);
+        pipe_head[i] = open_pipe;
         recipe.kind = CONTROL_PIPELINE;
         stage[i] = CONTROL_STAGE;
         model->stages[i] = recipe;
@@ -188,12 +190,20 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         pipe_head[i] = open_pipe;
         stage[i] = CONTROL_PIPE_MEMBER;
         model->stages[i] = recipe;
-        if (shell_dep_pipeline_tail(pipe)) {
-          control_stage_t *head = &model->stages[open_pipe - 1u];
-          head->flags |= shell_flow_returning_flags(
-              (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE));
-          open_pipe = 0;
-        }
+      }
+      if (node->cmd.status_builtin_return) {
+        uint32_t head_id = open_pipe - 1u;
+        if (model->pipeline_phase_owner[head_id])
+          return false;
+        model->pipeline_phase_owner[head_id] = (uint8_t)(i + 1u);
+        if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS)
+          model->stages[head_id].flags |= CONTROL_PIPE_RAW_SUCCESS;
+      }
+      if (shell_dep_pipeline_tail(pipe)) {
+        control_stage_t *head = &model->stages[open_pipe - 1u];
+        head->flags |= shell_flow_returning_flags(
+            (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE));
+        open_pipe = 0;
       }
       continue;
     }
@@ -307,6 +317,18 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         (to->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ==
             SHELL_DEP_ENV_EXPORT &&
         from->doc.name == to->cmd.tokens[1] && stage[e->to] == CONTROL_STAGE)
+      continue;
+    /* Present byte routes do not define control ordering inside a certified
+     * run. A route to another run or scope still blocks admission. */
+    if (e->type == SHELL_EDGE_PIPE && pipe_head[e->from] &&
+        pipe_head[e->from] == pipe_head[e->to] &&
+        parent[e->from] == parent[e->to])
+      continue;
+    /* A fixed builtin can retain its original write endpoint even if no
+     * predicate consumes the pipe. A terminal is not another status stage. */
+    if (e->type == SHELL_EDGE_PIPE && pipe_head[e->from] &&
+        from->cmd.status_builtin_return && shell_dep_is_terminal_pipe(to) &&
+        (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0)
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))

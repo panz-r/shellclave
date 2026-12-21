@@ -4,6 +4,21 @@
 #include "shell_conditional_internal.h"
 #include "shell_depgraph.h"
 
+/* The reserved endpoint representation belongs to Shellsplit. */
+enum {
+  DEP_ENDPOINT_TERMINAL_PIPE = 1,
+  /* A pipe resource, distinct from a producer-to-consumer collector. It may
+   * have only readers, only writers, or both, including a bidirectional open.
+   * No direct child-to-parent transfer is implied by sharing this resource. */
+  DEP_ENDPOINT_PROCESS_PIPE = 2,
+};
+
+static inline SHELL_NONNULL(1) bool shell_dep_is_terminal_pipe(
+    const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_ENDPOINT &&
+         node->endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE;
+}
+
 /* Convert conditional vocabulary to the retained metadata representation.
  * Nonmatching predicate families have no metadata flag or comparison kind. */
 static inline uint32_t

@@ -4914,11 +4914,6 @@ static SHELL_NONNULL(1, 2) bool dep_expansion_cwd_absolute(
 }
 
 enum {
-  DEP_ENDPOINT_TERMINAL_PIPE = 1,
-  /* A pipe resource, distinct from a producer-to-consumer collector. It may
-   * have only readers, only writers, or both, including a bidirectional open.
-   * No direct child-to-parent transfer is implied by sharing this resource. */
-  DEP_ENDPOINT_PROCESS_PIPE = 2,
   /* Bash's `{name}` allocator searches only the varredir descriptor range. */
   DEP_BASH_VARREDIR_MIN_FD = 10,
 };
