@@ -3291,6 +3291,21 @@ static void test_pipe_environment_precedence(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 164);
   check(gate, "JOB_A\\\nLL=C sort_rows | JOB_ALL=C join_rows",
         SG_EFFECT_NO_MATCH, 0, 0);
+  static const char *const invalid_profiles[] = {
+      "", "A", ":B", "A:", "A::B", "A:B:A", "9A:B", "A:B=C", "A:B:C:D:E"};
+  sg_effect_rule_t invalid = rule;
+  for (size_t j = 0; j < sizeof invalid_profiles / sizeof invalid_profiles[0];
+       ++j) {
+    invalid.first.environment_precedence = invalid_profiles[j];
+    invalid.first.environment_precedence_length = strlen(invalid_profiles[j]);
+    CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  }
+  static const char embedded_nul[] = {'A', ':', 'B', 0, 'C'};
+  invalid.first.environment_precedence = embedded_nul;
+  invalid.first.environment_precedence_length = sizeof embedded_nul;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL=POSIX join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
