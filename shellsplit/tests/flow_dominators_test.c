@@ -1612,6 +1612,25 @@ static void passive_pipeline_file_setup(void) {
       SHELL_COMMAND_CONDITIONAL, true, SHELL_STATUS_SUCCESS);
 }
 
+static void many_passive_pipeline_opens(void) {
+  enum { RUNS = 20 };
+  static shell_dep_graph_t dep;
+  static const char run[] = "[[ x == x ]] <fixture | (( 1 )); ";
+  char source[RUNS * (sizeof run - 1u)];
+  for (unsigned i = 0; i < RUNS; ++i)
+    memcpy(source + i * (sizeof run - 1u), run, sizeof run - 1u);
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source, "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  CHECK(graph.point_count == 3u + 2u * RUNS);
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 0 && phases.setup_count == RUNS);
+}
+
 static void expect_external_pipeline(const char *source, bool tail,
                                      bool inverted, uint8_t expected) {
   static shell_dep_graph_t dep;
@@ -4047,6 +4066,7 @@ int main(void) {
   mixed_builtin_pipelines();
   fixed_pipeline_file_setup();
   passive_pipeline_file_setup();
+  many_passive_pipeline_opens();
   external_predicate_pipelines();
   external_pipeline_file_setup();
   external_pipeline_branch_dominance();
