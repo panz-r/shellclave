@@ -1502,6 +1502,10 @@ static void external_predicate_pipelines(void) {
                            SHELL_STATUS_SUCCESS);
   expect_external_pipeline("[[ a == a ]] | worker | [[ z != z ]]", false, false,
                            SHELL_STATUS_FAILURE);
+  expect_external_pipeline("! [[ a == a ]] | worker", true, true,
+                           SHELL_STATUS_EITHER);
+  expect_external_pipeline("! worker | [[ z == z ]]", false, true,
+                           SHELL_STATUS_FAILURE);
 }
 
 static void many_mixed_pipelines(void) {
