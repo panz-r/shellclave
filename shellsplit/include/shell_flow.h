@@ -365,18 +365,26 @@ typedef struct {
   shell_flow_umask_bits_t launch[SHELL_DEP_MAX_NODES];
 } shell_flow_umask_index_t;
 
+/* The mask immediately before a reached FILE_SETUP phase, not after
+ * an invocation from that owner. Only reached setup owners are written. */
+typedef struct {
+  shell_flow_umask_bits_t setup[SHELL_DEP_MAX_NODES];
+} shell_flow_umask_setup_index_t;
+
 /* The graph must be the unchanged CFG of dep, and commands its reached
  * command phases from entry. Start with unknown umask. A known setter
  * transfers on raw success, never at setup. An opaque possible mutation
  * forgets facts at invocation. Intersect guarantees at joins, without
  * enumerating concrete paths or values. An optional order is an acyclic order
  * of the entry closure. Without it, use a bounded worklist. Output must be
- * disjoint; no heap. */
+ * disjoint; no heap. setup can be NULL when setup facts are not requested.
+ * Both projections use one propagation. */
 void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   const shell_flow_graph_t *graph,
                                   const shell_flow_command_index_t *commands,
                                   const shell_flow_order_t *order,
-                                  shell_flow_umask_index_t *out)
+                                  shell_flow_umask_index_t *out,
+                                  shell_flow_umask_setup_index_t *setup)
     SHELL_NONNULL(1, 2, 3, 5);
 
 /* Compute entry reachability for the chosen start, without a callback.

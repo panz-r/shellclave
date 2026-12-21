@@ -2984,12 +2984,13 @@ static shell_flow_umask_bits_t last_umask(const char *source) {
   uint8_t owner = flow.points[at].owner;
   CHECK(graph.nodes[owner].cmd.token_lens[0] == 6 &&
         !memcmp(graph.nodes[owner].cmd.tokens[0], "create", 6));
-  shell_flow_umask_index_build(&graph, &flow, &commands, NULL, &umask);
+  shell_flow_umask_index_build(&graph, &flow, &commands, NULL, &umask, NULL);
   shell_flow_umask_index_t ordered;
   shell_flow_order_t order;
   shell_flow_order_build(&flow, &reached, &order);
   CHECK(order.acyclic);
-  shell_flow_umask_index_build(&graph, &flow, &commands, &order, &ordered);
+  shell_flow_umask_index_build(&graph, &flow, &commands, &order, &ordered,
+                               NULL);
   for (uint16_t j = 0; j < commands.invocation_count; ++j) {
     uint8_t other = flow.points[commands.invocation[j]].owner;
     CHECK(umask.launch[other].set == ordered.launch[other].set &&

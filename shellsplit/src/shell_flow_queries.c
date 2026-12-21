@@ -453,11 +453,25 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
   }
 }
 
+/* Both phases read the same point-state plane. NULL is the constant
+ * unknown-entry solution when there is no reachable exact setter. */
+static SHELL_NONNULL(1, 2, 5) void flow_umask_project(
+    const shell_flow_graph_t *graph, const uint16_t *points, uint16_t count,
+    const uint32_t *incoming, shell_flow_umask_bits_t *owners) {
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t id = points[j];
+    uint32_t value = incoming ? incoming[id] : 0;
+    owners[graph->points[id].owner] =
+        (shell_flow_umask_bits_t){(uint16_t)value, (uint16_t)(value >> 16)};
+  }
+}
+
 void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   const shell_flow_graph_t *graph,
                                   const shell_flow_command_index_t *commands,
                                   const shell_flow_order_t *order,
-                                  shell_flow_umask_index_t *out) {
+                                  shell_flow_umask_index_t *out,
+                                  shell_flow_umask_setup_index_t *setup) {
   /* Unknown entry cannot gain bits through an unchanged or opaque
    * transition. Most scripts contain no reached exact setter at all. */
   uint16_t j = 0;
@@ -467,10 +481,11 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
       break;
   }
   if (j == commands->success_count) {
-    for (uint16_t i = 0; i < commands->invocation_count; ++i) {
-      uint8_t owner = graph->points[commands->invocation[i]].owner;
-      out->launch[owner] = (shell_flow_umask_bits_t){0};
-    }
+    flow_umask_project(graph, commands->invocation, commands->invocation_count,
+                       NULL, out->launch);
+    if (setup)
+      flow_umask_project(graph, commands->setup, commands->setup_count, NULL,
+                         setup->setup);
     return;
   }
 
@@ -488,12 +503,11 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
     while (work.count)
       flow_umask_step(dep, graph, flow_label_pop(&work), incoming, &work);
   }
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t id = commands->invocation[j];
-    uint32_t value = incoming[id];
-    out->launch[graph->points[id].owner] =
-        (shell_flow_umask_bits_t){(uint16_t)value, (uint16_t)(value >> 16)};
-  }
+  flow_umask_project(graph, commands->invocation, commands->invocation_count,
+                     incoming, out->launch);
+  if (setup)
+    flow_umask_project(graph, commands->setup, commands->setup_count, incoming,
+                       setup->setup);
 }
 
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,

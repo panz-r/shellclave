@@ -3538,7 +3538,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         shell_flow_umask_index_build(
             graph, &flow, &commands,
             schedule.kind == FLOW_SCHEDULE_ORDER ? &schedule.order : NULL,
-            &umask);
+            &umask, NULL);
         umask_indexed = true;
       }
       bool decided = false;
