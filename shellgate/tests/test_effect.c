@@ -1873,6 +1873,8 @@ static void test_fresh_file_policy(void) {
   add_command_pattern(commands, "send_artifact *");
   add_command_pattern(commands, "rewrite_artifact *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *build = command_policy("build_artifact *");
   st_policy_t *send = command_policy("send_artifact *");
@@ -1908,6 +1910,9 @@ static void test_fresh_file_policy(void) {
       ("if probe; then build_artifact artifact; "
        "else build_artifact artifact; fi && send_artifact artifact"),
       "send_artifact unrelated",
+      "false && send_artifact artifact",
+      "build_artifact artifact && { false && probe >artifact; "
+      "send_artifact artifact; }",
       "build_artifact artifact && send_artifact artifact >receipt",
       "probe >artifact; build_artifact artifact && send_artifact artifact",
       "build_artifact artifact && { send_artifact artifact; probe >artifact; }",
@@ -1919,6 +1924,10 @@ static void test_fresh_file_policy(void) {
     check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
   const char *const missing[] = {
       "send_artifact artifact",
+      "build_artifact artifact && { true && probe >artifact; "
+      "send_artifact artifact; }",
+      "build_artifact artifact && { false >artifact || send_artifact "
+      "artifact; }",
       "build_artifact other && send_artifact artifact",
       "build_artifact artifact; send_artifact artifact",
       ("build_artifact artifact && { build_artifact artifact "
