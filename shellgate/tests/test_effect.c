@@ -3154,6 +3154,14 @@ static void test_prior_command_key(void) {
         SG_VERDICT_DENY, 941);
   check(gate, "verify_job A && publish_job a", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 941);
+  check(gate, "verify_job \"$unknown\" && publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job A && publish_job \"$unknown\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "exit 0; publish_job \"$unknown\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A | publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job A | probe", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
