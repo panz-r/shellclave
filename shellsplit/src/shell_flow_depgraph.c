@@ -298,6 +298,16 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE)
       continue;
+    /* A certified one-name export already owns an assignment document.
+     * It is a dependency, not an additional control-flow stage. Do not
+     * admit an unrelated prefix on the builtin as this operand. */
+    if (e->type == SHELL_EDGE_ENV && !e->flags &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD &&
+        (to->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ==
+            SHELL_DEP_ENV_EXPORT &&
+        from->doc.name == to->cmd.tokens[1] && stage[e->to] == CONTROL_STAGE)
+      continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))
       continue;

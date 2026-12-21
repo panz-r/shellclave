@@ -13778,6 +13778,27 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
+/* Shared with the scalar analysis: these names have Bash-defined behavior
+ * beyond the ordinary scalar and export-attribute contract. */
+static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
+    const char *name, size_t length);
+
+static SHELL_NONNULL(1) uint16_t
+    dep_environment_assignment(const shell_dep_cmd_t *cmd) {
+  const char *word = cmd->tokens[1];
+  size_t end = cmd->token_lens[1];
+  if (!word || !end)
+    return SHELL_DEP_ENV_OPAQUE;
+  size_t i = shell_source_prefix_identifier_end(word, end, 0);
+  if (!i || i == end || word[i] != '=' || i > SHELL_DEP_ENV_NAME_BITS ||
+      memchr(word, '\\', i) || (i == 1 && word[0] == '_') ||
+      !dep_loop_plain_scalar_name_allowed(word, i) ||
+      shell_source_word_has_dynamic_syntax_in_context(
+          word, end, SHELL_SOURCE_WORD_ASSIGNMENT))
+    return SHELL_DEP_ENV_OPAQUE;
+  return (uint16_t)(SHELL_DEP_ENV_EXPORT | i);
+}
+
 static SHELL_NONNULL(1) uint16_t
     dep_environment_stage(const shell_dep_cmd_t *cmd) {
   if (!dep_foreground_transfer(cmd) ||
@@ -13785,8 +13806,16 @@ static SHELL_NONNULL(1) uint16_t
     return SHELL_DEP_ENV_OPAQUE;
   if (cmd->status_builtin_return)
     return SHELL_DEP_ENV_PRESERVE;
-  return dep_direct_external(cmd) ? SHELL_DEP_ENV_EXTERNAL
-                                  : SHELL_DEP_ENV_OPAQUE;
+  if (!cmd->token_count ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      !cmd->tokens[0] || !cmd->token_lens[0])
+    return SHELL_DEP_ENV_OPAQUE;
+  if (dep_direct_external(cmd))
+    return SHELL_DEP_ENV_EXTERNAL;
+  dep_token_t target = {cmd->tokens[0], cmd->token_lens[0]};
+  if (cmd->token_count == 2 && dep_token_static_equals(&target, "export"))
+    return dep_environment_assignment(cmd);
+  return SHELL_DEP_ENV_OPAQUE;
 }
 
 static uint8_t dep_shell_exit_class(uint8_t outcomes) {
