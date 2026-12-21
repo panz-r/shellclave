@@ -146,3 +146,19 @@ file(REMOVE "${rw_path}")
 if(NOT new_size EQUAL 0)
   message(FATAL_ERROR "A commandless read-write open wrote to its fixture")
 endif()
+
+# Open flags and descriptor number are independent for standard descriptors.
+check_pipeline(+o 0 [=[[[ a == a ]] | true row 0>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row 0>>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row 2</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true row 2</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ true row 0>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ true row 0>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+
+# A commandless fd-0 redirect can detach even when the open is for writing;
+# an input redirect on fd 1 or 2 does not take that fd-0 path.
+check_pipeline(+o 0 [=[{ [[ a == a ]] | 0>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(-o 0 [=[{ 0>>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | 1</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ 2</dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ 2</dev/null/missing | (( 1 )); } 2>/dev/null]=])

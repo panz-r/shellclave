@@ -261,6 +261,10 @@ static void test_declared_stdin_classes(void) {
         SHELL_DEP_LAUNCH_STDIN_FILE);
   check_with_limits(gate, "[[ a == a ]] | worker --batch 2<>params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | worker --batch 1<params", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | worker --batch 0>sink", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC)) == SG_OK);
@@ -2216,6 +2220,12 @@ static void test_protected_declared_operand(void) {
              !(edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND);
   }
   CHECK(incoming && setup);
+  check_with_limits(gate, "[[ a == a ]] | record 0>>audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | record 0>audit", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
+  check_with_limits(gate, "[[ a == a ]] | record 1<audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
@@ -5825,6 +5835,12 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "true signed <>receipt | [[ a == a ]] && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "[[ a == a ]] | true signed 0>receipt && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | true signed 2<fixture || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "true signed 0>>receipt | [[ a == a ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
   st_policy_free(signed_verifier);
   st_policy_free(verify);
@@ -6201,6 +6217,15 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 022; 1<>vault >elsewhere | [[ a == a ]]",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; [[ a == a ]] | true note 0>vault",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "umask 022; true note 0>vault 0<elsewhere | [[ a == a ]]",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; { true note; } 0>vault", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 022; { true note; } 0>>vault", &open_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
