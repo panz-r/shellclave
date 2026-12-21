@@ -3125,6 +3125,34 @@ static void umask_certificate_boundary(void) {
   CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
 }
 
+static void pre_open_umask_projection(void) {
+  static const char source[] = "umask 022; umask 077 >vault; create >other";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_umask_index_t launches;
+  shell_flow_umask_setup_index_t setup;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == 3 && phases.setup_count == 2);
+  shell_flow_umask_index_build(&graph, &flow, &phases, NULL, &launches, &setup);
+  const uint8_t setter = flow.points[phases.setup[0]].owner,
+                creator = flow.points[phases.setup[1]].owner;
+  CHECK(phases.setup_status[setter] == SHELL_FLOW_SETUP_REACHED);
+  CHECK(phases.setup_status[creator] == SHELL_FLOW_SETUP_REACHED);
+  CHECK(setup.setup[setter].set == 022 && setup.setup[setter].clear == 0755);
+  CHECK(launches.launch[setter].set == 022);
+  /* A failed open before the second setter can reach the creator with
+   * the old mask. Only the common bits survive the join. */
+  CHECK(setup.setup[creator].set == 022 && setup.setup[creator].clear == 0700);
+  CHECK(launches.launch[creator].set == setup.setup[creator].set);
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3135,6 +3163,7 @@ int main(void) {
   numeric_umask_facts();
   joined_umask_facts();
   umask_setup_outcomes();
+  pre_open_umask_projection();
   umask_branch_oracle();
   umask_preserves_scope();
   umask_certificate_boundary();
