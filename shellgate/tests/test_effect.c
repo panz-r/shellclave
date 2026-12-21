@@ -3335,6 +3335,20 @@ static void test_pipe_environment_precedence(void) {
   memset(scratch_names, 'X', sizeof scratch_names - 1u);
   check(gate, "JOB_ALL=C sort_rows | JOB_ALL=C join_rows", SG_EFFECT_NO_MATCH,
         0, 0);
+  sg_effect_rule_t rules[] = {rule, rule, rule};
+  rules[0].id = 165;
+  rules[0].outcome = SG_VERDICT_REVIEW;
+  rules[1].id = 166;
+  rules[1].outcome = SG_VERDICT_DENY_ESCALATE;
+  rules[2].id = 167;
+  rules[2].outcome = SG_VERDICT_DENY_ESCALATE;
+  rules[1].second.owner_policy = sort;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL=X join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY_ESCALATE, 167);
+  sg_deciding_policy_t deciding = sg_result_deciding_policy(&result);
+  CHECK(deciding.kind == SG_DECIDING_POLICY_EFFECT &&
+        deciding.effect_rule_id == 167);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
