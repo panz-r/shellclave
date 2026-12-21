@@ -18955,16 +18955,24 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
   return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
+/* Shell-builtin and wrapper behavior is not a direct external exec
+ * contract. Only the producer decides whether a launch supports these facts. */
+static SHELL_NONNULL(1, 2) bool dep_direct_launch_bindings(
+    const shell_dep_cmd_t *cmd, const dep_route_state_t *state) {
+  return !state->truncated && cmd->kind == SHELL_COMMAND_SIMPLE &&
+         !cmd->backgrounded && cmd->token_count &&
+         cmd->effective_command_known &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
+}
+
 static void dep_publish_launch_files(shell_dep_graph_t *graph, uint32_t owner,
                                      const shell_dep_edge_t *edges,
                                      uint32_t edge_count,
                                      const dep_route_journal_t *journal,
                                      const dep_route_state_t *state) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  if (state->truncated || cmd->kind != SHELL_COMMAND_SIMPLE ||
-      cmd->backgrounded || !cmd->token_count || !cmd->effective_command_known ||
-      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-      shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]))
+  if (!dep_direct_launch_bindings(cmd, state))
     return;
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
