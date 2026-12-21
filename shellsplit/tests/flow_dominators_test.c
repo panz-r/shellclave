@@ -721,7 +721,11 @@ static void unknown_local_predicates(void) {
       "[[ -d path ]] && next_step",      "[[ -L path ]] && next_step",
       "[[ -s path ]] && next_step",      "[[ -b path ]] && next_step",
       "[[ -c path ]] && next_step",      "[[ -p path ]] && next_step",
-      "[[ -S path ]] && next_step",
+      "[[ -S path ]] && next_step",      "[[ -r path ]] && next_step",
+      "[[ -w path ]] && next_step",      "[[ -x path ]] && next_step",
+      "[[ -u path ]] && next_step",      "[[ -g path ]] && next_step",
+      "[[ -k path ]] && next_step",      "[[ -O path ]] && next_step",
+      "[[ -G path ]] && next_step",      "[[ -N path ]] && next_step",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
