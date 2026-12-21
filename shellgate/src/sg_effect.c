@@ -266,8 +266,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
-            (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT && !r->first.path &&
-             !r->second.path));
+            (!r->invalidating_write && !r->first.path && !r->second.path));
   if (r->join & SG_EFFECT_JOIN_OPERANDS)
     return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
            valid_clause(&r->second) &&
@@ -2891,6 +2890,147 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   return SG_OK;
 }
 
+/* One plane per 64 possible consumer owners. Shell opens are different from
+ * declared utility effects: only the former can happen during file setup. */
+enum { FRESH_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
+
+static inline uint64_t keyed_fresh_seed(uint8_t key, unsigned base,
+                                        uint64_t all) {
+  unsigned offset = (unsigned)key - base;
+  if (key == FILE_TARGET_UNRESOLVED)
+    return all;
+  return offset < 64u ? UINT64_C(1) << offset : 0;
+}
+
+/* Return UNKNOWN for an unplaceable possible output. Exact outputs for
+ * unrelated keys do not participate. Preserve the existing conservative
+ * treatment of retained writes lacking a certified setup/invocation phase. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
+    const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
+    output_census_t *census, file_target_keys_t *keys,
+    uint64_t (*writes)[SHELL_DEP_MAX_NODES]) {
+  ensure_output_census(graph, census);
+  for (uint16_t j = 0; j < census->count; ++j) {
+    output_occurrence_t item = census->occurrence[j];
+    uint8_t label = classified_file_target(
+        graph, &graph->nodes[item.document].doc, keys, false);
+    if (!label)
+      continue;
+    if (!shell_flow_command_has_anchor(commands, item.owner))
+      return false;
+    for (unsigned plane = 0; plane < FRESH_PLANES; ++plane)
+      writes[plane][item.owner] |=
+          keyed_fresh_seed(label, 1u + 64u * plane, UINT64_MAX);
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
+    eval_keyed_fresh(const sg_effect_step_t *step,
+                     const shell_dep_graph_t *graph,
+                     const shell_flow_graph_t *flow,
+                     const shell_flow_command_index_t *commands,
+                     const shell_flow_point_set_t *reached,
+                     output_census_t *census, flow_order_cache_t *schedule,
+                     uint32_t *visits, sg_effect_result_t *best, int *rank,
+                     command_subject_index_t *subjects) {
+  unsigned size = flow->point_count;
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += size;
+  file_target_keys_t keys;
+  file_target_keys_init(&keys);
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  uint8_t witness = SHELL_FLOW_NO_OWNER, first = SHELL_FLOW_NO_OWNER;
+  uint8_t observe[SHELL_FLOW_MAX_POINTS] = {0};
+  uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
+  uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_doc_t *doc;
+    fact_truth_t match = selected_file_operand(
+        graph, owner, &step->rule.first, &storage, &doc, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_NO)
+      continue;
+    if (match != FACT_YES ||
+        !(observe[at] = projected_file_target(graph, doc, &keys, true))) {
+      witness = owner;
+      goto done;
+    }
+    if (first == SHELL_FLOW_NO_OWNER)
+      first = owner;
+  }
+  if (!keys.count)
+    return SG_OK;
+
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  uint64_t writes[FRESH_PLANES][SHELL_DEP_MAX_NODES] = {{0}};
+  if (!keyed_fresh_outputs(graph, commands, census, &keys, writes)) {
+    witness = first;
+    goto done;
+  }
+
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint8_t owner = flow->points[commands->invocation[j]].owner;
+    const shell_dep_doc_t *doc;
+    fact_truth_t match = selected_file_operand(
+        graph, owner, &step->rule.second, &storage, &doc, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_YES)
+      producer[owner] = classified_file_target(graph, doc, &keys, false);
+    else if (match == FACT_UNKNOWN)
+      producer[owner] = FILE_TARGET_UNRESOLVED;
+  }
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    uint8_t key = producer[flow->points[at].owner];
+    if (key != FILE_TARGET_UNRESOLVED)
+      barrier[at] = key;
+  }
+
+  ensure_flow_order(flow, reached, schedule);
+  for (unsigned base = 1; base <= keys.count; base += 64u) {
+    unsigned lane = (base - 1u) / 64u;
+    unsigned width = keys.count - base + 1u;
+    uint64_t all = width >= 64u ? UINT64_MAX : (UINT64_C(1) << width) - 1u;
+    uint64_t seed[SHELL_FLOW_MAX_POINTS];
+    memset(seed, 0, size * sizeof(*seed));
+    seed[SHELL_FLOW_ENTRY_ID] = all;
+    for (uint16_t j = 0; j < commands->setup_count; ++j) {
+      uint16_t p = commands->setup[j];
+      seed[p] = writes[lane][flow->points[p].owner] & all;
+    }
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t p = commands->invocation[j];
+      uint8_t owner = flow->points[p].owner;
+      seed[p] = (writes[lane][owner] & all) |
+                keyed_fresh_seed(producer[owner], base, all);
+    }
+    uint16_t p =
+        schedule->order.acyclic
+            ? shell_flow_label_barrier_ordered(flow, &schedule->order, seed,
+                                               observe, barrier, (uint8_t)base)
+            : shell_flow_label_barrier(flow, reached, seed, observe, barrier,
+                                       (uint8_t)base);
+    if (p != SHELL_FLOW_NO_POINT) {
+      witness = flow->points[p].owner;
+      break;
+    }
+  }
+done:
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out,
@@ -2976,8 +3116,13 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (queries & SG_FLOW_FRESH) {
-      error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
-                              &freshness, &visits, &best, &rank, &subjects);
+      if (modeled && !step->rule.first.path)
+        error = eval_keyed_fresh(step, graph, &flow, &commands, &reached,
+                                 &freshness.outputs, &schedule, &visits, &best,
+                                 &rank, &subjects);
+      else
+        error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
+                                &freshness, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
