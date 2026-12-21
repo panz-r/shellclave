@@ -205,6 +205,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           kind = node->cmd.pipeline_negated ? CONTROL_PIPE_TAIL_INVERTED
                                             : CONTROL_PIPE_TAIL_RETURN;
         model->stages[head_id].pipeline_kind = kind;
+        if (node->cmd.status_file_redirections)
+          model->stages[head_id].flags |= CONTROL_SETUP;
       }
       if (shell_dep_pipeline_tail(pipe)) {
         control_stage_t *head = &model->stages[open_pipe - 1u];
