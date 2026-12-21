@@ -81,3 +81,11 @@ check_pipeline(+o 0 [=[{ >/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 check_pipeline(-o 1 [=[{ >/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 # Bash can run a commandless stdin open in a separate child.
 check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing; } 2>/dev/null]=])
+
+# Literal arguments (including option-like words) do not change these raw returns.
+check_pipeline(+o 0 [=[[[ a != a ]] | true --help 'two words' '']=])
+check_pipeline(+o 1 [=[[[ a == a ]] | false --help '[set]*']=])
+check_pipeline(+o 0 [=[! [[ a == a ]] | false --help '[set]*']=])
+check_pipeline(+o 0 [=[false --help |& (( 1 ))]=])
+check_pipeline(-o 1 [=[false --help |& (( 1 ))]=])
+check_pipeline(+o 0 [=[(( 0 )) | : 'row value' ""]=])
