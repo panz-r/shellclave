@@ -250,6 +250,13 @@ typedef enum {
    * creation, filesystem identity or file mode is asserted. For retained
    * graphs request capture_output_opens; byte-only evidence stays unknown. */
   SG_EFFECT_FILE_SETUP_UMASK,
+  /* Unary REQUIRE. A selected direct external invocation must not receive
+   * environment_name. An active command-local prefix establishes presence
+   * even with an opaque RHS. Without a prefix, the modeled incoming export
+   * state must prove absence. Unknown entry or launch scope remains unknown.
+   * For retained graphs, request shell_dep_limits_t.capture_launch_env.
+   * No value, external utility behavior, or downstream process is inferred. */
+  SG_EFFECT_COMMAND_ENV_ABSENT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -315,7 +322,8 @@ typedef struct {
    * Other kinds that take a byte span name it below. */
   union {
     const char *path;
-    /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX. */
+    /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX
+     * and COMMAND_ENV_ABSENT. */
     const char *environment_name;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;

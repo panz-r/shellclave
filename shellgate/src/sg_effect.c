@@ -166,7 +166,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_env_assignment(c->environment_assignment,
                                 c->environment_assignment_length);
-  if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX)
+  if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
+      c->kind == SG_EFFECT_COMMAND_ENV_ABSENT)
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
@@ -285,9 +286,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            !memcmp(r->first.environment_assignment,
                    r->second.environment_assignment,
                    r->first.environment_assignment_length);
-  if (r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+  if (r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
+      r->second.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
     return false;
-  if (r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+  if (r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
+      r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
@@ -410,7 +413,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     if (rule->first.kind == SG_EFFECT_COMMAND_UMASK ||
         rule->first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       return SG_FLOW_UMASK;
-    if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+    if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
+        rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
       return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
         rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
@@ -447,7 +451,8 @@ static SHELL_NONNULL(1) uint16_t
         memchr(name, '=', clause->environment_assignment_length);
     return (uint16_t)(equals - name);
   }
-  return clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX
+  return clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
+                 clause->kind == SG_EFFECT_COMMAND_ENV_ABSENT
              ? (uint16_t)clause->environment_name_length
              : 0;
 }
@@ -532,6 +537,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
     step->route_query = (uint8_t)compiled_route_query(step->rule.action);
@@ -1517,6 +1524,8 @@ typedef struct {
   const char *name; /* NULL until a complete scan of this evaluation's graph. */
   size_t length;
   const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
+  shell_flow_env_index_t inherited;
+  bool inherited_ready;
 } env_prefix_index_t;
 
 /* Both unary and pipe requirements use the same last explicit assignment.
@@ -1547,6 +1556,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   }
   index->name = name;
   index->length = length;
+  index->inherited_ready = false;
   return SG_OK;
 }
 
@@ -1896,22 +1906,36 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
 }
 
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
-    eval_required_env(const sg_effect_step_t *step,
-                      const shell_dep_graph_t *graph,
-                      const shell_flow_command_index_t *reachable,
-                      env_prefix_index_t *index,
-                      command_subject_index_t *subjects, uint32_t *visits,
-                      sg_effect_result_t *best, int *rank, bool *decided) {
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *reachable, const shell_flow_graph_t *flow,
+    const shell_flow_order_t *order, env_prefix_index_t *index,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *c = &step->rule.first;
-  const char *name = c->environment_assignment;
+  bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+  const char *name =
+      need_absence ? c->environment_name : c->environment_assignment;
   size_t name_length = step->env_name_length;
-  const char *value = name + name_length + 1u;
-  size_t value_length = c->environment_assignment_length - name_length - 1u;
+  const char *value = need_absence ? NULL : name + name_length + 1u;
+  size_t value_length =
+      need_absence ? 0 : c->environment_assignment_length - name_length - 1u;
   sg_error_t error =
       index_env_prefixes(graph, name, name_length, index, visits);
   if (error != SG_OK)
     return error;
+  if (need_absence && flow && !index->inherited_ready) {
+    /* At most two new state bits per point, hence at most two
+     * processed visits and two outgoing arcs per visit. */
+    uint32_t max_work = 6u * flow->point_count + reachable->invocation_count +
+                        reachable->success_count;
+    if (max_work > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += max_work;
+    shell_flow_env_index_build(graph, flow, reachable, order, name, name_length,
+                               &index->inherited);
+    index->inherited_ready = true;
+  }
   uint32_t next = 0;
   for (;;) {
     uint32_t i = next_effect_owner(reachable, graph->node_count, &next, visits);
@@ -1923,8 +1947,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
-    fact_truth_t predicate =
-        literal_prefix_test(index->latest[i], value, value_length);
+    fact_truth_t predicate;
+    if (need_absence) {
+      uint8_t state = index->latest[i]         ? SHELL_FLOW_ENV_PRESENT
+                      : index->inherited_ready ? index->inherited.launch[i]
+                                               : SHELL_FLOW_ENV_UNKNOWN;
+      predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
+                  : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
+                                                    : FACT_UNKNOWN;
+    } else {
+      predicate = literal_prefix_test(index->latest[i], value, value_length);
+    }
     if (predicate == FACT_YES)
       continue;
     fact_truth_t subject =
@@ -3746,9 +3779,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
-      error = eval_required_env(step, graph, modeled ? &commands : NULL,
-                                &env_prefix, &subjects, &visits, &best, &rank,
-                                &decided);
+      error = eval_required_env(
+          step, graph, modeled ? &commands : NULL, modeled ? &flow : NULL,
+          schedule.kind == FLOW_SCHEDULE_ORDER ? &schedule.order : NULL,
+          &env_prefix, &subjects, &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)

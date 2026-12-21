@@ -2591,6 +2591,8 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
       (launch_captures & SG_CAPTURE_LAUNCH_STDIN) != 0;
   dep_limits.capture_output_opens =
       (launch_captures & SG_CAPTURE_OUTPUT_OPENS) != 0;
+  dep_limits.capture_launch_env =
+      (launch_captures & SG_CAPTURE_LAUNCH_ENV) != 0;
   /* Partitioning already established this source length's sizing bound.
    * Shift fixed graph state to end immediately before the retained arena. */
   sg_eval_workspace_layout_t workspace_layout;
