@@ -664,6 +664,36 @@ static void script_flows(void) {
 
 /* Count only the graph emitted for a source shape, not its storage bound.
  * Raw command outcomes stay explicit; only status-neutral routing shrinks. */
+static void literal_local_predicate(void) {
+  static const struct {
+    const char *source;
+    bool invokes;
+  } cases[] = {
+      {"[[ -n ready ]] && next_step", true},
+      {"[[ -z ready ]] && next_step", false},
+      {"[[ ! -z ready ]] || next_step", false},
+      {"[[ -z ready ]] || next_step", true},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_graph_t flow;
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t index;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &index);
+    CHECK(index.invocation_count == (unsigned)cases[t].invokes);
+    CHECK(index.success_count == index.invocation_count);
+    const shell_flow_point_t *predicate =
+        &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(predicate->kind == SHELL_FLOW_PREDICATE);
+    CHECK(predicate->successor_count == 1);
+  }
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -1026,6 +1056,7 @@ int main(void) {
   replacement_routes();
   compact_routes();
   command_phase_index();
+  literal_local_predicate();
   resumed_compound_setup();
   negated_file_setup();
   excluded_case_commands();

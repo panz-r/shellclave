@@ -13,6 +13,23 @@ static control_connector_t control_connector(shell_dep_edge_type_t edge) {
   }
 }
 
+/* Start with the literal unary string slice. The conditional summary
+ * carries internal ! parity; pipeline ! is composed separately. */
+static SHELL_NONNULL(1) bool control_local_predicate(
+    const shell_dep_node_t *node) {
+  if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
+    return false;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  return cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->group_depth &&
+         !cmd->backgrounded && !cmd->pipeline_negated &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+         !cmd->has_redirections && !cmd->conditional_unresolved &&
+         !cmd->conditional_arithmetic_unresolved &&
+         cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN &&
+         (cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
+          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY);
+}
+
 static SHELL_NONNULL(1) bool control_foreground_stage(
     const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_CMD &&
@@ -82,6 +99,12 @@ static SHELL_NONNULL(1) bool control_case_excluded(
 static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD) {
+    if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL)
+      return (control_stage_t){.kind = CONTROL_PREDICATE,
+                               .flags = node->cmd.conditional_truth ==
+                                                SHELL_CONDITIONAL_TRUE
+                                            ? CONTROL_PREDICATE_TRUE
+                                            : CONTROL_PREDICATE_FALSE};
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
       kind = CONTROL_MAY_EXIT;
@@ -133,7 +156,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
-          control_foreground_stage(node)))
+          control_foreground_stage(node) || control_local_predicate(node)))
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node);
