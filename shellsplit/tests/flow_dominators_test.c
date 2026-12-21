@@ -2511,6 +2511,28 @@ static void fixed_return_omissions(void) {
   CHECK(!graph.nodes[0].cmd.status_builtin_return);
 }
 
+static void fixed_return_boundary(void) {
+  static shell_dep_graph_t graph;
+  static const char script[] = "command -- true; ./false";
+  CHECK(shellsplit_test_dep_graph_parse(script, sizeof script - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    uint8_t prior = node->cmd.status_builtin_return;
+    node->cmd.status_builtin_return = SHELL_DEP_RETURN_FAILURE;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_builtin_return = UINT8_MAX;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_builtin_return = prior;
+    ++checked;
+  }
+  CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2520,6 +2542,7 @@ int main(void) {
   fixed_builtin_points();
   fixed_builtin_skips();
   fixed_return_omissions();
+  fixed_return_boundary();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
