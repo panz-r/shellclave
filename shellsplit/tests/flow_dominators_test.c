@@ -700,6 +700,30 @@ static void literal_local_predicate(void) {
   }
 }
 
+static void unknown_local_predicates(void) {
+  static const char *const scripts[] = {
+      "[[ -o noclobber ]] && next_step",
+      "! [[ -o noclobber ]] || next_step",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    const char *script = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    const shell_flow_point_t *predicate =
+        &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(predicate->kind == SHELL_FLOW_PREDICATE);
+    CHECK(predicate->successor_count == 2);
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t index;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &index);
+    CHECK(index.invocation_count == 1 && index.success_count == 1);
+  }
+}
+
 static void nested_local_predicate(void) {
   static const struct {
     const char *source, *reached, *not_reached;
@@ -1104,6 +1128,7 @@ int main(void) {
   command_phase_index();
   literal_local_predicate();
   nested_local_predicate();
+  unknown_local_predicates();
   resumed_compound_setup();
   negated_file_setup();
   excluded_case_commands();

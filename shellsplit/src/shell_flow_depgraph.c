@@ -88,13 +88,15 @@ static SHELL_NONNULL(1) bool control_case_excluded(
 static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD) {
-    if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL)
+    if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL) {
+      shell_conditional_truth_t truth = node->cmd.conditional_truth;
       return (control_stage_t){
           .kind = CONTROL_PREDICATE,
-          .flags = (node->cmd.conditional_truth == SHELL_CONDITIONAL_TRUE
-                        ? CONTROL_PREDICATE_TRUE
-                        : CONTROL_PREDICATE_FALSE) |
-                   (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+          .flags =
+              (truth != SHELL_CONDITIONAL_FALSE ? CONTROL_PREDICATE_TRUE : 0) |
+              (truth != SHELL_CONDITIONAL_TRUE ? CONTROL_PREDICATE_FALSE : 0) |
+              (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+    }
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
       kind = CONTROL_MAY_EXIT;

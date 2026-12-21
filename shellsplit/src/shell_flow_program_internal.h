@@ -67,15 +67,22 @@ bool shell_flow_program_emit(const control_shape_t *program,
  * already includes internal !; the emitter applies pipeline ! separately. */
 static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
     const shell_dep_cmd_t *cmd) {
-  return cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->backgrounded &&
-         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-         !cmd->has_redirections && !cmd->conditional_unresolved &&
-         !cmd->conditional_arithmetic_unresolved &&
-         cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN &&
-         (cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
-          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
-          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
-          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL);
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL || cmd->backgrounded ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+      cmd->has_redirections || cmd->conditional_unresolved ||
+      cmd->conditional_arithmetic_unresolved)
+    return false;
+  switch (cmd->conditional_predicate) {
+  case SHELL_CONDITIONAL_STRING_NONEMPTY:
+  case SHELL_CONDITIONAL_STRING_EMPTY:
+  case SHELL_CONDITIONAL_STRING_EQUAL:
+  case SHELL_CONDITIONAL_STRING_NOT_EQUAL:
+    return cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN;
+  case SHELL_CONDITIONAL_OPTION_SET:
+    return true;
+  default:
+    return false;
+  }
 }
 
 #endif
