@@ -3395,6 +3395,24 @@ static void test_keyed_verification_reset(void) {
         SG_VERDICT_DENY, 942);
   check(gate, "revise_job A | probe", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "revise_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t invalid = rule;
+  sg_effect_clause_t wrong = reset;
+  invalid.invalidator = &wrong;
+  wrong.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  wrong = reset;
+  wrong.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  wrong = reset;
+  wrong.path = "/project/A";
+  wrong.path_length = sizeof("/project/A") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  wrong = reset;
+  invalid.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = target};
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "verify_job A && revise_job A && publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
