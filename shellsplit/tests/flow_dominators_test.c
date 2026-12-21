@@ -355,6 +355,41 @@ static void check_four_point_order(const shell_flow_graph_t *g, uint16_t start,
           CHECK(rank[v] < rank[to]);
 }
 
+static void check_four_point_components(const shell_flow_graph_t *g,
+                                        uint16_t start, bool path[4][4]) {
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(g, start, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(g, &reached, &index);
+  unsigned members = 0;
+  CHECK(index.count > 0 && index.count <= 4 && index.offsets[0] == 0);
+  for (uint16_t c = 0; c < index.count; ++c) {
+    CHECK(index.offsets[c] < index.offsets[c + 1u]);
+    CHECK(index.offsets[c + 1u] <= 4);
+    for (uint16_t j = index.offsets[c]; j < index.offsets[c + 1u]; ++j) {
+      uint16_t v = index.points[j];
+      CHECK(v < 4 && !(members & (1u << v)));
+      members |= 1u << v;
+      CHECK(index.component[v] == c);
+    }
+  }
+  for (uint16_t v = 0; v < 4; ++v) {
+    bool live = v == start || path[start][v];
+    CHECK(!!(members & (1u << v)) == live);
+    if (!live) {
+      CHECK(index.component[v] == SHELL_FLOW_NO_POINT);
+      continue;
+    }
+    for (uint16_t to = 0; to < 4; ++to) {
+      if (to == start || path[start][to])
+        CHECK((index.component[v] == index.component[to]) ==
+              (v == to || (path[v][to] && path[to][v])));
+      if (path[v][to])
+        CHECK(index.component[v] >= index.component[to]);
+    }
+  }
+}
+
 /* An independent all-pairs oracle for same-label, positive-length
  * reachability. Start may reach the first occurrence by a zero-edge path. */
 static void check_four_point_repeats(const shell_flow_graph_t *g,
@@ -515,6 +550,7 @@ static void all_four_point_graphs(void) {
     for (uint16_t start = 0; start < g.point_count; ++start) {
       check_index(&g, start);
       check_four_point_order(&g, start, path);
+      check_four_point_components(&g, start, path);
     }
     for (unsigned offset = 0; offset < 16; ++offset) {
       unsigned code = (sample * 37u + offset * 17u) & 255u;
