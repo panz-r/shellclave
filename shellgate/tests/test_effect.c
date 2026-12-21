@@ -3328,6 +3328,13 @@ static void test_pipe_environment_precedence(void) {
   maximum.first.environment_precedence_length = sizeof("N1:N2") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &maximum, 1) == SG_OK);
   check(gate, "N1= N2=C sort_rows | N1=C join_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  char scratch_names[] = "JOB_ALL:JOB_COLLATE:JOB_LANG";
+  sg_effect_rule_t copied = rule;
+  copied.first.environment_precedence = scratch_names;
+  CHECK(sg_gate_set_effect_rules(gate, &copied, 1) == SG_OK);
+  memset(scratch_names, 'X', sizeof scratch_names - 1u);
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL=C join_rows", SG_EFFECT_NO_MATCH,
+        0, 0);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
