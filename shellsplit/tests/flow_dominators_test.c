@@ -2312,11 +2312,24 @@ static void wide_forward_planes(void) {
                                            barrier, base) == 4);
     graph.points[5].successor_count = 1;
     graph.points[5].successor[0] = 2;
+    shell_flow_components_t index;
+    shell_flow_components_build(&graph, &reached, &index);
     CHECK(shell_flow_label_barrier(&graph, &reached, seeds, observe, barrier,
                                    base) == 4);
+    CHECK(shell_flow_label_barrier_components(&graph, &index, seeds, observe,
+                                              barrier, base) == 4);
     barrier[3] = last;
     CHECK(shell_flow_label_barrier(&graph, &reached, seeds, observe, barrier,
                                    base) == 2);
+    CHECK(shell_flow_label_barrier_components(&graph, &index, seeds, observe,
+                                              barrier, base) == 2);
+    /* A seed before the selected root cannot leak into this closure. */
+    seeds[3] = 0;
+    shell_flow_forward_index(&graph, 2, &reached);
+    shell_flow_components_build(&graph, &reached, &index);
+    CHECK(shell_flow_label_barrier_components(&graph, &index, seeds, observe,
+                                              barrier,
+                                              base) == SHELL_FLOW_NO_POINT);
   }
 }
 
