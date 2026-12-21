@@ -3106,8 +3106,11 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
       ensure_flow_order(flow, reached, schedule);
     uint16_t witness;
     if (query == ROUTE_LABEL_DISTINCT)
-      witness =
-          shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
+      witness = schedule->kind == FLOW_SCHEDULE_ORDER
+                    ? shell_flow_label_conflict_ordered(flow, &schedule->order,
+                                                        memo->labels)
+                    : shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID,
+                                                memo->labels);
     else if (schedule->kind == FLOW_SCHEDULE_ORDER)
       witness = shell_flow_label_third_distinct_ordered(flow, &schedule->order,
                                                         memo->labels);
