@@ -152,6 +152,11 @@ static SHELL_NONNULL(1, 2) void publish_dominator_tree(
   }
 }
 
+/* Keep the direction known in the hot input and predecessor scans in
+ * optimized builds; both entry points still use a single recurrence. */
+#if defined(__OPTIMIZE__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((always_inline))
+#endif
 static inline SHELL_NONNULL(1, 2, 4) void build_dominator_view(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
     uint16_t start, shell_flow_dominators_t *out, point_span_t roots) {
