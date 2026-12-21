@@ -93,6 +93,15 @@ static bool control_predicate_reads_scalar(shell_conditional_predicate_t p) {
 static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD) {
+    if (node->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
+      shell_conditional_truth_t truth =
+          node->cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO
+              ? SHELL_CONDITIONAL_TRUE
+              : SHELL_CONDITIONAL_FALSE;
+      return (control_stage_t){.kind = CONTROL_PREDICATE,
+                               .flags = shell_flow_predicate_flags(
+                                   truth, node->cmd.pipeline_negated)};
+    }
     if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL) {
       shell_conditional_truth_t truth =
           control_predicate_reads_scalar(node->cmd.conditional_predicate)
