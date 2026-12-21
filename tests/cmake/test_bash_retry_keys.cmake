@@ -43,3 +43,12 @@ check_attempts("<verify:A>"
   [=[{ printf '<verify:%s>' A; false; } && printf '<publish:%s>' A; :]=])
 check_attempts("<verify:B><publish:A>"
   [=[if false; then printf '<verify:%s>' A; else printf '<verify:%s>' B; fi && printf '<publish:%s>' A]=])
+
+# A reached revision attempt can fail, whereas bypassing the selected arm
+# produces no attempt. These traces only exercise fixed benign builtins.
+check_attempts("<verify:A><reset:A><publish:A>"
+  [=[printf '<verify:%s>' A; { printf '<reset:%s>' A; false; } || printf '<publish:%s>' A]=])
+check_attempts("<verify:A><reset:B><publish:A>"
+  [=[printf '<verify:%s>' A; if true; then printf '<reset:%s>' B; else printf '<reset:%s>' A; fi; printf '<publish:%s>' A]=])
+check_attempts("<verify:A><reset:A><verify:A><publish:A>"
+  [=[printf '<verify:%s>' A; printf '<reset:%s>' A; printf '<verify:%s>' A && printf '<publish:%s>' A]=])
