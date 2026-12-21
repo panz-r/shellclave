@@ -2907,10 +2907,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
     output_census_t *census, file_target_keys_t *keys,
     uint64_t (*writes)[SHELL_DEP_MAX_NODES]) {
   ensure_output_census(graph, census);
+  /* A single document can have both its opening edge and later byte
+   * routes. Normalize it once for this evaluation's exact key table. */
+  enum { DOCUMENT_UNREAD = UINT8_MAX - 1u };
+  uint8_t labels[SHELL_DEP_MAX_NODES];
+  memset(labels, DOCUMENT_UNREAD, sizeof labels);
   for (uint16_t j = 0; j < census->count; ++j) {
     output_occurrence_t item = census->occurrence[j];
-    uint8_t label = classified_file_target(
-        graph, &graph->nodes[item.document].doc, keys, false);
+    uint8_t label = labels[item.document];
+    if (label == DOCUMENT_UNREAD) {
+      label = classified_file_target(graph, &graph->nodes[item.document].doc,
+                                     keys, false);
+      labels[item.document] = label;
+    }
     if (!label)
       continue;
     if (!shell_flow_command_has_anchor(commands, item.owner))
