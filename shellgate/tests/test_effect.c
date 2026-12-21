@@ -4311,6 +4311,24 @@ static void test_declared_key_budget(void) {
         "if probe; then expire_job A; expire_job C; "
         "else expire_job B; expire_job C; fi",
         SG_EFFECT_NO_MATCH, 0, 0);
+  model.argument = 0;
+  model.from_end = true;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");
+  model.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=?");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "expire_job first id=A; expire_job second id=A; expire_job third id=B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "expire_job first id=A; expire_job second id=B; expire_job third id=C",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
+  check(gate, "expire_job first id=A; expire_job second 'id=?'",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
+  model.argument = 1;
+  model.from_end = false;
+  model.operand_prefix = model.unresolved_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
