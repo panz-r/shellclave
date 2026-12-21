@@ -2243,7 +2243,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   if (error != SG_OK)
     return error;
 
-  bool producer[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_owner_set_t producer = {0};
   shell_flow_point_set_t roots = index->clobber_roots, cuts = {0};
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t i = commands->invocation[j];
@@ -2255,19 +2255,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
       return error;
     if (match != FACT_NO) {
       shell_flow_point_insert(&roots, i);
-      producer[point->owner] = match == FACT_YES;
+      if (match == FACT_YES)
+        shell_flow_owner_insert(&producer, point->owner);
     }
   }
   /* All freshness roots are entry-reachable; unreachable returns cannot
    * affect their cut query. */
-  bool cut = false;
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t i = commands->success[j];
-    if (producer[flow->points[i].owner]) {
-      shell_flow_point_insert(&cuts, i);
-      cut = true;
-    }
-  }
+  bool cut = shell_flow_project_owners(
+      flow, commands->success, commands->success_count, &producer, &cuts);
   if (index->unanchored) {
     witness = candidate; /* Retained writes without a certified CFG phase. */
     goto done;
