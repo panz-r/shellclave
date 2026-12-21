@@ -4187,6 +4187,21 @@ static void test_declared_data_argument(void) {
   check(gate, "record_value --value", SG_EFFECT_MATCH, SG_VERDICT_DENY, 830);
   check(gate, "record_value --other=-data", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         830);
+  rule.first.argument_marker = "--";
+  rule.first.argument_marker_length = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.argument_marker = NULL;
+  rule.first.argument_marker_length = 0;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE;
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  static const char broken_marker[] = {'-', 0, '-'};
+  rule.first.argument_marker = broken_marker;
+  rule.first.argument_marker_length = sizeof broken_marker;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check(gate, "record_value --value=-data", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(attached);
   st_policy_free(tail_shape);
