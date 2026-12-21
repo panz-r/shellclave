@@ -971,6 +971,19 @@ static void test_cleanup_attempt(void) {
         "clear_token --late beta; clear_token --late alpha",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 166);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 166);
+  rule.first.path = "/project/alpha";
+  rule.first.path_length = sizeof("/project/alpha") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t missing_beta =
+      check(gate, "make_token alpha; make_token beta; clear_token alpha",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  const shell_dep_cmd_t *creator_cmd =
+      &graph.nodes[missing_beta.first_owner].cmd;
+  CHECK(creator_cmd->token_count == 2 && creator_cmd->token_lens[1] == 4 &&
+        !memcmp(creator_cmd->tokens[1], "beta", 4));
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);
