@@ -741,6 +741,8 @@ static void unknown_local_predicates(void) {
       "[[ -N path ]] && next_step",
       "[[ draft -nt archive ]] && next_step",
       "[[ draft -ot archive ]] || next_step",
+      "[[ draft -ef archive ]] && next_step",
+      "[[ draft -ef draft ]] && next_step",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {

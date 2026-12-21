@@ -158,6 +158,8 @@ static uint8_t control_comparison_predicate(shell_conditional_predicate_t p) {
     return SHELL_FILE_COMPARE_NEWER;
   case SHELL_CONDITIONAL_FILE_OLDER:
     return SHELL_FILE_COMPARE_OLDER;
+  case SHELL_CONDITIONAL_FILE_SAME:
+    return SHELL_FILE_COMPARE_SAME;
   default:
     return 0;
   }
