@@ -2174,32 +2174,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     return SG_OK;
   index->path = clause->path;
   index->path_length = clause->path_length;
-  bool clobber[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_owner_set_t clobber = {0};
   memset(&index->clobber_roots, 0, sizeof index->clobber_roots);
   shell_flow_point_insert(&index->clobber_roots, SHELL_FLOW_ENTRY_ID);
   index->unanchored = false;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     effect_fact_t output;
     if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output) &&
-        !clobber[output.owner] &&
+        !shell_flow_owner_contains(&clobber, (uint8_t)output.owner) &&
         path_test(graph, output.document, clause) != FACT_NO) {
-      clobber[output.owner] = true;
+      shell_flow_owner_insert(&clobber, (uint8_t)output.owner);
       index->unanchored |=
           !shell_flow_command_has_anchor(commands, output.owner);
     }
   }
   /* An open may have changed the path before a later setup failure.
    * Incorporate both certified phases in this path-specific seed set. */
-  for (uint16_t j = 0; j < commands->setup_count; ++j) {
-    uint16_t i = commands->setup[j];
-    if (clobber[flow->points[i].owner])
-      shell_flow_point_insert(&index->clobber_roots, i);
-  }
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t i = commands->invocation[j];
-    if (clobber[flow->points[i].owner])
-      shell_flow_point_insert(&index->clobber_roots, i);
-  }
+  shell_flow_project_owners(flow, commands->setup, commands->setup_count,
+                            &clobber, &index->clobber_roots);
+  shell_flow_project_owners(flow, commands->invocation,
+                            commands->invocation_count, &clobber,
+                            &index->clobber_roots);
   return SG_OK;
 }
 
