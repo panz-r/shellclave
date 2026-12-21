@@ -4299,6 +4299,18 @@ static void test_declared_key_budget(void) {
               SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
   owner = &graph.nodes[got.first_owner].cmd;
   CHECK(owner->token_lens[1] == 1 && owner->tokens[1][0] == 'C');
+  check(gate,
+        "if probe; then expire_job A; expire_job B; "
+        "else expire_job B; expire_job C; fi; expire_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then expire_job A; expire_job B; "
+        "else expire_job B; expire_job C; fi; expire_job C",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
+  check(gate,
+        "if probe; then expire_job A; expire_job C; "
+        "else expire_job B; expire_job C; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
