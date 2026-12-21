@@ -34,6 +34,8 @@ enum {
   CONTROL_RETURNS_FAILURE = 1u << 5,
   CONTROL_SCALAR_READ = 1u << 6,
   CONTROL_AGGREGATE = 1u << 7,
+  /* Read only for a pipeline recipe with a represented invocation. */
+  CONTROL_PIPE_RAW_SUCCESS = CONTROL_EMPTY_CASE,
 };
 
 typedef struct {
@@ -55,6 +57,8 @@ _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
 typedef struct {
   uint8_t head, stage_count, owner_count;
   control_stage_t stages[SHELL_DEP_MAX_NODES];
+  /* Original owner for a run's separately observable phases, biased by one. */
+  uint8_t pipeline_phase_owner[SHELL_DEP_MAX_NODES];
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
   uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];

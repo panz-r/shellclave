@@ -96,6 +96,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       if (shell_flow_is_status_recipe(recipe.kind)) {
+        if (recipe.kind == CONTROL_PIPELINE && shape->pipeline_phase_owner[i]) {
+          control_link(out, stage, stage + 1u);
+          control_link(out, stage + 1u, stage + 2u);
+          stage += 2u;
+        }
         if (setup) {
           control_link(out, stage, stage + 1u);
           control_link(out, stage, setup_failure);
@@ -254,6 +259,16 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     if (recipe.kind == CONTROL_REDIRECT_ONLY)
       continue;
     if (shell_flow_is_status_recipe(recipe.kind)) {
+      if (recipe.kind == CONTROL_PIPELINE && shape->pipeline_phase_owner[i]) {
+        uint8_t owner = shape->pipeline_phase_owner[i] - 1u;
+        out->points[used++] =
+            (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
+        out->points[used++] = (shell_flow_point_t){
+            .owner = owner,
+            .kind = (recipe.flags & CONTROL_PIPE_RAW_SUCCESS)
+                        ? SHELL_FLOW_RETURN_SUCCESS
+                        : SHELL_FLOW_RETURN_FAILURE};
+      }
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
           .kind = recipe.kind == CONTROL_PIPELINE ? SHELL_FLOW_PIPELINE_STATUS
