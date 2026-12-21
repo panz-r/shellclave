@@ -5780,6 +5780,10 @@ static void test_external_pipeline_prior_success(void) {
         0);
   check(gate, "[[ a == a ]] | verify <fixture || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 518);
+  check(gate, "! [[ a == a ]] | verify <fixture || deploy", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "! [[ a == a ]] | verify <fixture && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 518);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(target);
