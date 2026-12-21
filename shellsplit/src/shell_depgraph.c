@@ -13790,6 +13790,24 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
+/* Inspect only surviving argv source words, not pathname operands or a
+ * second command parse. Direct lookup already certifies argv[0]. */
+static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
+    const shell_dep_cmd_t *cmd) {
+  if (!dep_pipeline_direct_argv(cmd) || cmd->has_redirections ||
+      !dep_direct_external(cmd))
+    return false;
+  for (uint32_t i = 1; i < cmd->token_count; ++i) {
+    const char *word = cmd->tokens[i];
+    uint32_t length = cmd->token_lens[i];
+    if (!word || !length ||
+        shell_source_word_has_dynamic_syntax_in_context(
+            word, length, SHELL_SOURCE_WORD_ARGUMENT))
+      return false;
+  }
+  return true;
+}
+
 /* Shared with the scalar analysis: these names have Bash-defined behavior
  * beyond the ordinary scalar and export-attribute contract. */
 static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
@@ -36290,31 +36308,32 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
-      bool bare_pipeline = in_pipeline && command == 0 && tokens->count == 1 &&
-                           dep_pipeline_bare_shape(&node->cmd);
-      if (bare_pipeline && !depth && !expansion_outcomes &&
+      if (in_pipeline && command == 0 && !depth && !expansion_outcomes &&
+          tokens->count == node->cmd.token_count &&
           outcomes == DEP_STATUS_EITHER &&
+          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_transfer(&node->cmd) &&
-          dep_direct_external(&node->cmd) &&
-          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE)
+          dep_pipeline_external_shape(&node->cmd))
         locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
       if (effective_builtin) {
         outcomes = dep_static_command_status(effective_builtin);
-        bool bounded_return =
-            in_pipeline
-                ? bare_pipeline
-                : !cwd_isolated && dep_builtin_return_wrapper(
-                                       node->cmd.effective_command_wrapper);
         if (outcomes != DEP_STATUS_EITHER && !depth && !expansion_outcomes &&
-            bounded_return &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_transfer(&node->cmd) &&
             exec_analysis.kind == DEP_EXEC_NONE) {
-          uint8_t exact = dep_exact_builtin_return(outcomes);
-          if (in_pipeline)
-            locals->range_pipeline_candidate[si] = exact;
-          else
-            node->cmd.status_builtin_return = exact;
+          bool bounded_return =
+              in_pipeline
+                  ? command == 0 && tokens->count == 1 &&
+                        dep_pipeline_bare_shape(&node->cmd)
+                  : !cwd_isolated && dep_builtin_return_wrapper(
+                                         node->cmd.effective_command_wrapper);
+          if (bounded_return) {
+            uint8_t exact = dep_exact_builtin_return(outcomes);
+            if (in_pipeline)
+              locals->range_pipeline_candidate[si] = exact;
+            else
+              node->cmd.status_builtin_return = exact;
+          }
         }
       }
       if (limits->capture_launch_env && !depth && !cwd_isolated &&
@@ -52494,8 +52513,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            (n->execution_ordinal || !dep_foreground_transfer(&n->cmd) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (!n->cmd.status_builtin_return &&
-             (!dep_pipeline_bare_shape(&n->cmd) ||
-              !dep_direct_external(&n->cmd))))))
+             !dep_pipeline_external_shape(&n->cmd)))))
         dep_validation_error(
             &r, "CMD node %u: invalid pipeline invocation fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
