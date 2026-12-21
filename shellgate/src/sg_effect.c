@@ -28,11 +28,17 @@ typedef enum {
   ROUTE_LABEL_QUERY_COUNT,
 } route_query_t;
 
+enum { ENV_PREFIX_WIDTH = 4 };
+
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
   uint8_t flow_queries, route_query;
-  uint16_t env_name_length;
+  uint8_t env_profile_count;
+  union {
+    uint16_t env_name_length;
+    uint16_t env_profile_lengths[ENV_PREFIX_WIDTH];
+  };
 } sg_effect_step_t;
 
 struct sg_effect_plan {
@@ -157,8 +163,6 @@ static bool valid_environment_name(const char *p, size_t n) {
       return false;
   return true;
 }
-
-enum { ENV_PREFIX_WIDTH = 4 };
 
 /* Installation accepts the untrusted declaration. In a retained plan, the
  * same splitter can extract its spans without allocating or copying text. */
@@ -648,7 +652,19 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
     step->route_query = (uint8_t)compiled_route_query(step->rule.action);
-    step->env_name_length = compiled_environment_name_length(&step->rule.first);
+    step->env_profile_count = 0;
+    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
+      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      size_t n = split_env_profile(
+          step->rule.first.environment_precedence,
+          step->rule.first.environment_precedence_length, names);
+      step->env_profile_count = (uint8_t)n;
+      for (size_t j = 0; j < n; ++j)
+        step->env_profile_lengths[j] = (uint16_t)names[j].length;
+    } else {
+      step->env_name_length =
+          compiled_environment_name_length(&step->rule.first);
+    }
     compile_clause(&step->rule.first, &model, &paths);
     compile_clause(&step->rule.second, &model, &paths);
     if (step->rule.invalidator) {
@@ -2273,7 +2289,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   bool precedence = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE;
   bool agreement = step->rule.action != SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL;
   const char *name = step->rule.first.environment_name;
-  size_t name_length = step->env_name_length;
+  size_t name_length = precedence ? 0 : step->env_name_length;
   const char *value = agreement ? NULL : name + name_length + 1u;
   size_t value_length =
       agreement
@@ -2282,10 +2298,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   sg_error_t error;
   if (precedence) {
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-    size_t count = split_env_profile(
-        step->rule.first.environment_precedence,
-        step->rule.first.environment_precedence_length, names);
-    error = index_env_profile(graph, names, count, index, visits);
+    const char *part = step->rule.first.environment_precedence;
+    for (size_t j = 0; j < step->env_profile_count; ++j) {
+      size_t length = step->env_profile_lengths[j];
+      names[j] = (sg_effect_operand_bytes_t){part, length};
+      if (j + 1u < step->env_profile_count)
+        part += length + 1u;
+    }
+    error =
+        index_env_profile(graph, names, step->env_profile_count, index, visits);
   } else {
     error = index_env_prefixes(graph, name, name_length, index, visits);
   }
