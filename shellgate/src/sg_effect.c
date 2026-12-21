@@ -1,5 +1,6 @@
 #include "sg_alloc.h"
 #include "sg_effect_internal.h"
+#include "shell_depgraph_pipe_internal.h"
 #include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
@@ -1501,22 +1502,6 @@ typedef struct {
 
 _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "pipe edge index width");
 
-/* Recognition does not depend on either endpoint policy. A disconnected
- * pipe may end at a retained terminal endpoint, not a consumer invocation. */
-static SHELL_NONNULL(1) bool indexed_pipe_endpoints(
-    const shell_dep_graph_t *graph, uint32_t edge_id) {
-  const shell_dep_edge_t *edge = &graph->edges[edge_id];
-  if (edge->type != SHELL_EDGE_PIPE || edge->source_fd != 1 ||
-      edge->target_fd != 0)
-    return false;
-  const shell_dep_node_t *from = &graph->nodes[edge->from],
-                         *to = &graph->nodes[edge->to];
-  return from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_CMD &&
-         from->cmd.kind == SHELL_COMMAND_SIMPLE &&
-         to->cmd.kind == SHELL_COMMAND_SIMPLE && from->cmd.token_count &&
-         to->cmd.token_count;
-}
-
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -1558,7 +1543,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (i == graph->edge_count)
       break;
     if (!pipes->ready) {
-      if (!indexed_pipe_endpoints(graph, i))
+      if (shell_dep_pipe_stream(graph, &graph->edges[i]) != 1)
         continue;
       pipes->edges[pipes->count++] = (uint16_t)i;
     }
