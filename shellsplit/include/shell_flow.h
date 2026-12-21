@@ -150,6 +150,13 @@ void shell_flow_cursor_init(shell_flow_cursor_t *cursor,
                             const shell_flow_graph_t *graph, uint16_t start)
     SHELL_NONNULL(1, 2);
 
+/* Start from a nonempty borrowed list of valid points in graph.
+ * Duplicates are allowed. The cursor does not retain the roots. */
+void shell_flow_cursor_init_roots(shell_flow_cursor_t *cursor,
+                                  const shell_flow_graph_t *graph,
+                                  const uint16_t *roots, uint16_t root_count)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Return the next point ID, or NO_POINT after exhaustion. The previous
  * point's successors are scheduled only if follow_previous is true. That
  * flag is ignored on the first step and after exhaustion. Point order

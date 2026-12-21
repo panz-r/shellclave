@@ -33,15 +33,28 @@ void shell_flow_cursor_init(shell_flow_cursor_t *cursor,
   flow_push_unseen(cursor->seen, cursor->pending, &cursor->count, start);
 }
 
+static SHELL_NONNULL(1, 2) void flow_cursor_seed(shell_flow_cursor_t *cursor,
+                                                 const uint16_t *roots,
+                                                 uint16_t root_count) {
+  while (root_count)
+    flow_push_unseen(cursor->seen, cursor->pending, &cursor->count,
+                     roots[--root_count]);
+}
+
+void shell_flow_cursor_init_roots(shell_flow_cursor_t *cursor,
+                                  const shell_flow_graph_t *graph,
+                                  const uint16_t *roots, uint16_t root_count) {
+  flow_cursor_begin(cursor, graph, NULL);
+  flow_cursor_seed(cursor, roots, root_count);
+}
+
 void shell_flow_cursor_init_reverse(shell_flow_cursor_t *cursor,
                                     const shell_flow_graph_t *graph,
                                     const shell_flow_reverse_t *reverse,
                                     const uint16_t *roots,
                                     uint16_t root_count) {
   flow_cursor_begin(cursor, graph, reverse);
-  while (root_count)
-    flow_push_unseen(cursor->seen, cursor->pending, &cursor->count,
-                     roots[--root_count]);
+  flow_cursor_seed(cursor, roots, root_count);
 }
 
 uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
