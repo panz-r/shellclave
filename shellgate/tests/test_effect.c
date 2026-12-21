@@ -1640,6 +1640,28 @@ static void test_stdout_only_pipe(void) {
   origin = sg_result_deciding_policy(&result);
   CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT &&
         origin.effect_rule_id == 807);
+  const char mixed[] = "emit_report |& parse_report";
+  const char env[] = "REPORT_LOCALE=C";
+  sg_effect_rule_t cooperation[] = {
+      {.id = 808,
+       .outcome = SG_VERDICT_DENY_ESCALATE,
+       .action = SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL,
+       .first = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                 .environment_assignment = env,
+                 .environment_assignment_length = sizeof(env) - 1,
+                 .owner_policy = producer},
+       .second = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                  .environment_assignment = env,
+                  .environment_assignment_length = sizeof(env) - 1,
+                  .owner_policy = consumer}},
+      rule,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, cooperation, 2) == SG_OK);
+  check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY_ESCALATE, 808);
+  check(gate, "REPORT_LOCALE=C emit_report |& REPORT_LOCALE=C parse_report",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 805);
+  check(gate, "REPORT_LOCALE=C emit_report | REPORT_LOCALE=C parse_report",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
