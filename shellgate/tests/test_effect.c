@@ -310,6 +310,13 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch </dev/tty", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+  check_with_limits(gate,
+                    "if probe; then exec <left || exit 1; fi; worker --batch",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+  check_with_limits(gate,
+                    "if probe; then exec <left || exit 1; "
+                    "else exec <right || exit 1; fi; worker --batch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
