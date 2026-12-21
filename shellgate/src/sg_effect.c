@@ -21,11 +21,11 @@ enum {
 };
 
 typedef enum {
-  FILE_ROUTE_DISTINCT,
-  FILE_ROUTE_DISTINCT_TWO,
-  FILE_ROUTE_REPEAT,
-  FILE_ROUTE_QUERY_COUNT,
-} file_route_query_t;
+  ROUTE_LABEL_DISTINCT,
+  ROUTE_LABEL_DISTINCT_TWO,
+  ROUTE_LABEL_REPEAT,
+  ROUTE_LABEL_QUERY_COUNT,
+} route_query_t;
 
 typedef struct {
   sg_effect_rule_t rule;
@@ -428,14 +428,14 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
 }
 
 /* Only a step with SG_FLOW_ROUTE uses this selector. */
-static file_route_query_t compiled_route_query(sg_effect_action_t action) {
+static route_query_t compiled_route_query(sg_effect_action_t action) {
   switch (action) {
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
-    return FILE_ROUTE_DISTINCT;
+    return ROUTE_LABEL_DISTINCT;
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
-    return FILE_ROUTE_DISTINCT_TWO;
+    return ROUTE_LABEL_DISTINCT_TWO;
   default:
-    return FILE_ROUTE_REPEAT;
+    return ROUTE_LABEL_REPEAT;
   }
 }
 
@@ -1260,10 +1260,10 @@ static SHELL_NONNULL(1) fact_truth_t
 }
 
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
-    file_operand_subject(const shell_dep_node_t *node,
-                         const sg_effect_clause_t *clause,
-                         operand_shape_t shape, sg_error_t *error,
-                         command_subject_index_t *subjects) {
+    modeled_operand_subject(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause,
+                            operand_shape_t shape, sg_error_t *error,
+                            command_subject_index_t *subjects) {
   fact_truth_t proof = shape_membership(clause, shape);
   if (proof != FACT_UNKNOWN)
     return proof;
@@ -1282,7 +1282,7 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
   if (proof == FACT_YES)
     return FACT_NO;
   fact_truth_t subject =
-      file_operand_subject(node, clause, shape, error, subjects);
+      modeled_operand_subject(node, clause, shape, error, subjects);
   if (subject == FACT_NO)
     return FACT_NO;
   return proof == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
@@ -1360,7 +1360,7 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t subject =
-      file_operand_subject(node, c, fact.shape, error, subjects);
+      modeled_operand_subject(node, c, fact.shape, error, subjects);
   if (subject == FACT_NO)
     return FACT_NO;
   return path == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
@@ -2447,7 +2447,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (path == FACT_NO)
     return FACT_NO;
   fact_truth_t subject =
-      file_operand_subject(node, clause, fact.shape, error, subjects);
+      modeled_operand_subject(node, clause, fact.shape, error, subjects);
   return subject < path ? subject : path;
 }
 
@@ -2978,14 +2978,13 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
 
 typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
-  uint16_t witness[FILE_ROUTE_QUERY_COUNT];
+  uint16_t witness[ROUTE_LABEL_QUERY_COUNT];
   uint8_t known;
-} file_route_memo_t;
+} route_label_memo_t;
 
-static SHELL_NONNULL(1,
-                     2) void prepare_file_route_labels(file_route_memo_t *memo,
-                                                       const uint8_t *labels,
-                                                       size_t count) {
+static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
+                                                     const uint8_t *labels,
+                                                     size_t count) {
   if (!memo->known || memcmp(labels, memo->labels, count)) {
     memcpy(memo->labels, labels, count);
     memo->known = 0;
@@ -3041,32 +3040,31 @@ static SHELL_NONNULL(1, 2, 3) const shell_flow_components_t
 }
 
 typedef struct {
-  file_route_memo_t memo;
+  route_label_memo_t memo;
   const sg_effect_clause_t *selector;
   uint8_t selected_labels, unresolved_owner, two_target_misses;
-} file_route_index_t;
+} route_label_index_t;
 
 /* Most evaluations use few distinct selectors. Build the order only
  * after several uncached two-target proofs, or as soon as retry needs it. */
-enum { FILE_ROUTE_ORDER_AFTER_MISSES = 4 };
+enum { ROUTE_LABEL_ORDER_AFTER_MISSES = 4 };
 
 /* Labels are assigned by first occurrence, so their equality pattern is
  * sufficient. Different questions about the same labels are independent. */
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t
-    memoized_file_route_conflict(const shell_flow_graph_t *flow,
-                                 const shell_flow_point_set_t *reached,
-                                 file_route_index_t *index,
-                                 flow_order_cache_t *schedule,
-                                 file_route_query_t query) {
-  file_route_memo_t *memo = &index->memo;
+    memoized_route_budget(const shell_flow_graph_t *flow,
+                          const shell_flow_point_set_t *reached,
+                          route_label_index_t *index,
+                          flow_order_cache_t *schedule, route_query_t query) {
+  route_label_memo_t *memo = &index->memo;
   uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
-    if (query == FILE_ROUTE_DISTINCT_TWO &&
+    if (query == ROUTE_LABEL_DISTINCT_TWO &&
         schedule->kind == FLOW_SCHEDULE_EMPTY &&
-        ++index->two_target_misses == FILE_ROUTE_ORDER_AFTER_MISSES)
+        ++index->two_target_misses == ROUTE_LABEL_ORDER_AFTER_MISSES)
       ensure_flow_order(flow, reached, schedule);
     uint16_t witness;
-    if (query == FILE_ROUTE_DISTINCT)
+    if (query == ROUTE_LABEL_DISTINCT)
       witness =
           shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
     else if (schedule->kind == FLOW_SCHEDULE_ORDER)
@@ -3088,21 +3086,21 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_route_repeat(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
-                          file_route_index_t *index,
+                          route_label_index_t *index,
                           flow_order_cache_t *schedule) {
-  const uint8_t bit = 1u << FILE_ROUTE_REPEAT;
-  file_route_memo_t *memo = &index->memo;
+  const uint8_t bit = 1u << ROUTE_LABEL_REPEAT;
+  route_label_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
     ensure_flow_order(flow, reached, schedule);
     if (schedule->kind == FLOW_SCHEDULE_ORDER)
-      memo->witness[FILE_ROUTE_REPEAT] =
+      memo->witness[ROUTE_LABEL_REPEAT] =
           shell_flow_label_repeat_ordered(flow, &schedule->order, memo->labels);
     else
-      memo->witness[FILE_ROUTE_REPEAT] = shell_flow_label_repeat_components(
+      memo->witness[ROUTE_LABEL_REPEAT] = shell_flow_label_repeat_components(
           flow, ensure_flow_components(flow, reached, schedule), memo->labels);
     memo->known |= bit;
   }
-  return memo->witness[FILE_ROUTE_REPEAT];
+  return memo->witness[ROUTE_LABEL_REPEAT];
 }
 
 /* A command-only rule assigns a common label to its selected forms. */
@@ -3125,7 +3123,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
                          const shell_flow_graph_t *flow,
                          const shell_flow_command_index_t *commands,
                          const sg_effect_clause_t *selector,
-                         file_route_index_t *index,
+                         route_label_index_t *index,
                          command_subject_index_t *subjects, uint8_t *labels) {
   sg_error_t error = SG_OK;
   operand_storage_t storage;
@@ -3171,7 +3169,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   index->unresolved_owner = witness;
   index->selector = selector;
   if (keys.count && witness == SHELL_FLOW_NO_OWNER)
-    prepare_file_route_labels(&index->memo, labels, size);
+    prepare_route_labels(&index->memo, labels, size);
   return SG_OK;
 }
 
@@ -3181,7 +3179,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
                            const shell_flow_graph_t *flow,
                            const shell_flow_command_index_t *commands,
                            const shell_flow_point_set_t *reached,
-                           file_route_index_t *index,
+                           route_label_index_t *index,
                            flow_order_cache_t *schedule, uint32_t *visits,
                            sg_effect_result_t *best, int *rank,
                            command_subject_index_t *subjects) {
@@ -3201,13 +3199,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   uint8_t witness = index->unresolved_owner;
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
-    if (step->route_query == FILE_ROUTE_REPEAT)
+    if (step->route_query == ROUTE_LABEL_REPEAT)
       conflict = memoized_route_repeat(flow, reached, index, schedule);
     else if (index->selected_labels >
-             (step->route_query == FILE_ROUTE_DISTINCT ? 1u : 2u))
-      conflict =
-          memoized_file_route_conflict(flow, reached, index, schedule,
-                                       (file_route_query_t)step->route_query);
+             (step->route_query == ROUTE_LABEL_DISTINCT ? 1u : 2u))
+      conflict = memoized_route_budget(flow, reached, index, schedule,
+                                       (route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -3648,12 +3645,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
   pipes.mates_ready = false;
-  file_route_index_t file_route;
-  file_route.memo.known = 0;
+  route_label_index_t route_labels;
+  route_labels.memo.known = 0;
   flow_order_cache_t schedule;
   schedule.kind = FLOW_SCHEDULE_EMPTY;
-  file_route.two_target_misses = 0;
-  file_route.selector = NULL;
+  route_labels.two_target_misses = 0;
+  route_labels.selector = NULL;
   freshness_index_t freshness;
   freshness.path = NULL;
   freshness.outputs.ready = false;
@@ -3728,8 +3725,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_ROUTE) {
       error = eval_route_requirement(
-          step, graph, modeled ? &flow : NULL, &commands, &reached, &file_route,
-          &schedule, &visits, &best, &rank, &subjects);
+          step, graph, modeled ? &flow : NULL, &commands, &reached,
+          &route_labels, &schedule, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
