@@ -3465,7 +3465,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
 
 /* One plane per 64 possible consumer owners. Shell opens are different from
  * declared utility effects: only the former can happen during file setup. */
-enum { FRESH_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
+enum { ROUTE_KEY_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
 
 static inline uint64_t route_invalidated_bits(uint8_t key, unsigned base,
                                               uint64_t all) {
@@ -3497,7 +3497,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
       continue;
     if (!shell_flow_command_has_anchor(commands, item.owner))
       return false;
-    for (unsigned plane = 0; plane < FRESH_PLANES; ++plane)
+    for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane)
       writes[plane][item.owner] |=
           route_invalidated_bits(label, 1u + 64u * plane, UINT64_MAX);
   }
@@ -3635,7 +3635,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  uint64_t writes[FRESH_PLANES][SHELL_DEP_MAX_NODES] = {{0}};
+  uint64_t writes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES] = {{0}};
   if (!keyed_fresh_outputs(graph, commands, &index->outputs, &keys, writes)) {
     witness = first;
     goto done;
@@ -3822,11 +3822,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
 
 /* Project both roles into one exact byte-key table. An exhausted table
  * becomes wildcard evidence, never evidence that a pair is disjoint. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t collect_key_exclusion(
-    const shell_dep_graph_t *graph, const sg_effect_rule_t *rule,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    command_subject_index_t *subjects, route_keys_t *keys,
-    uint8_t (*labels)[SHELL_FLOW_MAX_POINTS], bool *wildcard) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    collect_key_exclusion(const shell_dep_graph_t *graph,
+                          const sg_effect_rule_t *rule,
+                          const shell_flow_graph_t *flow,
+                          const shell_flow_command_index_t *commands,
+                          command_subject_index_t *subjects, route_keys_t *keys,
+                          uint8_t (*labels)[SHELL_FLOW_MAX_POINTS],
+                          bool *wildcard,
+                          uint64_t (*present)[ROUTE_KEY_PLANES]) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
   operand_storage_t storage;
   sg_error_t error = SG_OK;
@@ -3845,7 +3849,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t collect_key_exclusion(
                                                         (uint16_t)bytes.length)
                                       : 0;
       labels[r][at] = key ? key : ROUTE_KEY_UNRESOLVED;
-      wildcard[r] |= !key;
+      if (key) {
+        unsigned lane = (key - 1u) / 64u;
+        present[r][lane] |= shell_flow_label_bit(key, 1u + 64u * lane);
+      } else {
+        wildcard[r] = true;
+      }
     }
   }
   return SG_OK;
@@ -3889,18 +3898,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
                      const shell_flow_point_set_t *reached,
                      flow_order_cache_t *schedule, const uint8_t *before,
                      const uint8_t *after, forward_cut_memo_t *cache,
-                     unsigned key_count) {
+                     const uint64_t *shared) {
   uint64_t seed[SHELL_FLOW_MAX_POINTS];
   uint8_t observe[SHELL_FLOW_MAX_POINTS];
   uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
-  for (unsigned base = 1; base <= key_count; base += 64u) {
-    uint64_t sources = 0, targets = 0;
-    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-      uint16_t at = commands->invocation[j];
-      sources |= shell_flow_label_bit(before[at], base);
-      targets |= shell_flow_label_bit(after[at], base);
-    }
-    uint64_t common = sources & targets;
+  for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane) {
+    unsigned base = 1u + 64u * lane;
+    uint64_t common = shared[lane];
     if (!common)
       continue;
     memset(seed, 0, flow->point_count * sizeof(*seed));
@@ -3968,10 +3972,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   route_keys_init(&keys);
   uint8_t labels[2][SHELL_FLOW_MAX_POINTS] = {{0}};
   bool wildcard[2] = {false, false};
-  sg_error_t error = collect_key_exclusion(graph, &step->rule, flow, commands,
-                                           subjects, &keys, labels, wildcard);
+  uint64_t present[2][ROUTE_KEY_PLANES] = {{0}};
+  sg_error_t error =
+      collect_key_exclusion(graph, &step->rule, flow, commands, subjects, &keys,
+                            labels, wildcard, present);
   if (error != SG_OK)
     return error;
+  uint64_t shared[ROUTE_KEY_PLANES];
+  for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
+    shared[lane] = present[0][lane] & present[1][lane];
   for (unsigned r = 0; r < 2; ++r) {
     unsigned other = 1u - r;
     uint16_t witness = SHELL_FLOW_NO_POINT;
@@ -3983,7 +3992,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
                                    cache, false);
     if (witness == SHELL_FLOW_NO_POINT)
       witness = shared_exact_key(flow, commands, reached, schedule, labels[r],
-                                 labels[other], cache, keys.count);
+                                 labels[other], cache, shared);
     if (witness != SHELL_FLOW_NO_POINT) {
       *owner_out = flow->points[witness].owner;
       break;
