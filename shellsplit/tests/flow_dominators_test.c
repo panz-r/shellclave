@@ -2425,6 +2425,41 @@ static void fixed_builtin_points(void) {
   }
 }
 
+static void fixed_builtin_skips(void) {
+  static const struct {
+    const char *source;
+    unsigned invoked;
+    bool success, failure;
+  } cases[] = {
+      {"false && next", 1, false, true},
+      {"true || next", 1, true, false},
+      {"false && first || next", 2, true, true},
+      {"true || first && next", 2, true, true},
+      {"false && first && next", 1, false, true},
+      {"! false || next", 1, true, false},
+      {"false; next", 2, true, true},
+      {"probe && next", 2, true, true},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == cases[i].invoked);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+          cases[i].success);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+          cases[i].failure);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2432,6 +2467,7 @@ int main(void) {
   all_four_point_graphs();
   component_capacity();
   fixed_builtin_points();
+  fixed_builtin_skips();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
