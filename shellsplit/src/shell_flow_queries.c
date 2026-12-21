@@ -706,6 +706,20 @@ uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
+                                           const shell_flow_order_t *order,
+                                           const uint8_t *labels) {
+  uint8_t in[SHELL_FLOW_MAX_POINTS];
+  memset(in, 0, graph->point_count * sizeof(*in));
+  in[order->points[0]] = FLOW_ONE_EMPTY;
+  for (uint16_t j = 0; j < order->count; ++j) {
+    uint16_t id = order->points[j];
+    if (!flow_label_one_step(graph, id, labels, in, NULL))
+      return id;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
     shell_budget_two_t *in, shell_flow_point_set_t *seen, uint16_t at,
     shell_budget_two_t history) {

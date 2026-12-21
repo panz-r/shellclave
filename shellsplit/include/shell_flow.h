@@ -573,6 +573,14 @@ uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
                                    uint16_t start, const uint8_t *labels)
     SHELL_NONNULL(1, 3);
 
+/* Same query with a previously built acyclic order of the intended root's
+ * full closure. The order belongs to graph and starts with that root.
+ * Labels follow the same contract. Visits each point once; no worklist. */
+uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
+                                           const shell_flow_order_t *order,
+                                           const uint8_t *labels)
+    SHELL_NONNULL(1, 2, 3);
+
 typedef struct {
   uint16_t immediate[SHELL_FLOW_MAX_POINTS];
   uint16_t preorder[SHELL_FLOW_MAX_POINTS];
