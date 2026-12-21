@@ -96,10 +96,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           }
           continue;
         }
-        control_link(out, invoke, invoke + 1u);
-        control_link(out, invoke, invoke + 2u);
-        control_link(out, invoke + 1u, success);
-        control_link(out, invoke + 2u, failure);
+        uint16_t returned = invoke + 1u;
+        if (recipe.flags & CONTROL_RETURNS_SUCCESS) {
+          control_link(out, invoke, returned);
+          control_link(out, returned++, success);
+        }
+        if (recipe.flags & CONTROL_RETURNS_FAILURE) {
+          control_link(out, invoke, returned);
+          control_link(out, returned, failure);
+        }
         continue;
       }
       uint8_t body = shape->body[i];
@@ -249,10 +254,13 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     out->points[used++] =
         (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
     has_termination |= recipe.kind != CONTROL_RETURN;
-    if (recipe.kind == CONTROL_RETURN)
+    if (recipe.kind == CONTROL_RETURN &&
+        (recipe.flags & CONTROL_RETURNS_SUCCESS))
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
-    if (recipe.kind != CONTROL_MUST_EXIT)
+    if (recipe.kind == CONTROL_MAY_EXIT ||
+        (recipe.kind == CONTROL_RETURN &&
+         (recipe.flags & CONTROL_RETURNS_FAILURE)))
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
   }
