@@ -2471,45 +2471,49 @@ static SHELL_NONNULL(1,
 }
 
 typedef struct {
-  file_route_memo_t memo;
   shell_flow_order_t order;
+  bool ready;
+} flow_order_cache_t;
+
+static SHELL_NONNULL(1, 2, 3) void ensure_flow_order(
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    flow_order_cache_t *cache) {
+  if (!cache->ready) {
+    shell_flow_order_build(flow, reached, &cache->order);
+    cache->ready = true;
+  }
+}
+
+typedef struct {
+  file_route_memo_t memo;
   const sg_effect_clause_t *selector;
   uint8_t selected_labels, unresolved_owner, two_target_misses;
-  bool order_ready;
 } file_route_index_t;
 
 /* Most evaluations use few distinct selectors. Build the order only
  * after several uncached two-target proofs, or as soon as retry needs it. */
 enum { FILE_ROUTE_ORDER_AFTER_MISSES = 4 };
 
-static SHELL_NONNULL(1, 2, 3) void ensure_file_route_order(
-    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
-    file_route_index_t *index) {
-  if (!index->order_ready) {
-    shell_flow_order_build(flow, reached, &index->order);
-    index->order_ready = true;
-  }
-}
-
 /* Labels are assigned by first occurrence, so their equality pattern is
  * sufficient. Different questions about the same labels are independent. */
-static SHELL_NONNULL(1, 2, 3) uint16_t
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_file_route_conflict(const shell_flow_graph_t *flow,
                                  const shell_flow_point_set_t *reached,
                                  file_route_index_t *index,
+                                 flow_order_cache_t *schedule,
                                  file_route_query_t query) {
   file_route_memo_t *memo = &index->memo;
   uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
-    if (query == FILE_ROUTE_DISTINCT_TWO && !index->order_ready &&
+    if (query == FILE_ROUTE_DISTINCT_TWO && !schedule->ready &&
         ++index->two_target_misses == FILE_ROUTE_ORDER_AFTER_MISSES)
-      ensure_file_route_order(flow, reached, index);
+      ensure_flow_order(flow, reached, schedule);
     uint16_t witness;
     if (query == FILE_ROUTE_DISTINCT)
       witness =
           shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
-    else if (index->order_ready && index->order.acyclic)
-      witness = shell_flow_label_third_distinct_ordered(flow, &index->order,
+    else if (schedule->ready && schedule->order.acyclic)
+      witness = shell_flow_label_third_distinct_ordered(flow, &schedule->order,
                                                         memo->labels);
     else
       witness = shell_flow_label_third_distinct(flow, SHELL_FLOW_ENTRY_ID,
@@ -2520,16 +2524,17 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return memo->witness[query];
 }
 
-static SHELL_NONNULL(1, 2, 3) uint16_t
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_route_repeat(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
-                          file_route_index_t *index) {
+                          file_route_index_t *index,
+                          flow_order_cache_t *schedule) {
   const uint8_t bit = 1u << FILE_ROUTE_REPEAT;
   file_route_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
-    ensure_file_route_order(flow, reached, index);
+    ensure_flow_order(flow, reached, schedule);
     memo->witness[FILE_ROUTE_REPEAT] =
-        shell_flow_label_repeat(flow, reached, &index->order, memo->labels);
+        shell_flow_label_repeat(flow, reached, &schedule->order, memo->labels);
     memo->known |= bit;
   }
   return memo->witness[FILE_ROUTE_REPEAT];
@@ -2609,13 +2614,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     eval_route_requirement(const sg_effect_step_t *step,
                            const shell_dep_graph_t *graph,
                            const shell_flow_graph_t *flow,
                            const shell_flow_command_index_t *commands,
                            const shell_flow_point_set_t *reached,
-                           file_route_index_t *index, uint32_t *visits,
+                           file_route_index_t *index,
+                           flow_order_cache_t *schedule, uint32_t *visits,
                            sg_effect_result_t *best, int *rank,
                            command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
@@ -2635,11 +2641,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
     if (step->route_query == FILE_ROUTE_REPEAT)
-      conflict = memoized_route_repeat(flow, reached, index);
+      conflict = memoized_route_repeat(flow, reached, index, schedule);
     else if (index->selected_labels >
              (step->route_query == FILE_ROUTE_DISTINCT ? 1u : 2u))
-      conflict = memoized_file_route_conflict(
-          flow, reached, index, (file_route_query_t)step->route_query);
+      conflict =
+          memoized_file_route_conflict(flow, reached, index, schedule,
+                                       (file_route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -2674,7 +2681,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipes.mates_ready = false;
   file_route_index_t file_route;
   file_route.memo.known = 0;
-  file_route.order_ready = false;
+  flow_order_cache_t schedule;
+  schedule.ready = false;
   file_route.two_target_misses = 0;
   file_route.selector = NULL;
   freshness_index_t freshness;
@@ -2717,9 +2725,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (queries & SG_FLOW_ROUTE) {
-      error = eval_route_requirement(step, graph, modeled ? &flow : NULL,
-                                     &commands, &reached, &file_route, &visits,
-                                     &best, &rank, &subjects);
+      error = eval_route_requirement(
+          step, graph, modeled ? &flow : NULL, &commands, &reached, &file_route,
+          &schedule, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
