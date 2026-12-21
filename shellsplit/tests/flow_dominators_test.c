@@ -2533,6 +2533,33 @@ static void fixed_return_boundary(void) {
   CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
 }
 
+static void fixed_return_preserves_setup(void) {
+  const char *const scripts[] = {"true <config", "false <config",
+                                 "! true >receipt", "! false >receipt"};
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
+    CHECK(phases.success_count == (t % 2 == 0));
+    const shell_flow_point_t *setup = &flow.points[phases.setup[0]];
+    const shell_flow_point_t *invoke = &flow.points[phases.invocation[0]];
+    CHECK(setup->owner == invoke->owner && invoke->successor_count == 1);
+    CHECK(setup->successor_count == 2 &&
+          setup->successor[0] == phases.invocation[0] &&
+          setup->successor[1] == (t >= 2 ? SHELL_FLOW_EXIT_SUCCESS_ID
+                                         : SHELL_FLOW_EXIT_FAILURE_ID));
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2543,6 +2570,7 @@ int main(void) {
   fixed_builtin_skips();
   fixed_return_omissions();
   fixed_return_boundary();
+  fixed_return_preserves_setup();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
