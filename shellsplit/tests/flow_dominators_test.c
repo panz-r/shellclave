@@ -1548,6 +1548,8 @@ static void external_pipeline_file_setup(void) {
                              SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("! [[ a == a ]] | worker <fixture", true, true,
                              SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker <fixture | [[ a == a ]]", false, false,
+                             SHELL_STATUS_SUCCESS);
 }
 
 static void external_predicate_pipelines(void) {
