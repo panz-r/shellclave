@@ -276,6 +276,8 @@ typedef enum {
    * required. This does not exclude stderr or claim actual byte provenance;
    * use a separate stream-isolation rule when needed. */
   SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
+  /* First clause of REQUIRE_PIPE_ENV_PRECEDENCE only. See that action. */
+  SG_EFFECT_COMMAND_ENV_PRECEDENCE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -350,6 +352,9 @@ typedef struct {
     /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX
      * and COMMAND_ENV_ABSENT. */
     const char *environment_name;
+    /* Colon-separated distinct Bash identifiers, highest priority first.
+     * Each name is bounded by SG_EFFECT_MAX_OPERAND_TEXT. Copied on install. */
+    const char *environment_precedence;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;
     /* Exact preceding argv field for ARG_IS_DATA; otherwise set
@@ -365,6 +370,7 @@ typedef struct {
   union {
     size_t path_length;
     size_t environment_name_length;
+    size_t environment_precedence_length;
     size_t destination_length;
     size_t argument_marker_length;
     /* SIZE_MAX means no upper bound for WORD_FIELDS. */
@@ -531,6 +537,15 @@ typedef enum {
    * subject contributes UNKNOWN with the configured outcome. This is not a
    * guarantee of successful retry, deduplication, or actual effects. */
   SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS,
+  /* First: COMMAND_ENV_PRECEDENCE with 2–4 priority-ordered names and
+   * the producer policy. Second: COMMAND with the consumer policy. No
+   * join or invalidator. Require equal nonempty selected values on each
+   * represented stdout-to-stdin pair. An explicit literal empty value
+   * advances to the next name; missing, appended or opaque values block
+   * proof at that endpoint. If every name is empty, the choice is unknown.
+   * This compares declared explicit prefix values, not the inherited
+   * environment or actual utility settings. It does not require a pipe. */
+  SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

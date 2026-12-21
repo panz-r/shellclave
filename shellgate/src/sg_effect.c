@@ -158,6 +158,46 @@ static bool valid_environment_name(const char *p, size_t n) {
   return true;
 }
 
+enum { ENV_PREFIX_WIDTH = 4 };
+
+/* Installation accepts the untrusted declaration. In a retained plan, the
+ * same splitter can extract its spans without allocating or copying text. */
+static SHELL_NONNULL(1, 3) size_t
+    split_env_profile(const char *spec, size_t length,
+                      sg_effect_operand_bytes_t *names) {
+  size_t count = 0;
+  const char *end = spec + length, *part = spec;
+  do {
+    if (count == ENV_PREFIX_WIDTH)
+      return 0;
+    const char *separator = memchr(part, ':', (size_t)(end - part));
+    const char *stop = separator ? separator : end;
+    names[count++] = (sg_effect_operand_bytes_t){part, (size_t)(stop - part)};
+    if (!separator)
+      return count;
+    part = separator + 1;
+  } while (true);
+}
+
+static bool valid_env_profile(const char *spec, size_t length) {
+  if (!spec || length < 3 ||
+      length > ENV_PREFIX_WIDTH * (SG_EFFECT_MAX_OPERAND_TEXT + 1u) - 1u)
+    return false;
+  sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+  size_t count = split_env_profile(spec, length, names);
+  if (count < 2)
+    return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (!valid_environment_name(names[i].data, names[i].length))
+      return false;
+    for (size_t j = 0; j < i; ++j)
+      if (names[i].length == names[j].length &&
+          !memcmp(names[i].data, names[j].data, names[i].length))
+        return false;
+  }
+  return true;
+}
+
 /* Installation rejects NULL, malformed names, embedded NULs and
  * assignments whose name or value exceeds the operand bound. */
 static bool valid_env_assignment(const char *p, size_t n) {
@@ -179,6 +219,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->required_umask;
   if (c->peer_policy)
     return false;
+  if (c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
+    return c->owner_policy && !c->required_umask &&
+           valid_env_profile(c->environment_precedence,
+                             c->environment_precedence_length);
   if (c->kind == SG_EFFECT_COMMAND_ENV_LITERAL)
     return c->owner_policy &&
            valid_env_assignment(c->environment_assignment,
@@ -308,6 +352,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
            unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE)
+    return r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->second.required_umask && !r->join && valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
+      r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL)
     return r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX && !r->join &&
@@ -1602,7 +1653,6 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   return SG_OK;
 }
 
-enum { ENV_PREFIX_WIDTH = 4 };
 typedef struct {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count;
@@ -2149,7 +2199,24 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
   }
 }
 
-/* Either document may be NULL when that endpoint omits the assignment. */
+/* Return the selected literal document, or NULL when an opaque or absent
+ * higher-priority setting blocks proof, or the whole profile is empty. */
+static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
+    const env_prefix_index_t *index, uint32_t owner) {
+  for (size_t j = 0; j < index->count; ++j) {
+    const shell_dep_doc_t *doc = index->latest[j][owner];
+    char decoded[SG_EFFECT_MAX_OPERAND_TEXT];
+    size_t length;
+    if (!doc || !shell_dep_doc_write_literal_prefix(doc, decoded,
+                                                    sizeof(decoded), &length))
+      return NULL;
+    if (length)
+      return doc;
+  }
+  return NULL;
+}
+
+/* Either document may be NULL when that endpoint has no proven value. */
 static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
                                          const shell_dep_doc_t *b) {
   char left[SG_EFFECT_MAX_OPERAND_TEXT], right[SG_EFFECT_MAX_OPERAND_TEXT];
@@ -2203,7 +2270,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                   env_prefix_index_t *index, pipe_endpoint_index_t *pipes,
                   command_subject_index_t *subjects, uint32_t *visits,
                   sg_effect_result_t *best, int *rank, bool *decided) {
-  bool agreement = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
+  bool precedence = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE;
+  bool agreement = step->rule.action != SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL;
   const char *name = step->rule.first.environment_name;
   size_t name_length = step->env_name_length;
   const char *value = agreement ? NULL : name + name_length + 1u;
@@ -2211,8 +2279,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       agreement
           ? 0
           : step->rule.first.environment_assignment_length - name_length - 1u;
-  sg_error_t error =
-      index_env_prefixes(graph, name, name_length, index, visits);
+  sg_error_t error;
+  if (precedence) {
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    size_t count = split_env_profile(
+        step->rule.first.environment_precedence,
+        step->rule.first.environment_precedence_length, names);
+    error = index_env_profile(graph, names, count, index, visits);
+  } else {
+    error = index_env_prefixes(graph, name, name_length, index, visits);
+  }
   if (error != SG_OK)
     return error;
 
@@ -2241,8 +2317,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       continue;
     fact_truth_t proof = FACT_YES;
     if (agreement) {
-      proof = literal_prefix_equal(index->latest[0][owner[0]],
-                                   index->latest[0][owner[1]]);
+      const shell_dep_doc_t *left = precedence
+                                        ? effective_env_prefix(index, owner[0])
+                                        : index->latest[0][owner[0]];
+      const shell_dep_doc_t *right = precedence
+                                         ? effective_env_prefix(index, owner[1])
+                                         : index->latest[0][owner[1]];
+      proof = literal_prefix_equal(left, right);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
         if (literal[owner[j]] == EFFECT_SUBJECT_UNTESTED)
@@ -4389,7 +4470,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
-        step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL) {
+        step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
+        step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
       bool decided = false;
       error = eval_pipe_env(step, graph, &env_prefix, &pipes, &subjects,
                             &visits, &best, &rank, &decided);
