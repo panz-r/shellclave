@@ -947,7 +947,22 @@ static void test_single_file_budget(void) {
   rule.join = SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
 
+  st_policy_t *branches = command_policy("discard_item a");
+  add_command_pattern(branches, "discard_item b");
+  sg_effect_rule_t paired[] = {rule, rule, rule};
+  for (size_t j = 0; j < 3; ++j) {
+    paired[j].id = 160 + j;
+    paired[j].join = 0;
+  }
+  paired[0].first.owner_policy = branches;
+  paired[1].first.owner_policy = branches;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 3) == SG_OK);
+  check(
+      gate,
+      "if probe; then discard_item a; else discard_item b; fi; discard_item c",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 162);
   sg_gate_free(gate);
+  st_policy_free(branches);
   st_policy_free(discard);
   st_policy_free(commands);
 }
