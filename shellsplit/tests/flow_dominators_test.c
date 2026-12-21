@@ -1308,7 +1308,7 @@ static void pipeline_status_keeps_effects_and_unknown_routes(void) {
 
 static void uncertified_pipelines_are_not_ordinary_steps(void) {
   static const char *const source[] = {
-      "[[ a == a ]] <input | [[ b == b ]] && proceed",
+      "[[ a == a ]] <\"$input\" | [[ b == b ]] && proceed",
       "time [[ a == a ]] | [[ b == b ]] && proceed",
       "[[ a == a ]] | [[ b == b ]] & proceed",
       "{ [[ a == a ]] ; } | [[ b == b ]] && proceed",
@@ -3364,7 +3364,7 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] <<< text && next",
       "[[ -n x ]] >\"$DEST\" && next",
       "time (( 1 )) >receipt && next",
-      "[[ -z x ]] >receipt | [[ -n x ]] && next",
+      "[[ -z x ]] >receipt | [[ -n x ]] >other && next",
       "[[ -n \"$mode\" ]] && next",
       "[[ -f config && -n \"$mode\" ]] && next",
   };
@@ -3418,14 +3418,14 @@ static void aggregate_passive_observations(void) {
 static void aggregate_pipeline_boundary(void) {
   static const struct {
     const char *source;
-    bool supported, invokes;
+    bool setup, invokes;
   } cases[] = {
-      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] && next", true, false},
-      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] || next", true, true},
-      {"[[ -n x && -n y ]] >receipt | [[ -f config && -z y ]] || next", false,
-       false},
-      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] >receipt || next", false,
-       false},
+      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] && next", false, false},
+      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] || next", false, true},
+      {"[[ -n x && -n y ]] >receipt | [[ -f config && -z y ]] || next", true,
+       true},
+      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] >receipt || next", true,
+       true},
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -3436,15 +3436,11 @@ static void aggregate_pipeline_boundary(void) {
     CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
                                           &graph) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&graph).valid);
-    CHECK(shell_flow_graph_build(&graph, &flow) == cases[t].supported);
-    if (!cases[t].supported) {
-      CHECK(!flow.point_count);
-      continue;
-    }
+    CHECK(shell_flow_graph_build(&graph, &flow));
     shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_command_index_build(&flow, &reached, &phases);
     CHECK(phases.invocation_count == (unsigned)cases[t].invokes);
-    CHECK(phases.setup_count == 0);
+    CHECK(phases.setup_count == (unsigned)cases[t].setup);
     unsigned file_tests = 0, pipelines = 0;
     for (uint32_t j = 0; j < graph.edge_count; ++j)
       file_tests += graph.edges[j].type == SHELL_EDGE_FILE_TEST;

@@ -344,10 +344,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         pipe_head[e->from] == pipe_head[e->to] &&
         parent[e->from] == parent[e->to])
       continue;
-    /* An invocation can retain its original write endpoint even if no
-     * predicate consumes the pipe. A terminal is not another status stage. */
+    /* A certified invocation or setup owner can retain an endpoint even
+     * when no predicate consumes the pipe. It adds no status stage. */
     if (e->type == SHELL_EDGE_PIPE && pipe_head[e->from] &&
-        shell_dep_pipeline_invocation(&from->cmd) &&
+        (shell_dep_pipeline_invocation(&from->cmd) ||
+         control_file_owner(from)) &&
         shell_dep_is_terminal_pipe(to) &&
         (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0)
       continue;

@@ -73,6 +73,9 @@ typedef struct {
  * only the external form admits literal arguments. Failed setup reaches
  * the same aggregate route
  * as a failed stage, without reaching its invocation or raw-return points.
+ * An otherwise passive run may have one certified pathname setup on a
+ * predicate instead of a command invocation. Its owner is recorded at
+ * the setup point, with aggregate status covering both possible outcomes.
  * No ordering among co-running stages or numeric status is established.
  * Unknown truth keeps both routes. The dependency graph's executor
  * preconditions still apply; no runtime option or variable value is assumed

@@ -34966,10 +34966,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool setup_pipeline =
         execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
         successor == SHELL_TYPE_PIPELINE;
-    bool file_redirections = !depth &&
-                             (range->kind == SHELL_COMMAND_SIMPLE ||
-                              (compound_command && !setup_pipeline)) &&
-                             !node->cmd.has_redirections && !range_backgrounded;
+    bool file_redirections =
+        !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
+        !node->cmd.has_redirections && !range_backgrounded;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
