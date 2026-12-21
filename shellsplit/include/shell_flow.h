@@ -27,6 +27,8 @@ typedef enum {
   /* Ordinary file setup of this owner, before the invocation or dispatch.
    * Neither successor establishes that any particular open took effect. */
   SHELL_FLOW_FILE_SETUP,
+  /* A local status test, not a command invocation or successful return. */
+  SHELL_FLOW_PREDICATE,
 } shell_flow_point_kind_t;
 
 typedef struct {
