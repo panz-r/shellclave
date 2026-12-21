@@ -36205,8 +36205,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             dep_bad_short_options(tokens, effective_command, "LP", false,
                                   NULL)) ||
            (umask && (mode.bad_operand ||
-                      dep_bad_short_options(tokens, effective_command, "Sp",
-                                            false, NULL))) ||
+                      (mode.transition == SHELL_DEP_UMASK_UNKNOWN &&
+                       dep_bad_short_options(tokens, effective_command, "Sp",
+                                             false, NULL)))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
             dep_bad_short_options(tokens, effective_command, "dms", false,
                                   NULL)) ||
