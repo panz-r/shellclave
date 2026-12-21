@@ -2287,8 +2287,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   operand_storage_t storage;
   char path[SG_EFFECT_MAX_PATH + 1u];
   file_target_keys_t keys;
-  memset(keys.slots, 0, sizeof(keys.slots));
-  keys.used = 0;
+  bool command = selector->kind == SG_EFFECT_COMMAND;
+  bool one_key = command || selector->path != NULL;
+  if (!one_key) {
+    memset(keys.slots, 0, sizeof(keys.slots));
+    keys.used = 0;
+  }
   keys.count = 0;
   unsigned size = flow ? flow->point_count : graph->node_count;
   memset(labels, 0, size);
@@ -2299,11 +2303,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *doc;
     fact_truth_t match =
-        selector->kind == SG_EFFECT_COMMAND
-            ? retry_command_subject(subjects, &graph->nodes[owner],
-                                    selector->owner_policy, &error)
-            : selected_file_operand(graph, owner, selector, &storage, &doc,
-                                    &error, subjects);
+        command ? retry_command_subject(subjects, &graph->nodes[owner],
+                                        selector->owner_policy, &error)
+                : selected_file_operand(graph, owner, selector, &storage, &doc,
+                                        &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -2312,7 +2315,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       witness = owner;
       break;
     }
-    if (selector->kind == SG_EFFECT_COMMAND || selector->path) {
+    if (one_key) {
       /* A command class or an already compared exact path has one key. */
       keys.count = labels[i] = 1;
       continue;
