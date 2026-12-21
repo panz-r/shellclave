@@ -5716,6 +5716,12 @@ static void test_fixed_builtin_prior_success(void) {
   check(gate, "true | [[ a != a ]] || deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! [[ a == a ]] | false && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "false | [[ a != a ]] && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true | [[ a == a ]] || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a != a ]] && true | [[ a == a ]]; deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "true | false && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        479);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(target);
