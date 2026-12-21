@@ -763,21 +763,29 @@ static SHELL_NONNULL(2, 3) shell_flow_visit_t
 /* Probe each outcome separately, not just whether either exit is reachable.
  * All raw failures select the else arm in the conditional fixture. */
 static void negated_file_setup(void) {
-  static const char *scripts[] = {
-      "! { verify; } >log <config",
-      "! if probe; then verify; else inspect; fi <config >log",
-      "! case build in build) verify;; esac >log <config",
-      "! case \"$mode\" in build) verify;; *) inspect;; esac <config",
-      "! ! { verify; } >log",
-      "! ! if probe; then verify; else inspect; fi <config",
-      "! ! case build in build) verify;; esac <config",
+  static const struct {
+    const char *script;
+    bool negated;
+    bool trailing_empty;
+  } cases[] = {
+      {"! { verify; } >log <config", true, false},
+      {"! if probe; then verify; else inspect; fi <config >log", true, false},
+      {"! case build in build) verify;; esac >log <config", true, false},
+      {"! case \"$mode\" in build) verify;; *) inspect;; esac <config", true,
+       false},
+      {"! case a in a) inspect;& b) ;& c) verify;; esac >log", true, false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac >log", true, true},
+      {"! ! { verify; } >log", false, false},
+      {"! ! if probe; then verify; else inspect; fi <config", false, false},
+      {"! ! case build in build) verify;; esac <config", false, false},
+      {"! ! case a in a) inspect;& b) verify;& c) ;; esac >log", false, true},
   };
   static shell_dep_graph_t dep;
-  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     shell_flow_graph_t flow;
-    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
-                                          "/project", NULL,
-                                          &dep) == SHELL_DEP_OK);
+    const char *script = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&dep).valid);
     CHECK(shell_flow_graph_build(&dep, &flow));
     const shell_flow_point_t *setup =
@@ -793,7 +801,8 @@ static void negated_file_setup(void) {
       CHECK(shell_flow_walk(&flow, setup->successor[0], probe_normal_compound,
                             &normal));
       CHECK(normal.invoked);
-      CHECK(normal.exit_success == ((raw != 0) != (t < 4)));
+      bool body_success = raw != 0 || cases[t].trailing_empty;
+      CHECK(normal.exit_success == (body_success != cases[t].negated));
       CHECK(normal.exit_failure != normal.exit_success);
     }
   }

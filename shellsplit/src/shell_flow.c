@@ -2,11 +2,36 @@
 
 #include <string.h>
 
+/* Keep the normalization boundary separate from point layout and linking.
+ * Both consume the same status recipe, not separate readings of the node. */
+typedef enum {
+  CONTROL_NONE,
+  CONTROL_RETURN,
+  CONTROL_MAY_EXIT,
+  CONTROL_MUST_EXIT,
+  CONTROL_LIST,
+  CONTROL_IF,
+  CONTROL_CASE,
+  CONTROL_ORDERED_CASE,
+} control_stage_kind_t;
+
+enum {
+  CONTROL_SETUP = 1u << 0,
+  CONTROL_NEGATED = 1u << 1,
+  CONTROL_EMPTY_CASE = 1u << 2,
+  CONTROL_TRAILING_EMPTY = 1u << 3,
+};
+
+typedef struct {
+  uint8_t kind, flags, case_bodies;
+} control_stage_t;
+
 /* IDs are biased by one so zero means no stage. A group is one root-list
  * stage; its status lists are not successive commands in that list. */
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
 typedef struct {
   uint8_t head, stage_count;
+  control_stage_t stages[SHELL_DEP_MAX_NODES];
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
   uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];
@@ -80,6 +105,39 @@ static SHELL_NONNULL(1) bool control_case_excluded(
   return control_entry(node) == SHELL_DEP_STATUS_CASE_EXCLUDED;
 }
 
+static SHELL_NONNULL(1) control_stage_t
+    control_status_recipe(const shell_dep_node_t *node) {
+  if (node->type == SHELL_NODE_CMD) {
+    control_stage_kind_t kind = CONTROL_RETURN;
+    if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
+      kind = CONTROL_MAY_EXIT;
+    else if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST)
+      kind = CONTROL_MUST_EXIT;
+    return (control_stage_t){
+        .kind = kind,
+        .flags = (node->cmd.status_file_redirections ? CONTROL_SETUP : 0) |
+                 (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+  }
+  control_stage_kind_t kind = CONTROL_LIST;
+  if (node->group.kind == SHELL_GROUP_IF)
+    kind = CONTROL_IF;
+  else if (node->group.kind == SHELL_GROUP_CASE)
+    kind =
+        node->group.status_case_ordered ? CONTROL_ORDERED_CASE : CONTROL_CASE;
+  return (control_stage_t){
+      .kind = kind,
+      .flags =
+          (node->group.status_file_redirections ? CONTROL_SETUP : 0) |
+          (node->group.pipeline_negated ? CONTROL_NEGATED : 0) |
+          (node->group.status_case_empty ? CONTROL_EMPTY_CASE : 0) |
+          (node->group.status_case_trailing_empty ? CONTROL_TRAILING_EMPTY : 0),
+      .case_bodies = node->group.status_case_body_count};
+}
+
+static unsigned control_case_outcomes(control_stage_t recipe) {
+  return recipe.case_bodies + (unsigned)!!(recipe.flags & CONTROL_EMPTY_CASE);
+}
+
 enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
 
 static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
@@ -107,6 +165,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
           control_foreground_stage(node)))
       return false;
     stage[i] = CONTROL_STAGE;
+    model->stages[i] = control_status_recipe(node);
     has_groups |= node->type == SHELL_NODE_GROUP;
     ++model->stage_count;
   }
@@ -230,9 +289,8 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       if (!entry && incoming[i])
         continue;
       uint8_t gidx = parent[i] - 1u;
-      uint8_t kind = g->nodes[gidx].group.kind;
-      if (kind == SHELL_GROUP_CASE &&
-          g->nodes[gidx].group.status_case_ordered) {
+      uint8_t kind = model->stages[gidx].kind;
+      if (kind == CONTROL_ORDERED_CASE) {
         /* A predecessor ID is independent of graph publication order. */
         if (entry & SHELL_DEP_STATUS_CASE_PREVIOUS) {
           uint8_t previous = entry & (SHELL_DEP_STATUS_CASE_PREVIOUS - 1u);
@@ -246,7 +304,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
             return false;
           model->body[gidx] = id;
         }
-      } else if (kind == SHELL_GROUP_CASE) {
+      } else if (kind == CONTROL_CASE) {
         if (entry)
           return false;
         uint8_t previous = case_tail[gidx];
@@ -255,7 +313,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         else
           model->body[gidx] = id;
         case_tail[gidx] = id;
-      } else if (kind != SHELL_GROUP_IF) {
+      } else if (kind != CONTROL_IF) {
         if (entry || model->body[gidx])
           return false;
         model->body[gidx] = id;
@@ -292,7 +350,6 @@ _Static_assert(SHELL_DEP_MAX_NODES < SHELL_FLOW_NO_OWNER, "flow owner IDs");
 
 typedef struct {
   shell_flow_graph_t *out;
-  const shell_dep_graph_t *dep;
   const control_shape_t *shape;
   uint16_t terminated;
   uint16_t base[SHELL_DEP_MAX_NODES];
@@ -349,26 +406,25 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, stage - 1u,
                      connector == SHELL_EDGE_AND ? failure : success);
 
-      const shell_dep_node_t *node = &b->dep->nodes[i];
-      bool compound = node->type == SHELL_NODE_GROUP;
+      control_stage_t recipe = shape->stages[i];
+      bool setup = recipe.flags & CONTROL_SETUP;
       /* Foreground compound setup can fail before the dispatcher, so
        * its failure bypasses both the body and normal result inversion. */
       uint16_t setup_failure = failure;
-      if (compound ? node->group.pipeline_negated
-                   : node->cmd.pipeline_negated) {
+      if (recipe.flags & CONTROL_NEGATED) {
         uint16_t swap = success;
         success = failure;
         failure = swap;
       }
-      if (!compound) {
+      if (recipe.kind <= CONTROL_MUST_EXIT) {
         uint16_t invoke = stage;
-        if (node->cmd.status_file_redirections) {
+        if (setup) {
           control_link(out, stage, ++invoke);
           control_link(out, stage, failure);
         }
-        if (node->cmd.status_shell_exit != SHELL_DEP_SHELL_EXIT_NONE) {
+        if (recipe.kind != CONTROL_RETURN) {
           control_link(out, invoke, b->terminated);
-          if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY) {
+          if (recipe.kind == CONTROL_MAY_EXIT) {
             control_link(out, invoke, invoke + 1u);
             control_link(out, invoke + 1u, failure);
           }
@@ -381,12 +437,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       uint8_t body = shape->body[i];
-      if (node->group.status_case_ordered) {
-        unsigned remaining = node->group.status_case_body_count;
+      if (recipe.kind == CONTROL_ORDERED_CASE) {
+        unsigned remaining = recipe.case_bodies;
         if (!body || remaining < 2)
           return false;
         control_link(out, stage, b->base[body - 1u]);
-        if (node->group.status_file_redirections)
+        if (setup)
           control_link(out, stage, setup_failure);
         for (; body; body = shape->case_next_body[body - 1u]) {
           if (!remaining || ++scheduled > shape->stage_count)
@@ -395,17 +451,16 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           uint8_t next = shape->case_next_body[body - 1u];
           uint16_t yes = next ? b->base[next - 1u] : success;
           uint16_t no =
-              next || node->group.status_case_trailing_empty ? yes : failure;
+              next || (recipe.flags & CONTROL_TRAILING_EMPTY) ? yes : failure;
           work[count++] = (control_list_job_t){yes, no, body};
         }
         if (remaining)
           return false;
         continue;
       }
-      if (node->group.kind == SHELL_GROUP_CASE) {
-        unsigned remaining = node->group.status_case_body_count;
-        unsigned outcomes = remaining + node->group.status_case_empty;
-        bool setup = node->group.status_file_redirections;
+      if (recipe.kind == CONTROL_CASE) {
+        unsigned remaining = recipe.case_bodies;
+        unsigned outcomes = control_case_outcomes(recipe);
         /* An ordinary open failure precedes selection and is not inverted.
          * A singleton can share the setup point's successful edge directly. */
         if (setup && outcomes > 1) {
@@ -418,7 +473,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
          * routers for k outcomes (one entry for the singleton). Only the
          * internal points are stored here; leaves are existing continuations.
          */
-        if (node->group.status_case_empty) {
+        if (recipe.flags & CONTROL_EMPTY_CASE) {
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u), success);
           ++leaf;
         }
@@ -430,7 +485,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                        b->base[body - 1u]);
           ++leaf;
           uint16_t body_failure =
-              node->group.status_case_trailing_empty ? success : failure;
+              (recipe.flags & CONTROL_TRAILING_EMPTY) ? success : failure;
           work[count++] = (control_list_job_t){success, body_failure, body};
         }
         if (remaining)
@@ -446,9 +501,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       control_link(out, stage, b->base[body - 1u]);
       /* Setup precedes both branch selection and brace body execution.
        * Failure is not the successful no-arm result of a conditional. */
-      if (node->group.status_file_redirections)
+      if (setup)
         control_link(out, stage, setup_failure);
-      if (node->group.kind != SHELL_GROUP_IF) {
+      if (recipe.kind != CONTROL_IF) {
         if (++scheduled > shape->stage_count)
           return false;
         work[count++] = (control_list_job_t){success, failure, body};
@@ -487,7 +542,7 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
   if (!control_shape_build(graph, &shape))
     return false;
 
-  control_builder_t build = {.out = out, .dep = graph, .shape = &shape};
+  control_builder_t build = {.out = out, .shape = &shape};
   uint16_t used = 3;
   bool has_termination = false;
   out->points[SHELL_FLOW_ENTRY_ID] = (shell_flow_point_t){
@@ -497,45 +552,40 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
   out->points[SHELL_FLOW_EXIT_FAILURE_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_EXIT_FAILURE, .owner = SHELL_FLOW_NO_OWNER};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
-    const shell_dep_node_t *node = &graph->nodes[i];
-    if ((node->type != SHELL_NODE_CMD && node->type != SHELL_NODE_GROUP) ||
-        control_case_excluded(node))
+    control_stage_t recipe = shape.stages[i];
+    if (recipe.kind == CONTROL_NONE)
       continue;
     if (control_conditional(shape.connector[i]))
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
-    if (node->type == SHELL_NODE_GROUP) {
+    bool setup = recipe.flags & CONTROL_SETUP;
+    if (recipe.kind >= CONTROL_LIST) {
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
-          .kind = node->group.status_file_redirections ? SHELL_FLOW_FILE_SETUP
-                                                       : SHELL_FLOW_ROUTE};
-      unsigned outcomes = node->group.status_case_ordered
-                              ? 1u
-                              : (unsigned)node->group.status_case_body_count +
-                                    node->group.status_case_empty;
+          .kind = setup ? SHELL_FLOW_FILE_SETUP : SHELL_FLOW_ROUTE};
+      unsigned outcomes =
+          recipe.kind == CONTROL_CASE ? control_case_outcomes(recipe) : 1u;
       /* Each extra route is backed by a distinct nonempty direct body.
        * Bodies belong to only one group, so this stays within the point bound.
        */
       for (unsigned routed = 2; routed < outcomes; ++routed)
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
-      if (outcomes > 1 && node->group.status_file_redirections)
+      if (outcomes > 1 && setup)
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
-    } else if (node->cmd.status_file_redirections) {
+      continue;
+    }
+    if (setup)
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
                                                  .kind = SHELL_FLOW_FILE_SETUP};
-    }
-    if (node->type == SHELL_NODE_CMD) {
-      out->points[used++] =
-          (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
-      uint8_t exits = node->cmd.status_shell_exit;
-      has_termination |= exits != SHELL_DEP_SHELL_EXIT_NONE;
-      if (exits == SHELL_DEP_SHELL_EXIT_NONE)
-        out->points[used++] = (shell_flow_point_t){
-            .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
-      if (exits != SHELL_DEP_SHELL_EXIT_MUST)
-        out->points[used++] = (shell_flow_point_t){
-            .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
-    }
+    out->points[used++] =
+        (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
+    has_termination |= recipe.kind != CONTROL_RETURN;
+    if (recipe.kind == CONTROL_RETURN)
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
+    if (recipe.kind != CONTROL_MUST_EXIT)
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
   }
   /* Each admitted exit replaces at least one return point, so one
    * shared termination sink fits in the existing point bound. */
