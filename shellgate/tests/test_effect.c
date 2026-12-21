@@ -5775,6 +5775,14 @@ static void test_umask_policy(void) {
   check(gate, "umask 000; umask 077 <config || create", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4791);
   check(gate, "umask 077 | create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check(gate, "umask 077; false | [[ a == a ]] && create", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "umask 022; false | [[ a == a ]] && create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4791);
+  check(gate, "umask 022; true | [[ a != a ]] && create", SG_EFFECT_NO_MATCH, 0,
+        0);
   check(gate, "(umask 077); create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "umask 077; probe", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "umask go=; create", SG_EFFECT_NO_MATCH, 0, 0);
