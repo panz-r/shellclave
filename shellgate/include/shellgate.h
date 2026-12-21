@@ -395,7 +395,12 @@ typedef enum {
    * not whether the verifier itself succeeded. A missing proof contributes
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,
-   * not a runtime guarantee or executable identity check. */
+   * not a runtime guarantee or executable identity check.
+   * Alternatively both clauses are COMMAND_KEY, with no join. Every
+   * selected invocation of the first command must follow a raw successful
+   * return from the second with the same declared byte key on each modeled
+   * route. A missing key, unsupported route or possible bypass leaves the
+   * requirement unproved. This compares operands, not artifact versions. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   /* first describes creation, second cleanup; join must be JOIN_FILE.
    * After a matched creator's successful return, every route to a modeled
