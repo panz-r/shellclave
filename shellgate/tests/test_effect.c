@@ -491,6 +491,12 @@ static void test_declared_pipe_producer(void) {
         edge->target_fd == 0 && edge->to == got.first_owner &&
         edge->from == got.second_owner);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 986);
+  check_with_limits(gate, "feed; worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed; other | worker --batch", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
