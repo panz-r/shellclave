@@ -2733,6 +2733,31 @@ static void predicate_file_setup_points(void) {
   }
 }
 
+static void negated_predicate_file_setup(void) {
+  const char *const scripts[] = {"! [[ -z ready ]] <config",
+                                 "! (( 0 )) >receipt",
+                                 "! ! [[ -n ready ]] 2>>trace"};
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    uint16_t at = flow.points[SHELL_FLOW_ENTRY_ID].successor[0];
+    CHECK(flow.points[at].kind == SHELL_FLOW_FILE_SETUP);
+    CHECK(flow.points[at].successor[1] == SHELL_FLOW_EXIT_FAILURE_ID);
+    const shell_flow_point_t *test = &flow.points[flow.points[at].successor[0]];
+    CHECK(test->kind == SHELL_FLOW_PREDICATE && test->successor_count == 1);
+    CHECK(test->successor[0] == SHELL_FLOW_EXIT_SUCCESS_ID);
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2776,6 +2801,7 @@ int main(void) {
   first_point_overlap();
   literal_local_predicate();
   predicate_file_setup_points();
+  negated_predicate_file_setup();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
