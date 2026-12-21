@@ -134,7 +134,10 @@ static SHELL_NONNULL(1, 2) void publish_dominator_tree(
 
   uint16_t depth = 1, clock = 1;
   w->work[0] = 1;
-  out->preorder[w->vertex[1]] = clock++;
+  uint16_t root = w->vertex[1];
+  if (root != SHELL_FLOW_NO_POINT)
+    out->preorder[root] = clock++;
+
   while (depth) {
     uint16_t v = w->work[depth - 1u], child = w->head[v];
     if (child) {
@@ -142,35 +145,57 @@ static SHELL_NONNULL(1, 2) void publish_dominator_tree(
       out->preorder[w->vertex[child]] = clock++;
       w->work[depth++] = child;
     } else {
-      out->subtree_end[w->vertex[v]] = clock;
+      if (w->vertex[v] != SHELL_FLOW_NO_POINT)
+        out->subtree_end[w->vertex[v]] = clock;
       --depth;
     }
   }
 }
 
-void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
-                                         const shell_flow_reverse_t *reverse,
-                                         uint16_t start,
-                                         shell_flow_dominators_t *out) {
+static inline SHELL_NONNULL(1, 2, 4) void build_dominator_view(
+    const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
+    uint16_t start, shell_flow_dominators_t *out, point_span_t roots) {
   dominator_work_t w;
   /* During construction, preorder carries the DFS numbering by point ID. */
   uint16_t *number = out->preorder;
   memset(number, 0, graph->point_count * sizeof *number);
   memset(out->immediate, 0xff, graph->point_count * sizeof *out->immediate);
-  uint16_t count =
-      number_reachable(graph, reverse, start, number, &w, (point_span_t){0});
+  uint16_t count = number_reachable(graph, reverse, start, number, &w, roots);
+  bool backward = roots.count != 0;
+  /* The reversed DFS starts at the virtual point; account for its edge
+   * into every completion seed, even when DFS first reached it elsewhere. */
+  shell_flow_point_set_t completion = {0};
+  for (uint16_t r = 0; r < roots.count; ++r)
+    shell_flow_point_insert(&completion, roots.points[r]);
   memset(w.head, 0, (count + 1u) * sizeof *w.head);
   memset(w.ancestor, 0, (count + 1u) * sizeof *w.ancestor);
   for (uint16_t v = 1; v <= count; ++v)
     w.label[v] = w.semi[v] = v;
   for (uint16_t v = count; v > 1; --v) {
     uint16_t point = w.vertex[v];
-    point_span_t predecessors = edge_span(graph, reverse, point, true);
+    point_span_t predecessors = edge_span(graph, reverse, point, !backward);
     for (uint16_t i = 0; i < predecessors.count; ++i)
       consider_predecessor(&w, v, number[predecessors.points[i]]);
+    if (backward && shell_flow_point_contains(&completion, point))
+      w.semi[v] = 1;
     finish_vertex(&w, v);
   }
   publish_dominator_tree(out, &w, count);
+}
+
+void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
+                                         const shell_flow_reverse_t *reverse,
+                                         uint16_t start,
+                                         shell_flow_dominators_t *out) {
+  build_dominator_view(graph, reverse, start, out, (point_span_t){0});
+}
+
+void shell_flow_postdominators_build(const shell_flow_graph_t *graph,
+                                     const shell_flow_reverse_t *reverse,
+                                     const uint16_t *roots, uint16_t root_count,
+                                     shell_flow_dominators_t *out) {
+  build_dominator_view(graph, reverse, 0, out,
+                       (point_span_t){roots, root_count});
 }
 
 void shell_flow_dominators_build(const shell_flow_graph_t *graph,

@@ -310,6 +310,23 @@ void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
                                          shell_flow_dominators_t *out)
     SHELL_NONNULL(1, 2, 4);
 
+/* Build an exit-relative postdominator tree using the existing reversed
+ * adjacency. The nonempty roots span names the completion points, with the
+ * same bounds and ownership as shell_flow_walk_reverse. The virtual exit
+ * has no public ID. A point whose only immediate postdominator is virtual
+ * reports NO_POINT, as does a point unable to reach any supplied exit.
+ *
+ * With this index, reachable means "can reach a supplied completion point",
+ * and dominates(a, b) means all modeled paths from b to such a point pass
+ * through a. This does not rule out nontermination or prove runtime
+ * feasibility. Neither the graph nor its reverse adjacency is copied or
+ * retained. out must not overlap graph, reverse, or roots. */
+void shell_flow_postdominators_build(const shell_flow_graph_t *graph,
+                                     const shell_flow_reverse_t *reverse,
+                                     const uint16_t *roots, uint16_t root_count,
+                                     shell_flow_dominators_t *out)
+    SHELL_NONNULL(1, 2, 3, 5);
+
 /* Query a result built for these point IDs. All take constant time. The
  * start and unreachable points have no immediate dominator. A reachable
  * point dominates itself. */
