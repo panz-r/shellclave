@@ -264,9 +264,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       if (from->type != SHELL_NODE_CMD ||
           !shell_flow_is_status_recipe(model->stages[e->from].kind) ||
           to->type != SHELL_NODE_FILE_COMPARISON ||
-          to->file_comparison.predicates !=
-              shell_dep_conditional_file_comparison(
-                  from->cmd.conditional_predicate) ||
+          (!(model->stages[e->from].flags & CONTROL_AGGREGATE) &&
+           to->file_comparison.predicates !=
+               shell_dep_conditional_file_comparison(
+                   from->cmd.conditional_predicate)) ||
           (comparisons[e->to] & CONTROL_COMPARE_OWNER))
         return false;
       comparisons[e->to] |= CONTROL_COMPARE_OWNER;
