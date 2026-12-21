@@ -849,22 +849,23 @@ static bool operand_prefix(const char *p, size_t n,
  * the caller's framing buffer. */
 static SHELL_NONNULL(1, 4) bool framed_operand_view(
     const char *frames, size_t frame_length, size_t index,
-    shell_netstring_view_t *field) {
+    shell_netstring_view_t *field, shell_netstring_view_t *predecessor) {
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, frame_length);
-  for (size_t j = 0; j <= index; ++j)
+  for (size_t j = 0; j <= index; ++j) {
     if (shell_netstring_iter_next(&iter, field) != SHELL_NETSTRING_OK)
       return false;
+    if (predecessor && j + 1u == index)
+      *predecessor = *field;
+  }
   return true;
 }
 
-static SHELL_NONNULL(1, 4, 6) bool copy_framed_operand(const char *frames,
-                                                       size_t frame_length,
-                                                       size_t index, char *word,
-                                                       size_t capacity,
-                                                       size_t *length) {
+static SHELL_NONNULL(1, 4, 6) bool copy_framed_operand(
+    const char *frames, size_t frame_length, size_t index, char *word,
+    size_t capacity, size_t *length, shell_netstring_view_t *predecessor) {
   shell_netstring_view_t field;
-  if (!framed_operand_view(frames, frame_length, index, &field) ||
+  if (!framed_operand_view(frames, frame_length, index, &field, predecessor) ||
       field.payload_length > capacity ||
       memchr(field.payload, 0, field.payload_length))
     return false;
@@ -896,7 +897,7 @@ static SHELL_NONNULL(1, 4, 6) bool copy_certified_field(
     size_t *length, size_t index) {
   if (certified_word_width(value) > 1u)
     return copy_framed_operand(value->netargv, value->length, index, word,
-                               capacity, length);
+                               capacity, length, NULL);
   return decode_arg(cmd, token, word, capacity, length, value);
 }
 
@@ -992,7 +993,7 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   if (!index)
     return true;
   if (!copy_framed_operand((const char *)argv, cursor.used, index, word,
-                           capacity, &selection->length))
+                           capacity, &selection->length, NULL))
     return true;
   selection->slot = (uint32_t)index;
   return true;
