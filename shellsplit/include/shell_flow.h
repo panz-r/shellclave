@@ -89,6 +89,22 @@ static inline SHELL_NONNULL(1) uint16_t
              : SHELL_FLOW_NO_POINT;
 }
 
+/* Fill roots with the model's success and failure sinks, plus the
+ * termination sink if present. graph is a successful build, and roots is
+ * separate writable storage for three IDs. Return the number of roots.
+ * An exit can be represented yet unreachable from the entry. */
+static inline SHELL_NONNULL(1, 2) uint16_t
+    shell_flow_completion_roots(const shell_flow_graph_t *graph,
+                                uint16_t roots[3]) {
+  roots[0] = SHELL_FLOW_EXIT_SUCCESS_ID;
+  roots[1] = SHELL_FLOW_EXIT_FAILURE_ID;
+  uint16_t termination = shell_flow_termination_point(graph);
+  if (termination == SHELL_FLOW_NO_POINT)
+    return 2;
+  roots[2] = termination;
+  return 3;
+}
+
 typedef enum {
   SHELL_FLOW_FOLLOW, /* Continue from this point. */
   SHELL_FLOW_CUT,    /* Visit this point but do not traverse its successors. */

@@ -1454,11 +1454,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
       shell_flow_reverse_build(flow, reverse);
       *reversed = true;
     }
-    uint16_t roots[] = {SHELL_FLOW_EXIT_SUCCESS_ID, SHELL_FLOW_EXIT_FAILURE_ID,
-                        shell_flow_termination_point(flow)};
+    uint16_t roots[3];
+    uint16_t root_count = shell_flow_completion_roots(flow, roots);
     shell_flow_point_set_t bypass;
-    shell_flow_reverse_cut_index(flow, reverse, roots,
-                                 roots[2] == SHELL_FLOW_NO_POINT ? 2 : 3, &cuts,
+    shell_flow_reverse_cut_index(flow, reverse, roots, root_count, &cuts,
                                  &bypass);
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t i = commands->success[j];

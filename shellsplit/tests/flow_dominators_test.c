@@ -825,6 +825,13 @@ static void command_phase_index(void) {
     CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
                                           NULL, &dep) == SHELL_DEP_OK);
     CHECK(shell_flow_graph_build(&dep, &flow));
+    uint16_t roots[3];
+    uint16_t roots_count = shell_flow_completion_roots(&flow, roots);
+    CHECK(roots_count == (t == 2 ? 3 : 2));
+    CHECK(roots[0] == SHELL_FLOW_EXIT_SUCCESS_ID);
+    CHECK(roots[1] == SHELL_FLOW_EXIT_FAILURE_ID);
+    if (roots_count == 3)
+      CHECK(flow.points[roots[2]].kind == SHELL_FLOW_EXIT_TERMINATED);
     for (uint16_t start = 0; start < flow.point_count; ++start) {
       bool reachable[SHELL_FLOW_MAX_POINTS];
       closure(&flow, start, SHELL_FLOW_NO_POINT, reachable);
