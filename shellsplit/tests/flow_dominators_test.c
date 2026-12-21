@@ -2464,6 +2464,53 @@ static void fixed_builtin_skips(void) {
   }
 }
 
+static void fixed_return_omissions(void) {
+  static const char *const scripts[] = {
+      "./true",    "command -v true",   "builtin nonexistent",
+      "exec true", "time true",         "false | true",
+      "true &",    "echo \"$(false)\"",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    for (uint32_t i = 0; i < graph.node_count; ++i)
+      if (graph.nodes[i].type == SHELL_NODE_CMD)
+        CHECK(!graph.nodes[i].cmd.status_builtin_return);
+  }
+  const char resumed[] = "true \"$(false)\"";
+  CHECK(shellsplit_test_dep_graph_parse(resumed, sizeof resumed - 1u,
+                                        "/project", NULL,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  bool parent = false, child = false;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    if (node->cmd.token_lens[0] == 4 &&
+        memcmp(node->cmd.tokens[0], "true", 4) == 0) {
+      CHECK(node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS);
+      parent = true;
+    } else if (node->cmd.token_lens[0] == 5 &&
+               memcmp(node->cmd.tokens[0], "false", 5) == 0) {
+      CHECK(node->cmd.status_builtin_return == SHELL_DEP_RETURN_UNPROVED);
+      child = true;
+    }
+  }
+  CHECK(parent && child);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_tokens_per_cmd = 1;
+  const char truncated[] = "true more";
+  CHECK(shellsplit_test_dep_graph_parse(truncated, sizeof truncated - 1u,
+                                        "/project", &limits,
+                                        &graph) == SHELL_DEP_ETRUNC);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(!graph.nodes[0].cmd.status_builtin_return);
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2472,6 +2519,7 @@ int main(void) {
   component_capacity();
   fixed_builtin_points();
   fixed_builtin_skips();
+  fixed_return_omissions();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
