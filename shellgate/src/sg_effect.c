@@ -191,6 +191,15 @@ static SHELL_NONNULL(1) bool unary_effect_rule(const sg_effect_rule_t *r) {
          !r->second.peer_policy && !r->second.operand_model;
 }
 
+/* Operand projections in these obligations must bind the same lexical
+ * key. Validation of the clauses themselves is separate. */
+static SHELL_NONNULL(1,
+                     2) bool same_required_path(const sg_effect_clause_t *a,
+                                                const sg_effect_clause_t *b) {
+  return a->path && b->path && a->path_length == b->path_length &&
+         !memcmp(a->path, b->path, a->path_length);
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   switch (r->outcome) {
   case SG_VERDICT_REVIEW:
@@ -249,9 +258,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
-           valid_clause(&r->second) && r->first.path && r->second.path &&
-           r->first.path_length == r->second.path_length &&
-           !memcmp(r->first.path, r->second.path, r->first.path_length);
+           valid_clause(&r->second) &&
+           same_required_path(&r->first, &r->second);
   if (r->join & SG_EFFECT_JOIN_OPERANDS)
     return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
            valid_clause(&r->second) &&
