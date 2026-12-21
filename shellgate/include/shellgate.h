@@ -190,8 +190,9 @@ typedef enum {
   SG_EFFECT_COMMAND_DESTINATION_IS,
   /* A declared lexical file operand, not an observed file effect. A
    * restriction may match a selected command naming a protected path.
-   * Both cleanup clauses name the same absolute lexical path; the single-
-   * file budget omits the path. Each clause requires an owner policy
+   * Cleanup clauses either name the same absolute lexical path or both
+   * omit it to match each created identity against its own cleanup. The
+   * single-file budget omits the path. Each clause requires an owner policy
    * and operand model. */
   SG_EFFECT_COMMAND_FILE_OPERAND,
   /* Positive descriptor routes from the producer's fd 1 or 2 to the
@@ -339,7 +340,9 @@ typedef enum {
    * After a matched creator's successful return, every route to a modeled
    * exit must encounter an invocation matching the cleanup clause. The
    * owner policies select relevant forms; the shape policies certify the
-   * operands. An unknown creator, unsupported flow, or possible bypass
+   * operands. With neither path configured, the proof uses the resolved
+   * lexical operands as per-resource keys; an exhausted key arena leaves
+   * the proof unknown. An unknown creator, unsupported flow, or possible bypass
    * contributes UNKNOWN and the configured outcome. This tests an attempt
    * for an exact lexical path, not deletion success, filesystem identity,
    * cleanup after a failed creator, or unmodeled runtime termination. */

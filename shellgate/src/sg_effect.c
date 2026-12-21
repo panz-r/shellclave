@@ -265,7 +265,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) &&
-           same_required_path(&r->first, &r->second);
+           (same_required_path(&r->first, &r->second) ||
+            (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT && !r->first.path &&
+             !r->second.path));
   if (r->join & SG_EFFECT_JOIN_OPERANDS)
     return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
            valid_clause(&r->second) &&
@@ -2678,6 +2680,99 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Both selectors are path-free. Intern only keys mentioned by creators;
+ * a cleanup for any other key cannot discharge a selected obligation. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
+    eval_keyed_cleanup(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       const shell_flow_graph_t *flow,
+                       const shell_flow_command_index_t *commands,
+                       const shell_flow_point_set_t *reached,
+                       cleanup_flow_index_t *index,
+                       flow_order_cache_t *schedule, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank,
+                       command_subject_index_t *subjects) {
+  unsigned size = flow->point_count;
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += size;
+  file_target_keys_t keys;
+  file_target_keys_init(&keys);
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  shell_flow_owner_set_t can_succeed = {0};
+  for (uint16_t j = 0; j < commands->success_count; ++j)
+    shell_flow_owner_insert(&can_succeed,
+                            flow->points[commands->success[j]].owner);
+  uint8_t created[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t observe[SHELL_FLOW_MAX_POINTS], stop[SHELL_FLOW_MAX_POINTS];
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint8_t owner = flow->points[commands->invocation[j]].owner;
+    const shell_dep_doc_t *doc;
+    fact_truth_t match = selected_file_operand(
+        graph, owner, &step->rule.first, &storage, &doc, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_NO)
+      continue;
+    if (match != FACT_YES) {
+      witness = owner;
+      goto done;
+    }
+    if (!shell_flow_owner_contains(&can_succeed, owner))
+      continue; /* A known failed creation cannot incur this obligation. */
+    created[owner] = projected_file_target(graph, doc, &keys, true);
+    if (!created[owner]) {
+      witness = owner;
+      goto done;
+    }
+  }
+  if (!keys.count)
+    return SG_OK;
+
+  memset(observe, 0, size);
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t p = commands->success[j];
+    observe[p] = created[flow->points[p].owner];
+  }
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += size;
+
+  memset(stop, 0, size);
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t p = commands->invocation[j];
+    const shell_dep_doc_t *doc;
+    fact_truth_t match =
+        selected_file_operand(graph, flow->points[p].owner, &step->rule.second,
+                              &storage, &doc, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_YES)
+      stop[p] = projected_file_target(graph, doc, &keys, false);
+  }
+
+  ensure_cleanup_exits(flow, index);
+  ensure_flow_order(flow, reached, schedule);
+  uint16_t point;
+  if (schedule->order.acyclic)
+    point = shell_flow_label_exit_bypass_ordered(
+        flow, &schedule->order, &index->exit_points, observe, stop, keys.count);
+  else {
+    ensure_cleanup_reverse(flow, index);
+    point = shell_flow_label_exit_bypass(
+        flow, &index->reverse, &index->exit_points, observe, stop, keys.count);
+  }
+  if (point != SHELL_FLOW_NO_POINT)
+    witness = flow->points[point].owner;
+done:
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out,
@@ -2741,8 +2836,13 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       commands_indexed = true;
     }
     if (queries & SG_FLOW_CLEANUP) {
-      error = eval_cleanup(step, graph, modeled ? &flow : NULL, &commands,
-                           &cleanup_index, &visits, &best, &rank, &subjects);
+      if (modeled && !step->rule.first.path)
+        error = eval_keyed_cleanup(step, graph, &flow, &commands, &reached,
+                                   &cleanup_index, &schedule, &visits, &best,
+                                   &rank, &subjects);
+      else
+        error = eval_cleanup(step, graph, modeled ? &flow : NULL, &commands,
+                             &cleanup_index, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
