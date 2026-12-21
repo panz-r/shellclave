@@ -3153,6 +3153,34 @@ static void pre_open_umask_projection(void) {
   CHECK(launches.launch[creator].set == setup.setup[creator].set);
 }
 
+static void setup_coverage_classification(void) {
+  static const char source[] = "true || emit hidden >out; emit live";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.setup_count == 0);
+  unsigned skipped = 0;
+  for (uint16_t p = 0; p < flow.point_count; ++p) {
+    const shell_flow_point_t *point = &flow.points[p];
+    if (point->kind == SHELL_FLOW_FILE_SETUP) {
+      CHECK(phases.setup_status[point->owner] == SHELL_FLOW_SETUP_UNREACHED);
+      CHECK(!shell_flow_point_contains(&reached, p));
+      ++skipped;
+    } else if (point->kind == SHELL_FLOW_INVOKE &&
+               shell_flow_point_contains(&reached, p)) {
+      CHECK(phases.setup_status[point->owner] == SHELL_FLOW_SETUP_UNMODELED);
+    }
+  }
+  CHECK(skipped == 1);
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3164,6 +3192,7 @@ int main(void) {
   joined_umask_facts();
   umask_setup_outcomes();
   pre_open_umask_projection();
+  setup_coverage_classification();
   umask_branch_oracle();
   umask_preserves_scope();
   umask_certificate_boundary();
