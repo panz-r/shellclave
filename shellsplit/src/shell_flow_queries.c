@@ -503,40 +503,6 @@ shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
-/* Start at successors, not the labeled roots: zero-length reachability
- * cannot make a single occurrence into a retry. The roots are already
- * reachable from the original entry. */
-static SHELL_NONNULL(1, 2, 3) uint16_t
-    flow_repeat_walks(const shell_flow_graph_t *graph,
-                      const shell_flow_point_set_t *reached,
-                      const uint8_t *labels) {
-  uint16_t heads[UINT8_MAX + 1u] = {0}, previous[SHELL_FLOW_MAX_POINTS];
-  for (uint16_t id = 0; id < graph->point_count; ++id) {
-    uint8_t label = labels[id];
-    if (label && shell_flow_point_contains(reached, id)) {
-      previous[id] = heads[label];
-      heads[label] = id + 1u;
-    }
-  }
-  for (unsigned label = 1; label <= UINT8_MAX; ++label) {
-    if (!heads[label])
-      continue;
-    shell_flow_point_set_t after;
-    memset(after.bits, 0, (graph->point_count + 7u) / 8u);
-    uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
-    for (uint16_t p = heads[label]; p; p = previous[p - 1u]) {
-      shell_flow_adjacency_t next = shell_flow_outgoing(graph, p - 1u);
-      for (uint16_t e = 0; e < next.count; ++e)
-        flow_push_unseen(after.bits, pending, &count, next.points[e]);
-    }
-    flow_forward_close(graph, NULL, after.bits, pending, count);
-    for (uint16_t p = heads[label]; p; p = previous[p - 1u])
-      if (shell_flow_point_contains(&after, p - 1u))
-        return p - 1u;
-  }
-  return SHELL_FLOW_NO_POINT;
-}
-
 uint16_t shell_flow_label_exit_bypass_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const shell_flow_point_set_t *exits, const uint8_t *observe,
@@ -764,6 +730,9 @@ uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  const shell_flow_order_t *order,
                                  const uint8_t *labels) {
-  return order->acyclic ? flow_repeat_ordered(graph, order, labels)
-                        : flow_repeat_walks(graph, reached, labels);
+  if (order->acyclic)
+    return flow_repeat_ordered(graph, order, labels);
+  shell_flow_components_t components;
+  shell_flow_components_build(graph, reached, &components);
+  return shell_flow_label_repeat_components(graph, &components, labels);
 }
