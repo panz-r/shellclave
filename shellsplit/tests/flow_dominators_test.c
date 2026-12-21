@@ -128,6 +128,48 @@ static void check_forward_cursor(const shell_flow_graph_t *g, uint16_t start,
   CHECK(shell_flow_cursor_next(&cursor, true) == SHELL_FLOW_NO_POINT);
 }
 
+/* Reconstruct one reversed adjacency by inspecting original out-edges.
+ * Descending source ID is the push order of the compact index. */
+static void check_reverse_cursor(const shell_flow_graph_t *g,
+                                 const shell_flow_reverse_t *reverse,
+                                 const uint16_t *roots, uint16_t root_count,
+                                 unsigned cuts) {
+  bool entered[4] = {0};
+  uint16_t stack[4];
+  unsigned count = 0;
+  for (uint16_t i = root_count; i; --i) {
+    uint16_t id = roots[i - 1u];
+    if (!entered[id]) {
+      entered[id] = true;
+      stack[count++] = id;
+    }
+  }
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init_reverse(&cursor, g, reverse, roots, root_count);
+  bool follow_previous = false;
+  while (count) {
+    uint16_t id = stack[--count];
+    CHECK(shell_flow_cursor_next(&cursor, follow_previous) == id);
+    follow_previous = (cuts & (1u << id)) == 0;
+    if (!follow_previous)
+      continue;
+    for (uint16_t i = g->point_count; i; --i) {
+      uint16_t from = i - 1u;
+      if (entered[from])
+        continue;
+      const shell_flow_point_t *point = &g->points[from];
+      for (uint8_t e = 0; e < point->successor_count; ++e)
+        if (point->successor[e] == id) {
+          entered[from] = true;
+          stack[count++] = from;
+          break;
+        }
+    }
+  }
+  CHECK(shell_flow_cursor_next(&cursor, follow_previous) ==
+        SHELL_FLOW_NO_POINT);
+}
+
 /* Compare backward cuts with forward transitive closure on a physically
  * pruned copy: neither the oracle nor its graph uses the reverse index. */
 static void check_four_point_cuts(const shell_flow_graph_t *g,
@@ -165,6 +207,7 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
           out->successor[out->successor_count++] = to;
       }
     }
+    check_reverse_cursor(g, &index, roots, count, cut_bits);
     CHECK(shell_flow_walk_reverse(g, &index, roots, count, record_backward,
                                   &probe));
     shell_flow_reverse_cut_index(g, &index, roots, count, &cuts, &reachable);
