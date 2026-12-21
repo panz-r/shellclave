@@ -19028,31 +19028,53 @@ static SHELL_NONNULL(1, 2) bool dep_direct_launch_bindings(
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
-static void dep_publish_launch_files(shell_dep_graph_t *graph, uint32_t owner,
-                                     const shell_dep_edge_t *edges,
-                                     uint32_t edge_count,
-                                     const dep_route_journal_t *journal,
-                                     const dep_route_state_t *state) {
+static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
+                                        const shell_dep_edge_t *edges,
+                                        uint32_t edge_count,
+                                        const dep_route_journal_t *journal,
+                                        uint32_t root) {
+  dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
+                                               DEP_FD_ACCESS_READ);
+  uint8_t mask =
+      input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
+  for (uint32_t i = 0; i < input.count; ++i)
+    mask |=
+        dep_launch_stdin_for_route(graph, edges, edge_count, input.routes[i]);
+  return mask;
+}
+
+static void dep_publish_launch_bindings(
+    shell_dep_graph_t *graph, uint32_t owner, const shell_dep_edge_t *edges,
+    uint32_t edge_count, const dep_route_journal_t *journal,
+    const dep_route_state_t *state, bool files, bool stdin_routes) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (!dep_direct_launch_bindings(cmd, state))
     return;
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
-  for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
-    cmd->launch_files[i] =
-        dep_launch_file_at_root(graph, edges, edge_count, journal, root,
-                                dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i));
-
-  /* Keep a single result only when every represented table agrees. Check
-   * the resource and save marker together before joining tables. */
-  while (dep_route_next(&it, journal, &root))
+  if (files)
     for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
-      if (cmd->launch_files[i] != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
-          cmd->launch_files[i] !=
-              dep_launch_file_at_root(
-                  graph, edges, edge_count, journal, root,
-                  dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i)))
-        cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+      cmd->launch_files[i] = dep_launch_file_at_root(
+          graph, edges, edge_count, journal, root,
+          dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i));
+
+  /* An auxiliary slot needs one exact identity; stdin records all possible
+   * route classes. Both projections use this same post-setup traversal. */
+  do {
+    if (stdin_routes)
+      cmd->launch_stdin_routes |=
+          dep_launch_stdin_at_root(graph, edges, edge_count, journal, root);
+    if (!dep_route_next(&it, journal, &root))
+      break;
+    if (files)
+      for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
+        if (cmd->launch_files[i] != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
+            cmd->launch_files[i] !=
+                dep_launch_file_at_root(
+                    graph, edges, edge_count, journal, root,
+                    dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i)))
+          cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  } while (true);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
@@ -19334,9 +19356,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
            pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
            pipeline->range_successor[range] != SHELL_TYPE_PIPELINE &&
            graph->nodes[owner].cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE))
-        dep_publish_launch_files(graph, owner, original_edges,
-                                 original_edge_count, &workspace->journal,
-                                 &local_route_state);
+        dep_publish_launch_bindings(graph, owner, original_edges,
+                                    original_edge_count, &workspace->journal,
+                                    &local_route_state, true, false);
     }
     dep_mark_dynamic_process_edges(
         process_routes, owner, stdin_source, context->owner_setup_stop[owner],
