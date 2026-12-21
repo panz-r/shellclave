@@ -1415,6 +1415,11 @@ static void mixed_builtin_pipelines(void) {
                           SHELL_STATUS_FAILURE);
   expect_builtin_pipeline("[[ a == a ]] | false | [[ z == z ]]", false,
                           SHELL_STATUS_SUCCESS);
+  expect_builtin_pipeline("! false | [[ a == a ]]", false,
+                          SHELL_STATUS_FAILURE);
+  expect_builtin_pipeline("! [[ a == a ]] | false", false,
+                          SHELL_STATUS_SUCCESS);
+  expect_builtin_pipeline("! true | [[ a != a ]]", true, SHELL_STATUS_SUCCESS);
 }
 
 static void many_status_pipelines(void) {
