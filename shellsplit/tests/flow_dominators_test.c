@@ -3041,6 +3041,8 @@ static void joined_umask_facts(void) {
       {"umask 077; umask u=rwx; create", 0077, 0700},
       {"umask o=; create", 0007, 0000},
       {"umask =rw; create", 0111, 0666},
+      {"umask go-rwx+r; create", 0033, 0044},
+      {"umask u=+r-w; create", 0300, 0400},
       {"umask 077; umask -S 027; create", 0, 0},
       {"umask 077; umask 077 extra; create", 0, 0},
       {"umask 077; umask \"$mode\"; create", 0, 0},
