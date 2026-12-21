@@ -185,3 +185,23 @@ if(NOT combined STREQUAL "ABZ" OR NOT copied STREQUAL "ABZ" OR
    NOT separate STREQUAL "ZB")
   message(FATAL_ERROR "Combined, copied, and separate opens did not retain their distinct bindings")
 endif()
+
+# A local input copy is part of setup, not the raw builtin return.
+check_pipeline(+o 0 [=[[[ a == a ]] | true row 2</dev/null 0<&2]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row 2</dev/null/missing 0<&2; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true row 2</dev/null/missing 0<&2; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ true row 2</dev/null/missing 0<&2 | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ true row 2</dev/null/missing 0<&2 | (( 1 )); } 2>/dev/null]=])
+
+# The commandless fd-zero restriction applies to copies as well as opens.
+check_pipeline(+o 0 [=[{ [[ a == a ]] | 2</dev/null/missing 0<&2; } 2>/dev/null]=])
+check_pipeline(-o 0 [=[{ 2</dev/null/missing 0<&2 | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | 2</dev/null/missing 1<&2; } 2>/dev/null]=])
+
+# Two descriptors copied from one input advance the same file description.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" copy_read_nonce)
+set(copy_read_path "shellclave-copy-read-${copy_read_nonce}.txt")
+file(WRITE "${copy_read_path}" "first\nsecond\n")
+check_pipeline(+o 0
+  "[[ a == a ]] | { read -r first; read -r second <&1; [[ \"\$first\" == first && \"\$second\" == second ]]; } 2<${copy_read_path} 1<&2 0<&1")
+file(REMOVE "${copy_read_path}")
