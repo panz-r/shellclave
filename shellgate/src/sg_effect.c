@@ -1501,7 +1501,8 @@ static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
 
 typedef struct {
   shell_dep_pipe_streams_t streams;
-  bool ready;
+  uint16_t mate[SHELL_DEP_MAX_EDGES];
+  bool ready, mates_ready;
 } pipe_endpoint_index_t;
 
 static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
@@ -1632,8 +1633,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                ? SG_OK
                : SG_ERR_TRUNC;
   }
-  uint16_t mate[SHELL_DEP_MAX_EDGES];
-  shell_dep_pipe_stream_mates(graph, streams, mate);
+  if (!pipes->mates_ready) {
+    shell_dep_pipe_stream_mates(graph, streams, pipes->mate);
+    pipes->mates_ready = true;
+  }
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.first.peer_policy};
   uint16_t cursor[2] = {0};
@@ -1650,7 +1653,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (id == graph->edge_count)
       break;
     ++cursor[stream];
-    uint16_t other = mate[id];
+    uint16_t other = pipes->mate[id];
     if (other && other - 1u < id)
       continue; /* Already considered that directed pair. */
     if (!uncertain && !stream && !other)
@@ -2543,6 +2546,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
+  pipes.mates_ready = false;
   file_route_index_t file_route;
   file_route.memo.known = 0;
   file_route.order_ready = false;
