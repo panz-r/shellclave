@@ -504,10 +504,12 @@ sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
   return status;
 }
 
-sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
-                                    const shell_dep_graph_t *graph,
-                                    shell_dep_error_t analysis_status,
-                                    sg_effect_result_t *out) {
+static SHELL_NONNULL(1, 2, 4) sg_error_t
+    sg_gate_evaluate_effects_impl(const sg_gate_t *gate,
+                                  const shell_dep_graph_t *graph,
+                                  shell_dep_error_t analysis_status,
+                                  sg_effect_result_t *out,
+                                  const shell_command_arguments_t *arguments) {
   *out = (sg_effect_result_t){0};
   if (analysis_status != SHELL_DEP_OK)
     switch (analysis_status) {
@@ -528,7 +530,14 @@ sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
     out->status = SG_EFFECT_NO_MATCH;
     return SG_OK;
   }
-  return sg_effect_eval(gate->effect_plan, graph, out);
+  return sg_effect_eval(gate->effect_plan, graph, out, arguments);
+}
+
+sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
+                                    const shell_dep_graph_t *graph,
+                                    shell_dep_error_t analysis_status,
+                                    sg_effect_result_t *out) {
+  return sg_gate_evaluate_effects_impl(gate, graph, analysis_status, out, NULL);
 }
 
 /* A graph-wide finding floors each declared output. Existing command
@@ -1570,30 +1579,6 @@ typedef struct {
   bool expanded;
 } command_word_t;
 
-/* Parser-owned source words and validated callback records have different
- * semantics. Select their representation once, without decoding payload data
- * as source or constructing another argv. Both views borrow evaluation-lived
- * storage. token is a valid index in this command's retained token array. */
-typedef struct {
-  const char *source;
-  size_t length;
-  const shell_dep_word_value_t *value;
-} sg_command_word_view_t;
-
-static SHELL_NONNULL(1, 2, 3) sg_command_word_view_t
-    sg_command_word_view(const shell_dep_node_t *node,
-                         const shell_expand_cache_t *cache,
-                         const shell_analysis_ir_t *ir, uint32_t token) {
-  const shell_dep_cmd_t *cmd = &node->cmd;
-  const char *word = cmd->tokens[token];
-  return (sg_command_word_view_t){
-      word, cmd->token_lens[token],
-      node->execution_ordinal
-          ? shell_analysis_argument_lookup(
-                &ir->segments[node->execution_ordinal - 1].arguments, word)
-          : shell_expand_lookup(cache, word)};
-}
-
 /* Use the unchanged graph and its expansion views. flags references
  * SHELL_DEP_MAX_NODES distinct writable entries. Collect uncertainty before
  * output rendering or early policy stops can omit commands. */
@@ -1630,8 +1615,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint32_t
       flags[ni] |= SG_EXPANSION_UNRESOLVED_ARITHMETIC;
     for (uint32_t token = 0; token < node->cmd.token_count; token++) {
       SG_EXPANSION_WORK();
-      const shell_dep_word_value_t *value =
-          sg_command_word_view(node, cache, ir, token).value;
+      const shell_dep_word_value_t *value = shell_command_argument_value(
+          node, &(shell_command_arguments_t){cache, ir}, token);
       if (value && value->dynamic && !value->resolved)
         flags[ni] |= SG_EXPANSION_UNRESOLVED_ARGV;
     }
@@ -1695,11 +1680,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) const
   for (uint32_t i = 0; i < cmd->token_count; i++) {
     command_word_t *word = &words[i];
     memset(word, 0, sizeof(*word));
-    sg_command_word_view_t selected = sg_command_word_view(node, cache, ir, i);
-    word->text = selected.source;
-    word->text_length = selected.length;
+    word->text = cmd->tokens[i];
+    word->text_length = cmd->token_lens[i];
 
-    const shell_dep_word_value_t *value = selected.value;
+    const shell_dep_word_value_t *value = shell_command_argument_value(
+        node, &(shell_command_arguments_t){cache, ir}, i);
     word->expanded = value && value->resolved;
     if (word->expanded) {
       word->expansion_netargv = value->netargv;
@@ -3105,8 +3090,9 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     return evaluation_error;
   }
   if (gate->effect_plan && !out->truncated) {
-    sg_error_t status =
-        sg_gate_evaluate_effects(gate, &graph, derr, &out->effect);
+    sg_error_t status = sg_gate_evaluate_effects_impl(
+        gate, &graph, derr, &out->effect,
+        &(shell_command_arguments_t){&expansion_cache, &ir});
     if (shell_source_work_exhausted())
       status = SG_ERR_TRUNC;
     if (status != SG_OK) {

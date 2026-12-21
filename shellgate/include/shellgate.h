@@ -283,8 +283,9 @@ typedef struct {
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
    * file effect owner, or pipe producer; peer is only valid for PIPE.
-   * v1 matches statically determined literal argv (not wrapper-stripped);
-   * non-command endpoints or unresolved argv make the predicate undecidable. */
+   * Matches exact argv (not wrapper-stripped). Source evaluation can use
+   * proven expansion fields; a bare graph cannot recover those fields.
+   * Non-command endpoints or unresolved argv are undecidable. */
   const st_policy_t *owner_policy;
   const st_policy_t *peer_policy;
   /* Required only for operand roles, otherwise NULL. Copied at install. */
@@ -684,8 +685,11 @@ sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
  * analysis status; a non-OK analysis or truncated graph contributes no
  * evaluated result and returns a gate error. Keep source/workspace borrows
  * live through this call. For graph requirements read the supplied graph
- * separately. Output must not overlap graph storage. Exceeding the reference
- * plan's 2^22 graph-candidate visit limit returns SG_ERR_TRUNC, not NO_MATCH.
+ * separately. This entry point has no occurrence argument view. Command
+ * selectors can use static retained tokens but cannot recover resolved
+ * arguments from source. Output must not overlap graph storage. Exceeding the
+ * reference plan's 2^22 graph-candidate visit limit returns SG_ERR_TRUNC, not
+ * NO_MATCH.
  */
 sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
                                     const shell_dep_graph_t *graph,

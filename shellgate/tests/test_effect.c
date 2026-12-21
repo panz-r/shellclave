@@ -2656,11 +2656,65 @@ static void test_deciding_policy(void) {
   st_policy_free(first);
 }
 
+static shell_expand_status_t
+effect_resolve_word(const shell_expand_word_request_t *request,
+                    const char **argv, size_t *length, void *context) {
+  unsigned *calls = context;
+  CHECK(request->purpose == SHELL_EXPAND_WORD_ARGUMENT);
+  CHECK(request->word_length == 8);
+  CHECK(!memcmp(request->source + request->word_offset, "\"$value\"", 8));
+  ++*calls;
+  *argv = "6:marked,";
+  *length = sizeof("6:marked,") - 1;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void test_effect_argument_view(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *selector = command_policy("echo marked");
+  sg_effect_rule_t rule = {
+      .id = 701,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_FILE_OUTPUT, .owner_policy = selector}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char source[] = "echo \"$value\" >out";
+  size_t n = sizeof(source) - 1;
+  size_t size = sg_gate_evaluate_size_hint(n);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, source, n, buffer, size, &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_UNKNOWN);
+  CHECK(result.effect.verdict == SG_VERDICT_REVIEW);
+  unsigned calls = 0;
+  CHECK(sg_gate_set_expand_word_netargv(gate, effect_resolve_word, &calls) ==
+        SG_OK);
+  CHECK(sg_gate_evaluate(gate, source, n, buffer, size, &result) == SG_OK);
+  CHECK(calls == 1 && result.effect.status == SG_EFFECT_MATCH);
+  CHECK(result.effect.rule_id == rule.id && result.verdict == SG_VERDICT_DENY);
+
+  /* The borrowed entry point has no application-supplied argument view. */
+  CHECK(shell_dep_graph_parse(source, n, "/project", NULL, &graph) ==
+        SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && calls == 1);
+  CHECK(borrowed.verdict == SG_VERDICT_REVIEW);
+
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+}
+
 int main(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  test_effect_argument_view();
   test_paths_and_atomic_install(gate);
   test_pipe(gate);
   test_join(gate);

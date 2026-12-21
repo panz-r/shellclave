@@ -1,15 +1,19 @@
 #ifndef SG_EFFECT_INTERNAL_H
 #define SG_EFFECT_INTERNAL_H
 
+#include "shell_depgraph_internal.h"
 #include "shellgate.h"
 
 typedef struct sg_effect_plan sg_effect_plan_t;
 
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) SHELL_NONNULL(3);
+/* NULL arguments selects the conservative retained-graph path. */
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
-                          sg_effect_result_t *out) SHELL_NONNULL(1, 2, 3);
+                          sg_effect_result_t *out,
+                          const shell_command_arguments_t *arguments)
+    SHELL_NONNULL(1, 2, 3);
 
 /* NULL denotes an empty plan. */
 bool sg_effect_needs_launch_fds(const sg_effect_plan_t *plan);

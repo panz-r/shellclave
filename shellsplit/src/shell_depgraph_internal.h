@@ -99,6 +99,30 @@ typedef struct shell_analysis_ir {
   shell_analysis_segment_t segments[DEP_SCRIPT_UNROLL_LIMIT];
 } shell_analysis_ir_t;
 
+/* Borrow proven argument values from the analysis that built the graph.
+ * A lowered command must use its occurrence's view: different occurrences
+ * can share source pointers. No view is available for a bare retained graph.
+ * The command and token index belong to the same analysis. */
+typedef struct {
+  const shell_expand_cache_t *cache;
+  const shell_analysis_ir_t *ir;
+} shell_command_arguments_t;
+
+static inline SHELL_NONNULL(1) const shell_dep_word_value_t
+    *shell_command_argument_value(const shell_dep_node_t *node,
+                                  const shell_command_arguments_t *arguments,
+                                  uint32_t token) {
+  if (!arguments)
+    return NULL;
+  const char *word = node->cmd.tokens[token];
+  return node->execution_ordinal
+             ? shell_analysis_argument_lookup(
+                   &arguments->ir->segments[node->execution_ordinal - 1]
+                        .arguments,
+                   word)
+             : shell_expand_lookup(arguments->cache, word);
+}
+
 /* Return the first command offset for a candidate loop script, length for other
  * source, including empty input. This dispatch check does not admit syntax. */
 size_t shell_analysis_loop_start(const char *source, size_t length)
