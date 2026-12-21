@@ -4291,6 +4291,14 @@ static void test_declared_key_budget(void) {
   check(gate, "exit 0; expire_job \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "expire_job A | probe", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
   check(gate, "true | probe", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "expire_job A; expire_job B; expire_job A; expire_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  got = check(gate, "expire_job A; expire_job B; expire_job C",
+              SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
+  owner = &graph.nodes[got.first_owner].cmd;
+  CHECK(owner->token_lens[1] == 1 && owner->tokens[1][0] == 'C');
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
