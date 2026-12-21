@@ -845,19 +845,27 @@ static bool operand_prefix(const char *p, size_t n,
 }
 
 /* Both complete argv and per-token expansion records use the same
- * netstring framing and operand byte contract. */
+ * netstring framing and operand byte contract. The extracted view borrows
+ * the caller's framing buffer. */
+static SHELL_NONNULL(1, 4) bool framed_operand_view(
+    const char *frames, size_t frame_length, size_t index,
+    shell_netstring_view_t *field) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, frames, frame_length);
+  for (size_t j = 0; j <= index; ++j)
+    if (shell_netstring_iter_next(&iter, field) != SHELL_NETSTRING_OK)
+      return false;
+  return true;
+}
+
 static SHELL_NONNULL(1, 4, 6) bool copy_framed_operand(const char *frames,
                                                        size_t frame_length,
                                                        size_t index, char *word,
                                                        size_t capacity,
                                                        size_t *length) {
-  shell_netstring_iter_t iter;
   shell_netstring_view_t field;
-  shell_netstring_iter_init(&iter, frames, frame_length);
-  for (size_t j = 0; j <= index; ++j)
-    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
-      return false;
-  if (field.payload_length > capacity ||
+  if (!framed_operand_view(frames, frame_length, index, &field) ||
+      field.payload_length > capacity ||
       memchr(field.payload, 0, field.payload_length))
     return false;
   memcpy(word, field.payload, field.payload_length);
