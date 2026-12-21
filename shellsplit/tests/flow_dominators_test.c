@@ -1308,16 +1308,10 @@ static void pipeline_status_keeps_effects_and_unknown_routes(void) {
 
 static void uncertified_pipelines_are_not_ordinary_steps(void) {
   static const char *const source[] = {
-      "[[ a == a ]] | reader && proceed",
-      "writer | [[ a == a ]] && proceed",
-      "[[ a == a ]] | reader | [[ a == a ]] | [[ b == b ]]",
       "[[ a == a ]] <input | [[ b == b ]] && proceed",
       "time [[ a == a ]] | [[ b == b ]] && proceed",
       "[[ a == a ]] | [[ b == b ]] & proceed",
       "{ [[ a == a ]] ; } | [[ b == b ]] && proceed",
-      "if [[ a == a ]] | reader; then proceed; fi",
-      "./true | [[ a == a ]]",
-      "[[ a == a ]] | ./false",
       "[[ a == a ]] | exit 0",
       "umask 077 | [[ a == a ]]",
       "true <input | [[ a == a ]]",

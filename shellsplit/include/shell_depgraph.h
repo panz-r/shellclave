@@ -478,7 +478,8 @@ typedef enum {
  * UNSUPPORTED marks a syntactic pipeline member without a flow certificate.
  * A certified run has a head, zero or more middle members, and one tail
  * carrying its whole normal result, after pipeline negation. The marks refer
- * to command publication order, not to byte-flow edges or pipe endpoints. */
+ * to command publication order, not to byte-flow edges or pipe endpoints.
+ * A SIMPLE owner in a certified run denotes its single bare invocation. */
 typedef enum {
   SHELL_DEP_PIPE_STATUS_NONE,
   SHELL_DEP_PIPE_STATUS_UNSUPPORTED,

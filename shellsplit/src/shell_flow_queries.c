@@ -1,3 +1,4 @@
+#include "shell_dep_metadata_internal.h"
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_budget_internal.h"
 #include "shell_umask_internal.h"
@@ -615,10 +616,9 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
     uint8_t owner = graph->points[commands->invocation[i]].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     uint16_t effect = cmd->status_env;
-    /* A certified pipeline-owned fixed builtin has no parent-shell
-     * mutation. Reuse its invocation certificate rather than creating a
-     * second per-pipeline environment transfer fact. */
-    if (cmd->status_pipeline && cmd->status_builtin_return)
+    /* The certified bare pipeline invocation cannot mutate the parent's
+     * export state. Reuse the producer's pipeline certificate. */
+    if (shell_dep_pipeline_invocation(cmd))
       continue;
     if (!effect) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
@@ -661,7 +661,9 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
     uint8_t owner = graph->points[at].owner;
-    if (dep->nodes[owner].cmd.status_env == SHELL_DEP_ENV_EXTERNAL)
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
+        (shell_dep_pipeline_invocation(cmd) && !cmd->status_builtin_return))
       out->launch[owner] = incoming[at];
   }
 }

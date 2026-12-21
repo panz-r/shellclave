@@ -13766,9 +13766,9 @@ static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper) {
          wrapper == SHELL_DEP_COMMAND_SEARCH;
 }
 
-/* Bare fixed-return builtin candidates in a pipeline have no separate argv
+/* Bare invocation candidates in a pipeline have no separate argv
  * expansion or redirection whose effects the aggregated run could conceal. */
-static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
+static SHELL_NONNULL(1) bool dep_pipeline_bare_shape(
     const shell_dep_cmd_t *cmd) {
   return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
          cmd->effective_command_token == 0 && cmd->token_count == 1 &&
@@ -15108,6 +15108,10 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
       (uint8_t)(SHELL_DEP_PIPE_STATUS_MIDDLE + status);
 }
 
+/* Private candidate values otherwise use the fixed-return vocabulary.
+ * An opaque external invocation cannot supply either fixed return. */
+enum { DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_FAILURE + 1 };
+
 /* A synchronous run belongs to one source scope. A failed stage recipe
  * blocks the whole run rather than turning a later suffix into a proof. */
 typedef struct {
@@ -15116,7 +15120,7 @@ typedef struct {
   int32_t scope;
   uint8_t all, last;
   uint8_t invoked_owner, invoked_return;
-  bool eligible, negated;
+  bool eligible, negated, invoked;
 } dep_status_pipeline_t;
 
 static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
@@ -15130,6 +15134,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->eligible = !incoming && outgoing;
     run->negated = false;
     run->invoked_return = SHELL_DEP_RETURN_UNPROVED;
+    run->invoked = false;
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
     run->eligible = false;
@@ -15138,12 +15143,15 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   if (!run->eligible)
     return;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  uint8_t fixed = context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
+  uint8_t candidate =
+      context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
+  bool external = candidate == DEP_PIPE_EXTERNAL_CANDIDATE;
+  uint8_t fixed = external ? SHELL_DEP_RETURN_UNPROVED : candidate;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
-  bool invokes = fixed != SHELL_DEP_RETURN_UNPROVED;
-  if ((!local && !invokes) || (invokes && run->invoked_return) ||
+  bool invokes = external || fixed != SHELL_DEP_RETURN_UNPROVED;
+  if ((!local && !invokes) || (invokes && run->invoked) ||
       cmd->has_redirections || !raw || (raw & ~SHELL_STATUS_EITHER) ||
       returning != context->event_static_status[event] ||
       context->owner_setup_stop[owner] != UINT32_MAX ||
@@ -15153,6 +15161,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   }
   run->negated = cmd->pipeline_negated;
   if (invokes) {
+    run->invoked = true;
     run->invoked_owner = (uint8_t)owner;
     run->invoked_return = fixed;
   }
@@ -36276,12 +36285,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
+      bool bare_pipeline = in_pipeline && command == 0 && tokens->count == 1 &&
+                           dep_pipeline_bare_shape(&node->cmd);
+      if (bare_pipeline && !depth && !expansion_outcomes &&
+          outcomes == DEP_STATUS_EITHER &&
+          dep_foreground_transfer(&node->cmd) &&
+          dep_direct_external(&node->cmd) &&
+          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE)
+        locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
       if (effective_builtin) {
         outcomes = dep_static_command_status(effective_builtin);
         bool bounded_return =
             in_pipeline
-                ? command == 0 && tokens->count == 1 &&
-                      dep_pipeline_builtin_shape(&node->cmd)
+                ? bare_pipeline
                 : !cwd_isolated && dep_builtin_return_wrapper(
                                        node->cmd.effective_command_wrapper);
         if (outcomes != DEP_STATUS_EITHER && !depth && !expansion_outcomes &&
@@ -45333,7 +45349,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   if (node->execution_ordinal || cmd->status_shell_exit ||
       !dep_foreground_transfer(cmd) ||
       !(cmd->status_pipeline
-            ? dep_pipeline_builtin_shape(cmd)
+            ? dep_pipeline_bare_shape(cmd)
             : dep_builtin_return_wrapper(cmd->effective_command_wrapper)) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS ||
@@ -52468,6 +52484,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              i);
       if (n->cmd.status_builtin_return && !dep_validation_builtin_return(n))
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
+      if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
+          (shell_dep_pipeline_invocation(&n->cmd) &&
+           (n->execution_ordinal || !dep_foreground_transfer(&n->cmd) ||
+            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+            (!n->cmd.status_builtin_return &&
+             (!dep_pipeline_bare_shape(&n->cmd) ||
+              !dep_direct_external(&n->cmd))))))
+        dep_validation_error(
+            &r, "CMD node %u: invalid pipeline invocation fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
         dep_validation_error(&r, "CMD node %u: invalid shell-exit fact", i);
       if (n->cmd.kind != SHELL_COMMAND_SIMPLE &&

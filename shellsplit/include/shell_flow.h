@@ -65,10 +65,12 @@ typedef struct {
  * Under the fixed executor’s default pipefail setting, a certified
  * synchronous pipeline of local status predicates is one continuation
  * step. Co-running predicates remain dependency owners, without invocation
- * points. At most one bare fixed-return builtin may participate; its own
- * invocation and raw return are recorded before the head's composite
- * status point. No ordering among co-running stages or numeric status
- * is established.
+ * points. At most one bare direct external command or fixed-return builtin
+ * may participate. Its invocation and raw return precede the head's
+ * composite status. A direct external command can return either status.
+ * If it is the tail, separate composite points retain the correlation
+ * with its raw return. No ordering among co-running stages or numeric
+ * status is established.
  * Unknown truth keeps both routes. The dependency graph's executor
  * preconditions still apply; no runtime option or variable value is assumed
  * for queries the producer could not resolve.
