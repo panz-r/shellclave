@@ -3038,6 +3038,12 @@ static void test_launch_environment_absence(void) {
                     SG_VERDICT_DENY, 611);
   check_with_limits(gate, "unset -v TRACK && build", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check_with_limits(gate, "unset -v TRACK && false | [[ a == a ]] && build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo && false | [[ a == a ]] && build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
   check_with_limits(gate, "export -n TRACK && build", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo; build", &limits,
