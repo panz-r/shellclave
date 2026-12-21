@@ -4269,6 +4269,23 @@ static void test_declared_key_budget(void) {
         SG_VERDICT_DENY, 964);
   check(gate, "false && expire_job A; expire_job B", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "expire_job A; exit 0; expire_job B", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *setup = command_policy("true A");
+  const sg_effect_operand_model_t fixed = {
+      .shape_policy = setup,
+      .command = OPERAND_TEXT("true"),
+      .argument = 1,
+  };
+  sg_effect_clause_t original = rule.first;
+  rule.first.owner_policy = setup;
+  rule.first.operand_model = &fixed;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true A <config || true A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true A <config && true A", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "expire_job A <config || expire_job B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 964);
+  st_policy_free(setup);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
