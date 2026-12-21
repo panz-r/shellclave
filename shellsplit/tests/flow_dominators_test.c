@@ -2839,6 +2839,35 @@ static void predicate_setup_dominance(void) {
   CHECK(shell_flow_immediate_dominator(&dominators, predicate) == setup);
 }
 
+static void nested_predicate_setup(void) {
+  static const struct {
+    const char *source;
+    unsigned invocations, setups;
+  } cases[] = {
+      {"if [[ -n ready ]] >receipt; then success; else fallback; fi", 2, 1},
+      {"if ! (( 1 )) >receipt; then dead; else fallback; fi", 1, 1},
+      {"{ [[ -z ready ]] >receipt; } >log || fallback", 1, 2},
+      {"case selected in selected) [[ -n ready ]] >receipt && next;; esac", 1,
+       1},
+      {"true || [[ -f config ]] >receipt", 1, 0},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == cases[t].invocations);
+    CHECK(phases.setup_count == cases[t].setups);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2886,6 +2915,7 @@ int main(void) {
   compound_predicate_outcomes();
   redirected_metadata_predicates();
   predicate_setup_dominance();
+  nested_predicate_setup();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
