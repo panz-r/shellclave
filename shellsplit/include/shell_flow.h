@@ -144,6 +144,24 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
   return (set->bits[id / 8u] & (1u << (id % 8u))) != 0;
 }
 
+/* Compact projection of reached command phases. IDs are in ascending
+ * point order. Invocation and successful return are separate phases; a
+ * successful return here does not imply it is inevitable at runtime. */
+typedef struct {
+  uint16_t invocation_count, success_count;
+  uint16_t invocation[SHELL_DEP_MAX_NODES];
+  uint16_t success[SHELL_DEP_MAX_NODES];
+} shell_flow_command_index_t;
+
+/* graph must be the result of a successful shell_flow_graph_build. reached
+ * is an initialized point set for this exact graph. out must not overlap
+ * either input; only the counted entries are initialized. O(points) time
+ * and no allocation. */
+void shell_flow_command_index_build(const shell_flow_graph_t *graph,
+                                    const shell_flow_point_set_t *reached,
+                                    shell_flow_command_index_t *out)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and

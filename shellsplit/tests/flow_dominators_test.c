@@ -664,6 +664,45 @@ static void script_flows(void) {
 
 /* Count only the graph emitted for a source shape, not its storage bound.
  * Raw command outcomes stay explicit; only status-neutral routing shrinks. */
+static void command_phase_index(void) {
+  static const char *const scripts[] = {
+      "prepare <config && verify",
+      "probe && exit 0 || fallback",
+      "case a in b) skipped;; a) selected;; esac; finish",
+      "if probe; then { verify && inspect; }; else fallback; fi",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    const char *script = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    for (uint16_t start = 0; start < flow.point_count; ++start) {
+      bool reachable[SHELL_FLOW_MAX_POINTS];
+      closure(&flow, start, SHELL_FLOW_NO_POINT, reachable);
+      shell_flow_point_set_t reached;
+      shell_flow_forward_index(&flow, start, &reached);
+      shell_flow_command_index_t result;
+      shell_flow_command_index_build(&flow, &reached, &result);
+      uint16_t invocations = 0, successes = 0;
+      for (uint16_t i = 0; i < flow.point_count; ++i) {
+        if (!reachable[i])
+          continue;
+        if (flow.points[i].kind == SHELL_FLOW_INVOKE) {
+          CHECK(invocations < result.invocation_count);
+          CHECK(result.invocation[invocations++] == i);
+        } else if (flow.points[i].kind == SHELL_FLOW_RETURN_SUCCESS) {
+          CHECK(successes < result.success_count);
+          CHECK(result.success[successes++] == i);
+        }
+      }
+      CHECK(invocations == result.invocation_count);
+      CHECK(successes == result.success_count);
+    }
+  }
+}
+
 static void compact_routes(void) {
   static const struct {
     const char *script;
@@ -974,6 +1013,7 @@ int main(void) {
   explicit_exit_routes();
   replacement_routes();
   compact_routes();
+  command_phase_index();
   resumed_compound_setup();
   negated_file_setup();
   excluded_case_commands();

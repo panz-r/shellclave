@@ -703,6 +703,26 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
   }
 }
 
+void shell_flow_command_index_build(const shell_flow_graph_t *graph,
+                                    const shell_flow_point_set_t *reached,
+                                    shell_flow_command_index_t *out) {
+  uint16_t invocations = 0, successes = 0;
+  /* The builder emits at most one point of each kind per dependency owner. */
+  for (uint16_t i = 0; i < graph->point_count; ++i) {
+    uint8_t kind = graph->points[i].kind;
+    if (kind != SHELL_FLOW_INVOKE && kind != SHELL_FLOW_RETURN_SUCCESS)
+      continue;
+    if (!shell_flow_point_contains(reached, i))
+      continue;
+    if (kind == SHELL_FLOW_INVOKE)
+      out->invocation[invocations++] = i;
+    else
+      out->success[successes++] = i;
+  }
+  out->invocation_count = invocations;
+  out->success_count = successes;
+}
+
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *roots,
                                   const shell_flow_point_set_t *cuts,
