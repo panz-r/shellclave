@@ -552,6 +552,12 @@ static void test_declared_pipe_producer(void) {
                     0, 0);
   check_with_limits(gate, "false && worker --batch", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_HERESTRING) == SG_OK);
+  check_with_limits(gate, "feed | worker --batch <<<local", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "worker --batch <<<local", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 986);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
