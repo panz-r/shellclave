@@ -152,6 +152,22 @@ static void test_explicit_launch_stdin(void) {
                       SG_VERDICT_DENY, 701);
     CHECK(sg_result_deciding_policy(&result).effect_rule_id == 701);
   }
+  check_with_limits(gate, "worker --batch <\"$path\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+  check_with_limits(gate,
+                    "if probe; then exec <left || exit 1; fi; worker --batch",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+  check_with_limits(gate,
+                    "if probe; then exec <left || exit 1; "
+                    "else exec <right || exit 1; fi; worker --batch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char no_capture[] = "worker --batch <params";
+  CHECK(shell_dep_graph_parse(no_capture, sizeof no_capture - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t missing;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 701);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
