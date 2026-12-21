@@ -308,6 +308,14 @@ static void wide_forward_cuts(void) {
   for (size_t t = 0; t < sizeof sizes / sizeof *sizes; ++t) {
     shell_flow_graph_t graph = {.point_count = sizes[t]};
     uint16_t n = graph.point_count;
+    shell_flow_point_set_t padded = {0}, zero = {0};
+    for (unsigned bit = n; bit < sizeof padded.bits * 8u; ++bit)
+      padded.bits[bit / 8u] |= (uint8_t)(1u << (bit % 8u));
+    CHECK(shell_flow_point_sets_equal(&graph, &padded, &zero));
+    shell_flow_point_insert(&padded, n - 1u);
+    CHECK(!shell_flow_point_sets_equal(&graph, &padded, &zero));
+    shell_flow_point_insert(&zero, n - 1u);
+    CHECK(shell_flow_point_sets_equal(&graph, &padded, &zero));
     for (uint16_t v = 0; v < n; ++v) {
       graph.points[v].successor_count = 2;
       graph.points[v].successor[0] = (uint16_t)((v + 1u) % n);

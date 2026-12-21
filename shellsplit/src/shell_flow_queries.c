@@ -84,6 +84,14 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
   flow_forward_close(graph, NULL, out->bits, pending, count);
 }
 
+bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *a,
+                                 const shell_flow_point_set_t *b) {
+  unsigned bytes = graph->point_count / 8u, tail = graph->point_count % 8u;
+  return !memcmp(a->bits, b->bits, bytes) &&
+         (!tail || !((a->bits[bytes] ^ b->bits[bytes]) & ((1u << tail) - 1u)));
+}
+
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *a,
                                        const shell_flow_point_set_t *b) {

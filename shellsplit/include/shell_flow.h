@@ -169,6 +169,13 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
   return (set->bits[id / 8u] & (1u << (id % 8u))) != 0;
 }
 
+/* Compare only points defined by this graph; trailing bits are ignored.
+ * Both sets must be initialized for this unchanged topology. */
+bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *a,
+                                 const shell_flow_point_set_t *b)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Return the lowest in-graph ID in both initialized sets, or NO_POINT.
  * Bits beyond point_count do not participate. Both sets describe graph. */
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
