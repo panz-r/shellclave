@@ -3323,6 +3323,15 @@ static void test_umask_policy(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "umask 077; umask \"$mode\"; create", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077 <config && create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 077 <config || create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4791);
+  check(gate, "umask 000; umask 077 <config || create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077 | create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  check(gate, "(umask 077); create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077; probe", SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_effect_rule_t invalid = rule;
   invalid.first.required_umask = 0;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
