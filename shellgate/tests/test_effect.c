@@ -2222,6 +2222,23 @@ static void test_keyed_fresh_file(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "assemble alpha && { replace_artifact alpha; submit alpha; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 826);
+  rule.first.path = rule.second.path = NULL;
+  rule.first.path_length = rule.second.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble alpha && assemble beta && "
+        "{ probe >\"$destination\"; assemble alpha && submit beta; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  /* The dynamic redirect is not admitted by this CFG slice. Even with
+   * a later build, a retained-only projection cannot prove freshness. */
+  check(gate,
+        "assemble alpha && assemble beta && "
+        "{ probe >\"$destination\"; assemble alpha && submit alpha; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  check(gate,
+        "assemble alpha && assemble beta && "
+        "{ probe >alpha; assemble alpha && submit alpha; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(send);
