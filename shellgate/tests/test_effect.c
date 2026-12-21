@@ -3176,6 +3176,17 @@ static void test_prior_command_key(void) {
   produce.operand_prefix = produce.unresolved_prefix = consume.operand_prefix =
       (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  produce.argument = 0;
+  produce.from_end = true;
+  consume.argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job checked A && publish_job release A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job checked A && publish_job release B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 941);
+  produce.from_end = false;
+  consume.argument = produce.argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
