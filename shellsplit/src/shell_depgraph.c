@@ -12025,23 +12025,22 @@ static SHELL_NONNULL(2) bool dep_umask_operand_byte(unsigned char byte,
   return true;
 }
 
-static bool dep_umask_option_byte(unsigned char byte, void *context) {
-  bool *seen = context;
-  if (!*seen) {
-    *seen = true;
+typedef struct {
+  bool dash, any_flag, symbolic_output;
+} dep_umask_options_t;
+
+static SHELL_NONNULL(2) bool dep_umask_option_byte(unsigned char byte,
+                                                   void *context) {
+  dep_umask_options_t *options = context;
+  if (!options->dash) {
+    options->dash = true;
     return byte == '-';
   }
-  return byte == 'S' || byte == 'p';
-}
-
-/* Presentation flags may be clustered; a lone dash is still an operand. */
-static SHELL_NONNULL(1) bool dep_umask_presentation_option(
-    const dep_token_t *word) {
-  bool seen = false;
-  return !dep_token_static_equals(word, "-") &&
-         shell_source_visit_static_argument(word->start, word->len,
-                                            dep_umask_option_byte, &seen) &&
-         seen;
+  if (byte != 'S' && byte != 'p')
+    return false;
+  options->any_flag = true;
+  options->symbolic_output |= byte == 'S';
+  return true;
 }
 
 static inline uint32_t dep_umask_transfer(unsigned set, unsigned clear) {
@@ -12056,8 +12055,8 @@ typedef struct {
 
 /* The same operand scan drives syntax error detection and the transition
  * certificate. Query forms with no mask preserve state. Plain numeric and
- * restricted literal symbolic operands share the same transfer. Presentation
- * options can write after mutating, so keep those setters conservative. */
+ * restricted literal symbolic operands share the same transfer. The -S flag
+ * may write after mutation; -p prints a prefix only in query form. */
 static SHELL_NONNULL(1) dep_umask_mode_t
     dep_umask_mode(const dep_token_list_t *tokens, uint32_t command) {
   bool end_options = false, presentation = false;
@@ -12070,8 +12069,11 @@ static SHELL_NONNULL(1) dep_umask_mode_t
         end_options = true;
         continue;
       }
-      if (dep_umask_presentation_option(word)) {
-        presentation = true;
+      dep_umask_options_t flags = {0};
+      if (shell_source_visit_static_argument(word->start, word->len,
+                                             dep_umask_option_byte, &flags) &&
+          flags.any_flag) {
+        presentation |= flags.symbolic_output;
         continue;
       }
     }
