@@ -268,6 +268,14 @@ typedef enum {
    * binding classes, not the file identity, pipe producer, successful
    * launch, or what bytes a utility actually reads. */
   SG_EFFECT_COMMAND_STDIN_ROUTES,
+  /* REQUIRE only. owner_policy selects the consumer; peer_policy selects
+   * the producer. Require definite pipe input and a retained direct
+   * stdout-to-stdin route with matching effective local pipe pairs. A
+   * detached, compound, nonstandard or unresolved producer does not
+   * prove the prerequisite. For retained graphs, capture_launch_stdin is
+   * required. This does not exclude stderr or claim actual byte provenance;
+   * use a separate stream-isolation rule when needed. */
+  SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -364,7 +372,8 @@ typedef struct {
     size_t environment_assignment_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
-   * file effect owner, or pipe producer; peer is only valid for PIPE.
+   * file effect owner, or producer of a PIPE edge. Peer selects the
+   * consumer for PIPE edges, or the producer for STDIN_PIPE_FROM.
    * Matches exact argv (not wrapper-stripped). Source evaluation can use
    * proven expansion fields; a bare graph cannot recover those fields.
    * Non-command endpoints or unresolved argv are undecidable. */

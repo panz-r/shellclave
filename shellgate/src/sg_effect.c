@@ -83,7 +83,8 @@ uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
 
 static bool stdin_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
-         kind == SG_EFFECT_COMMAND_STDIN_ROUTES;
+         kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
+         kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
 }
 
 /* These properties are checked on simple command occurrences. Use the
@@ -173,6 +174,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
+    return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
+           !c->required_umask;
   if (c->peer_policy)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_ENV_LITERAL)
@@ -1939,7 +1943,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
 typedef struct {
   shell_dep_pipe_streams_t streams;
   uint16_t mate[SHELL_DEP_MAX_EDGES];
-  bool ready, mates_ready;
+  uint16_t direct_stdin[SHELL_DEP_MAX_NODES];
+  bool ready, mates_ready, direct_stdin_ready;
 } pipe_endpoint_index_t;
 
 static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
@@ -1950,15 +1955,64 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
   }
 }
 
+/* Do not allocate a second endpoint census. Project the retained stdout
+ * witnesses once, and only after a selected launch can use this proof. */
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_direct_stdin(const shell_dep_graph_t *graph,
+                         pipe_endpoint_index_t *pipes, uint32_t *visits) {
+  if (!pipes->direct_stdin_ready) {
+    if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->edge_count;
+    pipe_endpoint_prepare(graph, pipes);
+    shell_dep_pipe_direct_stdin_sources(graph, &pipes->streams,
+                                        pipes->direct_stdin);
+    pipes->direct_stdin_ready = true;
+  }
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) fact_truth_t
+    pipe_from_violation(const shell_dep_graph_t *graph,
+                        const sg_effect_clause_t *clause, uint32_t owner,
+                        pipe_endpoint_index_t *pipes, uint32_t *visits,
+                        sg_error_t *error, command_subject_index_t *subjects,
+                        uint32_t *edge_out) {
+  fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
+                                               clause->owner_policy, error);
+  if (*error != SG_OK || subject == FACT_NO)
+    return FACT_NO;
+  fact_truth_t proof = launch_stdin_allowed(
+      graph->nodes[owner].cmd.launch_stdin_routes, SHELL_DEP_LAUNCH_STDIN_PIPE);
+  if (proof == FACT_YES) {
+    proof = FACT_UNKNOWN;
+    if (!(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
+      *error = prepare_direct_stdin(graph, pipes, visits);
+      if (*error != SG_OK)
+        return FACT_UNKNOWN;
+      uint16_t source = pipes->direct_stdin[owner];
+      if (source) {
+        uint32_t edge = (uint32_t)source - 1u;
+        *edge_out = edge;
+        proof = memoized_command_test(subjects,
+                                      &graph->nodes[graph->edges[edge].from],
+                                      clause->peer_policy, error);
+      }
+    }
+  }
+  return requirement_violation(subject, proof);
+}
+
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_required_command(const sg_effect_step_t *step,
                           const shell_dep_graph_t *graph,
                           const shell_flow_command_index_t *reachable,
                           uint32_t *visits, sg_effect_result_t *best, int *rank,
                           bool *decided, command_subject_index_t *subjects,
-                          argv_property_memo_t *form_memo) {
+                          argv_property_memo_t *form_memo,
+                          pipe_endpoint_index_t *pipes) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
   bool argv_property = argv_property_kind(clause->kind);
@@ -1977,8 +2031,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
+    uint32_t edge = UINT32_MAX;
     fact_truth_t violation =
-        launch_property
+        clause->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+            ? pipe_from_violation(graph, clause, owner, pipes, visits, &error,
+                                  subjects, &edge)
+        : launch_property
             ? requirement_test(graph, clause, owner, &error, subjects)
         : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
                                                  &storage, &error, subjects)
@@ -1988,8 +2046,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
                                subjects);
     if (error != SG_OK)
       return error;
-    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
-             UINT32_MAX);
+    consider(best, rank, step, violation, edge, UINT32_MAX, owner,
+             edge == UINT32_MAX ? UINT32_MAX : graph->edges[edge].from);
     if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -4211,6 +4269,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
   pipes.mates_ready = false;
+  pipes.direct_stdin_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
   flow_order_cache_t schedule;
@@ -4332,7 +4391,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       bool decided = false;
       error = eval_required_command(step, graph, modeled ? &commands : NULL,
                                     &visits, &best, &rank, &decided, &subjects,
-                                    &data_form);
+                                    &data_form, &pipes);
       if (error != SG_OK)
         return error;
       if (decided)
