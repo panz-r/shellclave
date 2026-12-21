@@ -96,3 +96,11 @@ check_pipeline(+o 0 [=[{ true --tag 'two words' </dev/null/missing | [[ a == a ]
 check_pipeline(-o 1 [=[{ true --tag 'two words' </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 # Bash can run a commandless stdin open in a separate child.
 check_pipeline(+o 0 [=[{ [[ a == a ]] | </dev/null/missing; } 2>/dev/null]=])
+
+# Both combined output spellings perform setup even without a command.
+check_pipeline(+o 0 [=[[[ a == a ]] | &>/dev/null]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | &>>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | &>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | &>>/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ &>>/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ &>>/dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
