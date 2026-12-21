@@ -3319,6 +3319,17 @@ static void test_keyed_verification_reset(void) {
         "verify_job A && { if probe; then revise_job A; exit 0; fi; "
         "publish_job A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A && verify_job B && { revise_job A; publish_job B; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A && verify_job B && { revise_job A; publish_job B; "
+        "publish_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate,
+        "if probe; then revise_job A; verify_job A && publish_job A; "
+        "else revise_job B; verify_job B && publish_job B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
