@@ -2584,7 +2584,11 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
       .context = &expansion_cache,
   };
   shell_dep_limits_t dep_limits = SHELL_DEP_LIMITS_DEFAULT;
-  dep_limits.capture_launch_fds = sg_effect_needs_launch_fds(gate->effect_plan);
+  uint8_t launch_captures = sg_effect_launch_captures(gate->effect_plan);
+  dep_limits.capture_launch_fds =
+      (launch_captures & SG_CAPTURE_LAUNCH_AUX) != 0;
+  dep_limits.capture_launch_stdin =
+      (launch_captures & SG_CAPTURE_LAUNCH_STDIN) != 0;
   /* Partitioning already established this source length's sizing bound.
    * Shift fixed graph state to end immediately before the retained arena. */
   sg_eval_workspace_layout_t workspace_layout;

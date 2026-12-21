@@ -35,7 +35,7 @@ typedef struct {
 
 struct sg_effect_plan {
   size_t count;
-  bool launch_fds;
+  uint8_t launch_captures;
   sg_effect_step_t steps[];
 };
 
@@ -68,8 +68,8 @@ static bool launch_file_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_AUX_FD_LACKS_FILE;
 }
 
-bool sg_effect_needs_launch_fds(const sg_effect_plan_t *plan) {
-  return plan && plan->launch_fds;
+uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
+  return plan ? plan->launch_captures : 0;
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -410,15 +410,16 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   if (!plan)
     return SG_ERR_MEMORY;
   plan->count = count;
-  plan->launch_fds = false;
+  plan->launch_captures = 0;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
   char *paths = (char *)(model + models);
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
-    plan->launch_fds |= launch_file_kind(step->rule.first.kind) ||
-                        launch_file_kind(step->rule.second.kind);
+    if (launch_file_kind(step->rule.first.kind) ||
+        launch_file_kind(step->rule.second.kind))
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
     step->route_query = (uint8_t)compiled_route_query(step->rule.action);

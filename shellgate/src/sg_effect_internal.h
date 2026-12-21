@@ -15,8 +15,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_command_arguments_t *arguments)
     SHELL_NONNULL(1, 2, 3);
 
-/* NULL denotes an empty plan. */
-bool sg_effect_needs_launch_fds(const sg_effect_plan_t *plan);
+enum {
+  SG_CAPTURE_LAUNCH_AUX = 1u << 0,
+  SG_CAPTURE_LAUNCH_STDIN = 1u << 1,
+};
+/* NULL denotes an empty plan, which needs no launch facts. */
+uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan);
 
 /* One order for argv outcomes, effects, and floors. */
 int sg_verdict_rank(sg_verdict_t verdict);
