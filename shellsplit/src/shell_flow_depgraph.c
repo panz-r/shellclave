@@ -144,6 +144,25 @@ control_file_test_flag(shell_conditional_predicate_t predicate) {
          << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
 }
 
+enum {
+  CONTROL_COMPARE_OWNER = 1u << 0,
+  CONTROL_COMPARE_LEFT = 1u << 1,
+  CONTROL_COMPARE_RIGHT = 1u << 2,
+  CONTROL_COMPARE_COMPLETE =
+      CONTROL_COMPARE_OWNER | CONTROL_COMPARE_LEFT | CONTROL_COMPARE_RIGHT,
+};
+
+static uint8_t control_comparison_predicate(shell_conditional_predicate_t p) {
+  switch (p) {
+  case SHELL_CONDITIONAL_FILE_NEWER:
+    return SHELL_FILE_COMPARE_NEWER;
+  case SHELL_CONDITIONAL_FILE_OLDER:
+    return SHELL_FILE_COMPARE_OLDER;
+  default:
+    return 0;
+  }
+}
+
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                       control_shape_t *model) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
@@ -153,9 +172,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t members[SHELL_DEP_MAX_NODES] = {0},
           incoming[SHELL_DEP_MAX_NODES] = {0};
   bool has_groups = false;
+  uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
-    if ((node->type == SHELL_NODE_DOC &&
+    if (node->type == SHELL_NODE_FILE_COMPARISON ||
+        (node->type == SHELL_NODE_DOC &&
          (node->doc.kind == SHELL_DOC_FILE ||
           node->doc.kind == SHELL_DOC_ENVVAR)) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
@@ -225,6 +246,27 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_DOC && to->doc.kind == SHELL_DOC_FILE &&
         e->flags == control_file_test_flag(from->cmd.conditional_predicate))
       continue;
+    if (e->type == SHELL_EDGE_FILE_COMPARE) {
+      if (from->type != SHELL_NODE_CMD ||
+          model->stages[e->from].kind != CONTROL_PREDICATE ||
+          to->type != SHELL_NODE_FILE_COMPARISON ||
+          to->file_comparison.predicates !=
+              control_comparison_predicate(from->cmd.conditional_predicate) ||
+          (comparisons[e->to] & CONTROL_COMPARE_OWNER))
+        return false;
+      comparisons[e->to] |= CONTROL_COMPARE_OWNER;
+      continue;
+    }
+    if (e->type == SHELL_EDGE_FILE_LEFT || e->type == SHELL_EDGE_FILE_RIGHT) {
+      uint8_t side = e->type == SHELL_EDGE_FILE_LEFT ? CONTROL_COMPARE_LEFT
+                                                     : CONTROL_COMPARE_RIGHT;
+      if (from->type != SHELL_NODE_FILE_COMPARISON ||
+          to->type != SHELL_NODE_DOC || to->doc.kind != SHELL_DOC_FILE ||
+          (comparisons[e->from] & side))
+        return false;
+      comparisons[e->from] |= side;
+      continue;
+    }
     /* Direct external prefix assignment is command setup, not another
      * status-list stage. Its effect remains available on the depgraph. */
     if (e->type == SHELL_EDGE_ENV &&
@@ -281,6 +323,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   unsigned visited = 0;
   uint8_t case_tail[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
+    if (g->nodes[i].type == SHELL_NODE_FILE_COMPARISON &&
+        comparisons[i] != CONTROL_COMPARE_COMPLETE)
+      return false;
     if (stage[i] != CONTROL_STAGE) {
       if (stage[i] == CONTROL_CASE_EXCLUDED && !parent[i])
         return false;

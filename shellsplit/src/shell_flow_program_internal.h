@@ -120,6 +120,8 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
   case SHELL_CONDITIONAL_FILE_OWNED_BY_USER:
   case SHELL_CONDITIONAL_FILE_OWNED_BY_GROUP:
   case SHELL_CONDITIONAL_FILE_MODIFIED_SINCE_READ:
+  case SHELL_CONDITIONAL_FILE_NEWER:
+  case SHELL_CONDITIONAL_FILE_OLDER:
     return true;
   default:
     return false;
