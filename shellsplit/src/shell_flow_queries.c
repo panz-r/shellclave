@@ -550,6 +550,34 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
+                                           uint8_t barrier, uint8_t base) {
+  return (before | seed) & ~flow_label_lane(barrier, base);
+}
+
+uint16_t shell_flow_label_barrier_ordered(const shell_flow_graph_t *graph,
+                                          const shell_flow_order_t *order,
+                                          const uint64_t *seeds,
+                                          const uint8_t *observe,
+                                          const uint8_t *barrier,
+                                          uint8_t first_label) {
+  uint64_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, 0, graph->point_count * sizeof(*incoming));
+  for (uint16_t j = 0; j < order->count; ++j) {
+    uint16_t id = order->points[j];
+    uint64_t bits =
+        flow_label_transfer(incoming[id], seeds[id], barrier[id], first_label);
+    if (bits & flow_label_lane(observe[id], first_label))
+      return id;
+    if (!bits)
+      continue;
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    for (uint16_t e = 0; e < next.count; ++e)
+      incoming[next.points[e]] |= bits;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */

@@ -386,6 +386,19 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       const uint8_t *stop, uint8_t label_count)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Stale-version witness for one plane of up to 64 dense labels. The
+ * arrays seeds, observe and barrier have point_count entries; a seed bit
+ * generates the corresponding label. A barrier removes its own label
+ * after generation and before observation. Observe/barrier labels outside
+ * first_label..first_label+63, or zero, contribute no bit. first_label is
+ * nonzero. A retained observation of its own bit is a graph-path witness,
+ * not a runtime assertion. Only the rooted closure in order participates.
+ * order must be acyclic and no input is changed. O(points + edges), no heap. */
+uint16_t shell_flow_label_barrier_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const uint64_t *seeds, const uint8_t *observe, const uint8_t *barrier,
+    uint8_t first_label) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and
