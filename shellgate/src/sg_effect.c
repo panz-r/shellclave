@@ -23,6 +23,7 @@ typedef struct {
   sg_effect_rule_t rule;
   int rank;
   uint8_t flow_queries;
+  uint16_t env_name_length;
 } sg_effect_step_t;
 
 struct sg_effect_plan {
@@ -318,6 +319,23 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   }
 }
 
+/* Only validated plan clauses reach this boundary. A literal assignment
+ * always has a separator and both environment name forms have a width bound. */
+_Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
+               "compiled environment name length");
+static SHELL_NONNULL(1) uint16_t
+    compiled_environment_name_length(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_LITERAL) {
+    const char *name = clause->environment_assignment;
+    const char *equals =
+        memchr(name, '=', clause->environment_assignment_length);
+    return (uint16_t)(equals - name);
+  }
+  return clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX
+             ? (uint16_t)clause->environment_name_length
+             : 0;
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -359,6 +377,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                         launch_file_kind(step->rule.second.kind);
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
+    step->env_name_length = compiled_environment_name_length(&step->rule.first);
     sg_effect_clause_t *clauses[] = {&step->rule.first, &step->rule.second};
     for (size_t k = 0; k < 2; ++k) {
       sg_effect_clause_t *c = clauses[k];
@@ -1220,8 +1239,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                       const shell_command_arguments_t *arguments) {
   const sg_effect_clause_t *c = &step->rule.first;
   const char *name = c->environment_assignment;
-  const char *equals = memchr(name, '=', c->environment_assignment_length);
-  size_t name_length = (size_t)(equals - name);
+  size_t name_length = step->env_name_length;
+  const char *value = name + name_length + 1u;
   size_t value_length = c->environment_assignment_length - name_length - 1u;
   sg_error_t error =
       index_env_prefixes(graph, name, name_length, index, visits);
@@ -1239,7 +1258,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t predicate =
-        literal_prefix_test(index->latest[i], equals + 1, value_length);
+        literal_prefix_test(index->latest[i], value, value_length);
     if (predicate == FACT_YES)
       continue;
     fact_truth_t subject =
@@ -1305,14 +1324,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   enum { UNTESTED = 3 };
   bool agreement = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
   const char *name = step->rule.first.environment_name;
-  size_t name_length = step->rule.first.environment_name_length,
-         value_length = 0;
-  const char *value = NULL;
-  if (!agreement) {
-    value = (const char *)memchr(name, '=', name_length) + 1;
-    value_length = name_length - (size_t)(value - name);
-    name_length = (size_t)(value - name) - 1u;
-  }
+  size_t name_length = step->env_name_length;
+  const char *value = agreement ? NULL : name + name_length + 1u;
+  size_t value_length =
+      agreement
+          ? 0
+          : step->rule.first.environment_assignment_length - name_length - 1u;
   sg_error_t error =
       index_env_prefixes(graph, name, name_length, index, visits);
   if (error != SG_OK)
