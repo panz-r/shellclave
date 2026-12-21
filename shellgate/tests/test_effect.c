@@ -5696,6 +5696,8 @@ static void test_fixed_builtin_prior_success(void) {
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   st_policy_t *commands = command_policy("true");
+  add_command_pattern(commands, "true signed");
+  add_command_pattern(commands, "true unsigned");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "verify a");
   add_command_pattern(commands, "deploy");
@@ -5748,7 +5750,15 @@ static void test_fixed_builtin_prior_success(void) {
         SG_VERDICT_DENY, 479);
   check(gate, "true; >receipt | [[ b == b ]] && deploy", SG_EFFECT_NO_MATCH, 0,
         0);
+  st_policy_t *signed_verifier = command_policy("true signed");
+  rule.second.owner_policy = signed_verifier;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | true 'signed' <fixture && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | true 'unsigned' <fixture && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
+  st_policy_free(signed_verifier);
   st_policy_free(verify);
   st_policy_free(target);
   st_policy_free(commands);
