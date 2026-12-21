@@ -1436,6 +1436,8 @@ static void test_command_retry_class(void) {
   add_command_pattern(commands, "submit new");
   add_command_pattern(commands, "publish deduplicated");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *transition = command_policy("publish new");
   add_command_pattern(transition, "submit new");
@@ -1454,6 +1456,11 @@ static void test_command_retry_class(void) {
         403);
   check(gate, "publish new; submit new", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         403);
+  check(gate, "publish new; false && submit new", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish new; true && submit new", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 403);
+  check(gate, "publish new; true <config || submit new", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 403);
   rule.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
