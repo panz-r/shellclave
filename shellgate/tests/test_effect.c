@@ -3909,6 +3909,22 @@ static void test_declared_key_cleanup(void) {
   CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
   check(gate, "reserve_job A; release_job B", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 953);
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  sg_effect_operand_model_t other = clean;
+  other.argument = 2;
+  rules[0].id = 954;
+  rules[0].outcome = SG_VERDICT_REVIEW;
+  rules[1].id = 955;
+  rules[1].outcome = SG_VERDICT_REVIEW;
+  rules[2].id = 956;
+  rules[2].second.operand_model = &other;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "reserve_job A; release_job A B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 956);
+  check(gate, "reserve_job A; release_job B A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 954);
+  check(gate, "reserve_job A; release_job A A", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
