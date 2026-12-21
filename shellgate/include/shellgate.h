@@ -257,6 +257,11 @@ typedef enum {
    * For retained graphs, request shell_dep_limits_t.capture_launch_env.
    * No value, external utility behavior, or downstream process is inferred. */
   SG_EFFECT_COMMAND_ENV_ABSENT,
+  /* A nonempty logical argv operand supplies a byte key. The owner
+   * policy selects commands; the shape policy certifies how to extract
+   * the key. Keys are not filenames and imply no runtime contract. */
+  SG_EFFECT_COMMAND_KEY,
+  SG_EFFECT_COMMAND_RETRY_KEY = SG_EFFECT_COMMAND_KEY,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -278,7 +283,9 @@ typedef struct {
  * shape. A matching unresolved_prefix leaves the interpretation unknown (e.g.
  * ambiguous option spellings); it is tested before extraction. For a
  * destination, use operand_prefix, leave no_file empty, and treat a missing or
- * different prefix as an unproved destination.
+ * different prefix as an unproved destination. Retry keys likewise use
+ * operand_prefix with no_file empty. Absent, empty, opaque or out-of-bound
+ * keys do not prove that the selected attempt is unique.
  *
  * All byte spans are copied at installation, at most
  * SG_EFFECT_MAX_OPERAND_TEXT bytes each, with no embedded NUL. Empty
@@ -443,11 +450,12 @@ typedef enum {
    * checks attempts, not success, filesystem aliases or a runtime deduplication
    * contract. */
   SG_EFFECT_REQUIRE_NO_FILE_RETRY,
-  /* One COMMAND clause with an owner policy; no second clause or join.
-   * Treat selected command forms as a single declared effect and allow
-   * at most one attempt per modeled route. The policy writer defines the
-   * equivalence class; operation success and runtime deduplication are not
-   * inferred. Unresolved subject or possible repetition is UNKNOWN. */
+  /* One COMMAND or COMMAND_KEY clause with an owner policy; no
+   * second clause or join. Allow at most one attempt per modeled route
+   * in the selected command class, or per modeled key when specified.
+   * The writer defines identity; operation success and runtime
+   * deduplication are not inferred. Unresolved subjects or keys and
+   * possible repetitions are UNKNOWN. */
   SG_EFFECT_REQUIRE_NO_COMMAND_RETRY,
   /* Same clause and proof rules as SINGLE_FILE_TARGET, with a budget of
    * two distinct declared absolute lexical file targets per modeled route. */

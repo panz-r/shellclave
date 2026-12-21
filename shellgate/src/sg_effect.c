@@ -59,7 +59,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
 
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
-         argv_property_kind(kind);
+         kind == SG_EFFECT_COMMAND_KEY || argv_property_kind(kind);
 }
 
 static bool pipe_kind(sg_effect_kind_t kind) {
@@ -194,6 +194,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !model->unresolved_prefix.length && valid_operand_bytes(marker) &&
            (!marker.length != !model->operand_prefix.length);
   }
+  if (c->kind == SG_EFFECT_COMMAND_KEY)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !c->operand_model->no_file.length;
   if (destination_kind(c->kind))
     return c->owner_policy && c->destination_length &&
            !c->operand_model->no_file.length &&
@@ -255,7 +258,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
-  if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+  if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
+      r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
       r->second.kind == SG_EFFECT_COMMAND_UMASK ||
       r->second.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->second.kind))
@@ -300,8 +304,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
     return first_operand && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_COMMAND_RETRY)
-    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
-           unary_effect_rule(r);
+    return (r->first.kind == SG_EFFECT_COMMAND ||
+            r->first.kind == SG_EFFECT_COMMAND_KEY) &&
+           r->first.owner_policy && unary_effect_rule(r);
+  if (r->first.kind == SG_EFFECT_COMMAND_KEY)
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
@@ -3128,6 +3135,35 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return memoized_command_test(subjects, node, policy, error);
 }
 
+/* A selected attempt without a proved key cannot discharge a retry
+ * requirement. Keep outside-scope commands separate from unproved keys. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    selected_command_key(const shell_dep_node_t *node,
+                         const sg_effect_clause_t *selector,
+                         operand_storage_t *storage,
+                         sg_effect_operand_bytes_t *key, sg_error_t *error,
+                         command_subject_index_t *subjects) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  operand_selection_t selection;
+  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
+                            &selection, (sg_effect_operand_bytes_t){0}, error,
+                            subjects))
+    return FACT_NO;
+  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
+    return FACT_UNKNOWN;
+  fact_truth_t subject =
+      modeled_operand_subject(node, selector, selection.shape, error, subjects);
+  if (subject != FACT_YES)
+    return subject;
+  if (!modeled_operand_bytes(model, storage->data, &selection, &key->length))
+    return FACT_UNKNOWN;
+  key->data = storage->data + model->operand_prefix.length;
+  return FACT_YES;
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a proof with a possible subject. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
@@ -3141,6 +3177,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   operand_storage_t storage;
   route_keys_t keys;
   bool command = selector->kind == SG_EFFECT_COMMAND;
+  bool bytes = selector->kind == SG_EFFECT_COMMAND_KEY;
   bool one_key = command || selector->path != NULL;
   if (!one_key)
     route_keys_init(&keys);
@@ -3154,11 +3191,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *doc;
-    fact_truth_t match =
-        command ? retry_command_subject(subjects, &graph->nodes[owner],
-                                        selector->owner_policy, &error)
-                : selected_file_operand(graph, owner, selector, &storage, &doc,
-                                        &error, subjects);
+    sg_effect_operand_bytes_t key = {0};
+    fact_truth_t match;
+    if (command)
+      match = retry_command_subject(subjects, &graph->nodes[owner],
+                                    selector->owner_policy, &error);
+    else if (bytes)
+      match = selected_command_key(&graph->nodes[owner], selector, &storage,
+                                   &key, &error, subjects);
+    else
+      match = selected_file_operand(graph, owner, selector, &storage, &doc,
+                                    &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -3172,7 +3215,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       keys.count = labels[i] = 1;
       continue;
     }
-    if (!(labels[i] = projected_file_target(graph, doc, &keys, true))) {
+    labels[i] = bytes ? route_key_label(&keys, key.data, (uint16_t)key.length)
+                      : projected_file_target(graph, doc, &keys, true);
+    if (!labels[i]) {
       witness = owner;
       break;
     }
