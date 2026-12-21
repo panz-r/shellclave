@@ -4296,8 +4296,31 @@ static void test_expanded_data_argument(void) {
                          &result) == SG_OK);
   CHECK(result.effect.status == SG_EFFECT_MATCH &&
         result.effect.rule_id == 838);
+  const char erased[] = "record_value -- $fields -data tail";
+  fields.argv = NULL;
+  CHECK(sg_gate_evaluate(gate, erased, sizeof erased - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+
+  const char split_marker[] = "record_value $fields -data tail";
+  st_policy_t *long_shape = command_policy("record_value * * * tail");
+  tail.shape_policy = data.shape_policy = long_shape;
+  batch[0].first.owner_policy = batch[1].first.owner_policy = long_shape;
+  data.from_end = true;
+  data.argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 2) == SG_OK);
+  fields.argv = "3:tag,2:--,";
+  CHECK(sg_gate_evaluate(gate, split_marker, sizeof split_marker - 1u, buffer,
+                         size, &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+  fields.argv = "2:--,3:tag,";
+  CHECK(sg_gate_evaluate(gate, split_marker, sizeof split_marker - 1u, buffer,
+                         size, &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == 838);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(long_shape);
   st_policy_free(shape);
 }
 
