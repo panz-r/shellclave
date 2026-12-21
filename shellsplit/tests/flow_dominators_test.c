@@ -415,7 +415,7 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
   shell_flow_components_build(g, &reached, &index);
   for (unsigned sample = 0; sample < 81; ++sample) {
     unsigned code = sample;
-    uint8_t label[4], witness = 0;
+    uint8_t label[4], witness = 0, third = 0;
     for (unsigned i = 0; i < 4; ++i) {
       label[i] = (uint8_t)(code % 3u);
       code /= 3u;
@@ -423,9 +423,14 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
     for (unsigned from = 0; from < 4; ++from) {
       if (!label[from] || (from != start && !path[start][from]))
         continue;
-      for (unsigned to = 0; to < 4; ++to)
-        if (path[from][to] && label[from] == label[to])
-          witness |= (uint8_t)(1u << to);
+      for (unsigned to = 0; to < 4; ++to) {
+        if (!path[from][to] || label[from] != label[to])
+          continue;
+        witness |= (uint8_t)(1u << to);
+        for (unsigned last = 0; last < 4; ++last)
+          if (path[to][last] && label[to] == label[last])
+            third |= (uint8_t)(1u << last);
+      }
     }
     uint16_t got = shell_flow_label_repeat(g, &reached, &order, label);
     if (got == SHELL_FLOW_NO_POINT)
@@ -437,6 +442,18 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
       CHECK(!witness);
     else
       CHECK(got < 4 && (witness & (1u << got)));
+    got = shell_flow_label_third_occurrence_components(g, &index, label);
+    if (got == SHELL_FLOW_NO_POINT)
+      CHECK(!third);
+    else
+      CHECK(got < 4 && (third & (1u << got)));
+    if (order.acyclic) {
+      got = shell_flow_label_third_occurrence_ordered(g, &order, label);
+      if (got == SHELL_FLOW_NO_POINT)
+        CHECK(!third);
+      else
+        CHECK(got < 4 && (third & (1u << got)));
+    }
   }
 }
 
