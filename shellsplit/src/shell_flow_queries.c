@@ -39,20 +39,17 @@ uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
 
 bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context) {
-  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
-  memset(seen, 0, (graph->point_count + 7u) / 8u);
-  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
-  flow_push_unseen(seen, pending, &count, start);
-  while (count) {
-    uint16_t id = pending[--count];
-    const shell_flow_point_t *point = &graph->points[id];
-    shell_flow_visit_t action = visit(id, point, context);
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init(&cursor, graph, start);
+  bool follow = true;
+  for (;;) {
+    uint16_t id = shell_flow_cursor_next(&cursor, follow);
+    if (id == SHELL_FLOW_NO_POINT)
+      break;
+    shell_flow_visit_t action = visit(id, &graph->points[id], context);
     if (action == SHELL_FLOW_STOP)
       return false;
-    if (action == SHELL_FLOW_CUT)
-      continue;
-    for (uint8_t i = point->successor_count; i; --i)
-      flow_push_unseen(seen, pending, &count, point->successor[i - 1u]);
+    follow = action != SHELL_FLOW_CUT;
   }
   return true;
 }
