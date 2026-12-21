@@ -3413,6 +3413,21 @@ static void test_keyed_verification_reset(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "verify_job A && revise_job A && publish_job A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  char prefix[] = "edit=";
+  amend.operand_prefix =
+      (sg_effect_operand_bytes_t){prefix, sizeof(prefix) - 1};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  prefix[0] = 'x';
+  amend.argument = 2;
+  reset.operand_model = NULL;
+  check(gate, "verify_job A && revise_job edit=B && publish_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && revise_job edit=A && publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  amend.argument = 1;
+  amend.operand_prefix = (sg_effect_operand_bytes_t){0};
+  reset = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
