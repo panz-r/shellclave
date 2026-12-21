@@ -7,6 +7,12 @@ static const struct {
   const char *source;
   int truth; /* 0 unknown, 1 false, 2 true. */
 } conditional_cases[] = {
+    /* A quoted ] is a member. Only an active ] closes the set. */
+    {"[[ a == [a\"]\" ]]", 1},
+    {"[[ '[a]' == [a\"]\" ]]", 2},
+    {"[[ a == [a\"]\"] ]]", 2},
+    {"[[ '[a]' == [a\"]\"] ]]", 1},
+    {"[[ a == [a']'] ]]", 2},
     {"[[ x == ?(x) ]]", 2},
     {"[[ x == @(x|y) ]]", 2},
     {"[[ x == *(x) ]]", 2},
