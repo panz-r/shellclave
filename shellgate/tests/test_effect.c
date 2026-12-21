@@ -3240,6 +3240,7 @@ static void test_keyed_verification_reset(void) {
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true A");
   add_command_pattern(commands, "false");
   st_policy_t *target = command_policy("publish_job *");
   st_policy_t *verifier = command_policy("verify_job *");
@@ -3449,6 +3450,25 @@ static void test_keyed_verification_reset(void) {
   check(gate, "verify_job A && revise_job A && publish_job A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 945);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 945);
+  /* This builtin has no raw failure, so only setup failure can reach the
+   * right-hand side. Reaching the setup point is not reaching the reset. */
+  st_policy_t *setup_reset = command_policy("true A");
+  const sg_effect_operand_model_t setup_model = {
+      .shape_policy = setup_reset,
+      .command = OPERAND_TEXT("true"),
+      .argument = 1,
+  };
+  reset.owner_policy = setup_reset;
+  reset.operand_model = &setup_model;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job A && { true A <config || publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && { true A <config && publish_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(setup_reset);
+  reset = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
