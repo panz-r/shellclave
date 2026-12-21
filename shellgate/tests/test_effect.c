@@ -4594,6 +4594,17 @@ static void test_declared_attempt_limit(void) {
   model.argument = 1;
   model.operand_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rules[0] = rules[1] = rule;
+  rules[0].id = 980;
+  rules[0].action = SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS;
+  rules[1].id = 981;
+  rules[1].outcome = SG_VERDICT_REVIEW;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "submit_job A; submit_job B; submit_job C", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 980);
+  check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 981);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
