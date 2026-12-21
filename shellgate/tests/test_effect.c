@@ -595,6 +595,11 @@ static void test_declared_pipe_producer(void) {
                     SG_VERDICT_DENY, 988);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(other_source);
+  got = check_with_limits(gate, "feed >sink | worker --batch", &limits,
+                          SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  CHECK(got.first_edge == UINT32_MAX && got.second_owner == UINT32_MAX);
+  CHECK(graph.nodes[got.first_owner].cmd.launch_stdin_routes ==
+        SHELL_DEP_LAUNCH_STDIN_PIPE);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
