@@ -81,11 +81,16 @@ uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
   return plan ? plan->launch_captures : 0;
 }
 
+static bool stdin_requirement_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+         kind == SG_EFFECT_COMMAND_STDIN_ROUTES;
+}
+
 static bool total_property(sg_effect_kind_t kind) {
   return cwd_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_FILE_IS ||
-         kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT || argv_property_kind(kind);
+         kind == SG_EFFECT_COMMAND_FILE_IS || stdin_requirement_kind(kind) ||
+         argv_property_kind(kind);
 }
 
 static bool node_kind(sg_effect_kind_t kind) {
@@ -213,6 +218,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_ROUTES)
+    return c->owner_policy && !c->path && !c->path_length &&
+           c->allowed_stdin_routes &&
+           !(c->allowed_stdin_routes & ~SHELL_DEP_LAUNCH_STDIN_EXPLICIT);
   if (c->kind == SG_EFFECT_INHERITED_STDIN ||
       c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
     return c->owner_policy && !c->path && !c->path_length;
@@ -274,12 +283,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
-      r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+      stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_UMASK ||
       r->second.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->second.kind))
     return false;
-  if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+  if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_UMASK ||
       r->first.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->first.kind))
@@ -451,7 +460,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
         rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
-        rule->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+        stdin_requirement_kind(rule->first.kind) ||
         argv_property_kind(rule->first.kind))
       return SG_FLOW_UNARY_COMMAND;
     return 0;
@@ -570,7 +579,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+    if (stdin_requirement_kind(step->rule.first.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -1269,9 +1278,11 @@ static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
-  if (c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+  if (stdin_requirement_kind(c->kind))
     return launch_stdin_allowed(cmd->launch_stdin_routes,
-                                SHELL_DEP_LAUNCH_STDIN_EXPLICIT);
+                                c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT
+                                    ? SHELL_DEP_LAUNCH_STDIN_EXPLICIT
+                                    : (uint8_t)c->allowed_stdin_routes);
   if (c->kind == SG_EFFECT_ASYNC_COMMAND)
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))
@@ -1917,7 +1928,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
   bool argv_property = argv_property_kind(clause->kind);
-  bool explicit_input = clause->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT;
+  bool input_requirement = stdin_requirement_kind(clause->kind);
   operand_storage_t storage;
   uint32_t next = 0;
   sg_error_t error = SG_OK;
@@ -1933,7 +1944,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t violation =
-        explicit_input
+        input_requirement
             ? requirement_test(graph, clause, owner, &error, subjects)
         : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
                                                  &storage, &error, subjects)

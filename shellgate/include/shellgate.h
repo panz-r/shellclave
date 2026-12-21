@@ -262,6 +262,12 @@ typedef enum {
    * the key. Keys are not filenames and imply no runtime contract. */
   SG_EFFECT_COMMAND_KEY,
   SG_EFFECT_COMMAND_RETRY_KEY = SG_EFFECT_COMMAND_KEY,
+  /* REQUIRE only, with an owner policy. Each modeled post-setup fd-0
+   * binding must be a class in allowed_stdin_routes. As for STDIN_EXPLICIT,
+   * capture_launch_stdin is required on retained graphs. This checks
+   * binding classes, not the file identity, pipe producer, successful
+   * launch, or what bytes a utility actually reads. */
+  SG_EFFECT_COMMAND_STDIN_ROUTES,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -321,8 +327,12 @@ typedef struct {
 
 typedef struct {
   sg_effect_kind_t kind;
-  /* Nonzero bit mask in 0001..0777 for umask requirements. */
-  uint16_t required_umask;
+  union {
+    /* Nonzero bit mask in 0001..0777 for umask requirements. */
+    uint16_t required_umask;
+    /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
+    uint16_t allowed_stdin_routes;
+  };
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.
