@@ -5709,6 +5709,13 @@ static void test_fixed_builtin_prior_success(void) {
   check(gate, "! true <config && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         479);
   check(gate, "false || verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check(gate, "false | [[ a == a ]] && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "true | [[ a != a ]] || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | false && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(target);
