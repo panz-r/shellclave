@@ -11938,13 +11938,18 @@ static SHELL_NONNULL(1) bool dep_umask_presentation_option(
          seen;
 }
 
-/* Bash sends a digit-leading first operand to read_octal and rejects it
- * before changing the mask if any digit is invalid or the value exceeds
- * 07777. The two presentation flags cannot consume the mask operand;
- * stop treating words as options after the terminator. */
-static SHELL_NONNULL(1) bool dep_umask_bad_number(
-    const dep_token_list_t *tokens, uint32_t command) {
-  bool end_options = false;
+typedef struct {
+  uint16_t transition;
+  bool bad_number;
+} dep_umask_mode_t;
+
+/* The same operand scan drives numeric error detection and the transition
+ * certificate. Query forms with no mask preserve state. Only the plain
+ * one-operand numeric form supplies an exact mask; presentation options
+ * can write output after mutating, so keep those setters conservative. */
+static SHELL_NONNULL(1) dep_umask_mode_t
+    dep_umask_mode(const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false, presentation = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -11954,15 +11959,26 @@ static SHELL_NONNULL(1) bool dep_umask_bad_number(
         end_options = true;
         continue;
       }
-      if (dep_umask_presentation_option(word))
+      if (dep_umask_presentation_option(word)) {
+        presentation = true;
         continue;
+      }
     }
     dep_umask_number_t number = {0};
-    return shell_source_visit_static_argument(word->start, word->len,
-                                              dep_umask_number_byte, &number) &&
-           number.invalid;
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_umask_number_byte, &number))
+      return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    if (number.invalid)
+      return (dep_umask_mode_t){.bad_number = true};
+    if (!number.numeric || presentation || number.value > SHELL_DEP_UMASK_BITS)
+      return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    for (uint32_t j = i + 1; j < tokens->count; ++j)
+      if (!dep_skip_nonargument(tokens, &j))
+        return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    return (dep_umask_mode_t){.transition =
+                                  SHELL_DEP_UMASK_EXACT_BASE + number.value};
   }
-  return false;
+  return (dep_umask_mode_t){0};
 }
 
 static SHELL_NONNULL(1, 2) uint32_t
@@ -36047,14 +36063,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             exec_analysis.kind == DEP_EXEC_NONE)
           node->cmd.status_builtin_return = dep_exact_builtin_return(outcomes);
       }
+      bool umask = effective_builtin &&
+                   dep_token_static_equals(effective_builtin, "umask");
+      dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
+                                    : (dep_umask_mode_t){0};
       if (effective_builtin &&
           ((dep_token_static_equals(effective_builtin, "pwd") &&
             dep_bad_short_options(tokens, effective_command, "LP", false,
                                   NULL)) ||
-           (dep_token_static_equals(effective_builtin, "umask") &&
-            (dep_bad_short_options(tokens, effective_command, "Sp", false,
-                                   NULL) ||
-             dep_umask_bad_number(tokens, effective_command))) ||
+           (umask &&
+            (mode.bad_number || dep_bad_short_options(tokens, effective_command,
+                                                      "Sp", false, NULL))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
             dep_bad_short_options(tokens, effective_command, "dms", false,
                                   NULL)) ||
