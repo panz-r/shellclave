@@ -34,6 +34,7 @@
 #include "shell_builtin_internal.h"
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
+#include "shell_dep_metadata_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_fd_occupancy_internal.h"
 #include "shell_flow_program_internal.h"

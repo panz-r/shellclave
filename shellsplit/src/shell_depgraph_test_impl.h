@@ -200,9 +200,9 @@ static inline SHELL_NONNULL(1, 2, 6) void dep_observe_conditional_file(
     uint32_t max_nodes, uint32_t max_edges, uint32_t owner,
     const dep_token_t *operand, const shell_dep_word_value_t *value,
     shell_conditional_predicate_t predicate) {
-  if (!shell_conditional_file(predicate) ||
-      !dep_owner_phase_active(context, owner, DEP_SNAPSHOT_BODY_WORD,
-                              UINT32_MAX))
+  uint32_t file_test = shell_dep_conditional_file_test(predicate);
+  if (!file_test || !dep_owner_phase_active(context, owner,
+                                            DEP_SNAPSHOT_BODY_WORD, UINT32_MAX))
     return;
   bool empty = false;
   bool static_empty =
@@ -211,9 +211,7 @@ static inline SHELL_NONNULL(1, 2, 6) void dep_observe_conditional_file(
   if (!static_empty)
     dep_add_file_test(
         graph, max_nodes, max_edges, owner, operand, value,
-        shell_conditional_word_dynamic(operand->start, operand->len),
-        SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
-            << (predicate - SHELL_CONDITIONAL_FILE_EXISTS),
+        shell_conditional_word_dynamic(operand->start, operand->len), file_test,
         context->unresolved_paths);
 }
 
