@@ -40,3 +40,12 @@ check_pipeline(+o 0 "[[ a != a ]] | true")
 check_pipeline(+o 1 "[[ a == a ]] | true | [[ b != b ]]")
 check_pipeline(+o 0 ": |& (( 1 ))")
 check_pipeline(+o 0 "if false | [[ a == a ]]; then true; else false; fi")
+
+# A child Bash executable supplies a controllable opaque command result
+# without relying on third-party programs or running a submitted script.
+check_pipeline(+o 0 [=[[[ a == a ]] | "$BASH" -p -c 'exit 0']=])
+check_pipeline(+o 1 [=[[[ a == a ]] | "$BASH" -p -c 'exit 1']=])
+check_pipeline(+o 1 [=[! [[ a == a ]] | "$BASH" -p -c 'exit 0']=])
+check_pipeline(+o 0 [=[! [[ a == a ]] | "$BASH" -p -c 'exit 1']=])
+check_pipeline(+o 0 [=["$BASH" -p -c 'exit 1' | [[ a == a ]]]=])
+check_pipeline(+o 1 [=["$BASH" -p -c 'exit 0' | [[ a != a ]]]=])
