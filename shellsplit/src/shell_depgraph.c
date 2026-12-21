@@ -11927,7 +11927,6 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   if (!mode->op) {
     switch (byte) {
     case 'a':
-      mode->opaque = true;
       mode->who = SHELL_DEP_UMASK_BITS;
       return;
     case 'u':
