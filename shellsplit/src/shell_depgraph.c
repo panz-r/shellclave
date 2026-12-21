@@ -4913,8 +4913,6 @@ enum {
    * have only readers, only writers, or both, including a bidirectional open.
    * No direct child-to-parent transfer is implied by sharing this resource. */
   DEP_ENDPOINT_PROCESS_PIPE = 2,
-  /* Internal raw-pipe marker, consumed before the public graph is returned. */
-  DEP_EDGE_FLAG_PIPE_STDERR = 1 << 7,
   /* Bash's `{name}` allocator searches only the varredir descriptor range. */
   DEP_BASH_VARREDIR_MIN_FD = 10,
 };
@@ -14911,16 +14909,6 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
     if (type == SHELL_EDGE_PIPE) {
       edge->source_fd = 1;
       edge->target_fd = 0;
-      bool both =
-          event < SHELL_MAX_GROUPS
-              ? shell_source_match_logical_punctuation(
-                    context->cmd, context->cmd_len,
-                    context->execution->pipeline.group_connector_start[event],
-                    "|&", NULL)
-              : context->fast->cmds[event - SHELL_MAX_GROUPS].pipe_input_mode ==
-                    SHELL_PIPE_MODE_STDOUT_AND_STDERR;
-      if (both)
-        edge->flags = DEP_EDGE_FLAG_PIPE_STDERR;
     }
   }
 }
