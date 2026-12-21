@@ -5784,6 +5784,12 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "true 'signed' <fixture | [[ a == a ]] && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "[[ a == a ]] | true signed &>receipt && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | true signed &>>receipt || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "true signed &>>receipt | [[ a == a ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
   st_policy_free(signed_verifier);
   st_policy_free(verify);
