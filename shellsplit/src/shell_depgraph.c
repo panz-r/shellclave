@@ -1803,20 +1803,35 @@ static bool dep_process_redirect_maybe_start(const dep_token_t *target) {
   return target->len && (target->start[0] == '<' || target->start[0] == '>');
 }
 
-/* Narrow setup forms with no executable pathname expansion or descriptor
- * copy. The status interpreter may model failure to open as a failed stage. */
-static SHELL_NONNULL(1, 3) bool dep_status_file_redirection(
-    const dep_token_t *op, dep_redirect_t kind, const dep_token_t *target) {
-  if (kind != DEP_REDIRECT_IN && kind != DEP_REDIRECT_OUT &&
-      kind != DEP_REDIRECT_APPEND)
-    return false;
-  uint32_t fd = redirect_fd(op, kind);
-  if (kind == DEP_REDIRECT_IN ? fd != 0 : (fd != 1 && fd != 2))
-    return false;
+/* Return the standard descriptors bound by a certified static pathname
+ * open, or zero for any other setup. */
+static SHELL_NONNULL(1, 3) uint8_t
+    dep_status_file_bindings(const dep_token_t *op, dep_redirect_t kind,
+                             const dep_token_t *target) {
+  uint8_t bindings;
+  switch (kind) {
+  case DEP_REDIRECT_IN:
+    if (redirect_fd(op, kind) != 0)
+      return 0;
+    bindings = 1u;
+    break;
+  case DEP_REDIRECT_OUT:
+  case DEP_REDIRECT_APPEND: {
+    uint32_t fd = redirect_fd(op, kind);
+    if (fd != 1 && fd != 2)
+      return 0;
+    bindings = (uint8_t)(1u << fd);
+    break;
+  }
+  default:
+    return 0;
+  }
   size_t decoded;
-  return shell_word_visit_static_value(target->start, target->len, NULL, NULL,
-                                       &decoded) &&
-         decoded != 0;
+  if (!shell_word_visit_static_value(target->start, target->len, NULL, NULL,
+                                     &decoded) ||
+      !decoded)
+    return 0;
+  return bindings;
 }
 
 static bool
@@ -15184,7 +15199,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
   uint8_t completed =
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
-  if ((!local && !invokes) || ((invokes || setup) && run->observable_member) ||
+  if ((!local && !invokes && !cmd->status_redirect_only) ||
+      ((invokes || setup) && run->observable_member) ||
       (cmd->has_redirections && !setup) || !raw ||
       (raw & ~SHELL_STATUS_EITHER) ||
       (observed != returning && observed != completed) ||
@@ -34299,8 +34315,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       bool supported =
           redirect->kind == DEP_GROUP_EVENT_REDIRECT &&
           redirect->document != UINT32_MAX &&
-          dep_status_file_redirection(&redirect->redirect_token,
-                                      redirect->redirect, &redirect->target);
+          dep_status_file_bindings(&redirect->redirect_token,
+                                   redirect->redirect, &redirect->target);
       group_exec[group].status_file_setup = supported;
       unsupported_status_setup[group] = !supported;
     }
@@ -34963,13 +34979,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.has_redirections =
         lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
         lexical_documents[si].type == SHELL_TYPE_HERESTRING;
-    bool setup_pipeline =
-        execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
-        successor == SHELL_TYPE_PIPELINE;
     bool file_redirections =
         !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
         !node->cmd.has_redirections && !range_backgrounded;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
+    bool redirects_fd_zero = false;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -34979,17 +34993,28 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       node->cmd.has_redirections = true;
       if (file_redirections) {
-        file_redirections =
-            t + 1 < tokens->count &&
-            dep_status_file_redirection(op, kind, &tokens->tokens[t + 1]);
+        uint8_t bindings =
+            t + 1 < tokens->count
+                ? dep_status_file_bindings(op, kind, &tokens->tokens[t + 1])
+                : 0;
+        file_redirections = bindings != 0;
+        redirects_fd_zero |= (bindings & 1u) != 0;
         if (file_redirections)
           ++t;
       }
     }
     node->cmd.status_file_redirections =
         node->cmd.has_redirections && file_redirections;
+    /* In the pinned Bash a commandless pipeline member that redirects fd 0
+     * can fork again after entering the pipeline child. The stage can return
+     * success before that separate setup completes. Keep its effects but
+     * withhold the synchronous setup certificate. */
+    bool detached_null_setup =
+        redirect_only && redirects_fd_zero &&
+        (execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
+         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE);
     node->cmd.status_redirect_only =
-        redirect_only && !setup_pipeline &&
+        redirect_only && !detached_null_setup &&
         node->cmd.status_file_redirections &&
         range->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
@@ -52511,7 +52536,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (n->cmd.status_redirect_only &&
           (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
            n->cmd.token_count || n->cmd.effective_command_known ||
-           n->cmd.backgrounded || n->cmd.status_pipeline ||
+           n->cmd.backgrounded ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !n->cmd.has_redirections || !n->cmd.status_file_redirections))
         dep_validation_error(&r, "CMD node %u: inconsistent redirect-only fact",

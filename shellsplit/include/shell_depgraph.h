@@ -479,7 +479,8 @@ typedef enum {
  * A certified run has a head, zero or more middle members, and one tail
  * carrying its whole normal result, after pipeline negation. The marks refer
  * to command publication order, not to byte-flow edges or pipe endpoints.
- * A SIMPLE owner in a certified run denotes its single modeled invocation. */
+ * A SIMPLE owner in a certified run denotes its modeled invocation unless
+ * it has the redirect-only certificate. */
 typedef enum {
   SHELL_DEP_PIPE_STATUS_NONE,
   SHELL_DEP_PIPE_STATUS_UNSUPPORTED,
@@ -756,8 +757,10 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
-  /* A foreground list stage made solely of certified pathname opens.
-   * There is no assignment, argument evaluation, or command invocation. */
+  /* A foreground stage made solely of certified pathname opens.
+   * There is no assignment, argument evaluation, or command invocation.
+   * Commandless pipeline opens on fd 0 are not certified: Bash may detach
+   * setup from the pipeline member’s status. */
   bool status_redirect_only;
   /* Static invocation environment certificate. A name-changing opcode
    * includes the length of the identifier prefix on its retained operand.

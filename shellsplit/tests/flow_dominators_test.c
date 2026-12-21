@@ -1346,6 +1346,7 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | worker <$input",
       "worker 1>&2 | [[ a == a ]]",
       "worker 3<input | [[ a == a ]]",
+      "(( 1 )) | <input",
       "worker <>input | [[ a == a ]]",
       "[[ a == a ]] | worker <<<literal",
       "[[ a == a ]] | command worker",
@@ -1570,6 +1571,9 @@ static void expect_passive_pipeline_setup(const char *source,
   CHECK(point->kind == SHELL_FLOW_FILE_SETUP && point->successor_count == 1);
   const shell_dep_cmd_t *owner = &dep.nodes[point->owner].cmd;
   CHECK(owner->kind == owner_kind && owner->status_file_redirections);
+  if (owner_kind == SHELL_COMMAND_SIMPLE)
+    CHECK(owner->status_redirect_only && !owner->token_count &&
+          !owner->effective_command_known);
   const shell_flow_point_t *aggregate = &graph.points[point->successor[0]];
   CHECK(aggregate->kind == SHELL_FLOW_PIPELINE_STATUS &&
         dep.nodes[aggregate->owner].cmd.status_pipeline ==
@@ -1612,6 +1616,11 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup(
       "[[ a == a ]] <fixture >receipt 2>>trace | [[ b == b ]]",
       SHELL_COMMAND_CONDITIONAL, true, SHELL_STATUS_SUCCESS);
+}
+
+static void redirect_only_pipeline_opens(void) {
+  expect_passive_pipeline_setup("[[ a == a ]] | >receipt", SHELL_COMMAND_SIMPLE,
+                                false, SHELL_STATUS_EITHER);
 }
 
 static void many_passive_pipeline_opens(void) {
@@ -4068,6 +4077,7 @@ int main(void) {
   mixed_builtin_pipelines();
   fixed_pipeline_file_setup();
   passive_pipeline_file_setup();
+  redirect_only_pipeline_opens();
   many_passive_pipeline_opens();
   external_predicate_pipelines();
   external_pipeline_file_setup();
