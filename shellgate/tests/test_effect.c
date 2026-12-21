@@ -3603,6 +3603,22 @@ static void test_shared_key_route(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.second = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  archive.argument = 0;
+  archive.from_end = true;
+  archive.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("key=");
+  archive.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("key=?");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_job A; archive_job meta key=A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A; archive_job meta key=B", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "publish_job A; archive_job meta 'key=?'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  archive.argument = 1;
+  archive.from_end = false;
+  archive.operand_prefix = archive.unresolved_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
