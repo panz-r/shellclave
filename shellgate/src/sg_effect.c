@@ -1673,6 +1673,8 @@ typedef struct {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count;
   const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
+  /* Zero: untested. 1..count: selected row. UINT8_MAX: unknown. */
+  uint8_t effective[SHELL_DEP_MAX_NODES];
   shell_flow_env_index_t inherited;
   bool inherited_ready;
 } env_prefix_index_t;
@@ -1718,6 +1720,8 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   }
   memcpy(index->names, names, count * sizeof(*names));
   index->count = count;
+  if (count > 1)
+    memset(index->effective, 0, graph->node_count * sizeof(*index->effective));
   index->inherited_ready = false;
   return SG_OK;
 }
@@ -2218,18 +2222,25 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
 /* Return the selected literal document, or NULL when an opaque or absent
  * higher-priority setting blocks proof, or the whole profile is empty. */
 static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
-    const env_prefix_index_t *index, uint32_t owner) {
-  for (size_t j = 0; j < index->count; ++j) {
-    const shell_dep_doc_t *doc = index->latest[j][owner];
-    char decoded[SG_EFFECT_MAX_OPERAND_TEXT];
-    size_t length;
-    if (!doc || !shell_dep_doc_write_literal_prefix(doc, decoded,
-                                                    sizeof(decoded), &length))
-      return NULL;
-    if (length)
-      return doc;
+    env_prefix_index_t *index, uint32_t owner) {
+  uint8_t row = index->effective[owner];
+  if (!row) {
+    row = UINT8_MAX;
+    for (size_t j = 0; j < index->count; ++j) {
+      const shell_dep_doc_t *doc = index->latest[j][owner];
+      char decoded[SG_EFFECT_MAX_OPERAND_TEXT];
+      size_t length;
+      if (!doc || !shell_dep_doc_write_literal_prefix(doc, decoded,
+                                                      sizeof(decoded), &length))
+        break;
+      if (length) {
+        row = (uint8_t)(j + 1u);
+        break;
+      }
+    }
+    index->effective[owner] = row;
   }
-  return NULL;
+  return row == UINT8_MAX ? NULL : index->latest[row - 1u][owner];
 }
 
 /* Either document may be NULL when that endpoint has no proven value. */
