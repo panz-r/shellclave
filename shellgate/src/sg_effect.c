@@ -767,14 +767,18 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   if (head || cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return true;
 
+  uint8_t *saved = command_membership_slot(subjects, node, model->shape_policy);
+  if (*saved == FACT_NO) {
+    selection->shape = SHAPE_EXCLUDED;
+    return true;
+  }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   if (!append_effect_word(argv, &cursor, head_value, word, len) ||
       !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
     return true;
-  uint8_t *saved = command_membership_slot(subjects, node, model->shape_policy);
   fact_truth_t shape = (fact_truth_t)*saved;
-  if (shape != FACT_YES && shape != FACT_NO) {
+  if (shape != FACT_YES) {
     shape = match_effect_argv(model->shape_policy, argv, cursor.used, error);
     if (*error == SG_OK)
       *saved = (uint8_t)shape;
