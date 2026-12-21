@@ -3217,6 +3217,12 @@ static void test_prior_command_key(void) {
         SG_VERDICT_DENY, 19999);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 19999);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Prior success is not file freshness or a guarantee about tool
+   * output. Another attempt does not erase the prior successful one. */
+  check(gate, "verify_job A && { verify_job A || probe; publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && probe >out && publish_job A", SG_EFFECT_NO_MATCH,
+        0, 0);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
