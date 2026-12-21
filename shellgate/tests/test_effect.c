@@ -3875,6 +3875,22 @@ static void test_declared_key_cleanup(void) {
         "if probe; then reserve_job A && release_job B; "
         "else reserve_job B && release_job A; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  clean.argument = 0;
+  clean.from_end = true;
+  clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");
+  clean.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=?");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "reserve_job A && release_job --done id=A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "reserve_job A && release_job --done id=B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate, "reserve_job A && release_job --done 'id=?'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  clean.argument = 1;
+  clean.from_end = false;
+  clean.operand_prefix = clean.unresolved_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
