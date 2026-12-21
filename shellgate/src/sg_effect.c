@@ -947,25 +947,25 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
     file_operand_subject(const shell_dep_node_t *node,
                          const sg_effect_clause_t *clause,
                          operand_shape_t shape, sg_error_t *error,
-                         const shell_command_arguments_t *arguments) {
+                         command_subject_index_t *subjects) {
   fact_truth_t proof = shape_membership(clause, shape);
   if (proof != FACT_UNKNOWN)
     return proof;
-  return command_test(node, clause->owner_policy, error, arguments);
+  return memoized_command_test(subjects, node, clause->owner_policy, error);
 }
 
 /* A destination is an exact static operand, not a document or network
  * effect. A missing operand/prefix cannot discharge the requirement. */
-static fact_truth_t
-destination_requirement(const shell_dep_node_t *node,
-                        const sg_effect_clause_t *c, operand_storage_t *storage,
-                        sg_error_t *error,
-                        const shell_command_arguments_t *arguments) {
+static fact_truth_t destination_requirement(const shell_dep_node_t *node,
+                                            const sg_effect_clause_t *c,
+                                            operand_storage_t *storage,
+                                            sg_error_t *error,
+                                            command_subject_index_t *subjects) {
   const sg_effect_operand_model_t *model = c->operand_model;
   const char *word = storage->data;
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, error, arguments))
+                            &selection, error, subjects->arguments))
     return FACT_NO;
   size_t len = selection.length;
   size_t skip = model->operand_prefix.length;
@@ -980,19 +980,20 @@ destination_requirement(const shell_dep_node_t *node,
       node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return FACT_UNKNOWN;
   fact_truth_t subject =
-      file_operand_subject(node, c, selection.shape, error, arguments);
+      file_operand_subject(node, c, selection.shape, error, subjects);
   if (subject == FACT_NO)
     return FACT_NO;
   return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
 }
 
-static fact_truth_t
-file_requirement(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
-                 uint32_t owner, operand_storage_t *storage, sg_error_t *error,
-                 const shell_command_arguments_t *arguments) {
+static fact_truth_t file_requirement(const shell_dep_graph_t *g,
+                                     const sg_effect_clause_t *c,
+                                     uint32_t owner, operand_storage_t *storage,
+                                     sg_error_t *error,
+                                     command_subject_index_t *subjects) {
   effect_fact_t fact;
   if (!project_operand(g, owner, c->operand_model, true, &fact, storage, error,
-                       arguments))
+                       subjects->arguments))
     return FACT_NO; /* The command name is definitely outside the model. */
   fact_truth_t path = path_test(g, fact.document, c);
   if (path == FACT_YES)
@@ -1003,7 +1004,7 @@ file_requirement(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
       node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return FACT_UNKNOWN;
   fact_truth_t subject =
-      file_operand_subject(node, c, fact.shape, error, arguments);
+      file_operand_subject(node, c, fact.shape, error, subjects);
   if (subject == FACT_NO)
     return FACT_NO;
   return path == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
@@ -1246,8 +1247,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
                           const shell_dep_graph_t *graph,
                           const shell_flow_command_index_t *reachable,
                           uint32_t *visits, sg_effect_result_t *best, int *rank,
-                          bool *decided,
-                          const shell_command_arguments_t *arguments) {
+                          bool *decided, command_subject_index_t *subjects) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
   operand_storage_t storage;
@@ -1266,9 +1266,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       continue;
     fact_truth_t violation =
         destination
-            ? destination_requirement(node, clause, &storage, &error, arguments)
+            ? destination_requirement(node, clause, &storage, &error, subjects)
             : file_requirement(graph, clause, owner, &storage, &error,
-                               arguments);
+                               subjects);
     if (error != SG_OK)
       return error;
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
@@ -1658,10 +1658,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
                           const sg_effect_clause_t *clause,
                           operand_storage_t *storage,
                           const shell_dep_doc_t **document, sg_error_t *error,
-                          const shell_command_arguments_t *arguments) {
+                          command_subject_index_t *subjects) {
   effect_fact_t fact;
   if (!project_operand(graph, owner, clause->operand_model, true, &fact,
-                       storage, error, arguments))
+                       storage, error, subjects->arguments))
     return FACT_NO;
   if (*error != SG_OK)
     return FACT_UNKNOWN;
@@ -1675,7 +1675,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (path == FACT_NO)
     return FACT_NO;
   fact_truth_t subject =
-      file_operand_subject(node, clause, fact.shape, error, arguments);
+      file_operand_subject(node, clause, fact.shape, error, subjects);
   return subject < path ? subject : path;
 }
 
@@ -1724,7 +1724,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                  const shell_flow_command_index_t *commands,
                  cleanup_flow_index_t *index, uint32_t *visits,
                  sg_effect_result_t *best, int *rank,
-                 const shell_command_arguments_t *arguments) {
+                 command_subject_index_t *subjects) {
   const sg_effect_clause_t *create = &step->rule.first,
                            *clean = &step->rule.second;
   unsigned size = flow ? flow->point_count : graph->node_count;
@@ -1743,7 +1743,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *unused;
     fact_truth_t creation = selected_file_operand(
-        graph, owner, create, &storage, &unused, &error, arguments);
+        graph, owner, create, &storage, &unused, &error, subjects);
     if (error != SG_OK)
       return error;
     if (creation == FACT_UNKNOWN || (creation == FACT_YES && !flow)) {
@@ -1767,7 +1767,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       const shell_flow_point_t *point = &flow->points[i];
       const shell_dep_doc_t *unused;
       fact_truth_t cleanup = selected_file_operand(
-          graph, point->owner, clean, &storage, &unused, &error, arguments);
+          graph, point->owner, clean, &storage, &unused, &error, subjects);
       if (error != SG_OK)
         return error;
       if (cleanup == FACT_YES) {
@@ -1801,7 +1801,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
                     const shell_flow_graph_t *flow,
                     const shell_flow_command_index_t *commands,
                     uint32_t *visits, sg_effect_result_t *best, int *rank,
-                    const shell_command_arguments_t *arguments) {
+                    command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -1816,7 +1816,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.first, &storage, &unused, &error, arguments);
+        graph, owner, &step->rule.first, &storage, &unused, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -1864,7 +1864,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       shell_flow_point_insert(&roots, i);
     fact_truth_t match =
         selected_file_operand(graph, point->owner, &step->rule.second, &storage,
-                              &unused, &error, arguments);
+                              &unused, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match != FACT_NO) {
@@ -1943,7 +1943,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
                      const shell_flow_graph_t *flow,
                      const shell_flow_command_index_t *commands,
                      uint32_t *visits, sg_effect_result_t *best, int *rank,
-                     const shell_command_arguments_t *arguments) {
+                     command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -1965,7 +1965,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *doc;
     fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.first, &storage, &doc, &error, arguments);
+        graph, owner, &step->rule.first, &storage, &doc, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -2041,21 +2041,21 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_CLEANUP) {
       error = eval_cleanup(step, graph, modeled ? &flow : NULL, &commands,
-                           &cleanup_index, &visits, &best, &rank, arguments);
+                           &cleanup_index, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
     }
     if (queries & SG_FLOW_BUDGET) {
       error = eval_file_budget(step, graph, modeled ? &flow : NULL, &commands,
-                               &visits, &best, &rank, arguments);
+                               &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
     }
     if (queries & SG_FLOW_FRESH) {
       error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
-                              &visits, &best, &rank, arguments);
+                              &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
@@ -2074,7 +2074,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (queries & SG_FLOW_DESTINATION) {
       bool decided = false;
       error = eval_required_operand(step, graph, modeled ? &commands : NULL,
-                                    &visits, &best, &rank, &decided, arguments);
+                                    &visits, &best, &rank, &decided, &subjects);
       if (error != SG_OK)
         return error;
       if (decided)
