@@ -460,6 +460,17 @@ static void check_third_distinct(const shell_flow_graph_t *graph,
     CHECK(!witness);
   else
     CHECK(got < graph->point_count && (witness & (1u << got)));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(graph, start, &reached);
+  shell_flow_order_t order;
+  shell_flow_order_build(graph, &reached, &order);
+  if (order.acyclic) {
+    got = shell_flow_label_third_distinct_ordered(graph, &order, labels);
+    if (got == SHELL_FLOW_NO_POINT)
+      CHECK(!witness);
+    else
+      CHECK(got < graph->point_count && (witness & (1u << got)));
+  }
 }
 
 static void all_three_point_budgets(void) {
