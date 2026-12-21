@@ -1477,6 +1477,12 @@ static void test_command_retry_class(void) {
         SG_VERDICT_DENY, 403);
   check(gate, "publish new; true <config || submit new", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 403);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  check(gate, "publish new; ! (( 1 )) >receipt && submit new",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish new; ! (( 0 )) >receipt && submit new",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 403);
   rule.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
