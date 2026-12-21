@@ -502,6 +502,17 @@ typedef enum {
    * This compares keys within one modeled unit, not contents, filesystem
    * identity, actual utility effects or externally stored versions. */
   SG_EFFECT_REQUIRE_FRESH_KEY,
+  /* The same route budget accepts COMMAND_KEY or path-free
+   * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
+   * For COMMAND_KEY, count distinct exact logical argument keys among
+   * reached selected invocations on each modeled route. Returns do not
+   * determine whether an attempt counts. Alternative branches do not
+   * spend each other's budget; repeated keys count once. Unresolved keys,
+   * unsupported flow with a possible subject, or an over-budget modeled
+   * route contribute UNKNOWN. Keys are not normalized as file paths. */
+  SG_EFFECT_REQUIRE_SINGLE_KEY = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
+  SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS =
+      SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
 } sg_effect_action_t;
 
 typedef struct {

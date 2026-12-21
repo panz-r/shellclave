@@ -314,7 +314,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
       r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
-    return first_operand && !r->first.path && unary_effect_rule(r);
+    return (first_operand || r->first.kind == SG_EFFECT_COMMAND_KEY) &&
+           !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
     return first_operand && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_COMMAND_RETRY)
