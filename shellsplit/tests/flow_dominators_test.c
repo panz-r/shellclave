@@ -503,10 +503,42 @@ static void all_four_point_graphs(void) {
       check_index(&g, start);
       check_four_point_order(&g, start, path);
     }
+    for (unsigned offset = 0; offset < 16; ++offset) {
+      unsigned code = (sample * 37u + offset * 17u) & 255u;
+      uint8_t at[4] = {code & 3u, (code >> 2u) & 3u, (code >> 4u) & 3u,
+                       code >> 6u};
+      check_third_distinct(&g, (uint16_t)((sample + offset) % 4u), at);
+    }
     check_four_point_cuts(&g, 1u + sample % 15u);
     check_four_point_labels(&g, (uint16_t)(sample % 4u));
     check_four_point_repeats(&g, (uint16_t)(sample % 4u), path);
   }
+}
+
+static void two_target_alternatives(void) {
+  /* Branches alternate the first identity. A downstream shared identity
+   * makes two-label paths, but no path has spent the other branch's label. */
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {4}, .successor_count = 1},
+                 {.successor = {5}, .successor_count = 1},
+                 {.successor = {4}, .successor_count = 1}}};
+  uint8_t labels[] = {0, 252, 253, 255, 255, 255};
+  CHECK(shell_flow_label_third_distinct(&graph, 0, labels) ==
+        SHELL_FLOW_NO_POINT);
+  labels[5] = 252;
+  CHECK(shell_flow_label_third_distinct(&graph, 0, labels) == 5);
+  /* The pairs share 254; the next, different label spends a third. */
+  labels[3] = 0;
+  labels[4] = 254;
+  labels[5] = 255;
+  CHECK(shell_flow_label_third_distinct(&graph, 0, labels) == 5);
+  /* With no prior labelled root, cycling the last two never spends three. */
+  CHECK(shell_flow_label_third_distinct(&graph, 4, labels) ==
+        SHELL_FLOW_NO_POINT);
 }
 
 static uint32_t next_random(uint32_t *state) {
@@ -1760,6 +1792,7 @@ static void uncertified_compounds(void) {
 
 int main(void) {
   all_three_point_budgets();
+  two_target_alternatives();
   all_four_point_graphs();
   multi_plane_retries();
   larger_graphs();
