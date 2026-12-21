@@ -3323,6 +3323,23 @@ static void test_umask_policy(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "umask 077; umask \"$mode\"; create", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4791);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.required_umask = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid.first.required_umask = 01000;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
+
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
