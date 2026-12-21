@@ -18924,13 +18924,18 @@ static SHELL_NONNULL(1) uint8_t
 static inline uint8_t dep_launch_stdin_for_route(const shell_dep_graph_t *graph,
                                                  const shell_dep_edge_t *edges,
                                                  uint32_t count,
-                                                 dep_fd_route_t route) {
+                                                 dep_fd_route_t route,
+                                                 uint8_t *documents) {
   switch (route.kind) {
   case DEP_ROUTE_DOC: {
     const shell_dep_node_t *node =
         dep_launch_route_document(graph, edges, count, route);
-    return node ? dep_launch_stdin_document_kind(&node->doc)
-                : SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+    if (!node)
+      return SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+    uint8_t *cached = &documents[node - graph->nodes];
+    if (!*cached)
+      *cached = dep_launch_stdin_document_kind(&node->doc);
+    return *cached;
   }
   case DEP_ROUTE_PIPE_INPUT:
     return dep_route_foreign(route, 0) ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN
@@ -19032,21 +19037,23 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
                                         const shell_dep_edge_t *edges,
                                         uint32_t edge_count,
                                         const dep_route_journal_t *journal,
-                                        uint32_t root) {
+                                        uint32_t root, uint8_t *documents) {
   dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
                                                DEP_FD_ACCESS_READ);
   uint8_t mask =
       input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
   for (uint32_t i = 0; i < input.count; ++i)
-    mask |=
-        dep_launch_stdin_for_route(graph, edges, edge_count, input.routes[i]);
+    mask |= dep_launch_stdin_for_route(graph, edges, edge_count,
+                                       input.routes[i], documents);
   return mask;
 }
 
-static void dep_publish_launch_bindings(
-    shell_dep_graph_t *graph, uint32_t owner, const shell_dep_edge_t *edges,
-    uint32_t edge_count, const dep_route_journal_t *journal,
-    const dep_route_state_t *state, bool files, bool stdin_routes) {
+static void
+dep_publish_launch_bindings(shell_dep_graph_t *graph, uint32_t owner,
+                            const shell_dep_edge_t *edges, uint32_t edge_count,
+                            const dep_route_journal_t *journal,
+                            const dep_route_state_t *state, bool files,
+                            bool stdin_routes, uint8_t *documents) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (!dep_direct_launch_bindings(cmd, state))
     return;
@@ -19068,8 +19075,8 @@ static void dep_publish_launch_bindings(
    * route classes. Both projections use this same post-setup traversal. */
   for (;;) {
     if (stdin_routes) {
-      cmd->launch_stdin_routes |=
-          dep_launch_stdin_at_root(graph, edges, edge_count, journal, root);
+      cmd->launch_stdin_routes |= dep_launch_stdin_at_root(
+          graph, edges, edge_count, journal, root, documents);
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
     if ((!stdin_routes && !comparable) || !dep_route_next(&it, journal, &root))
@@ -19104,6 +19111,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   memset(workspace->group_state_ready, 0,
          fast->group_count * sizeof(workspace->group_state_ready[0]));
   bool resolved_owner[SHELL_DEP_MAX_NODES] = {false};
+  /* A retained document is immutable during launch publication and can
+   * supply many owners through shared group or persistent redirects. */
+  uint8_t launch_stdin_documents[SHELL_DEP_MAX_NODES];
+  if (context->capture_launch_stdin)
+    memset(launch_stdin_documents, 0, sizeof(launch_stdin_documents));
   bool local_owner[SHELL_DEP_MAX_NODES];
   bool empty_timing_owner[SHELL_DEP_MAX_NODES];
   shell_dep_edge_t *original_edges = workspace->original_edges;
@@ -19374,7 +19386,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       if (files || input)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,
-                                    &local_route_state, files, input);
+                                    &local_route_state, files, input,
+                                    launch_stdin_documents);
     }
     dep_mark_dynamic_process_edges(
         process_routes, owner, stdin_source, context->owner_setup_stop[owner],
