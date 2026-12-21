@@ -168,6 +168,24 @@ static void test_explicit_launch_stdin(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
         SG_OK);
   CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 701);
+  const sg_effect_rule_t together[] = {
+      rule,
+      {.id = 702,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_RESTRICT_ON_MATCH,
+       .first = {.kind = SG_EFFECT_AUX_FD_HAS_FILE,
+                 .path = "/project/private-data",
+                 .path_length = sizeof("/project/private-data") - 1u,
+                 .owner_policy = worker}},
+  };
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, together, 2) == SG_OK);
+  check_with_limits(gate, "worker --batch <params 3<private-data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(gate, "worker --batch <params 3<public-data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker --batch 3<public-data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
