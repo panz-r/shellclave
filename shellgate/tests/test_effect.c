@@ -814,6 +814,69 @@ static void test_cleanup_attempt(void) {
   st_policy_free(commands);
 }
 
+static void test_cleanup_many_singletons(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("make_token *");
+  add_command_pattern(commands, "clear_token * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *create = command_policy("make_token *");
+  st_policy_t *clean = command_policy("clear_token * *");
+  sg_effect_operand_model_t creator = {.shape_policy = create,
+                                       .command = OPERAND_TEXT("make_token"),
+                                       .argument = 1};
+  sg_effect_operand_model_t cleaner = {.shape_policy = clean,
+                                       .command = OPERAND_TEXT("clear_token"),
+                                       .argument = 1};
+  st_policy_t *variants[10];
+  sg_effect_rule_t rules[10];
+  for (size_t i = 0; i < 10; ++i) {
+    char form[48];
+    CHECK(snprintf(form, sizeof(form), "clear_token scratch %zu",
+                   (i + 1u) % 10u) > 0);
+    variants[i] = command_policy(form);
+    rules[i] = (sg_effect_rule_t){
+        .id = 210 + i,
+        .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+        .outcome = SG_VERDICT_DENY,
+        .join = SG_EFFECT_JOIN_FILE,
+        .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                  .path = "/project/scratch",
+                  .path_length = sizeof("/project/scratch") - 1u,
+                  .owner_policy = create,
+                  .operand_model = &creator},
+        .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                   .path = "/project/scratch",
+                   .path_length = sizeof("/project/scratch") - 1u,
+                   .owner_policy = variants[i],
+                   .operand_model = &cleaner}};
+  }
+  static const char *tail =
+      "clear_token scratch 1; clear_token scratch 2; clear_token scratch 3; "
+      "clear_token scratch 4; clear_token scratch 5; clear_token scratch 6; "
+      "clear_token scratch 7; clear_token scratch 8; clear_token scratch 9";
+  char script[512];
+  CHECK(sg_gate_set_effect_rules(gate, rules, 10) == SG_OK);
+  CHECK(snprintf(script, sizeof(script),
+                 "make_token scratch; %s; "
+                 "clear_token scratch 0",
+                 tail) > 0);
+  check(gate, script, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(snprintf(script, sizeof(script),
+                 "clear_token scratch 0; "
+                 "make_token scratch; %s",
+                 tail) > 0);
+  check(gate, script, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 219);
+  sg_gate_free(gate);
+  for (size_t i = 0; i < 10; ++i)
+    st_policy_free(variants[i]);
+  st_policy_free(clean);
+  st_policy_free(create);
+  st_policy_free(commands);
+}
+
 static void test_single_file_budget(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3025,6 +3088,7 @@ int main(void) {
   test_aux_fd_handoff();
   test_explicit_destination();
   test_cleanup_attempt();
+  test_cleanup_many_singletons();
   test_single_file_budget();
   test_protected_declared_operand();
   test_same_command_operand_pair();
