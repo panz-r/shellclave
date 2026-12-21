@@ -4263,6 +4263,12 @@ static void test_declared_key_budget(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
   check(gate, "if probe; then expire_job B; else true; fi; expire_job B",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "expire_job A || expire_job B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 964);
+  check(gate, "! expire_job A && expire_job B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 964);
+  check(gate, "false && expire_job A; expire_job B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "expire_job A; exit 0; expire_job B", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
