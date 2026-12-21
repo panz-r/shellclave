@@ -36339,7 +36339,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             exec_analysis.kind == DEP_EXEC_NONE) {
           bool bounded_return =
               in_pipeline
-                  ? command == 0 && tokens->count == 1 &&
+                  ? command == 0 &&
+                        (tokens->count == 1 ||
+                         node->cmd.status_file_redirections) &&
                         dep_pipeline_fixed_shape(&node->cmd)
                   : !cwd_isolated && dep_builtin_return_wrapper(
                                          node->cmd.effective_command_wrapper);

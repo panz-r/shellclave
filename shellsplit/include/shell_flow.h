@@ -68,9 +68,10 @@ typedef struct {
  * points. At most one bare direct external command or fixed-return builtin
  * may participate. Its invocation and raw return precede the head's
  * composite status. A direct external command can return either status.
- * If it is the tail, separate composite points retain the correlation
- * with its raw return. The external command may have literal arguments and
- * certified pathname opens. Failed setup reaches the same aggregate route
+ * If its return determines the tail result, distinct composite points retain
+ * that correlation. Both invocation kinds may have certified pathname opens;
+ * only the external form admits literal arguments. Failed setup reaches
+ * the same aggregate route
  * as a failed stage, without reaching its invocation or raw-return points.
  * No ordering among co-running stages or numeric status is established.
  * Unknown truth keeps both routes. The dependency graph's executor
