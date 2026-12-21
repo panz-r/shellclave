@@ -419,6 +419,53 @@ static inline SHELL_NONNULL(1) void flow_label_work_start(
   flow_label_push(work, start);
 }
 
+static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
+                                        const shell_flow_point_t *point,
+                                        uint32_t before) {
+  if (point->kind != SHELL_FLOW_INVOKE &&
+      point->kind != SHELL_FLOW_RETURN_SUCCESS)
+    return before;
+  uint16_t effect = dep->nodes[point->owner].cmd.status_umask;
+  if (point->kind == SHELL_FLOW_INVOKE)
+    return effect == SHELL_DEP_UMASK_UNKNOWN ? 0 : before;
+  if (effect < SHELL_DEP_UMASK_EXACT_BASE)
+    return before;
+  uint16_t mask = effect - SHELL_DEP_UMASK_EXACT_BASE;
+  return mask | ((uint32_t)(SHELL_DEP_UMASK_BITS ^ mask) << 16);
+}
+
+void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
+                                  const shell_flow_graph_t *graph,
+                                  const shell_flow_command_index_t *commands,
+                                  shell_flow_umask_index_t *out) {
+  uint32_t incoming[SHELL_FLOW_MAX_POINTS];
+  /* All ones represents no incoming route, not a possible actual mask.
+   * After first arrival, each packed guarantee can only be removed. */
+  memset(incoming, 0xff, graph->point_count * sizeof(*incoming));
+  incoming[SHELL_FLOW_ENTRY_ID] = 0;
+  flow_label_work_t work;
+  flow_label_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID);
+  while (work.count) {
+    uint16_t id = flow_label_pop(&work);
+    uint32_t after = flow_umask_after(dep, &graph->points[id], incoming[id]);
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    for (uint16_t e = 0; e < next.count; ++e) {
+      uint16_t to = next.points[e];
+      uint32_t joined = incoming[to] & after;
+      if (joined != incoming[to]) {
+        incoming[to] = joined;
+        flow_label_push(&work, to);
+      }
+    }
+  }
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t id = commands->invocation[j];
+    uint32_t value = incoming[id];
+    out->launch[graph->points[id].owner] =
+        (shell_flow_umask_bits_t){(uint16_t)value, (uint16_t)(value >> 16)};
+  }
+}
+
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
                                    uint16_t start, const uint8_t *labels) {
   enum { UNREACHED = 0, EMPTY = 1, MIXED = UINT8_MAX };

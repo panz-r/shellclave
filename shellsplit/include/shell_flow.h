@@ -345,6 +345,28 @@ static inline SHELL_NONNULL(1) bool shell_flow_command_is_invoked(
 uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
                                         uint8_t start) SHELL_NONNULL(1);
 
+/* Guaranteed caller-shell umask bits immediately before each reached
+ * invocation. Set and clear are disjoint, and neither means unknown.
+ * Only owners in the supplied command-phase index have initialized facts. */
+typedef struct {
+  uint16_t set, clear;
+} shell_flow_umask_bits_t;
+
+typedef struct {
+  shell_flow_umask_bits_t launch[SHELL_DEP_MAX_NODES];
+} shell_flow_umask_index_t;
+
+/* The graph must be the unchanged CFG of dep, and commands its reached
+ * command phases from entry. Start with unknown umask. A known setter
+ * transfers on raw success, never at setup. An opaque possible mutation
+ * forgets facts at invocation. Intersect guarantees at joins, without
+ * enumerating concrete paths or values. Output must be disjoint; no heap. */
+void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
+                                  const shell_flow_graph_t *graph,
+                                  const shell_flow_command_index_t *commands,
+                                  shell_flow_umask_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and
