@@ -221,3 +221,22 @@ file(WRITE "${copy_close_path}" "retained\n")
 check_pipeline(+o 0
   "[[ a == a ]] | { read -r line; [[ \"\$line\" == retained ]]; } 2<${copy_close_path} 0<&2 2<&-")
 file(REMOVE "${copy_close_path}")
+
+# A move happens during setup, before the selected invocation can return.
+check_pipeline(+o 0 [=[[[ a == a ]] | true row 2</dev/null 0<&2-]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row 2</dev/null/missing 0<&2-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true row 2</dev/null/missing 0<&2-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ > /dev/null/missing 2>&1- | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ > /dev/null/missing 2>&1- | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | 2</dev/null/missing 1<&2-; } 2>/dev/null]=])
+# Commandless move spelling has its own Bash fork behavior. Do not infer
+# its status from this bounded certificate when destination fd 0 is used.
+
+# Private reference fixture: read from the destination and prove the source
+# descriptor no longer accepts a read without disturbing the live alias.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" move_nonce)
+set(move_path "shellclave-local-move-${move_nonce}.txt")
+file(WRITE "${move_path}" "retained\nstill-here\n")
+check_pipeline(+o 0
+  "[[ a == a ]] | { read -r line && [[ \"\$line\" == retained ]] && ! { read -r other <&2; } 2>/dev/null; } 2<${move_path} 0<&2-")
+file(REMOVE "${move_path}")

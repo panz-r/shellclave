@@ -1945,7 +1945,7 @@ static void pipeline_copy_file_identity(void) {
 }
 
 static void pipeline_input_copy_file_identity(void) {
-  static const char source[] = "[[ a == a ]] | worker 2<fixture 1<&2 2<&- 0<&1";
+  static const char source[] = "[[ a == a ]] | worker 2<fixture 1<&2- 0<&1-";
   static shell_dep_graph_t dep;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_stdin = true;
