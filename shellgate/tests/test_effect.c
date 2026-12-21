@@ -1538,6 +1538,13 @@ static void test_keyed_command_retry(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
   check(gate, "submit_job a/b; submit_job 'a/b'", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 404);
+  check(gate, "if probe; then submit_job A; else submit_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then submit_job A; else submit_job B; fi; submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  check(gate, "if probe; then submit_job A; exit 0; fi; submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
