@@ -341,9 +341,9 @@ uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
         return id;
       history = label;
     }
-    const shell_flow_point_t *point = &graph->points[id];
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint16_t to = point->successor[e];
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    for (uint16_t e = 0; e < next.count; ++e) {
+      uint16_t to = next.points[e];
       uint8_t old = in[to];
       if (old == history || old == MIXED ||
           (history == EMPTY && old != UNREACHED))
