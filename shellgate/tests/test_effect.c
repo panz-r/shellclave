@@ -4447,6 +4447,16 @@ static void test_declared_source_fields(void) {
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 840);
   CHECK(fields.calls == calls + 1);
   fields.unresolved = false;
+  model.from_end = true;
+  model.argument = 1;
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  model.argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 840);
+  model.from_end = false;
+  model.argument = 1;
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
