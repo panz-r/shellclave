@@ -18887,6 +18887,68 @@ dep_launch_route_document(const shell_dep_graph_t *graph,
              : NULL;
 }
 
+/* A conventional alias can still name inherited input despite being
+ * represented as a pathname open. Reuse the parser’s lexical may-alias
+ * check. Other filesystem and device identity belongs to the executor. */
+static SHELL_NONNULL(1) uint8_t
+    dep_launch_stdin_document_kind(const shell_dep_doc_t *doc) {
+  switch (doc->kind) {
+  case SHELL_DOC_FILE: {
+    if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME)
+      return SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+    dep_static_word_t word = {.fd_zero_aliases = DEP_STDIN_ALIAS_MASK};
+    if (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
+      for (uint32_t i = 0; i < doc->value_len; ++i)
+        dep_static_word_byte((unsigned char)doc->value[i], i, &word);
+      if (word.fd_zero_pending_dot)
+        word.fd_zero_aliases = 0;
+    } else {
+      dep_token_t spelling = {doc->path, doc->path_len};
+      if (!dep_static_word(&spelling, &word))
+        return SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+    }
+    return dep_stdin_fd_zero_alias(&word) ||
+                   dep_stdin_cwd_alias(&word, NULL, NULL) ||
+                   dep_static_word_is(&word, "/dev/tty")
+               ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN
+               : SHELL_DEP_LAUNCH_STDIN_FILE;
+  }
+  case SHELL_DOC_HEREDOC:
+  case SHELL_DOC_HERESTRING:
+    return SHELL_DEP_LAUNCH_STDIN_DOCUMENT;
+  default:
+    return SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+  }
+}
+
+static inline uint8_t dep_launch_stdin_for_route(const shell_dep_graph_t *graph,
+                                                 const shell_dep_edge_t *edges,
+                                                 uint32_t count,
+                                                 dep_fd_route_t route) {
+  switch (route.kind) {
+  case DEP_ROUTE_DOC: {
+    const shell_dep_node_t *node =
+        dep_launch_route_document(graph, edges, count, route);
+    return node ? dep_launch_stdin_document_kind(&node->doc)
+                : SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+  }
+  case DEP_ROUTE_PIPE_INPUT:
+    return dep_route_foreign(route, 0) ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN
+                                       : SHELL_DEP_LAUNCH_STDIN_PIPE;
+  case DEP_ROUTE_NULL_INPUT:
+    return SHELL_DEP_LAUNCH_STDIN_NULL;
+  case DEP_ROUTE_INHERITED:
+    return route.value <= 2u ? SHELL_DEP_LAUNCH_STDIN_INHERITED
+                             : SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+  case DEP_ROUTE_ABSENT:
+  case DEP_ROUTE_CLOSED:
+  case DEP_ROUTE_UNAVAILABLE:
+    return SHELL_DEP_LAUNCH_STDIN_NO_READ;
+  default:
+    return SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+  }
+}
+
 static uint16_t
 dep_launch_file_for_route(const shell_dep_graph_t *graph,
                           const shell_dep_edge_t *original_edges,
