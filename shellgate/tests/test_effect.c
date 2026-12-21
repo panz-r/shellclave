@@ -4535,6 +4535,14 @@ static void test_declared_attempt_limit(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.first = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = selector};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job A; submit_job B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job A; submit_job B; submit_job C", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 973);
+  rule.first = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
