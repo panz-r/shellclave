@@ -2186,8 +2186,9 @@ static SHELL_NONNULL(1, 2, 3, 4) const shell_flow_point_set_t
 typedef struct {
   /* Borrowed compiled role, valid for the current lexical path. */
   const sg_effect_clause_t *clause;
-  shell_flow_point_set_t possible_invocations;
+  shell_flow_point_set_t possible_invocations, success_cuts;
   shell_flow_owner_set_t proved_owners;
+  bool cuts_ready, has_success;
 } file_flow_role_t;
 
 typedef struct {
@@ -2351,26 +2352,29 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
         return error;
     }
   }
-  shell_flow_point_set_t roots = index->clobber_roots, cuts = {0};
+  shell_flow_point_set_t roots = index->clobber_roots;
   shell_flow_point_union(flow, &roots, &producer->possible_invocations);
   if (invalidator && invalidator != producer)
     shell_flow_point_union(flow, &roots, &invalidator->possible_invocations);
   /* Roots are entry-reachable; unreachable returns cannot affect the
    * cut query. Only producer success, not invalidator success, repairs it. */
-  bool cut = shell_flow_project_owners(flow, commands->success,
-                                       commands->success_count,
-                                       &producer->proved_owners, &cuts);
+  if (!producer->cuts_ready) {
+    producer->has_success = shell_flow_project_owners(
+        flow, commands->success, commands->success_count,
+        &producer->proved_owners, &producer->success_cuts);
+    producer->cuts_ready = true;
+  }
   if (index->unanchored) {
     witness = candidate; /* Retained writes without a certified CFG phase. */
     goto done;
   }
-  if (!cut) {
+  if (!producer->has_success) {
     /* All candidate consumers were reached by the existing entry index. */
     witness = first_consumer;
     goto done;
   }
-  const shell_flow_point_set_t *unproved =
-      memoized_forward_cut(flow, &roots, &cuts, &index->forward);
+  const shell_flow_point_set_t *unproved = memoized_forward_cut(
+      flow, &roots, &producer->success_cuts, &index->forward);
   uint16_t first = shell_flow_first_intersection(flow, &consumers, unproved);
   if (first != SHELL_FLOW_NO_POINT)
     witness = flow->points[first].owner;
