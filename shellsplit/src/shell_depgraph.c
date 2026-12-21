@@ -14873,18 +14873,20 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
 typedef struct {
   uint8_t owners[SHELL_DEP_MAX_NODES];
   uint16_t count;
+  int32_t scope;
   uint8_t all, last;
   bool eligible, negated;
 } dep_status_pipeline_t;
 
 static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     shell_dep_graph_t *graph, const dep_parse_context_t *context,
-    dep_status_pipeline_t *run, uint32_t event, uint32_t owner, bool incoming,
-    bool outgoing) {
-  if (!incoming) {
+    dep_status_pipeline_t *run, uint32_t event, uint32_t owner, int32_t scope,
+    bool incoming, bool outgoing) {
+  if (!incoming || run->scope != scope) {
     run->count = 0;
+    run->scope = scope;
     run->all = SHELL_STATUS_SUCCESS;
-    run->eligible = outgoing;
+    run->eligible = !incoming && outgoing;
     run->negated = false;
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
@@ -14958,7 +14960,7 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
                                   : pipeline->range_successor[slot];
     if (scope < 0 &&
         (connector == SHELL_TYPE_PIPELINE || successor == SHELL_TYPE_PIPELINE))
-      dep_status_pipeline_event(graph, context, &run, event, target,
+      dep_status_pipeline_event(graph, context, &run, event, target, scope,
                                 connector == SHELL_TYPE_PIPELINE,
                                 successor == SHELL_TYPE_PIPELINE);
     retained[i] = target == UINT32_MAX ? source : target;
