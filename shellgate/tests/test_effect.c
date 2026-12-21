@@ -1049,6 +1049,19 @@ static void test_two_file_budget(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 406);
   check(gate, "discard_item a; discard_item b; discard_item c",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
+  /* A retry rule that passes can build the shared order before a budget
+   * uses it. No result from the prior rule substitutes for the new proof. */
+  same[0] = same[1];
+  same[0].id = 405;
+  same[1] = rule;
+  same[1].id = 406;
+  CHECK(sg_gate_set_effect_rules(gate, same, 2) == SG_OK);
+  check(gate, "discard_item a; discard_item b; discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 406);
+  check(gate,
+        "if probe; then discard_item a; else discard_item b; fi; "
+        "discard_item c",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
