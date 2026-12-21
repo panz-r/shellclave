@@ -703,11 +703,12 @@ typedef struct {
   bool
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
-  /* A simple foreground stage outside a pipeline whose explicit redirections
-   * are only static pathname opens: stdin input, stdout/stderr output or
-   * append. A failed open contributes ordinary command failure before status
-   * inversion. This does not certify that an open succeeds or an invocation
-   * takes place. Imported or lowered commands do not carry the certificate. */
+  /* A supported foreground stage outside a pipeline whose explicit
+   * redirections are only static pathname opens: stdin input, stdout/stderr
+   * output or append. A failed open precedes body evaluation. Simple command
+   * failure is subject to !; a local compound predicate's setup failure is
+   * not inverted. Other effects are not certified by this bit. Imported or
+   * lowered commands do not carry the certificate. */
   bool status_file_redirections;
   /* Raw outcomes of a certified direct exit or exec replacement, after
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.
