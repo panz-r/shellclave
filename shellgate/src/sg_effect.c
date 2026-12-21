@@ -521,6 +521,7 @@ typedef struct {
   size_t length; /* SIZE_MAX until a field is extracted. */
   uint32_t slot;
   operand_shape_t shape;
+  bool after_marker;
 } operand_selection_t;
 
 typedef struct {
@@ -833,7 +834,7 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return truth;
 }
 
-static bool same_operand_word(const char *p, size_t n,
+static bool same_operand_word(const void *p, size_t n,
                               sg_effect_operand_bytes_t word) {
   return word.length && word.length == n && !memcmp(p, word.data, n);
 }
@@ -945,6 +946,7 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
                                  const sg_effect_operand_model_t *model,
                                  char *word, size_t capacity,
                                  operand_selection_t *selection,
+                                 sg_effect_operand_bytes_t marker,
                                  sg_error_t *error,
                                  command_subject_index_t *subjects) {
   *selection = (operand_selection_t){.length = SIZE_MAX};
@@ -967,7 +969,7 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_EXCLUDED;
     return true;
   }
-  if (*saved == FACT_YES) {
+  if (*saved == FACT_YES && !marker.length) {
     selection->shape = SHAPE_MATCHED;
     select_certified_operand(node, model, subjects->arguments, word, capacity,
                              selection);
@@ -980,7 +982,9 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
       !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
     return true;
   fact_truth_t shape =
-      match_effect_argv(model->shape_policy, argv, cursor.used, error);
+      *saved == FACT_YES
+          ? FACT_YES
+          : match_effect_argv(model->shape_policy, argv, cursor.used, error);
   if (*error == SG_OK)
     *saved = (uint8_t)shape;
   if (shape == FACT_NO)
@@ -992,10 +996,16 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   size_t index = operand_slot_for_width(model, cursor.fields);
   if (!index)
     return true;
+  shell_netstring_view_t previous;
+  bool adjacent = marker.length && index > 1u;
   if (!copy_framed_operand((const char *)argv, cursor.used, index, word,
-                           capacity, &selection->length, NULL))
+                           capacity, &selection->length,
+                           adjacent ? &previous : NULL))
     return true;
   selection->slot = (uint32_t)index;
+  selection->after_marker =
+      adjacent &&
+      same_operand_word(previous.payload, previous.payload_length, marker);
   return true;
 }
 
@@ -1011,7 +1021,8 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   operand_selection_t selection;
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, error, subjects))
+                            &selection, (sg_effect_operand_bytes_t){0}, error,
+                            subjects))
     return false;
   out->shape = selection.shape;
   out->operand_slot = selection.slot;
@@ -1180,7 +1191,8 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   const char *word = storage->data;
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, error, subjects))
+                            &selection, (sg_effect_operand_bytes_t){0}, error,
+                            subjects))
     return FACT_NO;
   size_t len = selection.length;
   size_t skip = model->operand_prefix.length;
