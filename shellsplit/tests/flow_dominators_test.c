@@ -390,6 +390,39 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
   }
 }
 
+static void multi_plane_retries(void) {
+  /* Each diamond picks exactly one of two equal labels. No route visits
+   * both occurrences until the extra final point repeats the last label. */
+  enum { DIAMONDS = (SHELL_FLOW_MAX_POINTS - 4u) / 3u };
+  _Static_assert(DIAMONDS > 64 && DIAMONDS <= UINT8_MAX,
+                 "exercise at least two label planes");
+  shell_flow_graph_t graph = {.point_count = 3u * DIAMONDS + 1u};
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t d = 0; d < DIAMONDS; ++d) {
+    uint16_t at = 3u * d;
+    graph.points[at] = (shell_flow_point_t){.successor = {at + 1u, at + 2u},
+                                            .successor_count = 2};
+    graph.points[at + 1u] = graph.points[at + 2u] =
+        (shell_flow_point_t){.successor = {at + 3u}, .successor_count = 1};
+    labels[at + 1u] = labels[at + 2u] = (uint8_t)(d + 1u);
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_order_t order;
+  shell_flow_order_build(&graph, &reached, &order);
+  CHECK(order.acyclic && order.count == graph.point_count);
+  CHECK(shell_flow_label_repeat(&graph, &reached, &order, labels) ==
+        SHELL_FLOW_NO_POINT);
+  uint16_t last = graph.point_count - 1u;
+  labels[last] = DIAMONDS;
+  CHECK(shell_flow_label_repeat(&graph, &reached, &order, labels) == last);
+  /* A disconnected endpoint with a matching label is not a witness. */
+  shell_flow_forward_index(&graph, last, &reached);
+  shell_flow_order_build(&graph, &reached, &order);
+  CHECK(shell_flow_label_repeat(&graph, &reached, &order, labels) ==
+        SHELL_FLOW_NO_POINT);
+}
+
 static void all_four_point_graphs(void) {
   /* Each point can have no successors, one of four, or one of six pairs.
    * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
@@ -1448,6 +1481,7 @@ static void uncertified_compounds(void) {
 
 int main(void) {
   all_four_point_graphs();
+  multi_plane_retries();
   larger_graphs();
   wide_forward_cuts();
   script_flows();
