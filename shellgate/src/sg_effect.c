@@ -2439,8 +2439,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   const shell_dep_node_t *node = &graph->nodes[owner];
-  if (!node->cmd.effective_command_known || node->cmd.effective_command_token ||
-      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+  if (!direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   *document = fact.document;
   fact_truth_t path =
@@ -3111,8 +3110,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
     return FACT_NO;
-  if (!node->cmd.effective_command_known || node->cmd.effective_command_token ||
-      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+  if (!direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   return memoized_command_test(subjects, node, policy, error);
 }
