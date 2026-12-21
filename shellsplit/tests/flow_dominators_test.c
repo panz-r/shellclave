@@ -110,6 +110,9 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
   shell_flow_point_set_t reachable, begins = {0}, forward;
   for (uint16_t r = 0; r < count; ++r)
     shell_flow_point_insert(&begins, roots[r]);
+  shell_flow_dominators_t post;
+  bool postdominates[4][4];
+  shell_flow_postdominators_build(g, &index, roots, count, &post);
   for (unsigned cut_bits = 0; cut_bits < 16; ++cut_bits) {
     shell_flow_point_set_t cuts = {0};
     shell_flow_graph_t pruned = {.point_count = 4};
@@ -160,7 +163,32 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
           can_exit |= reached[roots[i]];
       CHECK((probe.visited[start] && !probe.cuts[start]) == can_exit);
       CHECK(shell_flow_point_contains(&reachable, start) == can_exit);
+      if (!cut_bits)
+        CHECK(shell_flow_reachable(&post, start) == can_exit);
+      else if (!(cut_bits & (cut_bits - 1u))) {
+        uint16_t cut = 0;
+        while (!(cut_bits & (1u << cut)))
+          ++cut;
+        bool expected = !can_exit && shell_flow_reachable(&post, start);
+        CHECK(shell_flow_dominates(&post, cut, start) == expected);
+        postdominates[cut][start] = expected;
+      }
     }
+  }
+  for (uint16_t from = 0; from < 4; ++from) {
+    uint16_t expected = SHELL_FLOW_NO_POINT;
+    for (uint16_t candidate = 0; candidate < 4; ++candidate) {
+      if (candidate == from || !postdominates[candidate][from])
+        continue;
+      bool nearest = true;
+      for (uint16_t other = 0; other < 4; ++other)
+        if (other != from && postdominates[other][from] &&
+            !postdominates[other][candidate])
+          nearest = false;
+      if (nearest)
+        expected = candidate;
+    }
+    CHECK(shell_flow_immediate_dominator(&post, from) == expected);
   }
 }
 
