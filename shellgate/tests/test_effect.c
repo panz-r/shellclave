@@ -1600,6 +1600,23 @@ static void test_stdout_only_pipe(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "emit_report | parse_report; emit_report 2>&1 | parse_report",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 805);
+  rule.first.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.peer_policy = consumer;
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.owner_policy = producer;
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.join = 0;
+  rule.second.kind = SG_EFFECT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.kind = SG_EFFECT_NONE;
+  rule.first.kind = SG_EFFECT_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN;
+  check(gate, "emit_report |& parse_report", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        805);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
