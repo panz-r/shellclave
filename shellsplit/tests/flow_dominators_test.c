@@ -1,3 +1,4 @@
+#include "../src/shell_status_internal.h"
 #include "depgraph_test_workspace.h"
 #include "shell_flow.h"
 
@@ -833,6 +834,49 @@ static void replacement_routes(void) {
   }
 }
 
+/* Enumerate the concrete Boolean outputs independently. This tests the
+ * product abstraction, not source admission or numeric status propagation. */
+static void pipeline_status_product(void) {
+  unsigned patterns = 3;
+  for (unsigned count = 2; count <= 7; ++count) {
+    patterns *= 3;
+    for (unsigned sample = 0; sample < patterns; ++sample) {
+      unsigned code = sample;
+      uint8_t choices[7], all = SHELL_STATUS_SUCCESS;
+      for (unsigned i = 0; i < count; ++i) {
+        choices[i] = (uint8_t)(1u + code % 3u);
+        code /= 3u;
+        all = shell_status_pipeline_append(all, choices[i]);
+      }
+      uint8_t expected[4][2] = {{0}};
+      for (unsigned vector = 0; vector < (1u << count); ++vector) {
+        bool compatible = true;
+        for (unsigned i = 0; i < count; ++i)
+          compatible &= (choices[i] & (1u << ((vector >> i) & 1u))) != 0;
+        if (!compatible)
+          continue;
+        for (unsigned mode = 1; mode <= 3; ++mode)
+          for (unsigned inverted = 0; inverted <= 1; ++inverted) {
+            if (mode & 1u)
+              expected[mode][inverted] |=
+                  1u << (((vector >> (count - 1u)) & 1u) ^ inverted);
+            if (mode & 2u)
+              expected[mode][inverted] |= 1u << ((vector != 0) ^ inverted);
+          }
+      }
+      for (unsigned mode = 1; mode <= 3; ++mode)
+        for (unsigned inverted = 0; inverted <= 1; ++inverted)
+          CHECK(shell_status_pipeline_complete(
+                    choices[count - 1u], all, (shell_pipefail_t)mode,
+                    inverted) == expected[mode][inverted]);
+    }
+  }
+  CHECK(shell_status_pipeline_append(SHELL_STATUS_SUCCESS, 0) == 0);
+  CHECK(shell_status_pipeline_append(0, SHELL_STATUS_EITHER) == 0);
+  CHECK(shell_status_pipeline_complete(SHELL_STATUS_SUCCESS, 0,
+                                       SHELL_PIPEFAIL_OFF, true) == 0);
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1480,6 +1524,7 @@ int main(void) {
   multi_plane_retries();
   larger_graphs();
   wide_forward_cuts();
+  pipeline_status_product();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
