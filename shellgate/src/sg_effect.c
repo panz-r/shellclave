@@ -2186,7 +2186,8 @@ static SHELL_NONNULL(1, 2, 3, 4) const shell_flow_point_set_t
 typedef struct {
   const char *path; /* Borrowed installed path; NULL until populated. */
   size_t path_length;
-  shell_flow_point_set_t clobber_roots;
+  shell_flow_point_set_t clobber_roots, declared_roots;
+  const sg_effect_clause_t *declared; /* Last invalidator on this path. */
   forward_cut_memo_t forward;
   bool unanchored;
 } freshness_index_t;
@@ -2207,6 +2208,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       !memcmp(index->path, clause->path, clause->path_length))
     return SG_OK;
   index->path = clause->path;
+  index->declared = NULL;
   index->path_length = clause->path_length;
   shell_flow_owner_set_t clobber = {0};
   memset(&index->clobber_roots, 0, sizeof index->clobber_roots);
@@ -2230,6 +2232,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
                             commands->invocation_count, &clobber,
                             &index->clobber_roots);
   return SG_OK;
+}
+
+/* Path equality is established by freshness_clobbers. Copying an operand
+ * model into the immutable plan must not prevent reuse of equal models. */
+static SHELL_NONNULL(1, 2) bool same_invalidator(const sg_effect_clause_t *a,
+                                                 const sg_effect_clause_t *b) {
+  return a == b || (a->owner_policy == b->owner_policy &&
+                    equal_operand_model(a->operand_model, b->operand_model));
 }
 
 /* Start at entry without a produced version. A possibly overwriting
@@ -2278,6 +2288,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
 
   shell_flow_owner_set_t producer = {0};
   shell_flow_point_set_t roots = index->clobber_roots, cuts = {0};
+  const sg_effect_clause_t *invalidate = step->rule.invalidating_write;
+  bool scan_invalidator =
+      invalidate &&
+      (!index->declared || !same_invalidator(invalidate, index->declared));
+  if (scan_invalidator)
+    index->declared_roots = (shell_flow_point_set_t){0};
+
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t i = commands->invocation[j];
     const shell_flow_point_t *point = &flow->points[i];
@@ -2285,20 +2302,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
         graph, point->owner, &step->rule.second, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
-    const sg_effect_clause_t *invalidate = step->rule.invalidating_write;
-    if (invalidate) {
+    if (scan_invalidator) {
       fact_truth_t rewrite = file_role_match(graph, point->owner, invalidate,
                                              &storage, &error, subjects);
       if (error != SG_OK)
         return error;
       if (rewrite != FACT_NO)
-        shell_flow_point_insert(&roots, i);
+        shell_flow_point_insert(&index->declared_roots, i);
     }
     if (match != FACT_NO) {
       shell_flow_point_insert(&roots, i);
       if (match == FACT_YES)
         shell_flow_owner_insert(&producer, point->owner);
     }
+  }
+  if (invalidate) {
+    index->declared = invalidate;
+    shell_flow_point_union(flow, &roots, &index->declared_roots);
   }
   /* All freshness roots are entry-reachable; unreachable returns cannot
    * affect their cut query. */
