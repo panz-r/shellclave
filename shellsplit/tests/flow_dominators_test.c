@@ -2040,6 +2040,51 @@ static void all_small_exit_obligations(void) {
   }
 }
 
+/* Every active plane has matching stops, then remove exactly one at a
+ * lane boundary. The last label is 255, not a reserved worklist sentinel. */
+static void wide_exit_obligations(void) {
+  enum { LABELS = UINT8_MAX };
+  shell_flow_graph_t graph = {.point_count = 2 * LABELS + 1};
+  uint8_t observe[SHELL_FLOW_MAX_POINTS] = {0},
+          stop[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t p = 0; p + 1 < graph.point_count; ++p) {
+    graph.points[p].successor_count = 1;
+    graph.points[p].successor[0] = p + 1u;
+    if (p < LABELS)
+      observe[p] = (uint8_t)(p + 1u);
+    else
+      stop[p] = (uint8_t)(p - LABELS + 1u);
+  }
+  shell_flow_point_set_t exits = {0}, reached;
+  shell_flow_point_insert(&exits, graph.point_count - 1u);
+  uint8_t missing[] = {0, 1, 64, 65, 128, 129, 192, 193, LABELS};
+  for (unsigned cyclic = 0; cyclic < 2; ++cyclic) {
+    if (cyclic) {
+      graph.points[32].successor_count = 2;
+      graph.points[32].successor[1] = 16;
+    }
+    shell_flow_reverse_t reverse;
+    shell_flow_reverse_build(&graph, &reverse);
+    shell_flow_order_t order;
+    shell_flow_forward_index(&graph, 0, &reached);
+    shell_flow_order_build(&graph, &reached, &order);
+    CHECK(order.acyclic == !cyclic);
+    for (size_t j = 0; j < sizeof missing / sizeof *missing; ++j) {
+      uint8_t label = missing[j];
+      if (label)
+        stop[LABELS + label - 1u] = 0;
+      uint16_t expected = label ? label - 1u : SHELL_FLOW_NO_POINT;
+      CHECK(shell_flow_label_exit_bypass(&graph, &reverse, &exits, observe,
+                                         stop, LABELS) == expected);
+      if (order.acyclic)
+        CHECK(shell_flow_label_exit_bypass_ordered(
+                  &graph, &order, &exits, observe, stop, LABELS) == expected);
+      if (label)
+        stop[LABELS + label - 1u] = label;
+    }
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2065,6 +2110,7 @@ int main(void) {
   command_phase_index();
   owner_phase_projection();
   all_small_exit_obligations();
+  wide_exit_obligations();
   first_point_overlap();
   literal_local_predicate();
   nested_local_predicate();
