@@ -276,6 +276,10 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch <<<params 0<&-", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch <<'END'\ntext\nEND\n", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } <<'END'\ntext\nEND\n", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
