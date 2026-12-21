@@ -15148,7 +15148,7 @@ typedef struct {
   int32_t scope;
   uint8_t all, last;
   uint8_t invoked_owner, invoked_return;
-  bool eligible, negated, invoked;
+  bool eligible, negated, observable_member;
 } dep_status_pipeline_t;
 
 static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
@@ -15162,7 +15162,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->eligible = !incoming && outgoing;
     run->negated = false;
     run->invoked_return = SHELL_DEP_RETURN_UNPROVED;
-    run->invoked = false;
+    run->observable_member = false;
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
     run->eligible = false;
@@ -15178,13 +15178,13 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
   bool invokes = external || fixed != SHELL_DEP_RETURN_UNPROVED;
-  bool setup = invokes && cmd->status_file_redirections;
+  bool setup = cmd->status_file_redirections;
   uint8_t stage = raw | (setup ? SHELL_STATUS_FAILURE : 0);
   uint8_t observed = context->event_static_status[event];
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
   uint8_t completed =
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
-  if ((!local && !invokes) || (invokes && run->invoked) ||
+  if ((!local && !invokes) || ((invokes || setup) && run->observable_member) ||
       (cmd->has_redirections && !setup) || !raw ||
       (raw & ~SHELL_STATUS_EITHER) ||
       (observed != returning && observed != completed) ||
@@ -15194,8 +15194,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     return;
   }
   run->negated = cmd->pipeline_negated;
+  run->observable_member |= invokes || setup;
   if (invokes) {
-    run->invoked = true;
     run->invoked_owner = (uint8_t)owner;
     run->invoked_return = fixed;
   }
