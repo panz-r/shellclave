@@ -20,4 +20,25 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_dep_pipe_stream(
              : 0;
 }
 
+/* Compact edge IDs ordered by the original graph. Slot zero is stdout,
+ * slot one stderr. Initialization only writes counters, not unused IDs. */
+typedef struct {
+  uint16_t ids[2][SHELL_DEP_MAX_EDGES];
+  uint16_t count[2];
+} shell_dep_pipe_streams_t;
+
+_Static_assert(SHELL_DEP_MAX_EDGES < UINT16_MAX, "pipe edge index width");
+
+static inline SHELL_NONNULL(1, 2) void shell_dep_pipe_streams_build(
+    const shell_dep_graph_t *graph, shell_dep_pipe_streams_t *out) {
+  out->count[0] = out->count[1] = 0;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    unsigned stream = shell_dep_pipe_stream(graph, &graph->edges[i]);
+    if (stream) {
+      --stream;
+      out->ids[stream][out->count[stream]++] = (uint16_t)i;
+    }
+  }
+}
+
 #endif
