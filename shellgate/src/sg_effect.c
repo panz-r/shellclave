@@ -19,10 +19,16 @@ enum {
   SG_FLOW_FRESH = 1u << 5,
 };
 
+typedef enum {
+  FILE_ROUTE_DISTINCT,
+  FILE_ROUTE_REPEAT,
+  FILE_ROUTE_QUERY_COUNT,
+} file_route_query_t;
+
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
-  uint8_t flow_queries;
+  uint8_t flow_queries, route_query;
   uint16_t env_name_length;
 } sg_effect_step_t;
 
@@ -342,6 +348,12 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   }
 }
 
+/* Only a step with SG_FLOW_ROUTE uses this selector. */
+static file_route_query_t compiled_route_query(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ? FILE_ROUTE_DISTINCT
+                                                        : FILE_ROUTE_REPEAT;
+}
+
 /* Only validated plan clauses reach this boundary. A literal assignment
  * always has a separator and both environment name forms have a width bound. */
 _Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
@@ -400,6 +412,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                         launch_file_kind(step->rule.second.kind);
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
+    step->route_query = (uint8_t)compiled_route_query(step->rule.action);
     step->env_name_length = compiled_environment_name_length(&step->rule.first);
     sg_effect_clause_t *clauses[] = {&step->rule.first, &step->rule.second};
     for (size_t k = 0; k < 2; ++k) {
@@ -2190,8 +2203,6 @@ static SHELL_NONNULL(1, 2) uint8_t
   return label;
 }
 
-enum { FILE_ROUTE_DISTINCT, FILE_ROUTE_REPEAT, FILE_ROUTE_QUERY_COUNT };
-
 typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
   uint16_t witness[FILE_ROUTE_QUERY_COUNT];
@@ -2360,7 +2371,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t witness = index->unresolved_owner;
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
-    if (step->rule.action != SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
+    if (step->route_query == FILE_ROUTE_REPEAT)
       conflict = memoized_route_repeat(flow, reached, index);
     else if (index->selected_labels > 1)
       conflict = memoized_file_route_conflict(flow, &index->memo);
