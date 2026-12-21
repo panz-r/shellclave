@@ -3206,6 +3206,23 @@ static void redirect_only_setup(void) {
   }
 }
 
+static void opaque_redirect_only_boundaries(void) {
+  const char *const scripts[] = {"MODE=changed >vault", ">\"$name\"", "3>vault",
+                                 "time >vault"};
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(!shell_flow_graph_build(&graph, &flow) && !flow.point_count);
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        CHECK(!graph.nodes[j].cmd.status_redirect_only);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3219,6 +3236,7 @@ int main(void) {
   pre_open_umask_projection();
   setup_coverage_classification();
   redirect_only_setup();
+  opaque_redirect_only_boundaries();
   umask_branch_oracle();
   umask_preserves_scope();
   umask_certificate_boundary();
