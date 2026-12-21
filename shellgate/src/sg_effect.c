@@ -1256,20 +1256,22 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
   return unknown ? FACT_UNKNOWN : lacks ? FACT_YES : FACT_NO;
 }
 
-static fact_truth_t launch_stdin_explicit(uint8_t routes) {
-  const uint8_t explicit = SHELL_DEP_LAUNCH_STDIN_EXPLICIT;
+/* Mixed route classes need not coexist. The modeled union only proves
+ * compliance when every possible binding is accepted. */
+static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
   if (!routes || (routes & SHELL_DEP_LAUNCH_STDIN_UNKNOWN))
     return FACT_UNKNOWN;
-  if (!(routes & explicit))
+  if (!(routes & allowed))
     return FACT_NO;
-  return routes & ~explicit ? FACT_UNKNOWN : FACT_YES;
+  return routes & ~allowed ? FACT_UNKNOWN : FACT_YES;
 }
 
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
-    return launch_stdin_explicit(cmd->launch_stdin_routes);
+    return launch_stdin_allowed(cmd->launch_stdin_routes,
+                                SHELL_DEP_LAUNCH_STDIN_EXPLICIT);
   if (c->kind == SG_EFFECT_ASYNC_COMMAND)
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))
