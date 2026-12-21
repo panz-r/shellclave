@@ -1008,6 +1008,10 @@ bool next_boundaries(arena &workspace) {
 
   for (const std::string source :
        {"for x in a; do cat <<'EOF' | wc -c\nbody\nEOF\ndone",
+        "for x in a; do if false; then :; else cat <<'EOF' | wc "
+        "-c\nbody\nEOF\nfi; done",
+        "for x in a; do case x in x) cat <<'EOF' | wc -c\nbody\nEOF\n;;\nesac; "
+        "done",
         "{ cat <<'EOF'\nbody\nEOF\n}",
         "if false; then :; elif true; then cat <<'EOF'\nbody\nEOF\nfi",
         "case x in x) cat <<'EOF'\nbody\nEOF\n;;\nesac",
