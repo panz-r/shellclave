@@ -3442,6 +3442,13 @@ static void test_keyed_verification_reset(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 945);
   check(gate, "verify_job A && revise_job B C && publish_job A",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].invalidator = NULL;
+  rules[1].outcome = SG_VERDICT_REVIEW;
+  rules[2].invalidator = &reset;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "verify_job A && revise_job A && publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 945);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 945);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
