@@ -1596,6 +1596,27 @@ typedef struct {
   uint8_t owner; /* SHELL_FLOW_NO_OWNER when there is no witness. */
 } prior_success_result_t;
 
+enum { PRIOR_RESULT_SLOTS = 4 };
+typedef struct {
+  prior_success_result_t entry[PRIOR_RESULT_SLOTS];
+  uint8_t next;
+} prior_success_results_t;
+
+/* Scope-pair proofs are independent of rule rank and ID. A short exact
+ * scan avoids imposing an ordering on unrelated policy pointers. */
+static SHELL_NONNULL(1, 2, 3) prior_success_result_t *prior_result_for(
+    prior_success_results_t *results, const st_policy_t *target,
+    const st_policy_t *verifier) {
+  for (uint8_t i = 0; i < PRIOR_RESULT_SLOTS; ++i)
+    if (results->entry[i].target == target &&
+        results->entry[i].verifier == verifier)
+      return &results->entry[i];
+  unsigned slot = results->next;
+  results->next = (uint8_t)((slot + 1u) % PRIOR_RESULT_SLOTS);
+  results->entry[slot].target = NULL;
+  return &results->entry[slot];
+}
+
 _Static_assert(SHELL_FLOW_MAX_POINTS <= UINT16_MAX, "trace visit offset");
 _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX, "trace owner index");
 
@@ -1708,10 +1729,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                        const shell_flow_graph_t *flow, uint32_t *visits,
                        sg_effect_result_t *best, int *rank,
                        prior_success_traces_t *traces,
-                       prior_success_result_t *memo,
+                       prior_success_results_t *results,
                        command_subject_index_t *subjects) {
   const st_policy_t *target = step->rule.first.owner_policy;
   const st_policy_t *verifier = step->rule.second.owner_policy;
+  prior_success_result_t *memo = prior_result_for(results, target, verifier);
   uint8_t witness;
   if (memo->target == target && memo->verifier == verifier) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
@@ -2147,7 +2169,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   prior_success_traces_t traces;
   traces.entry[0].verifier = traces.entry[1].verifier = NULL;
   traces.replace = 0;
-  prior_success_result_t memo = {.target = NULL};
+  prior_success_results_t results = {0};
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
   shell_flow_command_index_t commands;
@@ -2173,7 +2195,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_PRIOR) {
       error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
-                                 &best, &rank, &traces, &memo, &subjects);
+                                 &best, &rank, &traces, &results, &subjects);
       if (error != SG_OK)
         return error;
       continue;
