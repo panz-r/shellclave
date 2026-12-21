@@ -3505,6 +3505,42 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return classified_file_target(graph, doc, keys, false);
 }
 
+/* A single label is ordinary cut reachability. Multiple labels share a
+ * bit plane; only a barrier with the same label can discharge a route. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
+    route_barrier_witness(const shell_flow_graph_t *flow,
+                          const shell_flow_point_set_t *reached,
+                          flow_order_cache_t *schedule, const uint64_t *seed,
+                          const uint8_t *observe, const uint8_t *barrier,
+                          uint8_t count, uint8_t base,
+                          forward_cut_memo_t *cache) {
+  uint16_t size = flow->point_count;
+  uint16_t p = SHELL_FLOW_NO_POINT;
+  if (count == 1) {
+    shell_flow_point_set_t roots = {0}, cuts = {0}, targets = {0};
+    for (uint16_t v = 0; v < size; ++v) {
+      if (seed[v])
+        shell_flow_point_insert(&roots, v);
+      if (barrier[v])
+        shell_flow_point_insert(&cuts, v);
+      if (observe[v])
+        shell_flow_point_insert(&targets, v);
+    }
+    const shell_flow_point_set_t *stale =
+        memoized_forward_cut(flow, &roots, &cuts, cache);
+    p = shell_flow_first_intersection(flow, &targets, stale);
+  } else {
+    ensure_flow_order(flow, reached, schedule);
+    p = schedule->kind == FLOW_SCHEDULE_ORDER
+            ? shell_flow_label_barrier_ordered(flow, &schedule->order, seed,
+                                               observe, barrier, (uint8_t)base)
+            : shell_flow_label_barrier_components(
+                  flow, ensure_flow_components(flow, reached, schedule), seed,
+                  observe, barrier, (uint8_t)base);
+  }
+  return p;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     keyed_fresh_witness(const sg_effect_step_t *step,
                         const shell_dep_graph_t *graph,
@@ -3610,30 +3646,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                 keyed_fresh_seed(producer[owner], base, all) |
                 keyed_fresh_seed(invalidator[owner], base, all);
     }
-    uint16_t p = SHELL_FLOW_NO_POINT;
-    if (keys.count == 1) {
-      shell_flow_point_set_t roots = {0}, cuts = {0}, targets = {0};
-      for (uint16_t v = 0; v < size; ++v) {
-        if (seed[v])
-          shell_flow_point_insert(&roots, v);
-        if (barrier[v])
-          shell_flow_point_insert(&cuts, v);
-        if (observe[v])
-          shell_flow_point_insert(&targets, v);
-      }
-      const shell_flow_point_set_t *stale =
-          memoized_forward_cut(flow, &roots, &cuts, &index->forward);
-      p = shell_flow_first_intersection(flow, &targets, stale);
-    } else {
-      ensure_flow_order(flow, reached, schedule);
-      p = schedule->kind == FLOW_SCHEDULE_ORDER
-              ? shell_flow_label_barrier_ordered(flow, &schedule->order, seed,
-                                                 observe, barrier,
-                                                 (uint8_t)base)
-              : shell_flow_label_barrier_components(
-                    flow, ensure_flow_components(flow, reached, schedule), seed,
-                    observe, barrier, (uint8_t)base);
-    }
+    uint16_t p =
+        route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
+                              keys.count, (uint8_t)base, &index->forward);
     if (p != SHELL_FLOW_NO_POINT) {
       witness = flow->points[p].owner;
       break;
