@@ -55,3 +55,12 @@ check_pipeline(+o 1 [=[{ [[ a == a ]] | "$BASH" -p -c 'exit 0' </dev/null/missin
 check_pipeline(+o 0 [=[{ ! [[ a == a ]] | "$BASH" -p -c 'exit 0' </dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ "$BASH" -p -c 'exit 0' </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | "$BASH" -p -c '[[ "$1" == "two words" && "$2" == "" ]]' child 'two words' '' </dev/null]=])
+
+# A failed tail open is part of pipeline status, but never a builtin return.
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(-o 0 [=[{ ! true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! true </dev/null/missing | [[ a == a ]]; } 2>/dev/null; [[ $? == 1 ]]]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | true </dev/null]=])
