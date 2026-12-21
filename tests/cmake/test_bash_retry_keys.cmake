@@ -87,3 +87,12 @@ check_attempts("<A><C><B>"
   [=[printf '<%s>' A; if false; then printf '<%s>' B; else printf '<%s>' C; fi; printf '<%s>' B]=])
 check_attempts("<A><B>"
   [=[{ printf '<%s>' A; false; } || printf '<%s>' B; exit 0; printf '<%s>' C]=])
+
+# A failed or inverted status changes route selection, not the fact that
+# the attempt happened. Use only deterministic builtin traces.
+check_attempts("<A><A><A>"
+  [=[{ printf '<%s>' A; false; } || { printf '<%s>' A; false; } || printf '<%s>' A]=])
+check_attempts("<A><A>"
+  [=[if true; then printf '<%s>' A; else printf '<%s>' A; fi; printf '<%s>' A]=])
+check_attempts("<A><B><A>"
+  [=[printf '<%s>' A; if false; then printf '<%s>' A; else printf '<%s>' B; fi; printf '<%s>' A]=])
