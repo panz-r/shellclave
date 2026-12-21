@@ -3382,6 +3382,49 @@ static void test_umask_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_setup_umask_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  shell_dep_limits_t open_limits = SHELL_DEP_LIMITS_DEFAULT;
+  open_limits.capture_output_opens = true;
+  CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("umask *");
+  add_command_pattern(commands, "emit *");
+  add_command_pattern(commands, "inspect *");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4792,
+      .first = {.kind = SG_EFFECT_FILE_SETUP_UMASK,
+                .path = "/project/vault",
+                .path_length = sizeof("/project/vault") - 1u,
+                .required_umask = 0077},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit row >vault", &open_limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; emit row >./vault", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >other", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t bad =
+      check_with_limits(gate, "umask 000; emit row >vault", &open_limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  CHECK(graph.edges[bad.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[bad.first_edge].from == bad.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4792);
+  check_with_limits(gate, "umask 000; umask 077 >vault", &open_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; umask 000 >vault", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_prior_success_pair_reuse(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -4847,6 +4890,7 @@ int main(void) {
   test_child_environment_prefix();
   test_prior_success();
   test_umask_policy();
+  test_setup_umask_policy();
   test_fixed_builtin_prior_success();
   test_prior_success_pair_reuse();
   test_prior_success_status_table(gate);
