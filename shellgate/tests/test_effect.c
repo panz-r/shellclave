@@ -452,6 +452,51 @@ static void test_declared_stdin_classes(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_pipe_producer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker --batch");
+  add_command_pattern(commands, "feed");
+  add_command_pattern(commands, "other");
+  add_command_pattern(commands, "relay");
+  add_command_pattern(commands, "worker --skip");
+  add_command_pattern(commands, "command worker --batch");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit 0");
+  st_policy_t *worker = command_policy("worker --batch");
+  add_command_pattern(worker, "command worker --batch");
+  st_policy_t *producer = command_policy("feed");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  sg_effect_rule_t rule = {
+      .id = 986,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
+                .owner_policy = worker,
+                .peer_policy = producer},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "feed | worker --batch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  sg_effect_result_t got =
+      check_with_limits(gate, "other | worker --batch", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  CHECK(got.first_edge < graph.edge_count);
+  const shell_dep_edge_t *edge = &graph.edges[got.first_edge];
+  CHECK(edge->type == SHELL_EDGE_PIPE && edge->source_fd == 1 &&
+        edge->target_fd == 0 && edge->to == got.first_owner &&
+        edge->from == got.second_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 986);
+  sg_gate_free(gate);
+  st_policy_free(producer);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_paths_and_atomic_install(sg_gate_t *gate) {
   char path[] = "/project/protected";
   sg_effect_rule_t rules[] = {
@@ -7060,6 +7105,7 @@ int main(void) {
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();
   test_declared_stdin_classes();
+  test_declared_pipe_producer();
   test_paths_and_atomic_install(gate);
   test_pipe(gate);
   test_join(gate);
