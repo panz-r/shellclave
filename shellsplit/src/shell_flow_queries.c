@@ -61,16 +61,27 @@ void shell_flow_reverse_build(const shell_flow_graph_t *graph,
   offset[0] = 0;
 }
 
+/* The caller seeds seen and pending together. The plain index inlines this
+ * with no cuts so the ordinary edge loop does not test a second bitmap. */
+static inline SHELL_NONNULL(1, 3, 4) void flow_forward_close(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *cuts,
+    uint8_t *seen, uint16_t *pending, uint16_t count) {
+  while (count) {
+    const shell_flow_point_t *point = &graph->points[pending[--count]];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t next = point->successor[e];
+      if (!cuts || !shell_flow_point_contains(cuts, next))
+        flow_push_unseen(seen, pending, &count, next);
+    }
+  }
+}
+
 void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
                               shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   flow_push_unseen(out->bits, pending, &count, start);
-  while (count) {
-    const shell_flow_point_t *point = &graph->points[pending[--count]];
-    for (uint8_t e = 0; e < point->successor_count; ++e)
-      flow_push_unseen(out->bits, pending, &count, point->successor[e]);
-  }
+  flow_forward_close(graph, NULL, out->bits, pending, count);
 }
 
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
@@ -136,14 +147,7 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
       seed &= seed - 1u;
     }
   }
-  while (count) {
-    const shell_flow_point_t *point = &graph->points[pending[--count]];
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint16_t next = point->successor[e];
-      if (!shell_flow_point_contains(cuts, next))
-        flow_push_unseen(out->bits, pending, &count, next);
-    }
-  }
+  flow_forward_close(graph, cuts, out->bits, pending, count);
 }
 
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
