@@ -888,6 +888,18 @@ static inline size_t certified_word_width(const shell_dep_word_value_t *value) {
   return value && value->resolved ? value->count : 1u;
 }
 
+/* Read one field of a certified source word without serializing the
+ * invocation again. Static and single-field resolved words use decode_arg. */
+static SHELL_NONNULL(1, 4, 6) bool copy_certified_field(
+    const shell_dep_cmd_t *cmd, uint32_t token,
+    const shell_dep_word_value_t *value, char *word, size_t capacity,
+    size_t *length, size_t index) {
+  if (certified_word_width(value) > 1u)
+    return copy_framed_operand(value->netargv, value->length, index, word,
+                               capacity, length);
+  return decode_arg(cmd, token, word, capacity, length, value);
+}
+
 /* A positive membership memo is evidence that this same invocation's
  * full exact argv already fit the framing bound. Resolved words supply
  * their field counts; a static word contributed exactly one field. */
@@ -917,16 +929,9 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
       remaining -= fields;
       continue;
     }
-    if (value && value->resolved && fields > 1u) {
-      if (!copy_framed_operand(value->netargv, value->length, remaining, word,
-                               capacity, &selection->length))
-        return;
-    } else {
-      size_t length;
-      if (!decode_arg(cmd, i, word, capacity, &length, value))
-        return;
-      selection->length = length;
-    }
+    if (!copy_certified_field(cmd, i, value, word, capacity, &selection->length,
+                              remaining))
+      return;
     selection->slot = (uint32_t)wanted;
     return;
   }
