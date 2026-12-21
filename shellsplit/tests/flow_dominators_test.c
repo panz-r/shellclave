@@ -1486,6 +1486,8 @@ static void mixed_builtin_pipelines(void) {
   expect_builtin_pipeline("[[ a == a ]] |& true", true, SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("false --help | [[ a == a ]]", false,
                           SHELL_STATUS_SUCCESS);
+  expect_builtin_pipeline("[[ a != a ]] | true 'two words' \"\"", true,
+                          SHELL_STATUS_SUCCESS);
 }
 
 static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
