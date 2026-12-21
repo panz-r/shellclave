@@ -171,8 +171,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
-           !model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length;
+           !model->operand_prefix.length && !model->no_file.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -1588,6 +1587,12 @@ source_fields_requirement(const shell_dep_node_t *node,
                                                  : SHAPE_UNPROVED;
   size_t token = operand_slot_for_width(model, node->cmd.token_count);
   if (shape != FACT_YES || !token)
+    return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
+                                         error, subjects);
+
+  if (model->source_spelling.length &&
+      !same_operand_word(node->cmd.tokens[token], node->cmd.token_lens[token],
+                         model->source_spelling))
     return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
                                          error, subjects);
 

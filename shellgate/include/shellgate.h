@@ -277,7 +277,12 @@ typedef struct {
     sg_effect_operand_bytes_t operand_prefix;
   };
   sg_effect_operand_bytes_t no_file;
-  sg_effect_operand_bytes_t unresolved_prefix;
+  union {
+    sg_effect_operand_bytes_t unresolved_prefix;
+    /* Optional exact parser word spelling for WORD_FIELDS, without
+     * removing quotes. A mismatch leaves the obligation unproved. */
+    sg_effect_operand_bytes_t source_spelling;
+  };
   uint32_t argument;
   bool from_end;
 } sg_effect_operand_model_t;
