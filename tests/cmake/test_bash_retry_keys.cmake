@@ -79,3 +79,11 @@ check_attempts("<build:A><change:B><send:A>"
   [=[printf '<build:%s>' A && { if false; then printf '<change:%s>' A; else printf '<change:%s>' B; fi; printf '<send:%s>' A; }]=])
 check_attempts("<build:A><change:A><repair:A><send:A>"
   [=[printf '<build:%s>' A; printf '<change:%s>' A; { printf '<repair:%s>' A; true; } && printf '<send:%s>' A]=])
+
+# Repeated key observations and mutually exclusive arms remain separate.
+check_attempts("<A><B><A>"
+  [=[printf '<%s>' A; if true; then printf '<%s>' B; else printf '<%s>' C; fi; printf '<%s>' A]=])
+check_attempts("<A><C><B>"
+  [=[printf '<%s>' A; if false; then printf '<%s>' B; else printf '<%s>' C; fi; printf '<%s>' B]=])
+check_attempts("<A><B>"
+  [=[{ printf '<%s>' A; false; } || printf '<%s>' B; exit 0; printf '<%s>' C]=])
