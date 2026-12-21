@@ -457,6 +457,47 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
   }
 }
 
+static void occurrence_planes(void) {
+  enum { KEYS = 70, BRANCH = KEYS, JOIN = 3u * KEYS + 1u };
+  shell_flow_graph_t graph = {.point_count = JOIN + 1u};
+  uint8_t labels[JOIN + 1u] = {0};
+  for (uint16_t i = 0; i < JOIN; ++i) {
+    graph.points[i].successor_count = 1u;
+    graph.points[i].successor[0] = i + 1u;
+    if (i < BRANCH)
+      labels[i] = (uint8_t)(i + 1u);
+    else if (i != BRANCH)
+      labels[i] = (uint8_t)(1u + (i - BRANCH - 1u) % KEYS);
+  }
+  graph.points[BRANCH].successor_count = 2u;
+  graph.points[BRANCH].successor[1] = BRANCH + KEYS + 1u;
+  graph.points[BRANCH + KEYS].successor[0] = JOIN;
+  shell_flow_point_set_t reached;
+  shell_flow_order_t order;
+  shell_flow_components_t index;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_order_build(&graph, &reached, &order);
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(order.acyclic);
+  /* Each key has three static occurrences but no path sees both arms. */
+  CHECK(shell_flow_label_third_occurrence_ordered(&graph, &order, labels) ==
+        SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_label_third_occurrence_components(&graph, &index, labels) ==
+        SHELL_FLOW_NO_POINT);
+  for (unsigned key = 1; key <= KEYS; ++key) {
+    labels[JOIN] = (uint8_t)key;
+    CHECK(shell_flow_label_third_occurrence_ordered(&graph, &order, labels) ==
+          JOIN);
+    CHECK(shell_flow_label_third_occurrence_components(&graph, &index,
+                                                       labels) == JOIN);
+  }
+  graph.points[JOIN].successor_count = 1;
+  graph.points[JOIN].successor[0] = JOIN;
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(shell_flow_label_third_occurrence_components(&graph, &index, labels) ==
+        JOIN);
+}
+
 static void component_capacity(void) {
   shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
   for (uint16_t v = 1; v < graph.point_count; ++v) {
@@ -3500,6 +3541,7 @@ int main(void) {
   larger_budget_oracle();
   all_four_point_graphs();
   component_capacity();
+  occurrence_planes();
   fixed_builtin_points();
   numeric_umask_facts();
   joined_umask_facts();
