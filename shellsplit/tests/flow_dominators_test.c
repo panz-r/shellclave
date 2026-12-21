@@ -1537,6 +1537,49 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
 }
 
+static void expect_passive_pipeline_setup(const char *source,
+                                          shell_command_kind_t owner_kind,
+                                          bool owner_is_head,
+                                          uint8_t expected) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  if (!shell_flow_graph_build(&dep, &graph)) {
+    fprintf(stderr, "missing passive pipeline setup CFG: %s\n", source);
+    CHECK(false);
+  }
+  /* Entry, two possible exits, one setup, one aggregate observation. */
+  CHECK(graph.point_count == 5u);
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 0 && phases.success_count == 0 &&
+        phases.setup_count == 1);
+  uint16_t setup = phases.setup[0];
+  const shell_flow_point_t *point = &graph.points[setup];
+  CHECK(point->kind == SHELL_FLOW_FILE_SETUP && point->successor_count == 1);
+  const shell_dep_cmd_t *owner = &dep.nodes[point->owner].cmd;
+  CHECK(owner->kind == owner_kind && owner->status_file_redirections);
+  const shell_flow_point_t *aggregate = &graph.points[point->successor[0]];
+  CHECK(aggregate->kind == SHELL_FLOW_PIPELINE_STATUS &&
+        dep.nodes[aggregate->owner].cmd.status_pipeline ==
+            SHELL_DEP_PIPE_STATUS_HEAD &&
+        (aggregate->owner == point->owner) == owner_is_head);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        !!(expected & SHELL_STATUS_SUCCESS));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        !!(expected & SHELL_STATUS_FAILURE));
+}
+
+static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup("[[ a == a ]] | [[ b == b ]] <fixture",
+                                SHELL_COMMAND_CONDITIONAL, false,
+                                SHELL_STATUS_EITHER);
+}
+
 static void expect_external_pipeline(const char *source, bool tail,
                                      bool inverted, uint8_t expected) {
   static shell_dep_graph_t dep;
@@ -3971,6 +4014,7 @@ int main(void) {
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
   fixed_pipeline_file_setup();
+  passive_pipeline_file_setup();
   external_predicate_pipelines();
   external_pipeline_file_setup();
   external_pipeline_branch_dominance();
