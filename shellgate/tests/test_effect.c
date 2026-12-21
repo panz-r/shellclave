@@ -1103,6 +1103,39 @@ static void test_command_retry_class(void) {
   st_policy_free(commands);
 }
 
+static void test_many_route_selectors(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("commit_record *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("commit_record"),
+      .argument = 1,
+  };
+  static sg_effect_rule_t rules[5000];
+  for (size_t j = 0; j < sizeof(rules) / sizeof(*rules); ++j)
+    rules[j] = (sg_effect_rule_t){
+        .id = j + 1u,
+        .outcome = SG_VERDICT_DENY,
+        .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                  .owner_policy = commands,
+                  .operand_model = &model},
+        .action = SG_EFFECT_REQUIRE_NO_FILE_RETRY,
+    };
+  rules[4999].action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  check(gate, "commit_record a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "commit_record a; commit_record b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 5000);
+  check(gate, "commit_record a; commit_record a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_protected_declared_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3303,6 +3336,7 @@ int main(void) {
   test_single_file_budget();
   test_file_retry_routes();
   test_command_retry_class();
+  test_many_route_selectors();
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
