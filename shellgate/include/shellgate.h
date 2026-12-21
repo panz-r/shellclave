@@ -475,6 +475,16 @@ typedef enum {
    * pipe, a compound endpoint, other descriptors and transitive paths do
    * not establish a subject. No assertion about content or co-execution. */
   SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY,
+  /* Two COMMAND_KEY clauses, no join or invalidator. Require that a modeled
+   * route cannot encounter distinct invocation events matching the two
+   * roles with the same declared byte key, in either order. The same
+   * invocation event cannot pair with itself, even if it matches both
+   * roles. Reaching an invocation counts regardless of its subsequent
+   * exit status. A possible pair (including unresolved keys), or an
+   * unsupported flow with both roles possibly present, contributes UNKNOWN
+   * with the configured outcome. This is per route and analysis unit, not
+   * the graph-wide scope join and not a claim about actual utility effects. */
+  SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
 } sg_effect_action_t;
 
 typedef struct {
@@ -484,7 +494,8 @@ typedef struct {
    * both owners; FILE joins lexical FILE identities; PEER_TO_OWNER joins
    * the first pipe consumer to the second owner. Keyed flags are conjunctive.
    * SCOPE checks representation in one graph without a common key.
-   * REQUIRE_PRIOR_SUCCESS uses the second clause as a verifier, not a join. */
+   * REQUIRE_PRIOR_SUCCESS uses the second clause as a verifier, while
+   * REQUIRE_NO_SHARED_KEY_ROUTE compares its two declared roles directly. */
   uint32_t join;
   /* A non-promoting floor: REVIEW, NEEDS_REASON, DENY, or DENY_ESCALATE.
    * The action states how predicate truth contributes that floor. */

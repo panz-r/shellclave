@@ -263,9 +263,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-      r->first.kind == SG_EFFECT_COMMAND_KEY)
-    return r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+  if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+      (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+       r->first.kind == SG_EFFECT_COMMAND_KEY))
+    return r->first.kind == SG_EFFECT_COMMAND_KEY &&
+           r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
@@ -417,6 +419,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     return rule->first.kind == SG_EFFECT_COMMAND_KEY ? SG_FLOW_KEYED_PAIR
                                                      : SG_FLOW_PRIOR;
+  case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
+    return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
@@ -2965,7 +2969,9 @@ static SHELL_NONNULL(1, 2) uint8_t
   size_t slot = route_key_slot(keys, bytes, len);
   if (keys->slots[slot].label)
     return keys->slots[slot].label;
-  if (len > ROUTE_KEY_BYTES - keys->used)
+  /* A multi-role consumer can present more labels than there are owners.
+   * Keep the same bounded table and leave overflow unresolved. */
+  if (keys->count == SHELL_DEP_MAX_NODES || len > ROUTE_KEY_BYTES - keys->used)
     return 0;
   memcpy(keys->bytes + keys->used, bytes, len);
   uint8_t label = ++keys->count;
@@ -3814,6 +3820,178 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
   return SG_OK;
 }
 
+/* Project both roles into one exact byte-key table. An exhausted table
+ * becomes wildcard evidence, never evidence that a pair is disjoint. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t collect_key_exclusion(
+    const shell_dep_graph_t *graph, const sg_effect_rule_t *rule,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    command_subject_index_t *subjects, route_keys_t *keys,
+    uint8_t (*labels)[SHELL_FLOW_MAX_POINTS], bool *wildcard) {
+  const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    for (unsigned r = 0; r < 2; ++r) {
+      sg_effect_operand_bytes_t bytes;
+      fact_truth_t match = selected_command_key(
+          &graph->nodes[owner], role[r], &storage, &bytes, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (match == FACT_NO)
+        continue;
+      uint8_t key = match == FACT_YES ? route_key_label(keys, bytes.data,
+                                                        (uint16_t)bytes.length)
+                                      : 0;
+      labels[r][at] = key ? key : ROUTE_KEY_UNRESOLVED;
+      wildcard[r] |= !key;
+    }
+  }
+  return SG_OK;
+}
+
+/* A wildcard pair ignores key equality but still requires two events on
+ * one route. Source points themselves are not roots. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    shared_unknown_key(const shell_flow_graph_t *flow,
+                       const shell_flow_command_index_t *commands,
+                       const uint8_t *before, const uint8_t *after,
+                       forward_cut_memo_t *cache, bool unknown_before) {
+  shell_flow_point_set_t roots = {0}, targets = {0}, cuts = {0};
+  bool has_roots = false, has_targets = false;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    if (unknown_before ? before[at] == ROUTE_KEY_UNRESOLVED : before[at] != 0) {
+      const shell_flow_point_t *source = &flow->points[at];
+      for (uint8_t e = 0; e < source->successor_count; ++e) {
+        shell_flow_point_insert(&roots, source->successor[e]);
+        has_roots = true;
+      }
+    }
+    if (unknown_before ? after[at] != 0 : after[at] == ROUTE_KEY_UNRESOLVED) {
+      shell_flow_point_insert(&targets, at);
+      has_targets = true;
+    }
+  }
+  if (!has_roots || !has_targets)
+    return SHELL_FLOW_NO_POINT;
+  const shell_flow_point_set_t *closure =
+      memoized_forward_cut(flow, &roots, &cuts, cache);
+  return shell_flow_first_intersection(flow, &targets, closure);
+}
+
+/* Exact labels never combine across alternatives unless a continuation
+ * reaches the second role. Process only planes shared by both roles. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
+    shared_exact_key(const shell_flow_graph_t *flow,
+                     const shell_flow_command_index_t *commands,
+                     const shell_flow_point_set_t *reached,
+                     flow_order_cache_t *schedule, const uint8_t *before,
+                     const uint8_t *after, forward_cut_memo_t *cache,
+                     unsigned key_count) {
+  uint64_t seed[SHELL_FLOW_MAX_POINTS];
+  uint8_t observe[SHELL_FLOW_MAX_POINTS];
+  uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
+  for (unsigned base = 1; base <= key_count; base += 64u) {
+    uint64_t sources = 0, targets = 0;
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t at = commands->invocation[j];
+      sources |= shell_flow_label_bit(before[at], base);
+      targets |= shell_flow_label_bit(after[at], base);
+    }
+    uint64_t common = sources & targets;
+    if (!common)
+      continue;
+    memset(seed, 0, flow->point_count * sizeof(*seed));
+    memset(observe, 0, flow->point_count);
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t at = commands->invocation[j];
+      uint64_t bit = shell_flow_label_bit(before[at], base) & common;
+      if (bit)
+        route_seed_after(flow, at, seed, bit);
+      if (shell_flow_label_bit(after[at], base) & common)
+        observe[at] = after[at];
+    }
+    uint16_t witness = route_barrier_witness(
+        flow, reached, schedule, seed, observe, barrier,
+        (common & (common - 1u)) ? 2 : 1, (uint8_t)base, cache);
+    if (witness != SHELL_FLOW_NO_POINT)
+      return witness;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+/* Without a certified CFG the retained graph can only exclude an absent
+ * role; it cannot prove that possible invocations do not share a route. */
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    unmodeled_key_exclusion(const shell_dep_graph_t *graph,
+                            const sg_effect_rule_t *rule,
+                            command_subject_index_t *subjects,
+                            uint8_t *owner_out) {
+  const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (unsigned r = 0; r < 2; ++r) {
+    uint16_t i = 0;
+    for (; i < graph->node_count; ++i) {
+      sg_effect_operand_bytes_t key;
+      fact_truth_t match = selected_command_key(
+          &graph->nodes[i], role[r], &storage, &key, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (match != FACT_NO)
+        break;
+    }
+    if (i == graph->node_count)
+      return SG_OK;
+    if (r)
+      *owner_out = (uint8_t)i;
+  }
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    const shell_flow_point_set_t *reached, flow_order_cache_t *schedule,
+    forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
+    command_subject_index_t *subjects) {
+  unsigned scan = flow ? flow->point_count : graph->node_count;
+  if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += 2u * scan;
+  *owner_out = SHELL_FLOW_NO_OWNER;
+  if (!flow)
+    return unmodeled_key_exclusion(graph, &step->rule, subjects, owner_out);
+  route_keys_t keys;
+  route_keys_init(&keys);
+  uint8_t labels[2][SHELL_FLOW_MAX_POINTS] = {{0}};
+  bool wildcard[2] = {false, false};
+  sg_error_t error = collect_key_exclusion(graph, &step->rule, flow, commands,
+                                           subjects, &keys, labels, wildcard);
+  if (error != SG_OK)
+    return error;
+  for (unsigned r = 0; r < 2; ++r) {
+    unsigned other = 1u - r;
+    uint16_t witness = SHELL_FLOW_NO_POINT;
+    if (wildcard[r])
+      witness = shared_unknown_key(flow, commands, labels[r], labels[other],
+                                   cache, true);
+    if (witness == SHELL_FLOW_NO_POINT && wildcard[other])
+      witness = shared_unknown_key(flow, commands, labels[r], labels[other],
+                                   cache, false);
+    if (witness == SHELL_FLOW_NO_POINT)
+      witness = shared_exact_key(flow, commands, reached, schedule, labels[r],
+                                 labels[other], cache, keys.count);
+    if (witness != SHELL_FLOW_NO_POINT) {
+      *owner_out = flow->points[witness].owner;
+      break;
+    }
+  }
+  return SG_OK;
+}
+
 typedef struct {
   const sg_effect_rule_t *rule;
   uint16_t spent;
@@ -3852,13 +4030,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     witness = memo->owner;
   } else {
     uint32_t before = *visits;
-    sg_error_t error =
-        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE
-            ? keyed_fresh_witness(step, graph, flow, commands, reached, index,
-                                  schedule, visits, &witness, subjects)
-            : keyed_prior_witness(step, graph, flow, commands, reached,
-                                  schedule, &index->forward, visits, &witness,
-                                  subjects);
+    sg_error_t error;
+    switch (step->rule.action) {
+    case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
+      error = shared_key_witness(step, graph, flow, commands, reached, schedule,
+                                 &index->forward, visits, &witness, subjects);
+      break;
+    case SG_EFFECT_REQUIRE_FRESH_FILE:
+      error = keyed_fresh_witness(step, graph, flow, commands, reached, index,
+                                  schedule, visits, &witness, subjects);
+      break;
+    default:
+      error =
+          keyed_prior_witness(step, graph, flow, commands, reached, schedule,
+                              &index->forward, visits, &witness, subjects);
+      break;
+    }
     if (error != SG_OK)
       return error;
     *memo = (keyed_route_memo_t){&step->rule, (uint16_t)(*visits - before),
