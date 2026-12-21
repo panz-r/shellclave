@@ -1755,24 +1755,50 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 typedef struct {
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t uncut, last_cuts, last_bypass;
+  shell_flow_dominators_t completion;
+  uint8_t singleton_misses;
   uint16_t roots[3], root_count;
   bool uncut_ready, last_cut_ready;
 } cleanup_flow_index_t;
 
-/* A zero root count means this evaluation has not needed a backward query.
- * Both the topology and the completion seeds belong to the same CFG.
- * The caller zeroes its entire cut bitmap, including padding bits. */
-static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
-    const shell_flow_graph_t *flow, cleanup_flow_index_t *index,
-    const shell_flow_point_set_t *cuts) {
+/* A few one-off singleton cuts do not justify building a whole tree.
+ * Once promoted, reuse it for both singleton and uncut queries. General
+ * cut sets still require the existing reverse worklist. */
+enum { CLEANUP_POSTDOM_THRESHOLD = 8 };
+
+static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
   if (!index->root_count) {
     shell_flow_reverse_build(flow, &index->reverse);
     index->root_count = shell_flow_completion_roots(flow, index->roots);
   }
+}
+
+/* The caller zeroes its entire cut bitmap, including padding bits. */
+static SHELL_NONNULL(1, 2, 3) bool cleanup_cut_cached(
+    const shell_flow_graph_t *flow, const cleanup_flow_index_t *index,
+    const shell_flow_point_set_t *cuts) {
+  return index->last_cut_ready &&
+         shell_flow_point_sets_equal(flow, cuts, &index->last_cuts);
+}
+
+/* NULL means the completion tree answers this query: singleton or uncut. */
+static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index,
+    const shell_flow_point_set_t *cuts, uint16_t singleton) {
+  ensure_cleanup_reverse(flow, index);
+  bool cached = cuts && cleanup_cut_cached(flow, index, cuts);
+  if (singleton != SHELL_FLOW_NO_POINT && !cached &&
+      index->singleton_misses < CLEANUP_POSTDOM_THRESHOLD &&
+      ++index->singleton_misses == CLEANUP_POSTDOM_THRESHOLD)
+    shell_flow_postdominators_build(flow, &index->reverse, index->roots,
+                                    index->root_count, &index->completion);
+  if (index->singleton_misses == CLEANUP_POSTDOM_THRESHOLD &&
+      (!cuts || singleton != SHELL_FLOW_NO_POINT))
+    return NULL;
   if (cuts) {
     size_t bytes = (flow->point_count + 7u) / 8u;
-    if (!index->last_cut_ready ||
-        !shell_flow_point_sets_equal(flow, cuts, &index->last_cuts)) {
+    if (!cached) {
       shell_flow_reverse_cut_index(flow, &index->reverse, index->roots,
                                    index->root_count, cuts,
                                    &index->last_bypass);
@@ -1834,7 +1860,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (size > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += size;
-    bool has_cut = false;
+    unsigned cut_count = 0;
+    uint16_t first_cut = SHELL_FLOW_NO_POINT;
     for (uint16_t j = 0; j < commands->invocation_count; ++j) {
       uint16_t i = commands->invocation[j];
       const shell_flow_point_t *point = &flow->points[i];
@@ -1845,15 +1872,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         return error;
       if (cleanup == FACT_YES) {
         shell_flow_point_insert(&cuts, i);
-        has_cut = true;
+        ++cut_count;
+        first_cut = i;
       }
     }
+    uint16_t singleton = cut_count == 1 ? first_cut : SHELL_FLOW_NO_POINT;
     const shell_flow_point_set_t *bypass =
-        cleanup_bypass(flow, index, has_cut ? &cuts : NULL);
+        cleanup_bypass(flow, index, cut_count ? &cuts : NULL, singleton);
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t i = commands->success[j];
       const shell_flow_point_t *point = &flow->points[i];
-      if (creators[point->owner] && shell_flow_point_contains(bypass, i)) {
+      if (!creators[point->owner])
+        continue;
+      bool unproved =
+          bypass ? shell_flow_point_contains(bypass, i)
+                 : (shell_flow_reachable(&index->completion, i) &&
+                    (singleton == SHELL_FLOW_NO_POINT ||
+                     !shell_flow_dominates(&index->completion, singleton, i)));
+      if (unproved) {
         witness = point->owner;
         break;
       }
@@ -2085,6 +2121,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipes.ready = false;
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
+  cleanup_index.singleton_misses = 0;
   cleanup_index.uncut_ready = false;
   cleanup_index.last_cut_ready = false;
   for (size_t p = 0; p < plan->count; ++p) {
