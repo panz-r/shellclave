@@ -317,6 +317,15 @@ static void test_declared_stdin_classes(void) {
                     "if probe; then exec <left || exit 1; "
                     "else exec <right || exit 1; fi; worker --batch",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char alternatives[] =
+      "if probe; then exec <left || exit 1; "
+      "else exec <<<right || exit 1; fi; worker --batch";
+  check_with_limits(gate, alternatives, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 982);
+  rule.first.allowed_stdin_routes =
+      SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_DOCUMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, alternatives, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
