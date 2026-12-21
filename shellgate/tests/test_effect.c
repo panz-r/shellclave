@@ -4123,6 +4123,21 @@ static void test_declared_fresh_key(void) {
   check(gate, "build_job A | send_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         957);
   check(gate, "build_job A | probe", SG_EFFECT_NO_MATCH, 0, 0);
+  produce.argument = 0;
+  produce.from_end = true;
+  produce.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("build=");
+  consume.argument = 2;
+  consume.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("item=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "build_job staged build=A && send_job out item=A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_job staged build=A && send_job out item=B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  produce.argument = consume.argument = 1;
+  produce.from_end = false;
+  produce.operand_prefix = consume.operand_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
