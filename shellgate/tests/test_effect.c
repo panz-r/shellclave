@@ -3847,6 +3847,22 @@ static void test_declared_key_cleanup(void) {
         SG_VERDICT_DENY, 953);
   check(gate, "release_job \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "exit 0; reserve_job \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t original = rule.first;
+  st_policy_t *fail = command_policy("false *");
+  const sg_effect_operand_model_t never = {
+      .shape_policy = fail,
+      .command = OPERAND_TEXT("false"),
+      .argument = 1,
+  };
+  rule.first.owner_policy = fail;
+  rule.first.operand_model = &never;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! false A || release_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(fail);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
