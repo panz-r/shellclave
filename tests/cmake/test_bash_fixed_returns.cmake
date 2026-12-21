@@ -68,6 +68,16 @@ check_return(0 TRUE "umask 077; umask 000 <missing; [[ $(umask) == 0077 ]]")
 check_return(0 FALSE "umask 022; ( umask 077 ); [[ $(umask) == 0022 ]]")
 check_return(0 FALSE "umask 022; umask 077 | :; [[ $(umask) == 0022 ]]")
 check_return(0 FALSE "umask 000; ! umask 077 || [[ $(umask) == 0077 ]]")
+# Literal symbolic edits refer to allowed permissions, not blocked bits.
+check_return(0 FALSE "umask 000; umask go-rwx; [[ $(umask) == 0077 ]]")
+check_return(0 FALSE "umask 777; umask u+x; [[ $(umask) == 0677 ]]")
+check_return(0 FALSE "umask 432; umask u=rwx,go=; [[ $(umask) == 0077 ]]")
+check_return(0 FALSE "umask 777; umask =rw; [[ $(umask) == 0111 ]]")
+check_return(0 FALSE "umask 000; umask -- -x; [[ $(umask) == 0111 ]]")
+check_return(0 TRUE "umask 000; umask -x; [[ $(umask) == 0000 ]]")
+check_return(0 FALSE "umask 777; umask go-rwx+r; [[ $(umask) == 0733 ]]")
+check_return(0 FALSE "umask 215; umask u+,o-; [[ $(umask) == 0215 ]]")
+check_return(0 FALSE "umask 077; [[ -z $(umask -p 022) ]]")
 # Redirect-only commands have the status of setup, including inversion.
 # A setter with its own redirection cannot change the prior setup phase.
 check_return(1 FALSE "! >redirect-only")
