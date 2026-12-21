@@ -2926,6 +2926,45 @@ static void aggregate_passive_observations(void) {
   }
 }
 
+static void aggregate_pipeline_boundary(void) {
+  static const struct {
+    const char *source;
+    bool supported, invokes;
+  } cases[] = {
+      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] && next", true, false},
+      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] || next", true, true},
+      {"[[ -n x && -n y ]] >receipt | [[ -f config && -z y ]] || next", false,
+       false},
+      {"[[ -n x && -n y ]] | [[ -f config && -z y ]] >receipt || next", false,
+       false},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow) == cases[t].supported);
+    if (!cases[t].supported) {
+      CHECK(!flow.point_count);
+      continue;
+    }
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == (unsigned)cases[t].invokes);
+    CHECK(phases.setup_count == 0);
+    unsigned file_tests = 0, pipelines = 0;
+    for (uint32_t j = 0; j < graph.edge_count; ++j)
+      file_tests += graph.edges[j].type == SHELL_EDGE_FILE_TEST;
+    for (uint16_t j = 0; j < flow.point_count; ++j)
+      pipelines += flow.points[j].kind == SHELL_FLOW_PIPELINE_STATUS;
+    CHECK(file_tests == 1 && pipelines == 1);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2972,6 +3011,7 @@ int main(void) {
   negated_predicate_file_setup();
   compound_predicate_outcomes();
   aggregate_passive_observations();
+  aggregate_pipeline_boundary();
   redirected_metadata_predicates();
   predicate_setup_dominance();
   nested_predicate_setup();
