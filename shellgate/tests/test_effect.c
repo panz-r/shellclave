@@ -325,6 +325,10 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch 2<params 0<&2 2<&-", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 9<params 8<&9- 0<&8-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 9<params 8<&9- 0<&8- 0<&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "{ worker --batch; } 2<params 0<&2-", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ worker --batch; } 2<params 0<&2- 0<&-", &limits,
@@ -448,8 +452,10 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 985);
   check_with_limits(gate, "exit 0; worker --batch", &limits, SG_EFFECT_NO_MATCH,
                     0, 0);
-  /* This combined shape is outside the current CFG coverage. */
   check_with_limits(gate, "exit 0; worker --batch 3<private-data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  /* A higher descriptor is still outside the setup certificate. */
+  check_with_limits(gate, "exit 0; worker --batch 10<private-data", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
   check_with_limits(gate, "worker --batch 3<public-data", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
@@ -2273,6 +2279,10 @@ static void test_protected_declared_operand(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "record >audit 2>&1- 2>&-", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 146);
+  check_with_limits(gate, "{ record; } 9>>audit 8>&9- 8>&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ record; } 9>audit 8>&9- 8>&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
   check_with_limits(gate, "{ record; } >>audit 2>&1- 2>&-", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ record; } >audit 2>&1- 2>&-", &limits,
@@ -5930,6 +5940,10 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ true signed >receipt 1>&-; deploy; }", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "{ true signed; } 9>receipt 1>&9 && deploy", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "{ true signed; } 9>receipt 1>&9 || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "{ true signed; } >receipt 2>&1 && deploy", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "{ true signed; } >receipt 2>&1 || deploy", SG_EFFECT_UNKNOWN,
@@ -6354,6 +6368,10 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; ! [[ -n x ]] >vault 2>&1", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 000; { umask 077; emit row; } 9>vault 8>&9-",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; { umask 000; emit row; } 9>vault 8>&9-",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; { umask 077; emit row; } >vault 2>&1-",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 077; { umask 000; emit row; } >vault 2>&1-",

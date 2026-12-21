@@ -74,19 +74,17 @@ typedef struct {
  * composite status. A direct external command can return either status.
  * If its return determines the tail result, distinct composite points retain
  * that correlation. Both invocation kinds may have literal arguments and
- * certified pathname opens on standard descriptors, including combined output
- * and read-write setup. Descriptor numbers do not imply access direction.
- * Supported local copies, moves and closes reuse that pathname setup point.
- * Failed setup
- * reaches the same aggregate route
- * as a failed stage without reaching invocation or raw return. An argument
- * that requires expansion does not qualify for the literal-argument proof.
- * An otherwise passive run may have one certified pathname setup on a
- * predicate or a redirect-only stage, instead of a command invocation.
- * The original owner is recorded at the setup point, with aggregate
- * status covering both possible outcomes.
- * No ordering among co-running stages or numeric status is established.
- * Unknown truth keeps both routes. The dependency graph's executor
+ * certified pathname opens on descriptors 0 through 9, including
+ * combined output and read-write setup. Descriptor numbers do not imply access
+ * direction. Supported local copies, moves and closes reuse that pathname setup
+ * point. Failed setup reaches the same aggregate route as a failed stage
+ * without reaching invocation or raw return. An argument that requires
+ * expansion does not qualify for the literal-argument proof. An otherwise
+ * passive run may have one certified pathname setup on a predicate or a
+ * redirect-only stage, instead of a command invocation. The original owner is
+ * recorded at the setup point, with aggregate status covering both possible
+ * outcomes. No ordering among co-running stages or numeric status is
+ * established. Unknown truth keeps both routes. The dependency graph's executor
  * preconditions still apply; no runtime option or variable value is assumed
  * for queries the producer could not resolve.
  * A literal continuation can sequence nonempty bodies across

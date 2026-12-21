@@ -49,7 +49,7 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
 
 /* Only the producer certifies setup; an edge alone cannot distinguish
  * an open from a subsequent copy. A certified read-write open may leave
- * either direction on any standard descriptor, without another stage. */
+ * either direction on any admitted descriptor, without another stage. */
 static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
                                                    const shell_dep_node_t *from,
                                                    const shell_dep_node_t *to) {

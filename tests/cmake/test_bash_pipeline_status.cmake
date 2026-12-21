@@ -271,3 +271,25 @@ file(WRITE "${group_move_path}" "retained\nstill-here\n")
 check_pipeline(+o 0
   "{ read -r line && [[ \"\$line\" == retained ]] && ! { read -r other <&2; } 2>/dev/null; } 2<${group_move_path} 0<&2-")
 file(REMOVE "${group_move_path}")
+
+# Auxiliary descriptor setup failure remains distinct from body negation.
+check_pipeline(+o 0 [=[! [[ -z ready ]] 9</dev/null 8<&9-]=])
+check_pipeline(+o 1 [=[{ ! [[ -z ready ]] 9</dev/null/missing 8<&9-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! true 9</dev/null/missing 8<&9-; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ ! { false; } 9</dev/null/missing 8<&9-; } 2>/dev/null]=])
+
+# Read from the retained copy and then the original before closure.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" aux_nonce)
+set(aux_path "shellclave-aux-copy-${aux_nonce}.txt")
+file(WRITE "${aux_path}" "first\nsecond\n")
+check_pipeline(+o 0
+  "{ read -r a <&8 && read -r b <&9 && [[ \"\$a\" == first && \"\$b\" == second ]]; } 9<${aux_path} 8<&9")
+file(REMOVE "${aux_path}")
+
+# Moving twice leaves a readable destination and a closed source.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" aux_move_nonce)
+set(aux_move_path "shellclave-aux-move-${aux_move_nonce}.txt")
+file(WRITE "${aux_move_path}" "first\nstill-available\n")
+check_pipeline(+o 0
+  "{ read -r a && [[ \"\$a\" == first ]] && ! { read -r b <&8; } 2>/dev/null; } 9<${aux_move_path} 8<&9- 0<&8-")
+file(REMOVE "${aux_move_path}")

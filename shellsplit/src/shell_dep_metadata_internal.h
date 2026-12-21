@@ -6,7 +6,7 @@
 
 /* Static setup can track local numeric bindings in two packed access
  * masks. Larger and named descriptors stay outside this certificate. */
-enum { DEP_SETUP_FD_MAX = 2 };
+enum { DEP_SETUP_FD_MAX = 9 };
 
 static inline bool shell_dep_setup_fd(uint32_t fd) {
   return fd <= DEP_SETUP_FD_MAX;

@@ -1325,7 +1325,7 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] 1>&2 | [[ b == b ]]",
       "[[ a == a ]] | (( 1 )) <<<literal",
       "[[ a == a ]] | >\"$DEST\"",
-      "[[ a == a ]] | 3>receipt",
+      "[[ a == a ]] | 10>receipt",
       "[[ a == a ]] | <<<literal",
       "[[ a == a ]] | MODE=set >receipt",
       ">one | >two | [[ a == a ]]",
@@ -1365,8 +1365,8 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "worker 1>&2 | [[ a == a ]]",
       "[[ a == a ]] | &>\"$DEST\"",
       "[[ a == a ]] | &>>a*",
-      "worker 3<input | [[ a == a ]]",
-      "worker 3<>input | [[ a == a ]]",
+      "worker 10<input | [[ a == a ]]",
+      "worker 10<>input | [[ a == a ]]",
       "[[ a == a ]] | true <>\"$DEST\"",
       "[[ a == a ]] | true <>a*",
       "[[ a == a ]] <>input | worker",
@@ -1390,6 +1390,8 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | true 2>&1- >receipt",
       "[[ a == a ]] | true >receipt 1>&1-",
       "[[ a == a ]] | true >receipt 1<fixture 2>&1-",
+      "[[ a == a ]] | 9<input 0<&9-",
+      "9<input 0<&9 | [[ a == a ]]",
       "[[ a == a ]] | 2<input 0<&2-",
       "[[ a == a ]] | <fixture 0<&-",
       "[[ a == a ]] | true >receipt 1<fixture 2>&1",
@@ -2105,6 +2107,12 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("worker 3<input | [[ a == a ]]", false, false,
+                             SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("worker 9<>input | [[ a == a ]]", false, false,
+                             SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("[[ a == a ]] | worker 9<input 8<&9- 0<&8-", true,
+                             false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("[[ a == a ]] | worker <fixture", true, false,
                              SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("! [[ a == a ]] | worker <fixture", true, true,
@@ -2887,6 +2895,9 @@ static void negated_file_setup(void) {
       {"! ! if probe; then verify; else inspect; fi <config", false, false},
       {"! ! case build in build) verify;; esac <config", false, false},
       {"! ! case a in a) inspect;& b) verify;& c) ;; esac >log", false, true},
+      {"! if probe; then verify; else inspect; fi 9<config 0<&9-", true, false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac 9>>log 8>&9-", true,
+       true},
       {"! { verify; } >log 2>&1", true, false},
       {"! if probe; then verify; else inspect; fi 2<config 0<&2-", true, false},
       {"! case build in build) verify;; esac >log 1>&-", true, false},
@@ -2929,6 +2940,7 @@ static void negated_file_setup(void) {
 static void compact_group_descriptor_setups(void) {
   const char *const scripts[] = {
       "{ true; } >log; { true; } 2<config; { true; } >>log",
+      "{ true; } 9>log 8>&9- 2>&8; { true; } 6<in 0<&6-; { true; } 7>>log 7>&-",
       "{ true; } >log 2>&1-; { true; } 2<config 0<&2-; { true; } >>log 1>&-",
   };
   static shell_dep_graph_t dep;
@@ -3046,7 +3058,10 @@ static void uncertified_compounds(void) {
       "command true >receipt 2>&1 && deploy",
       ">receipt 2>&1 && deploy",
       "{ verify; } >\"$DEST\" && deploy",
-      "{ verify; } 3>log && deploy",
+      "{ { verify; } 0<&9; } 9<config && deploy",
+      "{ verify; } 9<input 9<&9- && deploy",
+      "{ verify; } 9<input {holder}<&9 && deploy",
+      "{ verify; } 10>log && deploy",
       "{ verify; } <<<data && deploy",
       "{ verify; } >log 2>&1 <<<data && deploy",
       "{ verify; } >log 2>&1 <<'END' && deploy\ntext\nEND",
@@ -3055,9 +3070,13 @@ static void uncertified_compounds(void) {
       "case \"${mode:-build}\" in build) verify;; esac && deploy",
       "case build in build) verify;; other) (inspect);; esac && deploy",
       "case build in build) verify;; esac <\"$INPUT\" && deploy",
-      "case build in build) verify;; esac 3<config && deploy",
+      "case build in build) verify;; esac 10<config && deploy",
   };
   static shell_dep_graph_t dep;
+  const char before_open[] = "{ verify; } 9>&8 8>log && deploy";
+  CHECK(shellsplit_test_dep_graph_parse(before_open, sizeof before_open - 1,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_EUNMODELED);
   shell_flow_graph_t flow;
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
     const char *src = scripts[i];
@@ -3791,6 +3810,20 @@ static void fixed_builtin_list_oracle(void) {
 
 static void predicate_file_setup_points(void) {
   static const char *const scripts[] = {
+      "[[ -n ready ]] 3>receipt",
+      "(( 0 )) 8<input",
+      "[[ -n ready ]] 9<>state",
+      "(( 0 )) 9>>trace",
+      "[[ -n ready ]] 9<input 0<&9",
+      "(( 0 )) 9<input 3<& 9",
+      "[[ -n ready ]] 9<>state 8<&9 7>&8",
+      "(( 0 )) 9<>state 8>&9 7<&8",
+      "[[ -n ready ]] 9<input 8<&9 9<&-",
+      "(( 0 )) 9>trace 8>&9 9>&-",
+      "[[ -n ready ]] 9<input 8<&9- 0<&8-",
+      "(( 0 )) 9>>trace 8>& 9- 2>&8-",
+      "[[ -n ready ]] 9<input 9<&- 9>receipt 8>&9",
+      "(( 0 )) 9>trace 9>&- 9<input 0<&9",
       "[[ -n ready ]] >receipt",
       "[[ -z ready ]] <config",
       "(( 1 )) 2>>trace",
@@ -3974,7 +4007,10 @@ static void nested_predicate_setup(void) {
 
 static void unsupported_predicate_setup(void) {
   const char *const scripts[] = {
-      "[[ -n x ]] 3>receipt && next",
+      "[[ -n x ]] 9<>state 9>&- 9<&- && next",
+      "[[ -n x ]] 9<input 9>output 0<&9 && next",
+      "[[ -n x ]] 9>output 9<input 8>&9 && next",
+      "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
       "[[ -n x ]] >receipt 1<config 2>&1 && next",
@@ -3985,7 +4021,15 @@ static void unsupported_predicate_setup(void) {
       "[[ -n \"$mode\" ]] && next",
       "[[ -f config && -n \"$mode\" ]] && next",
   };
+  const char *const moved_source[] = {
+      "[[ -n x ]] 9<input 8<&9- 0<&9 && next",
+      "[[ -n x ]] 9>trace 8>&9- 2>&9 && next",
+  };
   static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof moved_source / sizeof *moved_source; ++t)
+    CHECK(shellsplit_test_dep_graph_parse(
+              moved_source[t], strlen(moved_source[t]), "/project", NULL,
+              &graph) == SHELL_DEP_EUNMODELED);
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
     const char *src = scripts[t];
@@ -4359,7 +4403,8 @@ static void setup_coverage_classification(void) {
 }
 
 static void redirect_only_setup(void) {
-  const char *const scripts[] = {">vault", "! >vault", ">vault <config"};
+  const char *const scripts[] = {">vault", "! >vault", ">vault <config",
+                                 "3>vault"};
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
@@ -4384,8 +4429,8 @@ static void redirect_only_setup(void) {
 }
 
 static void opaque_redirect_only_boundaries(void) {
-  const char *const scripts[] = {"MODE=changed >vault", ">\"$name\"", "3>vault",
-                                 "time >vault"};
+  const char *const scripts[] = {"MODE=changed >vault", ">\"$name\"",
+                                 "10>vault", "time >vault"};
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
