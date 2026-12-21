@@ -112,8 +112,9 @@ typedef struct {
 void shell_flow_reverse_build(const shell_flow_graph_t *graph,
                               shell_flow_reverse_t *out) SHELL_NONNULL(1, 2);
 
-/* Backward walk from one or more points of this exact indexed graph. roots
- * contains root_count valid IDs (1..graph->point_count); duplicates are OK.
+/* Backward walk from one or more points of this exact indexed graph.
+ * root_count is in 1..graph->point_count. roots contains that many
+ * zero-based IDs, each less than graph->point_count; duplicates are OK.
  * CUT visits a point but does not follow its predecessors. Otherwise the
  * callback contract matches shell_flow_walk, including STOP. No allocations;
  * each reached point is visited once, in O(root_count + reached edges + points)
