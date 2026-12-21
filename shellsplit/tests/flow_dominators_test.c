@@ -1500,6 +1500,54 @@ static void expect_external_pipeline(const char *source, bool tail,
   CHECK((aggregate[0] != aggregate[1]) == tail);
 }
 
+static void expect_pipeline_file_setup(const char *source, bool tail,
+                                       bool inverted, uint8_t expected) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  if (!shell_flow_graph_build(&dep, &graph)) {
+    fprintf(stderr, "missing file setup pipeline CFG: %s\n", source);
+    CHECK(false);
+  }
+  CHECK(graph.point_count == (tail ? 9u : 8u));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1 && phases.success_count == 1 &&
+        phases.setup_count == 1);
+  uint16_t setup = phases.setup[0], invocation = phases.invocation[0];
+  const shell_flow_point_t *point = &graph.points[setup];
+  CHECK(point->owner == graph.points[invocation].owner);
+  CHECK(dep.nodes[point->owner].cmd.status_file_redirections);
+  CHECK(point->successor_count == 2 && point->successor[0] == invocation);
+  uint16_t failed_setup = point->successor[1];
+  CHECK(graph.points[failed_setup].kind == SHELL_FLOW_PIPELINE_STATUS);
+  shell_flow_forward_index(&graph, failed_setup, &reached);
+  CHECK(!shell_flow_point_contains(&reached, invocation) &&
+        !shell_flow_point_contains(&reached, phases.success[0]));
+  uint8_t mask = tail ? (inverted ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE)
+                      : expected;
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        !!(mask & SHELL_STATUS_SUCCESS));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        !!(mask & SHELL_STATUS_FAILURE));
+  shell_flow_forward_index(&graph, phases.success[0], &reached);
+  mask = tail ? (inverted ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS)
+              : expected;
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        !!(mask & SHELL_STATUS_SUCCESS));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        !!(mask & SHELL_STATUS_FAILURE));
+}
+
+static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker <fixture", true, false,
+                             SHELL_STATUS_EITHER);
+}
+
 static void external_predicate_pipelines(void) {
   expect_external_pipeline("worker | [[ a == a ]]", false, false,
                            SHELL_STATUS_SUCCESS);
@@ -3820,6 +3868,7 @@ int main(void) {
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
   external_predicate_pipelines();
+  external_pipeline_file_setup();
   external_pipeline_branch_dominance();
   many_external_tail_pipelines();
   many_mixed_pipelines();
