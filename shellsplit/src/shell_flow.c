@@ -231,10 +231,10 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
     bool setup = recipe.flags & CONTROL_SETUP;
+    if (setup && recipe.kind < CONTROL_LIST)
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
+                                                 .kind = SHELL_FLOW_FILE_SETUP};
     if (shell_flow_is_status_recipe(recipe.kind)) {
-      if (setup)
-        out->points[used++] = (shell_flow_point_t){
-            .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
           .kind = recipe.kind == CONTROL_PIPELINE ? SHELL_FLOW_PIPELINE_STATUS
@@ -256,9 +256,6 @@ bool shell_flow_program_emit(const control_shape_t *shape,
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
       continue;
     }
-    if (setup)
-      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
-                                                 .kind = SHELL_FLOW_FILE_SETUP};
     out->points[used++] =
         (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
     has_termination |= recipe.kind != CONTROL_RETURN;
