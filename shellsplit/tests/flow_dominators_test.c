@@ -96,6 +96,38 @@ static SHELL_NONNULL(2, 3) shell_flow_visit_t
   return probe->cuts[id] ? SHELL_FLOW_CUT : SHELL_FLOW_FOLLOW;
 }
 
+/* Reference stack uses bool membership and explicit push order, not
+ * the cursor bitset or its deferred scheduling. Pausing between any two
+ * visits is semantically invisible. */
+static void check_forward_cursor(const shell_flow_graph_t *g, uint16_t start,
+                                 unsigned cuts) {
+  bool entered[4] = {0};
+  uint16_t stack[4] = {start};
+  unsigned count = 1;
+  entered[start] = true;
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init(&cursor, g, start);
+  bool follow_previous = false;
+  while (count) {
+    uint16_t id = stack[--count];
+    CHECK(shell_flow_cursor_next(&cursor, follow_previous) == id);
+    follow_previous = (cuts & (1u << id)) == 0;
+    if (!follow_previous)
+      continue;
+    const shell_flow_point_t *point = &g->points[id];
+    for (unsigned j = point->successor_count; j > 0; --j) {
+      uint16_t successor = point->successor[j - 1u];
+      if (!entered[successor]) {
+        entered[successor] = true;
+        stack[count++] = successor;
+      }
+    }
+  }
+  CHECK(shell_flow_cursor_next(&cursor, follow_previous) ==
+        SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_cursor_next(&cursor, true) == SHELL_FLOW_NO_POINT);
+}
+
 /* Compare backward cuts with forward transitive closure on a physically
  * pruned copy: neither the oracle nor its graph uses the reverse index. */
 static void check_four_point_cuts(const shell_flow_graph_t *g,
@@ -156,6 +188,7 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
     for (uint16_t to = 0; to < 4; ++to)
       CHECK(shell_flow_point_contains(&forward, to) == union_reached[to]);
     for (uint16_t start = 0; start < 4; ++start) {
+      check_forward_cursor(g, start, cut_bits);
       bool reached[4], can_exit = false;
       closure(&pruned, start, SHELL_FLOW_NO_POINT, reached);
       for (uint16_t i = 0; i < count; ++i)
