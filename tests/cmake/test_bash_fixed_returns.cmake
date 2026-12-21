@@ -93,4 +93,18 @@ if(NOT EXISTS "${fixture}/redirect-only" OR
    NOT EXISTS "${fixture}/after-setter")
   message(FATAL_ERROR "Expected output pathname opens were not performed")
 endif()
+# Overall setup can fail after an earlier open; only the setter is skipped.
+# Reversing the redirections skips that same open, not just the setter.
+file(WRITE "${fixture}/partial-first" "original")
+file(WRITE "${fixture}/partial-reverse" "original")
+check_return(0 TRUE "umask 022; umask go= >partial-first >missing-dir/failed || :; : >partial-next; [[ $(umask) == 0022 ]]")
+check_return(0 TRUE "umask 022; umask go= >missing-dir/failed >partial-reverse || :; : >reverse-next; [[ $(umask) == 0022 ]]")
+file(READ "${fixture}/partial-first" partial_first)
+file(READ "${fixture}/partial-reverse" partial_reverse)
+if(NOT "${partial_first}" STREQUAL "" OR
+   NOT "${partial_reverse}" STREQUAL "original" OR
+   NOT EXISTS "${fixture}/partial-next" OR
+   NOT EXISTS "${fixture}/reverse-next")
+  message(FATAL_ERROR "Earlier successful opens must survive failed setup")
+endif()
 file(REMOVE_RECURSE "${fixture}")
