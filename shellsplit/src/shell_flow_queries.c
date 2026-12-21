@@ -1029,6 +1029,20 @@ static inline SHELL_NONNULL(1) void flow_repeat_register(
     labels->lane[label] = (uint8_t)++labels->count;
 }
 
+/* Update one label's unary count. The second plane, when present, records
+ * that two visits occurred on some single path, not two incoming paths.
+ * A NULL second plane is the existing at-most-one solver. */
+static inline SHELL_NONNULL(2) bool flow_repeat_advance(uint64_t own,
+                                                        uint64_t *first,
+                                                        uint64_t *second) {
+  if (((second ? *second : *first) & own) != 0)
+    return false;
+  if (second)
+    *second |= *first & own;
+  *first |= own;
+  return true;
+}
+
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */
@@ -1045,11 +1059,8 @@ uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
       uint16_t id = order->points[j];
       uint64_t bits = before[id];
       uint64_t own = shell_flow_label_bit(lanes.lane[labels[id]], base);
-      if (own) {
-        if (bits & own)
-          return id;
-        bits |= own;
-      }
+      if (!flow_repeat_advance(own, &bits, NULL))
+        return id;
       if (!bits)
         continue;
       shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
@@ -1087,9 +1098,8 @@ shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
       uint16_t point = index->points[first];
       uint64_t bits = before[c];
       uint64_t own = shell_flow_label_bit(lanes.lane[labels[point]], base);
-      if (bits & own)
+      if (!flow_repeat_advance(own, &bits, NULL))
         return point;
-      bits |= own;
       if (!bits)
         continue;
       for (uint16_t j = first; j < end; ++j) {
