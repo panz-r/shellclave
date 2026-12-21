@@ -1635,12 +1635,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     eval_file_budget(const sg_effect_step_t *step,
                      const shell_dep_graph_t *graph,
                      const shell_flow_graph_t *flow,
-                     const shell_flow_point_set_t *reached, uint32_t *visits,
-                     sg_effect_result_t *best, int *rank,
+                     const shell_flow_command_index_t *commands,
+                     uint32_t *visits, sg_effect_result_t *best, int *rank,
                      const shell_command_arguments_t *arguments) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
+  /* Keep the established logical census charge. */
   *visits += size;
   sg_error_t error = SG_OK;
   operand_storage_t storage;
@@ -1652,10 +1653,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
   memset(labels, 0, size);
   uint8_t witness = SHELL_FLOW_NO_OWNER;
-  for (uint16_t i = 0; i < size; ++i) {
-    if (flow && (flow->points[i].kind != SHELL_FLOW_INVOKE ||
-                 !shell_flow_point_contains(reached, i)))
-      continue;
+  unsigned candidates = flow ? commands->invocation_count : size;
+  for (uint16_t j = 0; j < candidates; ++j) {
+    uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *doc;
     fact_truth_t match = selected_file_operand(
@@ -1747,7 +1747,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       point_indexed = true;
     }
-    if (owners_needed && modeled && !commands_indexed) {
+    if ((owners_needed || budget) && modeled && !commands_indexed) {
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
@@ -1765,7 +1765,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (budget) {
-      error = eval_file_budget(step, graph, modeled ? &flow : NULL, &reached,
+      error = eval_file_budget(step, graph, modeled ? &flow : NULL, &commands,
                                &visits, &best, &rank, arguments);
       if (error != SG_OK)
         return error;
