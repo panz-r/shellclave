@@ -4548,8 +4548,34 @@ static void test_declared_source_fields(void) {
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 840);
   fields.fields = "11:./a.fixture,";
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  model.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  st_policy_t *combined_shape = command_policy("catalog_fixture -- * tail");
+  sg_effect_operand_model_t placement = {.shape_policy = combined_shape,
+                                         .command =
+                                             OPERAND_TEXT("catalog_fixture"),
+                                         .argument = 2};
+  sg_effect_rule_t combined[] = {rule, rule};
+  combined[0].first.operand_model = &placement;
+  combined[0].first.owner_policy = combined_shape;
+  combined[0].first.kind = SG_EFFECT_COMMAND_ARG_IS_DATA;
+  combined[0].first.argument_marker = "--";
+  combined[0].first.argument_marker_length = 2;
+  model.shape_policy = combined_shape;
+  model.argument = 2;
+  combined[1].first.owner_policy = combined_shape;
+  combined[1].id = 844;
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture tail", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture tail", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 844);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(combined_shape);
   st_policy_free(shape);
 }
 
