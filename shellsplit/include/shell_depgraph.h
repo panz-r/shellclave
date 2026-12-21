@@ -731,6 +731,9 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
+  /* A foreground list stage made solely of certified pathname opens.
+   * There is no assignment, argument evaluation, or command invocation. */
+  bool status_redirect_only;
   /* Applies to the current shell, not its isolated children. Imported and
    * lowered owners carry no transition into the enclosing analysis unit. */
   uint16_t status_umask;

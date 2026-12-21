@@ -20878,6 +20878,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_stdin_routes = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -34719,11 +34720,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !node->cmd.has_redirections &&
         execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
         successor != SHELL_TYPE_PIPELINE && !range_backgrounded;
+    bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
-      if (kind == DEP_REDIRECT_NONE)
+      if (kind == DEP_REDIRECT_NONE) {
+        redirect_only = false;
         continue;
+      }
       node->cmd.has_redirections = true;
       if (file_redirections) {
         file_redirections =
@@ -34735,6 +34739,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     }
     node->cmd.status_file_redirections =
         node->cmd.has_redirections && file_redirections;
+    node->cmd.status_redirect_only =
+        redirect_only && node->cmd.status_file_redirections &&
+        range->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
     node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -34849,6 +34856,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         expansion_status[source_event].isolated_setup = true;
       node->cmd.has_redirections = true;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_redirect_only = false;
       if (!add_document_read(out, max_nodes, max_edges, cmd_node_idx, kind,
                              name, name_len, value, value_len, fd, flags,
                              &out->status, &stage_document[fragment],
@@ -52213,6 +52221,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
+                             i);
+      if (n->cmd.status_redirect_only &&
+          (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+           n->cmd.token_count || n->cmd.effective_command_known ||
+           n->cmd.backgrounded || n->cmd.status_pipeline ||
+           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+           !n->cmd.has_redirections || !n->cmd.status_file_redirections))
+        dep_validation_error(&r, "CMD node %u: inconsistent redirect-only fact",
                              i);
       if (n->cmd.status_umask && !dep_validation_umask(n))
         dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
