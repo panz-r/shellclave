@@ -934,6 +934,36 @@ static void status_only_pipelines(void) {
   }
 }
 
+static void pipeline_status_keeps_effects_and_unknown_routes(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "[[ -v feature ]] |& [[ -f config ]] && proceed";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  bool stat_edge = false, environment_edge = false, byte_pipe = false;
+  for (uint32_t i = 0; i < dep.edge_count; ++i) {
+    stat_edge |= dep.edges[i].type == SHELL_EDGE_FILE_TEST;
+    environment_edge |= dep.edges[i].type == SHELL_EDGE_ENV;
+    byte_pipe |= dep.edges[i].type == SHELL_EDGE_PIPE;
+  }
+  CHECK(stat_edge && environment_edge && !byte_pipe);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  /* The target is reachable without an earlier successful invocation. */
+  shell_flow_point_set_t cut = {0}, root = {0}, without;
+  shell_flow_point_insert(&root, SHELL_FLOW_ENTRY_ID);
+  shell_flow_point_insert(&cut, phases.success[0]);
+  shell_flow_forward_cut_index(&graph, &root, &cut, &without);
+  CHECK(shell_flow_point_contains(&without, phases.invocation[0]));
+}
+
 static void status_pipelines_in_compounds(void) {
   static const char *const source[] = {
       "if [[ a == a ]] | [[ b != b ]]; then skipped; else reached; fi",
@@ -1616,6 +1646,7 @@ int main(void) {
   pipeline_status_product();
   status_only_pipelines();
   status_pipelines_in_compounds();
+  pipeline_status_keeps_effects_and_unknown_routes();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
