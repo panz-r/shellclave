@@ -58,6 +58,12 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
                                                     uint16_t success,
                                                     uint16_t failure) {
   if (control_pipeline_variable_return(recipe)) {
+    bool setup = recipe.flags & CONTROL_SETUP;
+    uint16_t setup_point = stage;
+    if (setup) {
+      ++stage;
+      control_link(out, setup_point, stage);
+    }
     uint16_t raw_success = stage + 1u, raw_failure = stage + 2u;
     uint16_t status = stage + 3u;
     control_link(out, stage, raw_success);
@@ -65,6 +71,8 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     if (recipe.pipeline_kind == CONTROL_PIPE_INDEPENDENT_RETURN) {
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status);
+      if (setup)
+        control_link(out, setup_point, status);
       control_return_status(out, status, recipe.flags, success, failure);
     } else {
       /* A tail's raw success and raw failure cannot be merged before
@@ -73,6 +81,8 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
       bool inverted = recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED;
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status + 1u);
+      if (setup)
+        control_link(out, setup_point, status + 1u);
       control_link(out, status, inverted ? failure : success);
       control_link(out, status + 1u, inverted ? success : failure);
     }
@@ -92,6 +102,9 @@ static SHELL_NONNULL(1) uint16_t
                             uint8_t phase_owner) {
   if (recipe.pipeline_kind != CONTROL_PIPE_PASSIVE) {
     uint8_t owner = phase_owner - 1u;
+    if (recipe.flags & CONTROL_SETUP)
+      out->points[used++] =
+          (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_FILE_SETUP};
     out->points[used++] =
         (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
     bool variable = control_pipeline_variable_return(recipe);
@@ -317,7 +330,7 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
     bool setup = recipe.flags & CONTROL_SETUP;
-    if (setup && recipe.kind < CONTROL_LIST)
+    if (setup && recipe.kind < CONTROL_LIST && recipe.kind != CONTROL_PIPELINE)
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
                                                  .kind = SHELL_FLOW_FILE_SETUP};
     if (recipe.kind == CONTROL_REDIRECT_ONLY)
