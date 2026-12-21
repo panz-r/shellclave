@@ -2208,6 +2208,20 @@ static void test_keyed_fresh_file(void) {
         "assemble alpha && assemble beta && "
         "{ replace_artifact other; submit alpha; submit beta; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/alpha";
+  rule.first.path_length = sizeof("/project/alpha") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.path = rule.first.path;
+  rule.second.path_length = rule.first.path_length;
+  batch[0] = rule;
+  batch[0].id = 826;
+  batch[1].id = 827;
+  batch[1].invalidating_write = &clobber;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 2) == SG_OK);
+  check(gate, "assemble alpha && { replace_artifact elsewhere; submit alpha; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble alpha && { replace_artifact alpha; submit alpha; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 826);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(send);
