@@ -375,6 +375,17 @@ uint16_t shell_flow_label_exit_bypass_ordered(
     const shell_flow_point_set_t *exits, const uint8_t *observe,
     const uint8_t *stop, uint8_t label_count) SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* The same label/exit query over an arbitrary graph, including cycles.
+ * reverse indexes this exact graph. To restrict observation to a rooted
+ * closure, set observe to zero outside it. Each bit can enter a point's
+ * state at most once per plane; no recursion or heap allocation. */
+uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
+                                      const shell_flow_reverse_t *reverse,
+                                      const shell_flow_point_set_t *exits,
+                                      const uint8_t *observe,
+                                      const uint8_t *stop, uint8_t label_count)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and

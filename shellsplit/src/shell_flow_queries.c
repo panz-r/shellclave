@@ -503,6 +503,49 @@ uint16_t shell_flow_label_exit_bypass_ordered(
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
+                                      const shell_flow_reverse_t *reverse,
+                                      const shell_flow_point_set_t *exits,
+                                      const uint8_t *observe,
+                                      const uint8_t *stop,
+                                      uint8_t label_count) {
+  uint16_t n = graph->point_count;
+  for (unsigned base = 1; base <= label_count; base += 64u) {
+    uint64_t exits_mask = flow_label_plane(base, label_count);
+    uint64_t state[SHELL_FLOW_MAX_POINTS];
+    flow_label_work_t work;
+    memset(state, 0, n * sizeof(*state));
+    work.count = 0;
+    memset(work.queued, 0, n * sizeof(*work.queued));
+    for (uint16_t id = 0; id < n; ++id) {
+      if (!shell_flow_point_contains(exits, id))
+        continue;
+      uint64_t seed = exits_mask & ~flow_label_lane(stop[id], base);
+      if (seed) {
+        state[id] = seed;
+        flow_label_push(&work, id);
+      }
+    }
+    while (work.count) {
+      uint16_t id = flow_label_pop(&work);
+      uint64_t routes = state[id];
+      if (routes & flow_label_lane(observe[id], base))
+        return id;
+      shell_flow_adjacency_t pred = shell_flow_incoming(reverse, id);
+      for (uint16_t e = 0; e < pred.count; ++e) {
+        uint16_t from = pred.points[e];
+        uint64_t added =
+            routes & ~state[from] & ~flow_label_lane(stop[from], base);
+        if (added) {
+          state[from] |= added;
+          flow_label_push(&work, from);
+        }
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */
