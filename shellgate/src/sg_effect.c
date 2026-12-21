@@ -1257,9 +1257,7 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
 }
 
 static fact_truth_t launch_stdin_explicit(uint8_t routes) {
-  const uint8_t explicit =
-      SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_DOCUMENT |
-      SHELL_DEP_LAUNCH_STDIN_PIPE | SHELL_DEP_LAUNCH_STDIN_NULL;
+  const uint8_t explicit = SHELL_DEP_LAUNCH_STDIN_EXPLICIT;
   if (!routes || (routes & SHELL_DEP_LAUNCH_STDIN_UNKNOWN))
     return FACT_UNKNOWN;
   if (!(routes & explicit))

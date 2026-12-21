@@ -53,6 +53,10 @@ typedef enum {
   SHELL_DEP_LAUNCH_STDIN_INHERITED = 1u << 4,
   SHELL_DEP_LAUNCH_STDIN_NO_READ = 1u << 5,
   SHELL_DEP_LAUNCH_STDIN_UNKNOWN = 1u << 6,
+  /* The modeled non-inherited, readable route classes. */
+  SHELL_DEP_LAUNCH_STDIN_EXPLICIT =
+      SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_DOCUMENT |
+      SHELL_DEP_LAUNCH_STDIN_PIPE | SHELL_DEP_LAUNCH_STDIN_NULL,
   SHELL_DEP_LAUNCH_STDIN_ALL = (1u << 7) - 1u,
 } shell_dep_launch_stdin_t;
 
