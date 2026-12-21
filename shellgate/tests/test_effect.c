@@ -294,6 +294,14 @@ static void test_declared_stdin_classes(void) {
                     SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch 3<params", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 982);
+  const char missing[] = "worker --batch <params";
+  CHECK(shell_dep_graph_parse(missing, sizeof missing - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t absent;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &absent) == SG_OK);
+  CHECK(absent.status == SG_EFFECT_UNKNOWN && absent.rule_id == 982);
+  check_with_limits(gate, "command worker --batch <params", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
