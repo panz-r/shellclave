@@ -2113,6 +2113,8 @@ static void all_small_exit_obligations(void) {
     shell_flow_forward_index(&graph, 0, &reached);
     shell_flow_order_t order;
     shell_flow_order_build(&graph, &reached, &order);
+    shell_flow_components_t index;
+    shell_flow_components_build(&graph, &reached, &index);
     uint8_t observe[3] = {1, 2, 1};
     for (uint16_t p = 0; p < 3; ++p)
       if (!shell_flow_point_contains(&reached, p))
@@ -2130,6 +2132,10 @@ static void all_small_exit_obligations(void) {
             expected |= 1u << p;
         uint16_t got = shell_flow_label_exit_bypass(&graph, &reverse, &exits,
                                                     observe, stop, 2);
+        CHECK(got == SHELL_FLOW_NO_POINT ? !expected
+                                         : got < 3 && (expected & (1u << got)));
+        got = shell_flow_label_exit_bypass_components(&graph, &reverse, &index,
+                                                      &exits, observe, stop, 2);
         CHECK(got == SHELL_FLOW_NO_POINT ? !expected
                                          : got < 3 && (expected & (1u << got)));
         if (order.acyclic) {
