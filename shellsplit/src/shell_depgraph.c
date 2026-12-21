@@ -14707,7 +14707,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
         !context->execution->stage[r] ||
         pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
         (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE &&
-         !shell_flow_is_local_predicate(&graph->nodes[owner].cmd)))
+         !shell_flow_local_status(&graph->nodes[owner].cmd)))
       eligible[g] = false;
   }
 

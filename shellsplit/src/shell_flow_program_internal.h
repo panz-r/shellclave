@@ -25,6 +25,7 @@ enum {
   CONTROL_TRAILING_EMPTY = 1u << 3,
   CONTROL_PREDICATE_TRUE = 1u << 4,
   CONTROL_PREDICATE_FALSE = 1u << 5,
+  CONTROL_SCALAR_READ = 1u << 6,
 };
 
 typedef struct {
@@ -94,24 +95,36 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_pure_arithmetic(
   return digit;
 }
 
-/* Shared producer/adapter certificate. The producer's conditional truth
- * already includes internal !; the emitter applies pipeline ! separately. */
-static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
-    const shell_dep_cmd_t *cmd) {
+/* A zero mask is unsupported. Return a single typed status fact that both
+ * certifies the stage and describes its accepted dependency observation.
+ * Internal conditional negation is already part of truth. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_flow_local_status(const shell_dep_cmd_t *cmd) {
   if (cmd->backgrounded || cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       cmd->has_redirections)
-    return false;
-  if (cmd->kind == SHELL_COMMAND_ARITHMETIC)
-    return shell_flow_is_pure_arithmetic(cmd);
+    return 0;
+  bool negated = cmd->pipeline_negated;
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
+    if (!shell_flow_is_pure_arithmetic(cmd))
+      return 0;
+    return shell_flow_predicate_flags(cmd->arithmetic_truth ==
+                                              SHELL_ARITHMETIC_NONZERO
+                                          ? SHELL_CONDITIONAL_TRUE
+                                          : SHELL_CONDITIONAL_FALSE,
+                                      negated);
+  }
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL || cmd->conditional_unresolved ||
       cmd->conditional_arithmetic_unresolved)
-    return false;
+    return 0;
   const shell_conditional_predicate_t predicate = cmd->conditional_predicate;
+  const shell_conditional_truth_t truth = cmd->conditional_truth;
   if (shell_conditional_numeric(predicate))
-    return cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN;
+    return truth == SHELL_CONDITIONAL_UNKNOWN
+               ? 0
+               : shell_flow_predicate_flags(truth, negated);
   if (shell_dep_conditional_file_test(predicate) ||
       shell_dep_conditional_file_comparison(predicate))
-    return true;
+    return shell_flow_predicate_flags(truth, negated);
   switch (predicate) {
   case SHELL_CONDITIONAL_STRING_NONEMPTY:
   case SHELL_CONDITIONAL_STRING_EMPTY:
@@ -119,17 +132,21 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
   case SHELL_CONDITIONAL_STRING_NOT_EQUAL:
   case SHELL_CONDITIONAL_PATTERN_MATCH:
   case SHELL_CONDITIONAL_PATTERN_NOT_MATCH:
-    return cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN;
-  case SHELL_CONDITIONAL_OPTION_SET:
+    return truth == SHELL_CONDITIONAL_UNKNOWN
+               ? 0
+               : shell_flow_predicate_flags(truth, negated);
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
+    return CONTROL_SCALAR_READ |
+           shell_flow_predicate_flags(SHELL_CONDITIONAL_UNKNOWN, negated);
+  case SHELL_CONDITIONAL_OPTION_SET:
   case SHELL_CONDITIONAL_POSITIONAL_SET:
   case SHELL_CONDITIONAL_STRING_LESS:
   case SHELL_CONDITIONAL_STRING_GREATER:
   case SHELL_CONDITIONAL_TERMINAL:
-    return true;
+    return shell_flow_predicate_flags(truth, negated);
   default:
-    return false;
+    return 0;
   }
 }
 

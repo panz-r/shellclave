@@ -1,4 +1,3 @@
-#include "shell_dep_metadata_internal.h"
 #include "shell_flow_program_internal.h"
 
 static control_connector_t control_connector(shell_dep_edge_type_t edge) {
@@ -12,12 +11,6 @@ static control_connector_t control_connector(shell_dep_edge_type_t edge) {
   default:
     return CONTROL_HEAD;
   }
-}
-
-static SHELL_NONNULL(1) bool control_local_predicate(
-    const shell_dep_node_t *node) {
-  return node->type == SHELL_NODE_CMD && !node->execution_ordinal &&
-         shell_flow_is_local_predicate(&node->cmd);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(
@@ -86,32 +79,12 @@ static SHELL_NONNULL(1) bool control_case_excluded(
   return control_entry(node) == SHELL_DEP_STATUS_CASE_EXCLUDED;
 }
 
-static bool control_predicate_reads_scalar(shell_conditional_predicate_t p) {
-  return p == SHELL_CONDITIONAL_VARIABLE_SET ||
-         p == SHELL_CONDITIONAL_VARIABLE_NAMEREF;
-}
-
 static SHELL_NONNULL(1) control_stage_t
-    control_status_recipe(const shell_dep_node_t *node) {
+    control_status_recipe(const shell_dep_node_t *node, uint8_t local_status) {
   if (node->type == SHELL_NODE_CMD) {
-    if (node->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
-      shell_conditional_truth_t truth =
-          node->cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO
-              ? SHELL_CONDITIONAL_TRUE
-              : SHELL_CONDITIONAL_FALSE;
+    if (local_status)
       return (control_stage_t){.kind = CONTROL_PREDICATE,
-                               .flags = shell_flow_predicate_flags(
-                                   truth, node->cmd.pipeline_negated)};
-    }
-    if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL) {
-      shell_conditional_truth_t truth =
-          control_predicate_reads_scalar(node->cmd.conditional_predicate)
-              ? SHELL_CONDITIONAL_UNKNOWN
-              : node->cmd.conditional_truth;
-      return (control_stage_t){.kind = CONTROL_PREDICATE,
-                               .flags = shell_flow_predicate_flags(
-                                   truth, node->cmd.pipeline_negated)};
-    }
+                               .flags = local_status};
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
       kind = CONTROL_MAY_EXIT;
@@ -170,13 +143,17 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       stage[i] = CONTROL_CASE_EXCLUDED;
       continue;
     }
+    uint8_t local_status =
+        node->type == SHELL_NODE_CMD && !node->execution_ordinal
+            ? shell_flow_local_status(&node->cmd)
+            : 0;
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
-          control_foreground_stage(node) || control_local_predicate(node)))
+          control_foreground_stage(node) || local_status))
       return false;
     stage[i] = CONTROL_STAGE;
-    model->stages[i] = control_status_recipe(node);
+    model->stages[i] = control_status_recipe(node, local_status);
     has_groups |= node->type == SHELL_NODE_GROUP;
     ++model->stage_count;
   }
@@ -222,7 +199,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
         model->stages[e->to].kind == CONTROL_PREDICATE &&
-        control_predicate_reads_scalar(to->cmd.conditional_predicate))
+        (model->stages[e->to].flags & CONTROL_SCALAR_READ))
       continue;
     /* A metadata observation is neither a file open nor a content read.
      * Retain it in the effect graph, not in the control connectors. */
