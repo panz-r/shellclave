@@ -3187,6 +3187,21 @@ static void test_prior_command_key(void) {
   produce.from_end = false;
   consume.argument = produce.argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = verifier};
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.operand_model = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "verify_job 7 && publish_job 8", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
