@@ -696,6 +696,8 @@ static void test_cleanup_attempt(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("make_token *");
   add_command_pattern(commands, "clear_token *");
+  add_command_pattern(commands, "clear_token --early *");
+  add_command_pattern(commands, "clear_token --late *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "exec /app/worker");
@@ -784,7 +786,28 @@ static void test_cleanup_attempt(void) {
   check(gate, "make_token scratch", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
   check(gate, "make_token scratch && clear_token scratch", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 143);
+  /* A second identical cut can reuse the closure; a different cut on the
+   * same graph (the earlier cleanup) cannot borrow that proof. */
+  st_policy_t *early = command_policy("clear_token --early *");
+  st_policy_t *late = command_policy("clear_token --late *");
+  sg_effect_operand_model_t early_cleanup = cleanup, late_cleanup = cleanup;
+  early_cleanup.shape_policy = early;
+  late_cleanup.shape_policy = late;
+  early_cleanup.argument = late_cleanup.argument = 2;
+  sg_effect_rule_t triples[3] = {rules[1], rules[1], rules[1]};
+  for (size_t j = 0; j < 3; ++j) {
+    triples[j].id = 160 + j;
+    triples[j].second.owner_policy = j < 2 ? late : early;
+    triples[j].second.operand_model = j < 2 ? &late_cleanup : &early_cleanup;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, triples, 3) == SG_OK);
+  check(gate,
+        "clear_token --early scratch; make_token scratch; "
+        "clear_token --late scratch",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 162);
   sg_gate_free(gate);
+  st_policy_free(early);
+  st_policy_free(late);
   st_policy_free(other);
   st_policy_free(clean);
   st_policy_free(create);

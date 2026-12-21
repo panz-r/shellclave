@@ -1510,24 +1510,32 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 
 typedef struct {
   shell_flow_reverse_t reverse;
-  shell_flow_point_set_t uncut;
+  shell_flow_point_set_t uncut, last_cuts, last_bypass;
   uint16_t roots[3], root_count;
-  bool uncut_ready;
+  bool uncut_ready, last_cut_ready;
 } cleanup_flow_index_t;
 
 /* A zero root count means this evaluation has not needed a backward query.
- * Both the topology and the completion seeds belong to the same CFG. */
-static SHELL_NONNULL(1, 2, 4) const shell_flow_point_set_t *cleanup_bypass(
+ * Both the topology and the completion seeds belong to the same CFG.
+ * The caller zeroes its entire cut bitmap, including padding bits. */
+static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
     const shell_flow_graph_t *flow, cleanup_flow_index_t *index,
-    const shell_flow_point_set_t *cuts, shell_flow_point_set_t *scratch) {
+    const shell_flow_point_set_t *cuts) {
   if (!index->root_count) {
     shell_flow_reverse_build(flow, &index->reverse);
     index->root_count = shell_flow_completion_roots(flow, index->roots);
   }
   if (cuts) {
-    shell_flow_reverse_cut_index(flow, &index->reverse, index->roots,
-                                 index->root_count, cuts, scratch);
-    return scratch;
+    size_t bytes = (flow->point_count + 7u) / 8u;
+    if (!index->last_cut_ready ||
+        !shell_flow_point_sets_equal(flow, cuts, &index->last_cuts)) {
+      shell_flow_reverse_cut_index(flow, &index->reverse, index->roots,
+                                   index->root_count, cuts,
+                                   &index->last_bypass);
+      memcpy(index->last_cuts.bits, cuts->bits, bytes);
+      index->last_cut_ready = true;
+    }
+    return &index->last_bypass;
   }
   if (!index->uncut_ready) {
     shell_flow_reverse_index(flow, &index->reverse, index->roots,
@@ -1596,9 +1604,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         has_cut = true;
       }
     }
-    shell_flow_point_set_t scratch;
     const shell_flow_point_set_t *bypass =
-        cleanup_bypass(flow, index, has_cut ? &cuts : NULL, &scratch);
+        cleanup_bypass(flow, index, has_cut ? &cuts : NULL);
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t i = commands->success[j];
       const shell_flow_point_t *point = &flow->points[i];
@@ -1830,6 +1837,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.uncut_ready = false;
+  cleanup_index.last_cut_ready = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
     if (step->rank < rank ||
