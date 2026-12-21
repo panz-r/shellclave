@@ -1928,6 +1928,17 @@ static void test_fresh_file_policy(void) {
       .action = SG_EFFECT_REQUIRE_FRESH_FILE,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check(gate,
+        "build_artifact artifact && { ! [[ -n ready ]] >receipt && "
+        "probe >artifact; send_artifact artifact; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "build_artifact artifact && { [[ -z ready ]] >artifact || "
+        "send_artifact artifact; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 150);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
   const char *const covered[] = {
       "build_artifact ./artifact && send_artifact /project/artifact",
       ("if probe; then build_artifact artifact; "
