@@ -3505,6 +3505,34 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return classified_file_target(graph, doc, keys, false);
 }
 
+/* Return the first observation without any reached success of its key.
+ * A possible or unresolved producer is never a proof barrier. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    route_missing_barrier(const shell_flow_graph_t *flow,
+                          const shell_flow_command_index_t *commands,
+                          const uint8_t *observe, const uint8_t *producer,
+                          uint8_t *barrier) {
+  bool repaired[SHELL_DEP_MAX_NODES + 1u] = {0};
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    uint8_t key = producer[flow->points[at].owner];
+    if (key && key != ROUTE_KEY_UNRESOLVED) {
+      barrier[at] = key;
+      repaired[key] = true;
+    }
+  }
+  /* Entry makes every key stale. No order or propagation is needed to
+   * find a missing proof when its key has no reachable repair at all. */
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t p = commands->invocation[j];
+    if (observe[p] && !repaired[observe[p]]) {
+      return p;
+    }
+  }
+
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* A single label is ordinary cut reachability. Multiple labels share a
  * bit plane; only a barrier with the same label can discharge a route. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
@@ -3610,23 +3638,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         return error;
     }
   }
-  bool repaired[SHELL_DEP_MAX_NODES + 1u] = {0};
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t at = commands->success[j];
-    uint8_t key = producer[flow->points[at].owner];
-    if (key && key != ROUTE_KEY_UNRESOLVED) {
-      barrier[at] = key;
-      repaired[key] = true;
-    }
-  }
-  /* Entry makes every key stale. No order or propagation is needed to
-   * find a missing proof when its key has no reachable repair at all. */
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t p = commands->invocation[j];
-    if (observe[p] && !repaired[observe[p]]) {
-      witness = flow->points[p].owner;
-      goto done;
-    }
+  uint16_t missing =
+      route_missing_barrier(flow, commands, observe, producer, barrier);
+  if (missing != SHELL_FLOW_NO_POINT) {
+    witness = flow->points[missing].owner;
+    goto done;
   }
 
   for (unsigned base = 1; base <= keys.count; base += 64u) {
