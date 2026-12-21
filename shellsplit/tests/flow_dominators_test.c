@@ -3102,6 +3102,28 @@ static void umask_preserves_scope(void) {
   }
 }
 
+static void umask_certificate_boundary(void) {
+  static const char source[] = "command -p umask 077; create";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    uint16_t old = node->cmd.status_umask;
+    node->cmd.status_umask = SHELL_DEP_UMASK_EXACT_BASE + 022;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_umask = UINT16_MAX;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_umask = old;
+    ++checked;
+  }
+  CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3114,6 +3136,7 @@ int main(void) {
   umask_setup_outcomes();
   umask_branch_oracle();
   umask_preserves_scope();
+  umask_certificate_boundary();
   fixed_builtin_skips();
   fixed_return_omissions();
   fixed_return_boundary();
