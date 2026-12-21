@@ -114,11 +114,20 @@ typedef enum {
 typedef shell_flow_visit_t (*shell_flow_visit_fn)(
     uint16_t id, const shell_flow_point_t *point, void *context);
 
+/* Compact incoming adjacency for repeated backward queries on one graph.
+ * Point i's predecessors are predecessors[offsets[i] .. offsets[i+1]).
+ * The bound follows from the graph's two successors per point. */
+typedef struct {
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint16_t predecessors[2u * SHELL_FLOW_MAX_POINTS];
+} shell_flow_reverse_t;
+
 /* A pausable, allocation-free ordered walk over a borrowed CFG. Initialize
  * with a valid start in an unchanged graph; the graph must outlive the walk.
  * Keep the cursor opaque to the caller. */
 typedef struct {
   const shell_flow_graph_t *graph;
+  const shell_flow_reverse_t *reverse;
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count, previous;
   uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
 } shell_flow_cursor_t;
@@ -143,19 +152,21 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context)
     SHELL_NONNULL(1, 3);
 
-/* Compact incoming adjacency for repeated backward queries on one graph.
- * Point i's predecessors are predecessors[offsets[i] .. offsets[i+1]).
- * The bound follows from the graph's two successors per point. */
-typedef struct {
-  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
-  uint16_t predecessors[2u * SHELL_FLOW_MAX_POINTS];
-} shell_flow_reverse_t;
-
 /* Build in O(points + edges) time without allocating. The graph must have
  * 1..SHELL_FLOW_MAX_POINTS points and valid successor IDs. out and graph
  * must not overlap. Keep the topology unchanged for the life of the index. */
 void shell_flow_reverse_build(const shell_flow_graph_t *graph,
                               shell_flow_reverse_t *out) SHELL_NONNULL(1, 2);
+
+/* Start a pausable backward walk over this graph's exact incoming index.
+ * Roots and ownership follow shell_flow_walk_reverse. After initialization
+ * the cursor borrows graph and reverse, but does not retain the root span.
+ * Use shell_flow_cursor_next, following predecessors instead of successors. */
+void shell_flow_cursor_init_reverse(shell_flow_cursor_t *cursor,
+                                    const shell_flow_graph_t *graph,
+                                    const shell_flow_reverse_t *reverse,
+                                    const uint16_t *roots, uint16_t root_count)
+    SHELL_NONNULL(1, 2, 3, 4);
 
 /* Backward walk from one or more points of this exact indexed graph.
  * root_count is in 1..graph->point_count. roots contains that many

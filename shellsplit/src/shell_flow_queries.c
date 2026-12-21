@@ -15,22 +15,52 @@ static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
   }
 }
 
-void shell_flow_cursor_init(shell_flow_cursor_t *cursor,
-                            const shell_flow_graph_t *graph, uint16_t start) {
+static inline SHELL_NONNULL(1, 2) void flow_cursor_begin(
+    shell_flow_cursor_t *cursor, const shell_flow_graph_t *graph,
+    const shell_flow_reverse_t *reverse) {
   cursor->graph = graph;
+  cursor->reverse = reverse;
   cursor->count = 0;
   cursor->previous = SHELL_FLOW_NO_POINT;
   memset(cursor->seen, 0, (graph->point_count + 7u) / 8u);
+}
+
+void shell_flow_cursor_init(shell_flow_cursor_t *cursor,
+                            const shell_flow_graph_t *graph, uint16_t start) {
+  flow_cursor_begin(cursor, graph, NULL);
   flow_push_unseen(cursor->seen, cursor->pending, &cursor->count, start);
+}
+
+void shell_flow_cursor_init_reverse(shell_flow_cursor_t *cursor,
+                                    const shell_flow_graph_t *graph,
+                                    const shell_flow_reverse_t *reverse,
+                                    const uint16_t *roots,
+                                    uint16_t root_count) {
+  flow_cursor_begin(cursor, graph, reverse);
+  while (root_count)
+    flow_push_unseen(cursor->seen, cursor->pending, &cursor->count,
+                     roots[--root_count]);
 }
 
 uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
                                 bool follow_previous) {
   if (follow_previous && cursor->previous != SHELL_FLOW_NO_POINT) {
-    const shell_flow_point_t *point = &cursor->graph->points[cursor->previous];
-    for (uint8_t i = point->successor_count; i; --i)
+    const uint16_t *adjacent;
+    uint16_t count;
+    if (cursor->reverse) {
+      uint16_t offset = cursor->reverse->offsets[cursor->previous];
+      adjacent = cursor->reverse->predecessors + offset;
+      count =
+          (uint16_t)(cursor->reverse->offsets[cursor->previous + 1u] - offset);
+    } else {
+      const shell_flow_point_t *point =
+          &cursor->graph->points[cursor->previous];
+      adjacent = point->successor;
+      count = point->successor_count;
+    }
+    while (count)
       flow_push_unseen(cursor->seen, cursor->pending, &cursor->count,
-                       point->successor[i - 1u]);
+                       adjacent[--count]);
   }
   cursor->previous =
       cursor->count ? cursor->pending[--cursor->count] : SHELL_FLOW_NO_POINT;
