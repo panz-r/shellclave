@@ -491,6 +491,17 @@ typedef enum {
    * with the configured outcome. This is per route and analysis unit, not
    * the graph-wide scope join and not a claim about actual utility effects. */
   SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+  /* Two COMMAND_KEY clauses, no join: consumer first, producer second.
+   * Each modeled route to a selected consumer must have a successful
+   * same-key producer after the last possible change of that key.
+   * A producer attempt may change the key even when it fails; only a raw
+   * successful return restores proof. An optional COMMAND_KEY invalidator
+   * can declare additional changes. Unresolved change keys may affect any
+   * key. File opens and undeclared commands do not change this declared
+   * byte-key state. Missing proof gives the configured UNKNOWN outcome.
+   * This compares keys within one modeled unit, not contents, filesystem
+   * identity, actual utility effects or externally stored versions. */
+  SG_EFFECT_REQUIRE_FRESH_KEY,
 } sg_effect_action_t;
 
 typedef struct {
@@ -507,7 +518,8 @@ typedef struct {
    * The action states how predicate truth contributes that floor. */
   sg_verdict_t outcome;
   sg_effect_action_t action;
-  /* Optional for REQUIRE_FRESH_FILE or keyed REQUIRE_PRIOR_SUCCESS.
+  /* Optional for REQUIRE_FRESH_FILE, REQUIRE_FRESH_KEY or keyed
+   * REQUIRE_PRIOR_SUCCESS.
    * For REQUIRE_FRESH_FILE this is a COMMAND_FILE_OPERAND clause
    * declaring a possible rewrite, removal or replacement. Leave its path
    * and length unset. It inherits the path from first when configured;
@@ -515,13 +527,13 @@ typedef struct {
    * Any reached possible match invalidates at invocation, including a
    * failing invocation. This neither asserts damage nor interprets an
    * undeclared utility.
-   * For keyed REQUIRE_PRIOR_SUCCESS use invalidator with a COMMAND_KEY
-   * clause. Exact keys reset only their matching verification; an unresolved
-   * possible key can reset any. The attempted invocation resets proof before
-   * its successor phases, even if it fails; setup failure does not. A later
-   * raw verifier success can establish proof again.
-   * Installation copies the clause and model/text; policies remain borrowed.
-   * NULL leaves the rule without an additional invalidator. */
+   * For REQUIRE_FRESH_KEY or keyed REQUIRE_PRIOR_SUCCESS use invalidator
+   * with a COMMAND_KEY clause. Exact keys reset only their matching
+   * verification; an unresolved possible key can reset any. The attempted
+   * invocation resets proof before its successor phases, even if it fails;
+   * setup failure does not. A later raw verifier success can establish proof
+   * again. Installation copies the clause and model/text; policies remain
+   * borrowed. NULL leaves the rule without an additional invalidator. */
   union {
     const sg_effect_clause_t *invalidating_write;
     const sg_effect_clause_t *invalidator;
