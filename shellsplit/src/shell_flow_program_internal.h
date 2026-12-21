@@ -32,6 +32,7 @@ enum {
   CONTROL_RETURNS_SUCCESS = 1u << 4,
   CONTROL_RETURNS_FAILURE = 1u << 5,
   CONTROL_SCALAR_READ = 1u << 6,
+  CONTROL_AGGREGATE = 1u << 7,
 };
 
 typedef struct {
@@ -117,6 +118,17 @@ shell_flow_scalar_read_flag(shell_conditional_predicate_t predicate) {
              : 0;
 }
 
+/* Recover observation roles after either producer or adapter admission.
+ * A compound conditional's individual passive observations belong to the
+ * dependency graph, not to the scalar aggregate truth. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_flow_observation_flags(const shell_dep_cmd_t *cmd) {
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+      cmd->conditional_predicate == SHELL_CONDITIONAL_PREDICATE_NONE)
+    return CONTROL_AGGREGATE | CONTROL_SCALAR_READ;
+  return shell_flow_scalar_read_flag(cmd->conditional_predicate);
+}
+
 /* A zero mask is unsupported. Return a single typed status fact that both
  * certifies the body and describes its accepted dependency observation.
  * Internal conditional negation is already part of truth. */
@@ -155,7 +167,8 @@ static inline SHELL_NONNULL(1) uint8_t
     if (!cmd->conditional_expression || cmd->conditional_operand_count ||
         truth == SHELL_CONDITIONAL_UNKNOWN)
       return 0;
-    return shell_flow_predicate_flags(truth, negated);
+    return shell_flow_observation_flags(cmd) |
+           shell_flow_predicate_flags(truth, negated);
   case SHELL_CONDITIONAL_STRING_NONEMPTY:
   case SHELL_CONDITIONAL_STRING_EMPTY:
   case SHELL_CONDITIONAL_STRING_EQUAL:

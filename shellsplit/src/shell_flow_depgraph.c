@@ -165,7 +165,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
        * independently recompute the pipeline’s normal result. */
       control_stage_t recipe = {
           .kind = CONTROL_PREDICATE,
-          .flags = shell_flow_scalar_read_flag(node->cmd.conditional_predicate),
+          .flags = shell_flow_observation_flags(&node->cmd),
       };
       if (pipe == SHELL_DEP_PIPE_STATUS_HEAD) {
         if (open_pipe)
@@ -256,8 +256,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
         shell_flow_is_status_recipe(model->stages[e->from].kind) &&
         to->type == SHELL_NODE_DOC && to->doc.kind == SHELL_DOC_FILE &&
-        e->flags ==
-            shell_dep_conditional_file_test(from->cmd.conditional_predicate))
+        ((model->stages[e->from].flags & CONTROL_AGGREGATE) ||
+         e->flags ==
+             shell_dep_conditional_file_test(from->cmd.conditional_predicate)))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
       if (from->type != SHELL_NODE_CMD ||
