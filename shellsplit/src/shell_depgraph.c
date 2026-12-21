@@ -34692,8 +34692,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
         lexical_documents[si].type == SHELL_TYPE_HERESTRING;
     bool file_redirections =
-        !depth &&
-        (range->kind == SHELL_COMMAND_SIMPLE || conditional_command) &&
+        !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
         !node->cmd.has_redirections &&
         execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
         successor != SHELL_TYPE_PIPELINE && !range_backgrounded;

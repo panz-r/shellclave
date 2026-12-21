@@ -58,6 +58,8 @@ typedef struct {
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
  * checked pure numeric arithmetic from a bounded source alphabet.
+ * A certified static file open may precede a local predicate. Its failure
+ * skips the predicate and is not inverted by the enclosing !.
  * Under the fixed executor’s default pipefail setting, a certified
  * synchronous pipeline of local status predicates is one continuation
  * step. Its co-running predicates remain dependency owners, but the
