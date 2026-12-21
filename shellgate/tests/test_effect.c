@@ -582,6 +582,19 @@ static void test_declared_pipe_producer(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "other | worker --batch", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 986);
+  st_policy_t *other_source = command_policy("other");
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  rules[0].id = 988;
+  rules[1].id = 989;
+  rules[2].id = 990;
+  rules[2].first.peer_policy = other_source;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check_with_limits(gate, "feed | worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 990);
+  check_with_limits(gate, "other | worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 988);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(other_source);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
