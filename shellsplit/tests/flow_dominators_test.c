@@ -2965,6 +2965,51 @@ static void aggregate_pipeline_boundary(void) {
   }
 }
 
+/* Extract the fact for the last simple invocation, which is the fixture
+ * consumer. The preceding return and setup phases remain available. */
+static shell_flow_umask_bits_t last_umask(const char *source) {
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_umask_index_t umask;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  CHECK(commands.invocation_count);
+  uint16_t at = commands.invocation[commands.invocation_count - 1u];
+  uint8_t owner = flow.points[at].owner;
+  CHECK(graph.nodes[owner].cmd.token_lens[0] == 6 &&
+        !memcmp(graph.nodes[owner].cmd.tokens[0], "create", 6));
+  shell_flow_umask_index_build(&graph, &flow, &commands, &umask);
+  return umask.launch[owner];
+}
+
+static void numeric_umask_facts(void) {
+  static const struct {
+    const char *source;
+    uint16_t expected;
+  } cases[] = {
+      {"umask 077; create", 0077},
+      {"umask 000; create", 0000},
+      {"umask -- '0077' && create", 0077},
+      {"umask 0177; umask 0022; create", 0022},
+      {"umask 077; umask -Sp; create", 0077},
+      {"umask 077; umask 008; create", 0077},
+      {"builtin umask 077; create", 0077},
+      {"command -p umask 027; create", 0027},
+      {"! umask 077 || create", 0077},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_umask_bits_t got = last_umask(cases[t].source);
+    CHECK(got.set == cases[t].expected);
+    CHECK(got.clear == (SHELL_DEP_UMASK_BITS ^ cases[t].expected));
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2972,6 +3017,7 @@ int main(void) {
   all_four_point_graphs();
   component_capacity();
   fixed_builtin_points();
+  numeric_umask_facts();
   fixed_builtin_skips();
   fixed_return_omissions();
   fixed_return_boundary();
