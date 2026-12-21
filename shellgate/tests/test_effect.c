@@ -3677,6 +3677,18 @@ static void test_shared_key_route(void) {
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 948);
   check(gate, "publish_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 949);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_operand_model_t last = archive;
+  last.argument = 2;
+  rules[0] = rules[1] = rules[2] = rule;
+  rules[0].id = 950;
+  rules[1].id = 951;
+  rules[2].id = 952;
+  rules[2].second.operand_model = &last;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "publish_job A; archive_job B A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 952);
+  check(gate, "publish_job A; archive_job B C", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
