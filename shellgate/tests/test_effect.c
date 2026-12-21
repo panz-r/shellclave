@@ -2450,6 +2450,18 @@ static void test_launch_environment_absence(void) {
   check_with_limits(gate, "false && build", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo && inspect", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TRACK= build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && TRACK=local build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && OTHER=local build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export -n TRACK && inspect; TRACK=local build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate,
+                    "if probe; then export TRACK=demo; else "
+                    "unset -v TRACK; fi && build",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
 
   sg_gate_free(gate);
   st_policy_free(worker);
