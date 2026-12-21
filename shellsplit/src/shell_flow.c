@@ -45,6 +45,10 @@ static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
     control_link(out, stage, failure);
 }
 
+static bool control_pipeline_variable_return(control_stage_t recipe) {
+  return recipe.pipeline_kind >= CONTROL_PIPE_INDEPENDENT_RETURN;
+}
+
 /* Points in one synchronous recipe begin at its invocation if present,
  * then its raw return and final pipeline status. No order among passive
  * sibling observations is represented. */
@@ -53,6 +57,27 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
                                                     control_stage_t recipe,
                                                     uint16_t success,
                                                     uint16_t failure) {
+  if (control_pipeline_variable_return(recipe)) {
+    uint16_t raw_success = stage + 1u, raw_failure = stage + 2u;
+    uint16_t status = stage + 3u;
+    control_link(out, stage, raw_success);
+    control_link(out, stage, raw_failure);
+    if (recipe.pipeline_kind == CONTROL_PIPE_INDEPENDENT_RETURN) {
+      control_link(out, raw_success, status);
+      control_link(out, raw_failure, status);
+      control_return_status(out, status, recipe.flags, success, failure);
+    } else {
+      /* A tail's raw success and raw failure cannot be merged before
+       * routing. Use separate observations to preserve their correlation
+       * with completion, including after whole-pipeline inversion. */
+      bool inverted = recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED;
+      control_link(out, raw_success, status);
+      control_link(out, raw_failure, status + 1u);
+      control_link(out, status, inverted ? failure : success);
+      control_link(out, status + 1u, inverted ? success : failure);
+    }
+    return;
+  }
   if (recipe.pipeline_kind != CONTROL_PIPE_PASSIVE) {
     control_link(out, stage, stage + 1u);
     control_link(out, stage + 1u, stage + 2u);
@@ -69,14 +94,19 @@ static SHELL_NONNULL(1) uint16_t
     uint8_t owner = phase_owner - 1u;
     out->points[used++] =
         (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
-    out->points[used++] = (shell_flow_point_t){
-        .owner = owner,
-        .kind = (recipe.pipeline_kind == CONTROL_PIPE_FIXED_SUCCESS)
-                    ? SHELL_FLOW_RETURN_SUCCESS
-                    : SHELL_FLOW_RETURN_FAILURE};
+    bool variable = control_pipeline_variable_return(recipe);
+    if (variable || recipe.pipeline_kind == CONTROL_PIPE_FIXED_SUCCESS)
+      out->points[used++] = (shell_flow_point_t){
+          .owner = owner, .kind = SHELL_FLOW_RETURN_SUCCESS};
+    if (variable || recipe.pipeline_kind == CONTROL_PIPE_FIXED_FAILURE)
+      out->points[used++] = (shell_flow_point_t){
+          .owner = owner, .kind = SHELL_FLOW_RETURN_FAILURE};
   }
   out->points[used++] =
       (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
+  if (recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN)
+    out->points[used++] =
+        (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
   return used;
 }
 
