@@ -410,6 +410,15 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
                                          uint16_t start, const uint8_t *labels)
     SHELL_NONNULL(1, 3);
 
+/* Same two-target query using an existing acyclic order of the intended
+ * root’s full reached subgraph. Graph and order must be unchanged and refer
+ * to the same topology. Every reached point is transferred exactly once
+ * unless the query finds a witness sooner. The witness need not match the
+ * worklist’s visitation order. */
+uint16_t shell_flow_label_third_distinct_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full

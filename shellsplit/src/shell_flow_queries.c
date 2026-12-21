@@ -389,6 +389,24 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t
+shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
+                                        const shell_flow_order_t *order,
+                                        const uint8_t *labels) {
+  shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
+  memset(in, 0, graph->point_count * sizeof(*in));
+  for (uint16_t j = 0; j < order->count; ++j) {
+    uint16_t id = order->points[j];
+    shell_budget_two_t history = in[id];
+    if (!shell_budget_two_visit(&history, labels[id]))
+      return id;
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    for (uint16_t e = 0; e < next.count; ++e)
+      shell_budget_two_merge(&in[next.points[e]], history);
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* Start at successors, not the labeled roots: zero-length reachability
  * cannot make a single occurrence into a retry. The roots are already
  * reachable from the original entry. */
