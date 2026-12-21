@@ -3061,6 +3061,60 @@ static void test_reduction(sg_gate_t *gate) {
   }
 }
 
+static void test_prior_command_key(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("publish_job *");
+  add_command_pattern(commands, "verify_job *");
+  add_command_pattern(commands, "publish_job * *");
+  add_command_pattern(commands, "verify_job * *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  st_policy_t *target = command_policy("publish_job *");
+  add_command_pattern(target, "publish_job * *");
+  st_policy_t *verifier = command_policy("verify_job *");
+  add_command_pattern(verifier, "verify_job * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t consume = {
+      .shape_policy = target,
+      .command = OPERAND_TEXT("publish_job"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t produce = {
+      .shape_policy = verifier,
+      .command = OPERAND_TEXT("verify_job"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 941,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = target,
+                .operand_model = &consume},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = verifier,
+                 .operand_model = &produce},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job 7 && publish_job 7", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job 7 && publish_job 8", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job 7", SG_EFFECT_NO_MATCH, 0, 0);
+  const char missing[] = "publish_job 7";
+  sg_effect_result_t proof =
+      check(gate, missing, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 941);
+  CHECK(graph.nodes[proof.first_owner].cmd.tokens[0] == missing);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 941);
+  sg_gate_free(gate);
+  st_policy_free(verifier);
+  st_policy_free(target);
+  st_policy_free(commands);
+}
+
 static void test_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -5278,6 +5332,7 @@ int main(void) {
   test_launch_environment_absence();
   test_pipe_environment_literal();
   test_child_environment_prefix();
+  test_prior_command_key();
   test_prior_success();
   test_umask_policy();
   test_setup_umask_policy();
