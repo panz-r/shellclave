@@ -20636,6 +20636,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
+      node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
           node->cmd.pipeline_time_id += node_offset;
@@ -34484,6 +34485,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_file_redirections =
         node->cmd.has_redirections && file_redirections;
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
+    node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
     node->cmd.conditional_operand_count = 0;

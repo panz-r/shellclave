@@ -447,6 +447,21 @@ typedef enum {
   SHELL_CONDITIONAL_TRUE,
 } shell_conditional_truth_t;
 
+/* Status-only synchronous pipeline publication. NONE is an ordinary owner;
+ * UNSUPPORTED marks a syntactic pipeline member without a flow certificate.
+ * A certified run has a head, zero or more middle members, and one tail
+ * carrying its whole normal result, after pipeline negation. The marks refer
+ * to command publication order, not to byte-flow edges or pipe endpoints. */
+typedef enum {
+  SHELL_DEP_PIPE_STATUS_NONE,
+  SHELL_DEP_PIPE_STATUS_UNSUPPORTED,
+  SHELL_DEP_PIPE_STATUS_HEAD,
+  SHELL_DEP_PIPE_STATUS_MIDDLE,
+  SHELL_DEP_PIPE_STATUS_SUCCESS,
+  SHELL_DEP_PIPE_STATUS_FAILURE,
+  SHELL_DEP_PIPE_STATUS_EITHER,
+} shell_dep_pipeline_status_t;
+
 /**
  * CMD node - an isolated shell command
  *
@@ -673,6 +688,7 @@ typedef struct {
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.
    * Setup failure and inversion are separate. NONE is not proof of return. */
   uint8_t status_shell_exit;
+  uint8_t status_pipeline; /* shell_dep_pipeline_status_t */
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
