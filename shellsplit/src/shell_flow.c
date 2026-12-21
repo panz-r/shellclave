@@ -45,6 +45,41 @@ static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
     control_link(out, stage, failure);
 }
 
+/* Points in one synchronous recipe begin at its invocation if present,
+ * then its raw return and final pipeline status. No order among passive
+ * sibling observations is represented. */
+static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
+                                                    uint16_t stage,
+                                                    control_stage_t recipe,
+                                                    uint16_t success,
+                                                    uint16_t failure) {
+  if (recipe.pipeline_kind != CONTROL_PIPE_PASSIVE) {
+    control_link(out, stage, stage + 1u);
+    control_link(out, stage + 1u, stage + 2u);
+    stage += 2u;
+  }
+  control_return_status(out, stage, recipe.flags, success, failure);
+}
+
+static SHELL_NONNULL(1) uint16_t
+    control_pipeline_points(shell_flow_graph_t *out, uint16_t used,
+                            control_stage_t recipe, uint8_t head,
+                            uint8_t phase_owner) {
+  if (recipe.pipeline_kind != CONTROL_PIPE_PASSIVE) {
+    uint8_t owner = phase_owner - 1u;
+    out->points[used++] =
+        (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
+    out->points[used++] = (shell_flow_point_t){
+        .owner = owner,
+        .kind = (recipe.pipeline_kind == CONTROL_PIPE_FIXED_SUCCESS)
+                    ? SHELL_FLOW_RETURN_SUCCESS
+                    : SHELL_FLOW_RETURN_FAILURE};
+  }
+  out->points[used++] =
+      (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
+  return used;
+}
+
 /* A status-list head is scheduled once; all its stages then share the two
  * enclosing continuations. The explicit worklist bounds stack use even for
  * deeply nested conditionals. */
@@ -95,12 +130,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, stage, failure);
         continue;
       }
-      if (shell_flow_is_status_recipe(recipe.kind)) {
-        if (recipe.kind == CONTROL_PIPELINE && shape->pipeline_phase_owner[i]) {
-          control_link(out, stage, stage + 1u);
-          control_link(out, stage + 1u, stage + 2u);
-          stage += 2u;
-        }
+      if (recipe.kind == CONTROL_PIPELINE) {
+        control_pipeline_links(out, stage, recipe, success, failure);
+        continue;
+      }
+      if (recipe.kind == CONTROL_PREDICATE) {
         if (setup) {
           control_link(out, stage, stage + 1u);
           control_link(out, stage, setup_failure);
@@ -258,21 +292,14 @@ bool shell_flow_program_emit(const control_shape_t *shape,
                                                  .kind = SHELL_FLOW_FILE_SETUP};
     if (recipe.kind == CONTROL_REDIRECT_ONLY)
       continue;
-    if (shell_flow_is_status_recipe(recipe.kind)) {
-      if (recipe.kind == CONTROL_PIPELINE && shape->pipeline_phase_owner[i]) {
-        uint8_t owner = shape->pipeline_phase_owner[i] - 1u;
-        out->points[used++] =
-            (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
-        out->points[used++] = (shell_flow_point_t){
-            .owner = owner,
-            .kind = (recipe.pipeline_kind == CONTROL_PIPE_FIXED_SUCCESS)
-                        ? SHELL_FLOW_RETURN_SUCCESS
-                        : SHELL_FLOW_RETURN_FAILURE};
-      }
-      out->points[used++] = (shell_flow_point_t){
-          .owner = (uint8_t)i,
-          .kind = recipe.kind == CONTROL_PIPELINE ? SHELL_FLOW_PIPELINE_STATUS
-                                                  : SHELL_FLOW_PREDICATE};
+    if (recipe.kind == CONTROL_PIPELINE) {
+      used = control_pipeline_points(out, used, recipe, (uint8_t)i,
+                                     shape->pipeline_phase_owner[i]);
+      continue;
+    }
+    if (recipe.kind == CONTROL_PREDICATE) {
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
+                                                 .kind = SHELL_FLOW_PREDICATE};
       continue;
     }
     if (recipe.kind >= CONTROL_LIST) {
