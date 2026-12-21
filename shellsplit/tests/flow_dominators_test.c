@@ -1020,6 +1020,38 @@ static void status_pipelines_in_compounds(void) {
   }
 }
 
+static void many_status_pipelines(void) {
+  enum { RUNS = 20 };
+  static shell_dep_graph_t dep;
+  static const char run[] = "[[ x == x ]] | [[ y != y ]] | [[ z == z ]]; ";
+  char source[RUNS * (sizeof run - 1u) + sizeof "proceed"];
+  size_t used = 0;
+  for (unsigned i = 0; i < RUNS; ++i) {
+    memcpy(source + used, run, sizeof run - 1u);
+    used += sizeof run - 1u;
+  }
+  memcpy(source + used, "proceed", sizeof "proceed");
+  used += sizeof "proceed" - 1u;
+  CHECK(shellsplit_test_dep_graph_parse(source, used, "/project", NULL, &dep) ==
+        SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  CHECK(graph.point_count == 3u + RUNS + 3u);
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1);
+  unsigned pipelines = 0;
+  for (uint16_t i = 0; i < graph.point_count; ++i) {
+    if (graph.points[i].kind == SHELL_FLOW_PIPELINE_STATUS) {
+      CHECK(shell_flow_point_contains(&reached, i));
+      ++pipelines;
+    }
+  }
+  CHECK(pipelines == RUNS);
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1672,6 +1704,7 @@ int main(void) {
   status_pipelines_in_compounds();
   pipeline_status_keeps_effects_and_unknown_routes();
   uncertified_pipelines_are_not_ordinary_steps();
+  many_status_pipelines();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
