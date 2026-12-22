@@ -7997,7 +7997,29 @@ static void status_outcome_point_kinds(void) {
   CHECK(aggregate == 2 && predicates == 2);
 }
 
+static void pipeline_raw_failure_phase_index(void) {
+  static const char source[] = "if false; then worker; else other; fi";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t index;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &index);
+  CHECK(index.failure_count == 2 && index.invocation_count == 2 &&
+        index.success_count == 1);
+  CHECK(index.failure[0] < index.failure[1]);
+  for (uint16_t j = 0; j < index.failure_count; ++j) {
+    uint16_t at = index.failure[j];
+    CHECK(flow.points[at].kind == SHELL_FLOW_RETURN_FAILURE);
+    CHECK(shell_flow_point_contains(&reached, at));
+  }
+}
+
 int main(void) {
+  pipeline_raw_failure_phase_index();
   status_outcome_point_kinds();
   status_outcome_divided_continuations();
   status_outcome_shared_continuation();

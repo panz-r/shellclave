@@ -398,14 +398,15 @@ typedef enum {
 } shell_flow_setup_status_t;
 
 /* Compact projection of reached command phases. IDs are in ascending
- * point order. Setup (including compound setup), invocation and successful
- * return are distinct phases. Reached means possible in the graph, not
+ * point order. Setup (including compound setup), invocation, and each
+ * raw return are distinct phases. Reached means possible in the graph, not
  * inevitable at runtime. anchored covers all represented setup and invocation
  * owners, including unreachable ones. */
 typedef struct {
-  uint16_t invocation_count, success_count, setup_count;
+  uint16_t invocation_count, success_count, failure_count, setup_count;
   uint16_t invocation[SHELL_DEP_MAX_NODES];
   uint16_t success[SHELL_DEP_MAX_NODES];
+  uint16_t failure[SHELL_DEP_MAX_NODES];
   uint16_t setup[SHELL_DEP_MAX_NODES];
   uint8_t anchored[(SHELL_DEP_MAX_NODES + 7u) / 8u];
   uint8_t invoked[(SHELL_DEP_MAX_NODES + 7u) / 8u];

@@ -222,7 +222,7 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {
-  uint16_t invocations = 0, successes = 0, setups = 0;
+  uint16_t invocations = 0, successes = 0, failures = 0, setups = 0;
   memset(out->anchored, 0, sizeof out->anchored);
   memset(out->invoked, 0, sizeof out->invoked);
   memset(out->setup_status, 0, sizeof out->setup_status);
@@ -234,7 +234,8 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
     if (anchor) {
       uint8_t owner = point->owner;
       out->anchored[owner / 8u] |= (uint8_t)(1u << (owner % 8u));
-    } else if (kind != SHELL_FLOW_RETURN_SUCCESS)
+    } else if (kind != SHELL_FLOW_RETURN_SUCCESS &&
+               kind != SHELL_FLOW_RETURN_FAILURE)
       continue;
     bool can_reach = shell_flow_point_contains(reached, i);
     if (kind == SHELL_FLOW_FILE_SETUP)
@@ -247,11 +248,14 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
       out->invocation[invocations++] = i;
     } else if (kind == SHELL_FLOW_RETURN_SUCCESS)
       out->success[successes++] = i;
+    else if (kind == SHELL_FLOW_RETURN_FAILURE)
+      out->failure[failures++] = i;
     else
       out->setup[setups++] = i;
   }
   out->invocation_count = invocations;
   out->success_count = successes;
+  out->failure_count = failures;
   out->setup_count = setups;
 }
 
