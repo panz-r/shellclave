@@ -5115,6 +5115,15 @@ static void test_declared_key_cleanup(void) {
         "reserve_job A; reserve_job B; "
         "release_job A <config || release_job A; release_job B",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "reserve_job A; reserve_job B; "
+        "if probe; then release_job A; release_job B; "
+        "else release_job B; release_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "reserve_job A; reserve_job B; "
+        "if probe; then release_job A; else release_job B; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
   clean.argument = 0;
   clean.from_end = true;
   clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");
@@ -5199,6 +5208,62 @@ static void test_declared_key_cleanup(void) {
   st_policy_free(cleaner);
   st_policy_free(creator);
   st_policy_free(commands);
+}
+
+static void test_cleanup_after_single_reverse_query(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *reserve = command_policy("reserve_job *");
+  st_policy_t *release = command_policy("release_job *");
+  const sg_effect_operand_model_t make = {.command =
+                                              OPERAND_TEXT("reserve_job"),
+                                          .argument = 1,
+                                          .shape_policy = reserve};
+  const sg_effect_operand_model_t clear = {.command =
+                                               OPERAND_TEXT("release_job"),
+                                           .argument = 1,
+                                           .shape_policy = release};
+  sg_effect_rule_t rules[] = {
+      {.id = 8100,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+       .join = SG_EFFECT_JOIN_FILE,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = reserve,
+                 .operand_model = &make,
+                 .path = "/project/P",
+                 .path_length = 10},
+       .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                  .owner_policy = release,
+                  .operand_model = &clear,
+                  .path = "/project/P",
+                  .path_length = 10}},
+      {.id = 8101,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+       .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = reserve,
+                 .operand_model = &make},
+       .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                  .owner_policy = release,
+                  .operand_model = &clear}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "reserve_job P; release_job P; reserve_job A; release_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t missing =
+      check(gate, "reserve_job P; release_job P; reserve_job A",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 8101);
+  CHECK(graph.nodes[missing.first_owner].cmd.tokens[1][0] == 'A');
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 8101);
+  check(gate,
+        "reserve_job P; release_job P; reserve_job A; "
+        "if probe; then release_job A; else release_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(release);
+  st_policy_free(reserve);
 }
 
 static void test_declared_fresh_key(void) {
@@ -8597,6 +8662,7 @@ int main(void) {
   test_prior_command_key();
   test_shared_key_route();
   test_declared_key_cleanup();
+  test_cleanup_after_single_reverse_query();
   test_declared_fresh_key();
   test_declared_key_budget();
   test_declared_attempt_limit();
