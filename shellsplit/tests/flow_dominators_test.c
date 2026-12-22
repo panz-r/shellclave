@@ -7235,7 +7235,81 @@ static void conflict_target_after_join(void) {
                                              labels) == 5);
 }
 
+static void conflict_zero_inside_component(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {1, 4}, .successor_count = 2},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  const uint8_t labels[] = {2, 0, 0, 1, 0};
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_conflict_components(&graph, &schedule.components, 0,
+                                             labels) == 3);
+}
+
+static void conflict_skips_sibling_component(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {1, 3}, .successor_count = 2},
+                 {.successor = {2, 4}, .successor_count = 2},
+                 {.successor_count = 0},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  const uint8_t labels[] = {0, 3, 1, 0, 2};
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_conflict_components(&graph, &schedule.components, 1,
+                                             labels) == SHELL_FLOW_NO_POINT);
+}
+
+static void conflict_max_label(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {1, 3}, .successor_count = 2},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  const uint8_t labels[] = {253, 0, 0, 252};
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_conflict_components(&graph, &schedule.components, 0,
+                                             labels) == 3);
+}
+
+static void conflict_duplicate_component_exit(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2, 3}, .successor_count = 2},
+                 {.successor = {1, 3}, .successor_count = 2},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  const uint8_t labels[] = {1, 0, 0, 1};
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_conflict_components(&graph, &schedule.components, 0,
+                                             labels) == SHELL_FLOW_NO_POINT);
+}
+
 int main(void) {
+  conflict_duplicate_component_exit();
+  conflict_max_label();
+  conflict_skips_sibling_component();
+  conflict_zero_inside_component();
   conflict_target_after_join();
   conflict_alternative_cycle();
   conflict_same_label_loop();
