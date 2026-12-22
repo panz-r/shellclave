@@ -8222,7 +8222,32 @@ static void pipeline_masking_grade_not_completion(void) {
                         SHELL_FLOW_PIPELINE_SETUP_FAILURE, NULL, NULL);
 }
 
+static void bounded_occurrence_chain(void) {
+
+  enum { N = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 2u };
+  shell_flow_graph_t graph = {.point_count = N};
+  uint8_t labels[N] = {0};
+  for (uint16_t i = 0; i + 1u < N; ++i) {
+    graph.points[i].successor_count = 1;
+    graph.points[i].successor[0] = i + 1u;
+    labels[i + 1u] = UINT8_MAX;
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit)
+    CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, limit) ==
+          limit + 1u);
+  labels[N - 1u] = 0;
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels,
+                                       SHELL_FLOW_MAX_ATTEMPT_LIMIT) ==
+        SHELL_FLOW_NO_POINT);
+}
+
 int main(void) {
+  bounded_occurrence_chain();
   pipeline_masking_grade_not_completion();
   pipeline_masking_grade_negation();
   pipeline_masking_grade_setup();

@@ -873,6 +873,22 @@ uint16_t shell_flow_label_third_occurrence_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
 
+/* Shared bound for the scheduled occurrence query. */
+#define SHELL_FLOW_MAX_ATTEMPT_LIMIT 8u
+
+/* Return a modeled witness that observes its nonzero label more than limit
+ * times on one walk, or NO_POINT. The immutable schedule belongs to graph
+ * and covers the intended root's full forward closure. labels has
+ * graph->point_count bytes; use zero at points that do not count.
+ * limit is in [1, SHELL_FLOW_MAX_ATTEMPT_LIMIT]. A reached labeled cycle
+ * witnesses any finite limit. No allocation; at most four passes over the
+ * scheduled points and edges, each using up to limit packed history planes.
+ * This is a graph fact, not a proof of runtime route feasibility. */
+uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
+                                        const shell_flow_schedule_t *schedule,
+                                        const uint8_t *labels, uint8_t limit)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full

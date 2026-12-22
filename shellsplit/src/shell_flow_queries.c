@@ -1721,6 +1721,37 @@ uint16_t shell_flow_label_third_occurrence_components(
   return flow_occurrences_components(graph, index, labels, 2, histories);
 }
 
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    flow_occurrences_wider(const shell_flow_graph_t *graph,
+                           const shell_flow_schedule_t *schedule,
+                           const uint8_t *labels, uint8_t limit) {
+  uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
+  if (schedule->acyclic)
+    return flow_occurrences_ordered(graph, &schedule->order, labels, limit,
+                                    histories);
+  return flow_occurrences_components(graph, &schedule->components, labels,
+                                     limit, histories);
+}
+
+uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
+                                        const shell_flow_schedule_t *schedule,
+                                        const uint8_t *labels, uint8_t limit) {
+  switch (limit) {
+  case 1:
+    return schedule->acyclic ? shell_flow_label_repeat_ordered(
+                                   graph, &schedule->order, labels)
+                             : shell_flow_label_repeat_components(
+                                   graph, &schedule->components, labels);
+  case 2:
+    return schedule->acyclic ? shell_flow_label_third_occurrence_ordered(
+                                   graph, &schedule->order, labels)
+                             : shell_flow_label_third_occurrence_components(
+                                   graph, &schedule->components, labels);
+  default:
+    return flow_occurrences_wider(graph, schedule, labels, limit);
+  }
+}
+
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  const shell_flow_order_t *order,
