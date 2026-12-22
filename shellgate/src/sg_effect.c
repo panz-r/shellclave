@@ -27,7 +27,7 @@ typedef enum {
   ROUTE_LABEL_DISTINCT_TWO,
   ROUTE_LABEL_REPEAT,
   ROUTE_LABEL_REPEAT_TWO,
-  ROUTE_LABEL_QUERY_COUNT,
+  ROUTE_LABEL_QUERY_COUNT = ROUTE_LABEL_REPEAT + SHELL_FLOW_MAX_ATTEMPT_LIMIT,
 } route_query_t;
 
 enum { ENV_PREFIX_WIDTH = 4 };
@@ -3371,8 +3371,10 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
 typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
   uint16_t witness[ROUTE_LABEL_QUERY_COUNT];
-  uint8_t known;
+  uint16_t known;
 } route_label_memo_t;
+
+_Static_assert(ROUTE_LABEL_QUERY_COUNT <= 16, "route memo mask width");
 
 static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
                                                      const uint8_t *labels,
@@ -3445,7 +3447,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                           flow_schedule_cache_t *schedule,
                           route_query_t query) {
   route_label_memo_t *memo = &index->memo;
-  uint8_t bit = (uint8_t)(1u << query);
+  uint16_t bit = (uint16_t)(1u << query);
   if (!(memo->known & bit)) {
     if (query == ROUTE_LABEL_DISTINCT_TWO)
       record_cold_route_proof(flow, reached, schedule);
@@ -3507,7 +3509,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                           route_label_index_t *index,
                           flow_schedule_cache_t *schedule,
                           route_query_t query) {
-  const uint8_t bit = (uint8_t)(1u << query);
+  const uint16_t bit = (uint16_t)(1u << query);
   route_label_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
     if (index->only_occurrence != SHELL_FLOW_NO_POINT) {
@@ -3517,21 +3519,9 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                                  : SHELL_FLOW_NO_POINT;
     } else {
       ensure_flow_schedule(flow, reached, schedule);
-      bool two = query == ROUTE_LABEL_REPEAT_TWO;
-      if (cached_flow_order(schedule))
-        memo->witness[query] =
-            two ? shell_flow_label_third_occurrence_ordered(
-                      flow, &schedule->value.order, memo->labels)
-                : shell_flow_label_repeat_ordered(flow, &schedule->value.order,
-                                                  memo->labels);
-      else {
-        const shell_flow_components_t *components = &schedule->value.components;
-        memo->witness[query] =
-            two ? shell_flow_label_third_occurrence_components(flow, components,
-                                                               memo->labels)
-                : shell_flow_label_repeat_components(flow, components,
-                                                     memo->labels);
-      }
+      uint8_t limit = (uint8_t)(query - ROUTE_LABEL_REPEAT + 1u);
+      memo->witness[query] = shell_flow_label_attempt_limit(
+          flow, &schedule->value, memo->labels, limit);
     }
     memo->known |= bit;
   }
@@ -3727,8 +3717,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   uint8_t witness = index->unresolved_owner;
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
-    if (step->route_query == ROUTE_LABEL_REPEAT ||
-        step->route_query == ROUTE_LABEL_REPEAT_TWO)
+    if (step->route_query >= ROUTE_LABEL_REPEAT)
       conflict = memoized_route_repeat(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
     else if (index->selected_labels >
