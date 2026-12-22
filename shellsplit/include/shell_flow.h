@@ -680,7 +680,9 @@ uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
 
 /* Same query with a component index of a full forward closure containing
  * start. Only paths from start contribute; any actual second-label witness
- * may be returned. The index and graph must remain unchanged. */
+ * may be returned. A sparse component may transfer its aggregate
+ * ingress history directly to the exits without iterating local edges.
+ * The index and graph must remain unchanged. */
 uint16_t shell_flow_label_conflict_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     uint16_t start, const uint8_t *labels) SHELL_NONNULL(1, 2, 4);
@@ -772,8 +774,9 @@ uint16_t shell_flow_label_third_distinct_ordered(
 
 /* Component-scheduled third-distinct query. The index is a full forward
  * closure containing start, which need not be its root. Only paths from
- * start contribute. The same path summary as the ordinary worklist
- * converges locally before downstream processing.
+ * start contribute. The ordinary path summary is shared: it converges
+ * locally, or transfers in one step when a component has at most one
+ * observed point. Disjoint paths do not add to each other's count.
  * No heap storage; O(points + edges), including cyclic components. */
 uint16_t shell_flow_label_third_distinct_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,

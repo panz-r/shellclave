@@ -1010,27 +1010,41 @@ static inline SHELL_NONNULL(1, 2) flow_budget_component_t
   uint16_t begin = index->offsets[c], end = index->offsets[c + 1u];
   if (end - begin < 4)
     return (flow_budget_component_t){0};
-  for (uint16_t j = begin; j < end; ++j)
-    if (labels[index->points[j]])
+  uint16_t observation = SHELL_FLOW_NO_POINT;
+  for (uint16_t j = begin; j < end; ++j) {
+    uint16_t at = index->points[j];
+    if (!labels[at])
+      continue;
+    if (observation != SHELL_FLOW_NO_POINT)
       return (flow_budget_component_t){0};
-  return (flow_budget_component_t){
-      index->points + begin, (uint16_t)(end - begin), SHELL_FLOW_NO_POINT};
+    observation = at;
+  }
+  return (flow_budget_component_t){index->points + begin,
+                                   (uint16_t)(end - begin), observation};
 }
 
 /* The common scheduler has already collected every reached ingress of
- * this component. In a label-free SCC any ingress can reach any exit;
- * joining means alternative histories, never combining their labels. */
-static inline SHELL_NONNULL(1, 2, 4) void flow_budget_one_sparse(
-    const shell_flow_graph_t *graph, flow_scheduled_work_t *work,
-    flow_budget_component_t component, uint8_t *in) {
+ * this component. In an SCC any ingress can reach the sole observation
+ * and then any exit. Joining means alternative histories, never
+ * combining their labels. Paths that skip the observation cannot have
+ * a greater distinct-label count than paths that visit it. */
+static inline SHELL_NONNULL(1, 2, 4, 5) uint16_t
+    flow_budget_one_sparse(const shell_flow_graph_t *graph,
+                           flow_scheduled_work_t *work,
+                           flow_budget_component_t component, uint8_t *in,
+                           const uint8_t *labels) {
   uint8_t joined = 0;
   for (uint16_t j = 0; j < work->work.count; ++j)
     flow_one_join(&joined, in[work->work.pending[j]]);
+  if (component.observation != SHELL_FLOW_NO_POINT &&
+      !flow_one_visit(&joined, labels[component.observation]))
+    return component.observation;
   for (uint16_t j = 0; j < component.count; ++j)
     flow_budget_one_successors(graph, component.members[j], joined, in, work,
                                work->components);
   /* No cross-component edge can enqueue this component again. */
   work->work.count = 0;
+  return SHELL_FLOW_NO_POINT;
 }
 
 static inline SHELL_NONNULL(1, 4) uint16_t
@@ -1054,7 +1068,9 @@ static inline SHELL_NONNULL(1, 4) uint16_t
       flow_budget_component_t component =
           flow_budget_sparse_component(&work, labels);
       if (component.count) {
-        flow_budget_one_sparse(graph, &work, component, in);
+        id = flow_budget_one_sparse(graph, &work, component, in, labels);
+        if (id != SHELL_FLOW_NO_POINT)
+          return id;
         continue;
       }
       do {
@@ -1171,17 +1187,23 @@ shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
-static inline SHELL_NONNULL(1, 2, 4, 5) void flow_budget_two_sparse(
-    const shell_flow_graph_t *graph, flow_scheduled_work_t *work,
-    flow_budget_component_t component, shell_budget_two_t *in,
-    shell_flow_point_set_t *seen) {
+static inline SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t
+    flow_budget_two_sparse(const shell_flow_graph_t *graph,
+                           flow_scheduled_work_t *work,
+                           flow_budget_component_t component,
+                           shell_budget_two_t *in, shell_flow_point_set_t *seen,
+                           const uint8_t *labels) {
   shell_budget_two_t joined = {0};
   for (uint16_t j = 0; j < work->work.count; ++j)
     shell_budget_two_merge(&joined, in[work->work.pending[j]]);
+  if (component.observation != SHELL_FLOW_NO_POINT &&
+      !shell_budget_two_visit(&joined, labels[component.observation]))
+    return component.observation;
   for (uint16_t j = 0; j < component.count; ++j)
     flow_budget_two_successors(graph, component.members[j], joined, in, seen,
                                work, work->components);
   work->work.count = 0;
+  return SHELL_FLOW_NO_POINT;
 }
 
 uint16_t shell_flow_label_third_distinct_components(
@@ -1198,7 +1220,10 @@ uint16_t shell_flow_label_third_distinct_components(
     flow_budget_component_t component =
         flow_budget_sparse_component(&work, labels);
     if (component.count) {
-      flow_budget_two_sparse(graph, &work, component, in, &seen);
+      uint16_t witness =
+          flow_budget_two_sparse(graph, &work, component, in, &seen, labels);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
       continue;
     }
     do {
