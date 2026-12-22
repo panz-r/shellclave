@@ -8290,7 +8290,61 @@ static void bounded_occurrence_cycles(void) {
   CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 8) == 1);
 }
 
+static void bounded_occurrence_disconnected(void) {
+
+  shell_flow_graph_t graph = {.point_count = 5};
+  graph.points[0].successor_count = 1;
+  graph.points[0].successor[0] = 1;
+  graph.points[1].successor_count = 1;
+  graph.points[1].successor[0] = 0;
+  graph.points[2].successor_count = 2;
+  graph.points[2].successor[0] = 3;
+  graph.points[2].successor[1] = 4;
+  graph.points[3].successor_count = 1;
+  graph.points[3].successor[0] = 3;
+  uint8_t labels[] = {3, 3, 0, 0, 3};
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 2, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 3) ==
+        SHELL_FLOW_NO_POINT);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  labels[1] = 0;
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 8) == 0);
+}
+
+static void bounded_occurrence_second_bank(void) {
+
+  enum { KEYS = 70, BRANCH = 2u * KEYS, JOIN = 6u * KEYS + 1u };
+  shell_flow_graph_t graph = {.point_count = JOIN + 1u};
+  uint8_t labels[JOIN + 1u] = {0};
+  for (uint16_t i = 0; i < JOIN; ++i) {
+    graph.points[i].successor_count = 1;
+    graph.points[i].successor[0] = i + 1u;
+    if (i != BRANCH)
+      labels[i] = (uint8_t)(1u + (i - (i > BRANCH)) % KEYS);
+  }
+  graph.points[BRANCH].successor_count = 2;
+  graph.points[BRANCH].successor[1] = 4u * KEYS + 1u;
+  graph.points[4u * KEYS].successor[0] = JOIN;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 4) ==
+        SHELL_FLOW_NO_POINT);
+  for (unsigned key = 63; key <= KEYS; ++key) {
+    labels[JOIN] = (uint8_t)key;
+    CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 4) == JOIN);
+  }
+}
+
 int main(void) {
+  bounded_occurrence_second_bank();
+  bounded_occurrence_disconnected();
   bounded_occurrence_cycles();
   bounded_occurrence_alternatives();
   bounded_occurrence_chain();
