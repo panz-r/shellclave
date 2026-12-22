@@ -8009,6 +8009,56 @@ static void test_output_open_cleanup(void) {
   for (size_t j = 0; j < sizeof reach_unproved / sizeof *reach_unproved; ++j)
     check_with_limits(gate, reach_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4821);
+
+  const char *operand_covered[] = {": >scratch; clear_token ./scratch",
+                                   ": >scratch; clear_token /project/scratch"};
+  for (size_t j = 0; j < sizeof operand_covered / sizeof *operand_covered; ++j)
+    check_with_limits(gate, operand_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *operand_unproved[] = {": >scratch; clear_token \"$target\"",
+                                    ": >scratch; clear_token --late scratch"};
+  for (size_t j = 0; j < sizeof operand_unproved / sizeof *operand_unproved;
+       ++j)
+    check_with_limits(gate, operand_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  const char *exec_covered[] = {
+      ": >scratch; clear_token scratch; exec /app/worker"};
+  for (size_t j = 0; j < sizeof exec_covered / sizeof *exec_covered; ++j)
+    check_with_limits(gate, exec_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *exec_unproved[] = {
+      ": >scratch; exec /app/worker || clear_token scratch"};
+  for (size_t j = 0; j < sizeof exec_unproved / sizeof *exec_unproved; ++j)
+    check_with_limits(gate, exec_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, "emit row >>scratch", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit row &>>scratch", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit row &>scratch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4821);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *private_emit = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.owner_policy = private_emit;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(gate, "emit public >scratch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "emit private >scratch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4821);
+  check_with_limits(gate, "emit \"$mode\" >scratch; clear_token scratch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit \"$mode\" >scratch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4821);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(private_emit);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
