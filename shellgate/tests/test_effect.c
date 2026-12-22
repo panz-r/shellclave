@@ -8892,7 +8892,70 @@ static void test_pipe_setup_failure_unsupported_direct(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_setup_failure_keeps_byteflow_distinct(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(commands, SG_VERDICT_DENY, 2805);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true >receipt | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2805);
+  check(gate, "true >receipt |& [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, ">receipt | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true <fixture | [[ a != a ]] || proceed", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_setup_failure_reuses_ranked_projection(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *other = command_policy("peer");
+  enum { RULES = 36 };
+  sg_effect_rule_t rules[RULES];
+  for (size_t j = 0; j < RULES; ++j)
+    rules[j] = pipeline_setup_failure_rule(j < RULES - 1 ? other : commands,
+                                           SG_VERDICT_DENY, 2900 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2900 + RULES - 1);
+  check(gate, "true <fixture | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "peer <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2900);
+  sg_gate_free(gate);
+  st_policy_free(other);
+  st_policy_free(commands);
+}
+
+static void test_pipe_setup_failure_installation(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(commands, SG_VERDICT_DENY, 2806);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t bad = rule;
+  bad.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.invalidator = &rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2806);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_setup_failure_installation();
+  test_pipe_setup_failure_reuses_ranked_projection();
+  test_pipe_setup_failure_keeps_byteflow_distinct();
   test_pipe_setup_failure_unsupported_direct();
   test_pipe_setup_failure_scope_separation();
   test_pipe_setup_failure_preservation();
