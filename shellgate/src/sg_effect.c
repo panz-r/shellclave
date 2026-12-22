@@ -355,7 +355,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
-      r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS)
+      r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
+      r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
+      r->action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
 
@@ -524,6 +526,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_ROUTE;
   case SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS:
   case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
+  case SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED:
+  case SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED:
     return SG_FLOW_PIPE_FAILURE;
 
   case SG_EFFECT_REQUIRE_FRESH_FILE:
@@ -4606,16 +4610,16 @@ typedef struct {
   uint8_t owner;
 } pipeline_failure_memo_t;
 
-/* Both candidate sets represent possible violations, not inevitable
- * runtime failures. Matching the same immutable selector uses the same
- * first witness and logical work, irrespective of the rule's outcome. */
+/* Filter each grade at its own confidence. A proved mask cannot make an
+ * unresolved argv selector known. Memoized work and the first witness
+ * are independent of the current rule’s outcome and identity. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_pipe_failures(const sg_effect_step_t *step,
                        const shell_dep_graph_t *graph,
                        const shell_flow_owner_set_t *owners,
                        command_subject_index_t *subjects, uint32_t *visits,
                        sg_effect_result_t *best, int *rank,
-                       pipeline_failure_memo_t *memo) {
+                       pipeline_failure_memo_t *memo, bool proved) {
   const st_policy_t *selector = step->rule.first.owner_policy;
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   if (memo->selector == selector) {
@@ -4635,7 +4639,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           subjects, &graph->nodes[owner], selector, &error);
       if (error != SG_OK)
         return error;
-      if (subject != FACT_NO) {
+      if (subject == FACT_YES || (!proved && subject == FACT_UNKNOWN)) {
         witness = owner;
         break;
       }
@@ -4644,8 +4648,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                       witness};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
-             UINT32_MAX);
+    consider(best, rank, step, proved ? FACT_YES : FACT_UNKNOWN, UINT32_MAX,
+             UINT32_MAX, witness, UINT32_MAX);
   return SG_OK;
 }
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
@@ -4667,7 +4671,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_memo_t
-      pipeline_failure_memo[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT] = {0};
+      pipeline_failure_memo[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT][2] = {0};
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
@@ -4729,8 +4733,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       commands_indexed = true;
     }
     if (queries & SG_FLOW_PIPE_FAILURE) {
+      sg_effect_action_t action = step->rule.action;
+      bool proved = action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
+                    action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+      if (!modeled && proved)
+        continue;
       shell_flow_pipeline_failure_phase_t phase =
-          step->rule.action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS
+          action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
+                  action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED
               ? SHELL_FLOW_PIPELINE_SETUP_FAILURE
               : SHELL_FLOW_PIPELINE_RAW_FAILURE;
       uint8_t bit = (uint8_t)(1u << phase);
@@ -4745,9 +4755,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         }
         pipe_failures_indexed |= bit;
       }
-      error = eval_pipe_failures(step, graph, &pipe_failures[phase].possible,
-                                 &subjects, &visits, &best, &rank,
-                                 &pipeline_failure_memo[phase]);
+      const shell_flow_owner_set_t *owners =
+          proved ? &pipe_failures[phase].proved
+                 : &pipe_failures[phase].possible;
+      error = eval_pipe_failures(step, graph, owners, &subjects, &visits, &best,
+                                 &rank, &pipeline_failure_memo[phase][proved],
+                                 proved);
       if (error != SG_OK)
         return error;
       continue;

@@ -563,6 +563,15 @@ typedef enum {
    * whether a particular pathname open actually completes. */
   SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS,
 
+  /* Same unary command scopes as the corresponding REQUIRE actions, but
+   * report MATCH only if the selector matches and the represented failure
+   * can complete its pipeline only with success. A possible-only mask,
+   * unknown selector or uncertified shape is not a finding under these
+   * actions. MATCH is a conditional modeled fact, not evidence that
+   * a command fails or that the pipeline completes at runtime. */
+  SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED,
+  SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
