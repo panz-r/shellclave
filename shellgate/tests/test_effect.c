@@ -8023,6 +8023,24 @@ static void test_scoped_output_open(void) {
                     SG_VERDICT_DENY, 10000);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid.first.kind = SG_EFFECT_FILE_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.file_path_match = SG_EFFECT_PATH_EXACT;
+  invalid.first.path = NULL;
+  invalid.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_OK);
+  check_with_limits(gate, "emit row >anywhere", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }

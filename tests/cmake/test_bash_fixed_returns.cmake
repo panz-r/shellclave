@@ -158,6 +158,13 @@ check_return(0 FALSE "export TRACK=visible; export -n TRACK; \"${SHELLCLAVE_BASH
 # The shell applies the rightmost explicit assignment in a command prefix.
 check_return(0 FALSE "TRACK=first TRACK=second \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ $TRACK == second ]]'")
 
+# Verify witnessed pathname setup is not the final byte route. All paths
+# are disposable fixture files and every command is a Bash builtin.
+check_return(0 FALSE "printf existing >open-before; : >open-before >open-final; [[ -e open-before && ! -s open-before && -e open-final ]]")
+check_return(0 FALSE "printf a >append-combined; printf b &>>append-combined; [[ $(<append-combined) == ab ]]")
+check_return(0 FALSE "false && : >skipped-open; [[ ! -e skipped-open ]]")
+check_return(0 FALSE "printf existing >closed-open; : >closed-open 1>&-; [[ -e closed-open && ! -s closed-open ]]")
+
 # Check exported-name presence without depending on an installed utility.
 # The same pinned Bash in a new process observes only the child's environment.
 # Pass the absolute path as fixed fixture data, not through executable search.
