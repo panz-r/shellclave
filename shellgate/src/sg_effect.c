@@ -918,6 +918,24 @@ static SHELL_NONNULL(1, 3) void resolve_file_key(const shell_dep_graph_t *graph,
   key->has_parent_component = identity.has_parent_component;
 }
 
+static SHELL_NONNULL(1, 4) fact_truth_t
+    test_file_identity(const char *path, size_t length, bool parent,
+                       const sg_effect_clause_t *c) {
+  if (length == FILE_KEY_UNKNOWN)
+    return FACT_UNKNOWN;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_TREE) {
+    if (parent)
+      return FACT_UNKNOWN;
+    size_t root = c->path_length;
+    return length >= root && !memcmp(path, c->path, root) &&
+                   (length == root || root == 1 || path[root] == '/')
+               ? FACT_YES
+               : FACT_NO;
+  }
+  return length == c->path_length && !memcmp(path, c->path, length) ? FACT_YES
+                                                                    : FACT_NO;
+}
+
 /* key is optional; when present it is initialized for this same document. */
 static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
                                      const shell_dep_doc_t *doc,
@@ -931,21 +949,8 @@ static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
     key = &local;
   }
   resolve_file_key(g, doc, key);
-  if (key->length == FILE_KEY_UNKNOWN)
-    return FACT_UNKNOWN;
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_TREE) {
-    if (key->has_parent_component)
-      return FACT_UNKNOWN;
-    size_t root = c->path_length;
-    return key->length >= root && !memcmp(key->bytes, c->path, root) &&
-                   (key->length == root || root == 1 || key->bytes[root] == '/')
-               ? FACT_YES
-               : FACT_NO;
-  }
-  return key->length == c->path_length &&
-                 memcmp(key->bytes, c->path, key->length) == 0
-             ? FACT_YES
-             : FACT_NO;
+  return test_file_identity(key->bytes, key->length, key->has_parent_component,
+                            c);
 }
 
 static fact_truth_t path_test(const shell_dep_graph_t *g,
@@ -1612,30 +1617,55 @@ data_argument_requirement(const shell_dep_node_t *node,
                                        subjects);
 }
 
+typedef struct {
+  const char *path;
+  size_t length;
+  operand_shape_t shape;
+  bool parent, outside;
+} file_projection_t;
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
+    project_file_requirement(const shell_dep_graph_t *graph,
+                             const sg_effect_operand_model_t *model,
+                             uint32_t owner, operand_storage_t *storage,
+                             effect_file_key_t *key, sg_error_t *error,
+                             command_subject_index_t *subjects) {
+  effect_fact_t fact;
+  if (!project_operand(graph, owner, model, true, &fact, storage, error,
+                       subjects))
+    return (file_projection_t){.outside = true};
+  key->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, fact.document, key);
+  return (file_projection_t){.path = key->bytes,
+                             .length = key->length,
+                             .shape = fact.shape,
+                             .parent = key->has_parent_component};
+}
+
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, operand_storage_t *storage,
                                      sg_error_t *error,
                                      command_subject_index_t *subjects) {
-  effect_fact_t fact;
-  if (!project_operand(g, owner, c->operand_model, true, &fact, storage, error,
-                       subjects))
-    return FACT_NO; /* The command name is definitely outside the model. */
-  fact_truth_t path = path_test(g, fact.document, c);
+  effect_file_key_t key;
+  file_projection_t projected = project_file_requirement(
+      g, c->operand_model, owner, storage, &key, error, subjects);
+  if (projected.outside)
+    return FACT_NO;
+  fact_truth_t path =
+      test_file_identity(projected.path, projected.length, projected.parent, c);
   if (path == FACT_YES)
     return FACT_NO;
   const shell_dep_node_t *node = &g->nodes[owner];
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t subject =
-      modeled_operand_subject(node, c, fact.shape, error, subjects);
+      modeled_operand_subject(node, c, projected.shape, error, subjects);
   if (subject == FACT_NO)
     return FACT_NO;
   return path == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
 }
 
-/* Violation of subject -> predicate. An unknown subject can't produce a
- * proven violation, and cannot matter when the predicate already holds. */
 static fact_truth_t requirement_violation(fact_truth_t subject,
                                           fact_truth_t predicate) {
   if (subject == FACT_NO || predicate == FACT_YES)
