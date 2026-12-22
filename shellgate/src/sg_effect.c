@@ -1,5 +1,6 @@
 #include "sg_alloc.h"
 #include "sg_effect_internal.h"
+#include "shell_bits_internal.h"
 #include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
@@ -4270,22 +4271,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
-/* A wildcard pair ignores key equality but still requires two events on
- * one route. Source points themselves are not roots. */
+/* Filter each role by one key, or use zero to accept every nonzero
+ * selection. Seed after, not at, a source invocation. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
-    shared_unknown_key(const shell_flow_graph_t *flow,
-                       const shell_flow_command_index_t *commands,
-                       const uint8_t *before, const uint8_t *after,
-                       forward_cut_memo_t *cache, bool unknown_before) {
+    shared_single_key(const shell_flow_graph_t *flow,
+                      const shell_flow_command_index_t *commands,
+                      const uint8_t *before, const uint8_t *after,
+                      forward_cut_memo_t *cache, uint8_t before_key,
+                      uint8_t after_key) {
   shell_flow_point_set_t roots = {0}, targets = {0}, cuts = {0};
   bool has_roots = false, has_targets = false;
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j];
-    if (unknown_before ? before[at] == ROUTE_KEY_UNRESOLVED : before[at] != 0) {
+    if (before_key ? before[at] == before_key : before[at] != 0) {
       shell_flow_insert_successors(flow, at, &roots);
       has_roots |= flow->points[at].successor_count != 0;
     }
-    if (unknown_before ? after[at] != 0 : after[at] == ROUTE_KEY_UNRESOLVED) {
+    if (after_key ? after[at] == after_key : after[at] != 0) {
       shell_flow_point_insert(&targets, at);
       has_targets = true;
     }
@@ -4312,6 +4314,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
     uint64_t common = shared[lane];
     if (!common)
       continue;
+    if (!(common & (common - 1u))) {
+      uint8_t key = (uint8_t)(base + shell_ctz64(common));
+      uint16_t witness =
+          shared_single_key(flow, commands, before, after, cache, key, key);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
+      continue;
+    }
     memset(seed, 0, flow->point_count * sizeof(*seed));
     memset(observe, 0, flow->point_count);
     for (uint16_t j = 0; j < commands->invocation_count; ++j) {
@@ -4322,9 +4332,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
       if (shell_flow_label_bit(after[at], base) & common)
         observe[at] = after[at];
     }
-    uint16_t witness = route_barrier_witness(
-        flow, reached, schedule, seed, observe, barrier,
-        (common & (common - 1u)) ? 2 : 1, (uint8_t)base, cache);
+    uint16_t witness =
+        route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
+                              2, (uint8_t)base, cache);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }
@@ -4390,11 +4400,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     unsigned other = 1u - r;
     uint16_t witness = SHELL_FLOW_NO_POINT;
     if (wildcard[r])
-      witness = shared_unknown_key(flow, commands, labels[r], labels[other],
-                                   cache, true);
+      witness = shared_single_key(flow, commands, labels[r], labels[other],
+                                  cache, ROUTE_KEY_UNRESOLVED, 0);
     if (witness == SHELL_FLOW_NO_POINT && wildcard[other])
-      witness = shared_unknown_key(flow, commands, labels[r], labels[other],
-                                   cache, false);
+      witness = shared_single_key(flow, commands, labels[r], labels[other],
+                                  cache, 0, ROUTE_KEY_UNRESOLVED);
     if (witness == SHELL_FLOW_NO_POINT)
       witness = shared_exact_key(flow, commands, reached, schedule, labels[r],
                                  labels[other], cache, shared);
