@@ -9036,7 +9036,74 @@ static void test_pipe_masking_grade_winner(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_masking_grade_unproved_scope(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rules[] = {
+      pipeline_masking_proof_rule(worker, SG_VERDICT_DENY, 3104, false),
+      pipeline_masking_proof_rule(worker, SG_VERDICT_DENY, 3105, true),
+      pipeline_setup_failure_rule(worker, SG_VERDICT_REVIEW, 3106),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "worker <fixture | peer", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | peer", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "worker <fixture | peer", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW,
+        3106);
+  check(gate, "worker | peer <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
+static void test_pipe_masking_grade_distinct_phase_keys(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[] = {
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 3107),
+      pipeline_setup_failure_rule(commands, SG_VERDICT_DENY, 3108),
+      pipeline_masking_proof_rule(commands, SG_VERDICT_DENY, 3109, false),
+      pipeline_masking_proof_rule(commands, SG_VERDICT_DENY, 3110, true),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        3110);
+  check(gate, "true <fixture | [[ -e probe ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 3108);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3109);
+  check(gate, "false | [[ -e probe ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        3107);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_masking_grade_repeated_selectors(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *peer = command_policy("peer");
+  st_policy_t *worker = command_policy("worker");
+  enum { RULES = 40 };
+  sg_effect_rule_t rules[RULES];
+  for (size_t j = 0; j < RULES; ++j)
+    rules[j] = pipeline_masking_proof_rule(j < RULES - 2 ? peer : worker,
+                                           SG_VERDICT_DENY, 3200 + j, j % 2u);
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  check(gate, "worker <fixture | [[ a == a ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 3200 + RULES - 2);
+  check(gate, "worker <fixture | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "peer <fixture | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        3200);
+  sg_gate_free(gate);
+  st_policy_free(peer);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_masking_grade_repeated_selectors();
+  test_pipe_masking_grade_distinct_phase_keys();
+  test_pipe_masking_grade_unproved_scope();
   test_pipe_masking_grade_winner();
   test_pipe_proved_setup_masking();
   test_pipe_proved_raw_masking();
