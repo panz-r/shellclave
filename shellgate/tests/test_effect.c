@@ -3579,7 +3579,7 @@ static void test_launch_environment_absence(void) {
   invalid.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
-  invalid.action = SG_EFFECT_DENY_IF;
+  invalid.action = SG_EFFECT_RESTRICT_ON_MATCH;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "TRACK=local build", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 611);

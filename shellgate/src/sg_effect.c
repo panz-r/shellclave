@@ -55,6 +55,11 @@ struct sg_effect_plan {
   sg_effect_step_t steps[];
 };
 
+static bool unary_env_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
+         kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+}
+
 static bool umask_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_UMASK || kind == SG_EFFECT_FILE_SETUP_UMASK;
 }
@@ -402,12 +407,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            !memcmp(r->first.environment_assignment,
                    r->second.environment_assignment,
                    r->first.environment_assignment_length);
-  if (r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
-      r->second.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
+  if (unary_env_kind(r->second.kind))
     return false;
-  if (r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
-      r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
-    return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
+  if (unary_env_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
@@ -525,6 +529,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   if (umask_kind(rule->first.kind))
     return SG_FLOW_UMASK;
+  if (unary_env_kind(rule->first.kind))
+    return SG_FLOW_UNARY_ENV;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     return rule->first.kind == SG_EFFECT_COMMAND_KEY ? SG_FLOW_KEYED_PAIR
@@ -550,9 +556,6 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE:
-    if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
-        rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
-      return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
         rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         launch_requirement_kind(rule->first.kind) ||
@@ -2275,6 +2278,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   const char *name =
       need_absence ? c->environment_name : c->environment_assignment;
   size_t name_length = step->env_name_length;
@@ -2319,7 +2323,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     } else {
       predicate = literal_prefix_test(index->latest[0][i], value, value_length);
     }
-    if (predicate == FACT_YES)
+    if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
     fact_truth_t subject =
         memoized_command_test(subjects, node, c->owner_policy, &error);

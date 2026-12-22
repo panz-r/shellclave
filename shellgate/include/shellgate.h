@@ -209,10 +209,12 @@ typedef enum {
    * lexical identity in its declared operand. This checks a requested
    * path, not filesystem containment, archive contents or real I/O. */
   SG_EFFECT_COMMAND_FILE_IS,
-  /* Require an exact literal NAME=value in the selected command's
-   * rightmost certified explicit prefix. Absence, append, and opaque
-   * RHS values stay unknown; inherited values are not interpreted.
-   * For unary REQUIRE, a certified CFG can exclude unreachable owners. */
+  /* Unary REQUIRE or DENY_IF for an exact literal NAME=value in the
+   * selected command's rightmost certified explicit prefix. REQUIRE
+   * needs that literal; DENY_IF matches only a proven different literal.
+   * Missing, appended or opaque values do not prove a mismatch. Neither
+   * action inspects inherited values. REQUIRE_PIPE_ENV_LITERAL uses a
+   * pair of these clauses on connected endpoints. */
   SG_EFFECT_COMMAND_ENV_LITERAL,
   /* REQUIRE only, with an owner policy. Prove that every modeled fd-0
    * binding at a selected launch is an explicit pathname, document, pipe,
@@ -254,12 +256,13 @@ typedef enum {
    * graphs request capture_output_opens; byte-only evidence cannot prove
    * a DENY_IF finding or discharge a REQUIRE. */
   SG_EFFECT_FILE_SETUP_UMASK,
-  /* Unary REQUIRE. A selected direct external invocation must not receive
-   * environment_name. An active command-local prefix establishes presence
-   * even with an opaque RHS. Without a prefix, the modeled incoming export
-   * state must prove absence. Unknown entry or launch scope remains unknown.
-   * For retained graphs, request shell_dep_limits_t.capture_launch_env.
-   * No value, external utility behavior, or downstream process is inferred. */
+  /* Unary REQUIRE or DENY_IF. REQUIRE needs proof of absence for a
+   * selected direct invocation; DENY_IF needs proof of presence.
+   * An active command-local prefix can prove presence even with an opaque
+   * value. Without a prefix, use the modeled incoming export state for a
+   * certified external launch. Unknown state or selection does not match
+   * DENY_IF. For retained graphs, request capture_launch_env to include
+   * inherited facts. No value or downstream process behavior is inferred. */
   SG_EFFECT_COMMAND_ENV_ABSENT,
   /* A nonempty logical argv operand supplies a byte key. The owner
    * policy selects commands; the shape policy certifies how to extract
