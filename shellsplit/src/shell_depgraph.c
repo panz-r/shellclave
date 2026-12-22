@@ -1849,6 +1849,19 @@ static SHELL_NONNULL(1, 3) dep_setup_bindings_t
   return bindings;
 }
 
+/* The lexical document owns its bytes. A here-document body is optional
+ * when empty, but its delimiter must have made the body literal. */
+static bool dep_status_literal_input(shell_dep_doc_kind_t kind, uint8_t flags,
+                                     const char *value, uint32_t length,
+                                     uint32_t fd) {
+  return shell_dep_setup_fd(fd) &&
+         ((kind == SHELL_DOC_HEREDOC &&
+           (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
+          (kind == SHELL_DOC_HERESTRING && length &&
+           !shell_source_word_has_dynamic_syntax_in_context(
+               value, length, SHELL_SOURCE_WORD_HERESTRING)));
+}
+
 static bool
 dep_redirect_target_is_process_substitution(const dep_token_t *target) {
   return target &&
@@ -35296,12 +35309,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       /* A single literal input supplies bytes before invocation. Keep
        * routing in the document edge; it is not a named-file read. Mixed
        * setup needs a joint ordering proof and stays outside this slice. */
-      if (single_input_setup && shell_dep_setup_fd(fd) &&
-          ((kind == SHELL_DOC_HEREDOC &&
-            (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
-           (kind == SHELL_DOC_HERESTRING && value_len &&
-            !shell_source_word_has_dynamic_syntax_in_context(
-                value, value_len, SHELL_SOURCE_WORD_HERESTRING))))
+      if (single_input_setup &&
+          dep_status_literal_input(kind, flags, value, value_len, fd))
         node->cmd.status_file_redirections = true;
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;
