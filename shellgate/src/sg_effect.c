@@ -3913,39 +3913,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
   return forward_cut_witness(flow, roots, &cuts, &targets, cache);
 }
 
-/* A single label is ordinary cut reachability. Multiple labels share a
- * bit plane; only a barrier with the same label can discharge a route. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
-    route_barrier_witness(const shell_flow_graph_t *flow,
-                          const shell_flow_point_set_t *reached,
-                          flow_schedule_cache_t *schedule, const uint64_t *seed,
-                          const uint8_t *observe, const uint8_t *barrier,
-                          uint8_t count, uint8_t base,
-                          forward_cut_memo_t *cache) {
-  uint16_t size = flow->point_count;
-  uint16_t p = SHELL_FLOW_NO_POINT;
-  if (count == 1) {
-    shell_flow_point_set_t roots = {0}, cuts = {0}, targets = {0};
-    for (uint16_t v = 0; v < size; ++v) {
-      if (seed[v])
-        shell_flow_point_insert(&roots, v);
-      if (barrier[v])
-        shell_flow_point_insert(&cuts, v);
-      if (observe[v])
-        shell_flow_point_insert(&targets, v);
-    }
-    p = forward_cut_witness(flow, &roots, &cuts, &targets, cache);
-  } else {
-    ensure_flow_schedule(flow, reached, schedule);
-    p = cached_flow_order(schedule)
-            ? shell_flow_label_barrier_ordered(flow, &schedule->value.order,
-                                               seed, observe, barrier,
-                                               (uint8_t)base)
-            : shell_flow_label_barrier_components(
-                  flow, &schedule->value.components, seed, observe, barrier,
-                  (uint8_t)base);
-  }
-  return p;
+/* Several keys share a bit plane. A repair for one key cannot discharge
+ * the pending state of another. Singleton callers use forward cut sets. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
+    route_plane_witness(const shell_flow_graph_t *flow,
+                        const shell_flow_point_set_t *reached,
+                        flow_schedule_cache_t *schedule, const uint64_t *seed,
+                        const uint8_t *observe, const uint8_t *barrier,
+                        uint8_t base) {
+  ensure_flow_schedule(flow, reached, schedule);
+  const shell_flow_order_t *order = cached_flow_order(schedule);
+  return order ? shell_flow_label_barrier_ordered(flow, order, seed, observe,
+                                                  barrier, base)
+               : shell_flow_label_barrier_components(
+                     flow, &schedule->value.components, seed, observe, barrier,
+                     base);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -4063,9 +4045,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                 route_invalidated_bits(producer[owner], base, all) |
                 route_invalidated_bits(invalidator[owner], base, all);
     }
-    uint16_t p =
-        route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
-                              keys.count, (uint8_t)base, &index->forward);
+    uint16_t p = route_plane_witness(flow, reached, schedule, seed, observe,
+                                     barrier, (uint8_t)base);
     if (p != SHELL_FLOW_NO_POINT) {
       witness = flow->points[p].owner;
       break;
@@ -4081,6 +4062,8 @@ done:
 static inline SHELL_NONNULL(1, 3) void route_seed_after(
     const shell_flow_graph_t *flow, uint16_t at, uint64_t *seeds,
     uint64_t bits) {
+  if (!bits)
+    return;
   const shell_flow_point_t *point = &flow->points[at];
   for (uint8_t e = 0; e < point->successor_count; ++e)
     seeds[point->successor[e]] |= bits;
@@ -4223,8 +4206,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
               route_invalidated_bits(resets[j].other, base, all);
           route_seed_after(flow, resets[j].at, seed, stale);
         }
-        p = route_barrier_witness(flow, reached, schedule, seed, observe,
-                                  barrier, keys.count, (uint8_t)base, cache);
+        p = route_plane_witness(flow, reached, schedule, seed, observe, barrier,
+                                (uint8_t)base);
         if (p != SHELL_FLOW_NO_POINT)
           break;
       }
@@ -4332,9 +4315,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
       if (shell_flow_label_bit(after[at], base) & common)
         observe[at] = after[at];
     }
-    uint16_t witness =
-        route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
-                              2, (uint8_t)base, cache);
+    uint16_t witness = route_plane_witness(flow, reached, schedule, seed,
+                                           observe, barrier, (uint8_t)base);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }
