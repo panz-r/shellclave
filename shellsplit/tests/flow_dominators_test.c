@@ -1091,8 +1091,9 @@ static void component_repeat_planes(void) {
 
 /* Independent product graph over concrete label subsets. Keep every
  * history, including the empty one, instead of using pair intersections. */
-static uint8_t third_distinct_oracle(const shell_flow_graph_t *graph,
-                                     uint16_t start, const uint8_t *labels) {
+static uint8_t distinct_budget_oracle(const shell_flow_graph_t *graph,
+                                      uint16_t start, const uint8_t *labels,
+                                      unsigned limit) {
   uint16_t histories[8] = {0};
   uint8_t witness = 0;
   histories[start] = 1u;
@@ -1105,8 +1106,10 @@ static uint8_t third_distinct_oracle(const shell_flow_graph_t *graph,
         if (!(histories[id] & (1u << before)))
           continue;
         unsigned after = before | at;
-        if (after && (after & (after - 1u)) &&
-            ((after & (after - 1u)) & ((after & (after - 1u)) - 1u))) {
+        unsigned visits = 0;
+        for (unsigned bits = after; bits; bits &= bits - 1u)
+          ++visits;
+        if (visits > limit) {
           witness |= (uint8_t)(1u << id);
           continue;
         }
@@ -1127,7 +1130,7 @@ static uint8_t third_distinct_oracle(const shell_flow_graph_t *graph,
 
 static void check_third_distinct(const shell_flow_graph_t *graph,
                                  uint16_t start, const uint8_t *labels) {
-  uint8_t witness = third_distinct_oracle(graph, start, labels);
+  uint8_t witness = distinct_budget_oracle(graph, start, labels, 2);
   uint16_t got = shell_flow_label_third_distinct(graph, start, labels);
   if (got == SHELL_FLOW_NO_POINT)
     CHECK(!witness);
@@ -7573,7 +7576,60 @@ static void find_target_small_oracle(void) {
   }
 }
 
+/* Graph fixtures deliberately reuse one component index across starts
+ * and queries, like a warmed consumer. Check the returned point itself
+ * against the independent product-graph witnesses. */
+static void check_sparse_budgets(const shell_flow_graph_t *graph, uint16_t root,
+                                 uint16_t start, const uint8_t *labels) {
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(graph, root, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(graph, &reached, &index);
+  for (unsigned limit = 1; limit <= 2; ++limit) {
+    uint8_t expected = distinct_budget_oracle(graph, start, labels, limit);
+    uint16_t got =
+        limit == 1
+            ? shell_flow_label_conflict_components(graph, &index, start, labels)
+            : shell_flow_label_third_distinct_components(graph, &index, start,
+                                                         labels);
+    CHECK(got == SHELL_FLOW_NO_POINT
+              ? !expected
+              : got < graph->point_count && (expected & (1u << got)));
+  }
+}
+
+static shell_flow_graph_t sparse_budget_graph(void) {
+  return (shell_flow_graph_t){
+      .point_count = 8,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {5}, .successor_count = 1},
+                 {.successor = {4, 7}, .successor_count = 2},
+                 {.successor = {5}, .successor_count = 1},
+                 {.successor = {6, 7}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1}}};
+}
+
+static void budget_sparse_empty_bridge(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  const uint8_t labels[] = {0, 1, 2, 0, 0, 0, 0, 0};
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
+static void budget_sparse_exit_consumer(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 1, 2, 0, 0, 0, 0, 1};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  labels[7] = 3;
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* A second exit in the same SCC must not be required for either proof. */
+  graph.points[5].successor_count = 1;
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
 int main(void) {
+  budget_sparse_exit_consumer();
+  budget_sparse_empty_bridge();
   find_target_small_oracle();
   find_target_capacity();
   find_target_beyond_loop();
