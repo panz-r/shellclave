@@ -13953,12 +13953,13 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
-/* Inspect only surviving argv source words, not pathname operands or a
- * second command parse. Direct lookup already certifies argv[0], and the
- * caller has bounded token_count with dep_pipeline_direct_argv. */
+/* Inspect only surviving arguments after the resolved command. Command
+ * and wrapper words belong to the existing lookup proof. The caller has
+ * already bounded the effective head and retained argv. */
 static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
     const shell_dep_cmd_t *cmd) {
-  for (uint32_t i = 1; i < cmd->token_count; ++i) {
+  for (uint32_t i = cmd->effective_command_token + 1u; i < cmd->token_count;
+       ++i) {
     const char *word = cmd->tokens[i];
     uint32_t length = cmd->token_lens[i];
     if (!word || !length ||
