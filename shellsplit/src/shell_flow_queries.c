@@ -599,12 +599,6 @@ static inline SHELL_NONNULL(1) void flow_label_work_reset(
   memset(work->queued, 0, count * sizeof(*work->queued));
 }
 
-static inline SHELL_NONNULL(1) void flow_label_work_start(
-    flow_label_work_t *work, uint16_t count, uint16_t start) {
-  flow_label_work_reset(work, count);
-  flow_label_push(work, start);
-}
-
 /* A topology schedule supplies only component order, not transfer
  * semantics. Future work is marked once and loaded when its component is
  * entered; pending transfers inside the current component stay LIFO.
@@ -665,13 +659,13 @@ static inline SHELL_NONNULL(1) void flow_scheduled_work_start(
   flow_scheduled_seed(state, start);
 }
 
-static inline SHELL_NONNULL(1) uint16_t
-    flow_scheduled_next(flow_scheduled_work_t *state) {
+static inline SHELL_NONNULL(1) bool flow_scheduled_ready(
+    flow_scheduled_work_t *state) {
   while (!state->work.count) {
     uint16_t c = state->next;
     if (c == SHELL_FLOW_NO_POINT ||
         (state->reverse ? c > state->farthest : c < state->farthest))
-      return SHELL_FLOW_NO_POINT;
+      return false;
     state->component = c;
     state->next = (uint16_t)(state->reverse ? c + 1u : c - 1u);
     const shell_flow_components_t *components = state->components;
@@ -682,7 +676,13 @@ static inline SHELL_NONNULL(1) uint16_t
         state->work.pending[state->work.count++] = at;
     }
   }
-  return flow_label_pop(&state->work);
+  return true;
+}
+
+static inline SHELL_NONNULL(1) uint16_t
+    flow_scheduled_next(flow_scheduled_work_t *state) {
+  return flow_scheduled_ready(state) ? flow_label_pop(&state->work)
+                                     : SHELL_FLOW_NO_POINT;
 }
 
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
@@ -955,17 +955,24 @@ static inline SHELL_NONNULL(1) bool flow_one_join(uint8_t *at,
   return true;
 }
 
+static inline SHELL_NONNULL(1) bool flow_one_visit(uint8_t *history,
+                                                   uint8_t raw_label) {
+  if (raw_label) {
+    uint8_t label = (uint8_t)(raw_label + 1u);
+    if (*history > FLOW_ONE_EMPTY && *history != label)
+      return false;
+    *history = label;
+  }
+  return true;
+}
+
 /* A NULL worklist means callers already arranged topological order. */
 static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
     const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
     uint8_t *incoming, flow_scheduled_work_t *work) {
   uint8_t history = incoming[id];
-  if (labels[id]) {
-    uint8_t label = (uint8_t)(labels[id] + 1u);
-    if (history > FLOW_ONE_EMPTY && history != label)
-      return false;
-    history = label;
-  }
+  if (!flow_one_visit(&history, labels[id]))
+    return false;
   if (!history)
     return true;
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
@@ -1040,6 +1047,22 @@ static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
   return true;
 }
 
+static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool flow_label_two_step(
+    const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
+    shell_budget_two_t *in, shell_flow_point_set_t *seen,
+    flow_scheduled_work_t *work) {
+  shell_budget_two_t history = in[id];
+  if (!shell_budget_two_visit(&history, labels[id]))
+    return false;
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    if (flow_budget_join(in, seen, to, history))
+      flow_scheduled_queue(work, to);
+  }
+  return true;
+}
+
 uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
                                          uint16_t start,
                                          const uint8_t *labels) {
@@ -1048,19 +1071,12 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
   shell_flow_point_set_t seen;
   memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
   shell_flow_point_insert(&seen, start);
-  flow_label_work_t work;
-  flow_label_work_start(&work, graph->point_count, start);
-  while (work.count) {
-    uint16_t id = flow_label_pop(&work);
-    shell_budget_two_t history = in[id];
-    if (!shell_budget_two_visit(&history, labels[id]))
+  flow_scheduled_work_t work;
+  flow_scheduled_work_start(&work, graph->point_count, start, NULL);
+  while (work.work.count) {
+    uint16_t id = flow_label_pop(&work.work);
+    if (!flow_label_two_step(graph, id, labels, in, &seen, &work))
       return id;
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-    for (uint16_t e = 0; e < next.count; ++e) {
-      uint16_t to = next.points[e];
-      if (flow_budget_join(in, &seen, to, history))
-        flow_label_push(&work, to);
-    }
   }
   return SHELL_FLOW_NO_POINT;
 }
@@ -1098,17 +1114,9 @@ uint16_t shell_flow_label_third_distinct_components(
   flow_scheduled_work_t work;
   flow_scheduled_work_start(&work, graph->point_count, start, index);
   uint16_t at;
-  while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
-    shell_budget_two_t history = in[at];
-    if (!shell_budget_two_visit(&history, labels[at]))
+  while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
+    if (!flow_label_two_step(graph, at, labels, in, &seen, &work))
       return at;
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
-    for (uint16_t e = 0; e < next.count; ++e) {
-      uint16_t to = next.points[e];
-      if (flow_budget_join(in, &seen, to, history))
-        flow_scheduled_queue(&work, to);
-    }
-  }
   return SHELL_FLOW_NO_POINT;
 }
 
