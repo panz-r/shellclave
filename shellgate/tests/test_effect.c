@@ -3214,6 +3214,8 @@ static void test_launch_environment_absence(void) {
   add_command_pattern(commands, "inspect");
   add_command_pattern(commands, "false");
   st_policy_t *worker = command_policy("build");
+  add_command_pattern(commands, "command -- build");
+  add_command_pattern(worker, "command -- build");
   add_command_pattern(commands, "command -- export *");
   add_command_pattern(commands, "builtin unset -v *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -3250,6 +3252,12 @@ static void test_launch_environment_absence(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
   check_with_limits(gate, "unset -v TRACK && inspect | [[ a == a ]] && build",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v TRACK && command -- build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo && command -- build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK; command -- build", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
   check_with_limits(gate, "export -n TRACK && build", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo; build", &limits,

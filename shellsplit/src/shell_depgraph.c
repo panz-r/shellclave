@@ -14070,7 +14070,7 @@ static SHELL_NONNULL(1) uint16_t
       cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count ||
       !cmd->tokens[head] || !cmd->token_lens[head])
     return SHELL_DEP_ENV_OPAQUE;
-  if (dep_direct_external(cmd))
+  if (cmd->status_search_return || dep_direct_external(cmd))
     return SHELL_DEP_ENV_EXTERNAL;
 
   /* Only these reached Bash builtins can establish a scalar transfer.

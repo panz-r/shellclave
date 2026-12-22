@@ -6053,7 +6053,10 @@ static shell_flow_env_presence_t last_export(const char *source,
 
   uint16_t at = phases.invocation[phases.invocation_count - 1u];
   const shell_dep_cmd_t *owner = &graph.nodes[flow.points[at].owner].cmd;
-  CHECK(owner->token_lens[0] == 5 && !memcmp(owner->tokens[0], "build", 5));
+  CHECK(owner->effective_command_known);
+  unsigned head = owner->effective_command_token;
+  CHECK(owner->token_lens[head] == 5 &&
+        !memcmp(owner->tokens[head], "build", 5));
   CHECK(owner->status_env == SHELL_DEP_ENV_EXTERNAL);
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
@@ -6427,6 +6430,24 @@ static void wrapped_mask_redirect_failure(void) {
   CHECK(got.set == 077 && got.clear == 0700);
 }
 
+static void searched_launch_environment(void) {
+  CHECK(last_export("export TRACK=demo && command -- build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset -v TRACK && builtin command -- build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("unset -v TRACK && command -- inspect >receipt; build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("unset -v TRACK && command -- inspect >receipt && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && command -- inspect; command build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export(
+            "export TRACK=demo && { command -- inspect >receipt; } && build",
+            "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK=demo; command -p build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+}
+
 static void env_join_and_key_isolation(void) {
   CHECK(last_export("if probe; then export TRACK=first; else "
                     "export TRACK=second; fi && build",
@@ -6618,6 +6639,7 @@ int main(void) {
   wrapped_env_capture_boundary();
   wrapped_mask_opaque_then_reset();
   wrapped_mask_redirect_failure();
+  searched_launch_environment();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
   env_opaque_state_boundaries();
