@@ -96,3 +96,12 @@ check_attempts("<A><A>"
   [=[if true; then printf '<%s>' A; else printf '<%s>' A; fi; printf '<%s>' A]=])
 check_attempts("<A><B><A>"
   [=[printf '<%s>' A; if false; then printf '<%s>' A; else printf '<%s>' B; fi; printf '<%s>' A]=])
+
+# A fourth attempt may follow either arm of a longer workflow, but an
+# exit from the longer arm can keep both concrete routes within budget.
+check_attempts("<A><A><A><A>"
+  [=[printf '<%s>' A; if true; then printf '<%s>' A; printf '<%s>' A; else printf '<%s>' B; fi; printf '<%s>' A]=])
+check_attempts("<A><B><A>"
+  [=[printf '<%s>' A; if false; then printf '<%s>' A; printf '<%s>' A; else printf '<%s>' B; fi; printf '<%s>' A]=])
+check_attempts("<A><A><A>"
+  [=[printf '<%s>' A; if true; then printf '<%s>' A; printf '<%s>' A; exit 0; else printf '<%s>' B; fi; printf '<%s>' A]=])

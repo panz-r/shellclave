@@ -6044,6 +6044,36 @@ static void test_configurable_attempt_limit(void) {
   check(gate, lexical, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
   rule.first = keyed;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  check(gate,
+        "submit_job A; if probe; then submit_job A; submit_job A; "
+        "else submit_job A; submit_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit_job A; if probe; then submit_job A; submit_job A; "
+        "else submit_job B; fi; submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  check(gate,
+        "submit_job A; if probe; then submit_job A; submit_job A; exit 0; "
+        "else submit_job B; fi; submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate, "submit_job A || submit_job A || submit_job A || submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  check(gate, "submit_job A; submit_job A; submit_job A; true || submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit_job A; submit_job A; submit_job A; true <settings || "
+        "submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  check(gate, "submit_job A; submit_job A; submit_job A; false && submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate, "submit_job \"$key\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  check(gate, "exit 0; submit_job \"$key\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job A | submit_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        985);
+  check(gate, "true | probe", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
