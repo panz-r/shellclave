@@ -417,15 +417,20 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
   }
 }
 
+static SHELL_NONNULL(2, 3) void flow_component_reset(
+    uint16_t n, uint16_t *discovery, shell_flow_components_t *out) {
+  memset(discovery, 0, n * sizeof(*discovery));
+  memset(out->component, 0xff, n * sizeof(*out->component));
+  memset(out->cyclic.bits, 0, (n + 7u) / 8u);
+  out->count = out->offsets[0] = 0;
+}
+
 void shell_flow_components_build(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  shell_flow_components_t *out) {
   uint16_t n = graph->point_count, serial = 0, members = 0;
   uint16_t discovery[SHELL_FLOW_MAX_POINTS];
-  memset(discovery, 0, n * sizeof(*discovery));
-  memset(out->component, 0xff, n * sizeof(*out->component));
-  memset(out->cyclic.bits, 0, (n + 7u) / 8u);
-  out->count = out->offsets[0] = 0;
+  flow_component_reset(n, discovery, out);
   for (uint16_t v = 0; v < n; ++v)
     if (!discovery[v] && shell_flow_point_contains(reached, v))
       flow_component_search(graph, v, discovery, out, &serial, &members);
