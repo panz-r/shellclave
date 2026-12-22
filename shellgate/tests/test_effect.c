@@ -1478,6 +1478,14 @@ static void test_cleanup_attempt(void) {
       .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "make_token scratch && { if probe; then true; else false; fi;"
+        " clear_token scratch; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "make_token scratch && { if probe; then exit 0; else true; fi;"
+        " clear_token scratch; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
   const char *const covered[] = {
       "clear_token scratch",
       "make_token other",
@@ -1851,6 +1859,14 @@ static void test_two_file_budget(void) {
       .action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then { discard_item a; true; }; "
+        "else { discard_item b; true; }; fi; discard_item c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then { discard_item a; discard_item b; }; "
+        "else { discard_item b; true; }; fi; discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
   const char *const covered[] = {
       "probe",
       "discard_item a; discard_item b",
@@ -2142,6 +2158,14 @@ static void test_command_retry_class(void) {
   check(gate, "publish new; ! (( 1 )) >receipt && submit new",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "publish new; ! (( 0 )) >receipt && submit new",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 403);
+  check(gate,
+        "if probe; then { publish new; true; }; "
+        "else { submit new; true; }; fi; publish deduplicated",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then { publish new; true; }; "
+        "else { submit new; true; }; fi; submit new",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 403);
   rule.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -3389,6 +3413,14 @@ static void test_launch_environment_absence(void) {
                     "unset -v TRACK; fi && build",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
 
+  check_with_limits(gate,
+                    "if probe; then { unset -v TRACK && command -- build; };"
+                    " else { export -n TRACK && command -- build; }; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then { unset -v TRACK && command -- build; };"
+                    " else { export TRACK=demo && command -- build; }; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
   sg_effect_rule_t many[128];
   for (size_t j = 0; j < sizeof many / sizeof *many; ++j) {
     many[j] = rule;
