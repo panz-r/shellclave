@@ -132,9 +132,22 @@ static bool node_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND;
 }
 
-static bool file_kind(sg_effect_kind_t kind) {
+static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_FILE_OUTPUT ||
-         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND || file_operand_kind(kind);
+         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND;
+}
+
+static bool file_kind(sg_effect_kind_t kind) {
+  return graph_file_kind(kind) || file_operand_kind(kind);
+}
+
+static sg_effect_path_match_t
+scope_path_match(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+    return SG_EFFECT_PATH_IN_TREE;
+  return graph_file_kind(clause->kind)
+             ? (sg_effect_path_match_t)clause->file_path_match
+             : SG_EFFECT_PATH_EXACT;
 }
 
 /* Paths in the plan are lexical keys, not shell words or filesystem paths
@@ -311,8 +324,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_INHERITED_STDIN ||
       c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
     return c->owner_policy && !c->path && !c->path_length;
-  return file_kind(c->kind) &&
-         (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
+  if (!file_kind(c->kind))
+    return false;
+  sg_effect_path_match_t match = scope_path_match(c);
+  if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
+    return false;
+  bool tree = match != SG_EFFECT_PATH_EXACT;
+  return c->path ? valid_path_components(c->path, c->path_length, tree)
+                 : !tree && !c->path_length;
 }
 
 /* A no-join unary rule has no second selector or borrowed model. */
@@ -929,14 +948,14 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                        const sg_effect_clause_t *c) {
   if (length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_TREE) {
+  sg_effect_path_match_t mode = scope_path_match(c);
+  if (mode != SG_EFFECT_PATH_EXACT) {
     if (parent)
       return FACT_UNKNOWN;
     size_t root = c->path_length;
-    return length >= root && !memcmp(path, c->path, root) &&
-                   (length == root || root == 1 || path[root] == '/')
-               ? FACT_YES
-               : FACT_NO;
+    bool inside = length >= root && !memcmp(path, c->path, root) &&
+                  (length == root || root == 1 || path[root] == '/');
+    return inside == (mode == SG_EFFECT_PATH_IN_TREE) ? FACT_YES : FACT_NO;
   }
   return length == c->path_length && !memcmp(path, c->path, length) ? FACT_YES
                                                                     : FACT_NO;

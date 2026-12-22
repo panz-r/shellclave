@@ -350,6 +350,12 @@ typedef struct {
   bool from_end;
 } sg_effect_operand_model_t;
 
+typedef enum {
+  SG_EFFECT_PATH_EXACT = 0,
+  SG_EFFECT_PATH_IN_TREE,
+  SG_EFFECT_PATH_OUTSIDE_TREE,
+} sg_effect_path_match_t;
+
 typedef struct {
   sg_effect_kind_t kind;
   union {
@@ -357,6 +363,12 @@ typedef struct {
     uint16_t required_umask;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
+    /* sg_effect_path_match_t for retained file reads and outputs.
+     * Tree modes require a canonical absolute root without parent
+     * components. Unknown identities and retained parent components
+     * are unknown in either tree mode. Exact matching is the default.
+     * This is lexical membership, not on-disk containment. */
+    uint16_t file_path_match;
   };
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
