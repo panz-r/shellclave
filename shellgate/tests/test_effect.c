@@ -8059,6 +8059,52 @@ static void test_output_open_cleanup(void) {
                     SG_VERDICT_DENY, 4821);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(private_emit);
+
+  const char stale[] = ": >scratch 1>&-; clear_token scratch";
+  CHECK(shell_dep_graph_parse(stale, sizeof stale - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t unproved_capture;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &unproved_capture) == SG_OK);
+  CHECK(unproved_capture.status == SG_EFFECT_UNKNOWN &&
+        unproved_capture.verdict == SG_VERDICT_DENY &&
+        unproved_capture.rule_id == 4821 &&
+        unproved_capture.first_owner == UINT32_MAX &&
+        unproved_capture.first_edge == UINT32_MAX);
+  check_with_limits(gate, stale, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *async = "emit row >scratch & clear_token scratch";
+  CHECK(shell_dep_graph_parse(async, strlen(async), "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check_with_limits(gate, async, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    4821);
+  check_with_limits(gate, ": >\"$target\"; clear_token scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  check_with_limits(gate, "emit row >other & clear_token scratch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.second.path = "/project/other";
+  invalid.second.path_length = sizeof("/project/other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = invalid.second.path = NULL;
+  invalid.first.path_length = invalid.second.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.operand_model = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, ">scratch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4821);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
