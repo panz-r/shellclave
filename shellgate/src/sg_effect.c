@@ -3290,8 +3290,14 @@ static SHELL_NONNULL(1,
           equal_operand_model(a->operand_model, b->operand_model));
 }
 
+/* On the fourth distinct cold proof the schedule supersedes the tiny
+ * singleton cache, so no eviction or graph-sized initialization is needed. */
+enum { ROUTE_LABEL_ORDER_AFTER_MISSES = 4 };
+
 typedef struct {
   shell_flow_schedule_t value;
+  uint16_t singleton_point[ROUTE_LABEL_ORDER_AFTER_MISSES - 1];
+  uint8_t singleton_count, singleton_cyclic, cold_route_misses;
   bool ready;
 } flow_schedule_cache_t;
 
@@ -3313,13 +3319,17 @@ static SHELL_NONNULL(1) const shell_flow_order_t *cached_flow_order(
 typedef struct {
   route_label_memo_t memo;
   const sg_effect_clause_t *selector;
-  uint8_t selected_labels, unresolved_owner, two_target_misses;
+  uint8_t selected_labels, unresolved_owner;
   uint16_t only_occurrence; /* NO_POINT unless exactly one is selected. */
 } route_label_index_t;
 
-/* Most evaluations use few distinct selectors. Build the order only
- * after several uncached two-target proofs, or as soon as retry needs it. */
-enum { ROUTE_LABEL_ORDER_AFTER_MISSES = 4 };
+static inline SHELL_NONNULL(1, 2, 3) void record_cold_route_proof(
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    flow_schedule_cache_t *schedule) {
+  if (!schedule->ready &&
+      ++schedule->cold_route_misses == ROUTE_LABEL_ORDER_AFTER_MISSES)
+    ensure_flow_schedule(flow, reached, schedule);
+}
 
 /* Labels are assigned by first occurrence, so their equality pattern is
  * sufficient. Different questions about the same labels are independent. */
@@ -3332,17 +3342,21 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   route_label_memo_t *memo = &index->memo;
   uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
-    if (query == ROUTE_LABEL_DISTINCT_TWO && !schedule->ready &&
-        ++index->two_target_misses == ROUTE_LABEL_ORDER_AFTER_MISSES)
-      ensure_flow_schedule(flow, reached, schedule);
+    if (query == ROUTE_LABEL_DISTINCT_TWO)
+      record_cold_route_proof(flow, reached, schedule);
     uint16_t witness;
-    if (query == ROUTE_LABEL_DISTINCT)
-      witness = cached_flow_order(schedule)
-                    ? shell_flow_label_conflict_ordered(
-                          flow, &schedule->value.order, memo->labels)
-                    : shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID,
-                                                memo->labels);
-    else if (cached_flow_order(schedule))
+    if (query == ROUTE_LABEL_DISTINCT) {
+      if (cached_flow_order(schedule))
+        witness = shell_flow_label_conflict_ordered(
+            flow, &schedule->value.order, memo->labels);
+      else if (schedule->ready)
+        witness = shell_flow_label_conflict_components(
+            flow, &schedule->value.components, SHELL_FLOW_ENTRY_ID,
+            memo->labels);
+      else
+        witness =
+            shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
+    } else if (cached_flow_order(schedule))
       witness = shell_flow_label_third_distinct_ordered(
           flow, &schedule->value.order, memo->labels);
     else if (schedule->ready)
@@ -3357,6 +3371,31 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return memo->witness[query];
 }
 
+/* Revisiting one point on a graph walk is equivalent to belonging to a
+ * cyclic component. This fact depends on topology, not the policy selector
+ * or the retry limit. Before promotion remember it across selector changes. */
+static SHELL_NONNULL(1, 2, 3) bool route_point_can_repeat(
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    flow_schedule_cache_t *schedule, uint16_t at) {
+  if (!schedule->ready) {
+    for (unsigned i = 0; i < schedule->singleton_count; ++i)
+      if (schedule->singleton_point[i] == at)
+        return (schedule->singleton_cyclic & (1u << i)) != 0;
+    record_cold_route_proof(flow, reached, schedule);
+    if (!schedule->ready) {
+      bool cyclic = shell_flow_reaches_after_edge(flow, at, at);
+      unsigned i = schedule->singleton_count++;
+      schedule->singleton_point[i] = at;
+      schedule->singleton_cyclic |= (uint8_t)((unsigned)cyclic << i);
+      return cyclic;
+    }
+  }
+  if (schedule->value.acyclic)
+    return false;
+  const shell_flow_components_t *components = &schedule->value.components;
+  return shell_flow_component_is_cyclic(components, components->component[at]);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_route_repeat(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
@@ -3368,15 +3407,9 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   if (!(memo->known & bit)) {
     if (index->only_occurrence != SHELL_FLOW_NO_POINT) {
       uint16_t at = index->only_occurrence;
-      bool repeats = false;
-      if (schedule->ready && !schedule->value.acyclic) {
-        const shell_flow_components_t *components = &schedule->value.components;
-        repeats = shell_flow_component_is_cyclic(components,
-                                                 components->component[at]);
-      } else if (!schedule->ready) {
-        repeats = shell_flow_reaches_after_edge(flow, at, at);
-      }
-      memo->witness[query] = repeats ? at : SHELL_FLOW_NO_POINT;
+      memo->witness[query] = route_point_can_repeat(flow, reached, schedule, at)
+                                 ? at
+                                 : SHELL_FLOW_NO_POINT;
     } else {
       ensure_flow_schedule(flow, reached, schedule);
       bool two = query == ROUTE_LABEL_REPEAT_TWO;
@@ -4410,7 +4443,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   route_labels.memo.known = 0;
   flow_schedule_cache_t schedule;
   schedule.ready = false;
-  route_labels.two_target_misses = 0;
+  schedule.cold_route_misses = 0;
+  schedule.singleton_count = schedule.singleton_cyclic = 0;
   route_labels.selector = NULL;
   freshness_index_t freshness;
   freshness.path = NULL;
