@@ -2316,6 +2316,21 @@ static void source_long_utf8_patterns(void) {
   shell_source_operation_end();
 }
 
+/* Keep at least 32 bytes in each scan so both skip ordinary runs.
+ * Only the colon outside the ternary separates offset from length. */
+static void source_substring_long_arithmetic(void) {
+  static const char expression[] = "1 + 0 + 0 + 0 + 0 + 0 + (1 ? 1 : 2):"
+                                   "2 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 1";
+  size_t offset, length;
+  bool negative, bounded, negative_length;
+  shell_source_operation_begin(expression, sizeof(expression) - 1);
+  CHECK(shell_scalar_constant_substring(expression, sizeof(expression) - 1, 0,
+                                        &offset, &negative, &bounded, &length,
+                                        &negative_length));
+  CHECK(offset == 2 && !negative && bounded && length == 3 && !negative_length);
+  shell_source_operation_end();
+}
+
 /* Scalar admission can run during graph lowering with a partially spent
  * budget. Its successful result must represent completed verification. */
 static void source_scalar_operand_cutoffs(void) {
@@ -4641,7 +4656,7 @@ static void source_builtin_long_projection_cutoffs(void) {
 static void source_heredoc_lookup_scratch_lifetimes(void) {
   static const char *const words[] = {
       "\"$(cat <<'E'\nx\nE\n)\"", "$(cat <<'E'\nx\nE\n)", "$(cat <<E\nx\nE\n)",
-      "@($(cat <<'E'\nx\nE\n)|x)"};
+      "@($(cat <<'E'\nx\nE\n)|x)", "$(cat <<$(echo E)\nx\n$(echo E)\n)"};
   for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
     size_t length = strlen(words[i]), position = 0;
     shell_source_pending_heredoc_t pending;
@@ -15092,6 +15107,7 @@ static int run_source(int argc, char **argv) {
   case_graph_dispatch();
   case_work_limit();
   source_long_utf8_patterns();
+  source_substring_long_arithmetic();
   source_scalar_operand_cutoffs();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_composed_emission_contract());
