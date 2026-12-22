@@ -8342,7 +8342,89 @@ static void bounded_occurrence_second_bank(void) {
   }
 }
 
+/* Search the product graph of one selected label and concrete attempt
+ * count. Unlike the solver this neither merges alternatives nor condenses
+ * cycles, and it records all points that can be the crossing observation. */
+enum { ATTEMPT_ORACLE_POINTS = 36 };
+
+static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
+                                   uint16_t root, const uint8_t *labels,
+                                   uint8_t limit, bool *witness) {
+  enum { COUNTS = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u };
+  for (uint8_t key = 1; key <= 3; ++key) {
+    struct pair {
+      uint16_t point;
+      uint8_t count;
+    };
+    struct pair queue[ATTEMPT_ORACLE_POINTS * COUNTS] = {{root, 0}};
+    bool seen[ATTEMPT_ORACLE_POINTS][COUNTS] = {{false}};
+    unsigned end = 1;
+    seen[root][0] = true;
+    for (unsigned j = 0; j < end; ++j) {
+      uint16_t at = queue[j].point;
+      unsigned count = queue[j].count + (labels[at] == key);
+      if (count > limit) {
+        witness[at] = true;
+        /* A later point can also witness the bound. Count saturation keeps
+         * that suffix reachable without growing the oracle's state space. */
+        count = limit;
+      }
+      const shell_flow_point_t *point = &graph->points[at];
+      for (uint8_t e = 0; e < point->successor_count; ++e) {
+        uint16_t to = point->successor[e];
+        if (!seen[to][count]) {
+          seen[to][count] = true;
+          queue[end++] = (struct pair){to, (uint8_t)count};
+        }
+      }
+    }
+  }
+}
+
+static void bounded_occurrence_product_oracle(void) {
+
+  uint32_t random_state = UINT32_C(0xb35202e1);
+  unsigned acyclic = 0, cyclic = 0;
+  for (unsigned sample = 0; sample < 2400; ++sample) {
+    shell_flow_graph_t graph = {.point_count = 1u + next_random(&random_state) %
+                                                        ATTEMPT_ORACLE_POINTS};
+    uint16_t n = graph.point_count;
+    uint8_t labels[ATTEMPT_ORACLE_POINTS];
+    for (uint16_t at = 0; at < n; ++at) {
+      labels[at] = (uint8_t)(next_random(&random_state) % 4u);
+      unsigned count = next_random(&random_state) % 3u;
+      unsigned lo = sample % 2u ? 0u : (unsigned)at + 1u;
+      if (lo == n)
+        count = 0;
+      for (unsigned e = 0; e < count; ++e) {
+        uint16_t to = lo + next_random(&random_state) % (n - lo);
+        if (!e || to != graph.points[at].successor[0])
+          graph.points[at].successor[graph.points[at].successor_count++] = to;
+      }
+    }
+    uint16_t root = next_random(&random_state) % n;
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_forward_index(&graph, root, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    acyclic += schedule.acyclic;
+    cyclic += !schedule.acyclic;
+    for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
+      bool witness[ATTEMPT_ORACLE_POINTS] = {false};
+      bounded_attempt_oracle(&graph, root, labels, limit, witness);
+      uint16_t got =
+          shell_flow_label_attempt_limit(&graph, &schedule, labels, limit);
+      bool expected = false;
+      for (uint16_t at = 0; at < n; ++at)
+        expected |= witness[at];
+      CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);
+    }
+  }
+  CHECK(acyclic >= 1200 && cyclic >= 100);
+}
+
 int main(void) {
+  bounded_occurrence_product_oracle();
   bounded_occurrence_second_bank();
   bounded_occurrence_disconnected();
   bounded_occurrence_cycles();
