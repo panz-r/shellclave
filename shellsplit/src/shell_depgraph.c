@@ -7310,6 +7310,26 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   return affected;
 }
 
+/* Reduce one ordinary redirect in lexical order. The cursor consumes the
+ * operand only when the redirect is certified (or decoded as a local op). */
+static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
+    dep_status_ordered_binding(const char *cmd, const dep_token_list_t *tokens,
+                               dep_redirect_t kind, uint32_t *index, bool local,
+                               dep_setup_file_access_t *files) {
+  if (kind == DEP_REDIRECT_DUP && local && (files->read || files->write))
+    return dep_status_file_binding_operation(cmd, tokens, index, files);
+  dep_setup_bindings_t bindings =
+      *index + 1 < tokens->count
+          ? dep_status_file_bindings(&tokens->tokens[*index], kind,
+                                     &tokens->tokens[*index + 1])
+          : 0;
+  if (local)
+    dep_status_record_file_bindings(files, kind, bindings);
+  if (bindings)
+    ++*index;
+  return bindings;
+}
+
 /* An admitted document occupies an input slot in the same footprint as
  * pathname opens. The slot may not already be bound. Local operations
  * with documents still need an order-sensitive proof; the descriptor
@@ -35180,24 +35200,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       has_ordinary_redirection = true;
       node->cmd.has_redirections = true;
       if (file_redirections) {
-        if (kind == DEP_REDIRECT_DUP && local_file_bindings &&
-            (files.read || files.write)) {
-          dep_setup_bindings_t affected =
-              dep_status_file_binding_operation(cmd, tokens, &t, &files);
-          file_redirections = affected != 0;
-          redirects_fd_zero |= (affected & 1u) != 0;
-          continue;
-        }
-        dep_setup_bindings_t bindings =
-            t + 1 < tokens->count
-                ? dep_status_file_bindings(op, kind, &tokens->tokens[t + 1])
-                : 0;
-        file_redirections = bindings != 0;
-        redirects_fd_zero |= (bindings & 1u) != 0;
-        if (local_file_bindings)
-          dep_status_record_file_bindings(&files, kind, bindings);
-        if (file_redirections)
-          ++t;
+        dep_setup_bindings_t affected = dep_status_ordered_binding(
+            cmd, tokens, kind, &t, local_file_bindings, &files);
+        file_redirections = affected != 0;
+        redirects_fd_zero |= (affected & 1u) != 0;
       }
     }
     node->cmd.status_file_redirections =
