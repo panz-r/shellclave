@@ -1007,11 +1007,26 @@ typedef struct {
 /* Avoid a census when the ordinary worklist has little local work. */
 enum { FLOW_BUDGET_COMPONENT_MIN = 4 };
 
+/* The scheduler activated this component with at least one pending
+ * ingress. Fold its alternatives once, retaining the existing lattice. */
+static inline SHELL_NONNULL(1, 2) shell_budget_two_t
+    flow_budget_two_ingress(const flow_scheduled_work_t *work,
+                            const shell_budget_two_t *in) {
+  shell_budget_two_t joined = in[work->work.pending[0]];
+  for (uint16_t j = 1; j < work->work.count; ++j)
+    shell_budget_two_merge(&joined, in[work->work.pending[j]]);
+  return joined;
+}
+
 /* Called only on entry. Small components and components whose local
- * labels already exceed the bound use the exact point worklist. */
+ * labels already exceed the bound use the exact point worklist.
+ * NULL incoming selects the one-target bound. Otherwise pair_exit
+ * receives the transferred history when a compatible pair was found. */
 static inline SHELL_NONNULL(1, 2) flow_budget_component_t
     flow_budget_project_component(const flow_scheduled_work_t *work,
-                                  const uint8_t *labels, bool admit_pair) {
+                                  const uint8_t *labels,
+                                  const shell_budget_two_t *incoming,
+                                  shell_budget_two_t *pair_exit) {
   const shell_flow_components_t *index = work->components;
   uint16_t c = work->component;
   uint16_t begin = index->offsets[c], end = index->offsets[c + 1u];
@@ -1029,12 +1044,22 @@ static inline SHELL_NONNULL(1, 2) flow_budget_component_t
       observation = at;
     } else if (at_label == label) {
       observation = SHELL_FLOW_NO_POINT;
-    } else if (!admit_pair) {
-      return (flow_budget_component_t){0};
-    } else if (!second) {
+    } else {
+      if (!incoming)
+        return (flow_budget_component_t){0};
+      /* If these two labels can already exceed a possible ingress
+       * history, no additional labels can restore the batch proof. */
+      *pair_exit = flow_budget_two_ingress(work, incoming);
+      if (!shell_budget_two_visit(pair_exit, label) ||
+          !shell_budget_two_visit(pair_exit, at_label))
+        return (flow_budget_component_t){0};
       second = at_label;
-    } else if (at_label != second) {
-      return (flow_budget_component_t){0};
+      while (++j < end) {
+        uint8_t rest = labels[index->points[j]];
+        if (rest && rest != label && rest != second)
+          return (flow_budget_component_t){0};
+      }
+      break;
     }
   }
   return (flow_budget_component_t){.members = index->points + begin,
@@ -1096,7 +1121,7 @@ static inline SHELL_NONNULL(1, 4) uint16_t
   } else {
     while (flow_scheduled_ready(&work)) {
       flow_budget_component_t component =
-          flow_budget_project_component(&work, labels, false);
+          flow_budget_project_component(&work, labels, NULL, NULL);
       if (component.count &&
           flow_budget_one_sparse(graph, &work, component, in, &id)) {
         if (id != SHELL_FLOW_NO_POINT)
@@ -1220,16 +1245,19 @@ shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
 static inline SHELL_NONNULL(1, 2, 4, 5, 6) bool flow_budget_two_sparse(
     const shell_flow_graph_t *graph, flow_scheduled_work_t *work,
     flow_budget_component_t component, shell_budget_two_t *in,
-    shell_flow_point_set_t *seen, uint16_t *witness) {
-  shell_budget_two_t joined = in[work->work.pending[0]];
-  for (uint16_t j = 1; j < work->work.count; ++j)
-    shell_budget_two_merge(&joined, in[work->work.pending[j]]);
-  if (!shell_budget_two_visit(&joined, component.label) ||
-      !shell_budget_two_visit(&joined, component.second)) {
-    if (component.observation == SHELL_FLOW_NO_POINT || component.second)
-      return false;
-    *witness = component.observation;
-    return true;
+    shell_flow_point_set_t *seen, uint16_t *witness,
+    const shell_budget_two_t *pair_exit) {
+  shell_budget_two_t joined;
+  if (component.second)
+    joined = *pair_exit;
+  else {
+    joined = flow_budget_two_ingress(work, in);
+    if (!shell_budget_two_visit(&joined, component.label)) {
+      if (component.observation == SHELL_FLOW_NO_POINT)
+        return false;
+      *witness = component.observation;
+      return true;
+    }
   }
   /* Component zero is a sink in the existing reverse topological
    * numbering. Its observation can still witness a violation. */
@@ -1253,11 +1281,13 @@ uint16_t shell_flow_label_third_distinct_components(
   flow_scheduled_work_t work;
   flow_scheduled_work_start(&work, graph->point_count, start, index);
   while (flow_scheduled_ready(&work)) {
+    shell_budget_two_t pair_exit;
     flow_budget_component_t component =
-        flow_budget_project_component(&work, labels, true);
+        flow_budget_project_component(&work, labels, in, &pair_exit);
     uint16_t witness;
     if (component.count &&
-        flow_budget_two_sparse(graph, &work, component, in, &seen, &witness)) {
+        flow_budget_two_sparse(graph, &work, component, in, &seen, &witness,
+                               &pair_exit)) {
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
       continue;
