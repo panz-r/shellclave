@@ -3675,6 +3675,14 @@ static void test_requested_file_tree(void) {
         SG_VERDICT_DENY, 14999);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  check(gate, "archive_tool unpack '--output=stage/a b'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_tool unpack --output=stage/a\\ b", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_tool unpack '--output=stage/a b/../c'",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack '--output=stage a/b'", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 161);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(scope);
@@ -9087,6 +9095,48 @@ resolve_effect_fields(const shell_expand_word_request_t *request,
   return SHELL_EXPAND_RESOLVED;
 }
 
+static void test_expanded_file_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("archive_tool unpack * tail");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("archive_tool"),
+      .operand_prefix = OPERAND_TEXT("--output="),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 7044,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_IN_TREE,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  const char source[] = "archive_tool $fields tail";
+  size_t size = sg_gate_evaluate_size_hint(sizeof source - 1u);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  field_resolution_t fields = {.argv = "6:unpack,16:--output=stage/x,"};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+  fields.argv = "6:unpack,20:--output=elsewhere/x,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == rule.id && fields.calls == 2);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_expanded_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -10490,6 +10540,7 @@ int main(void) {
   test_effect_argument_view();
   test_occurrence_local_effect_arguments();
   test_declared_expanded_operand();
+  test_expanded_file_tree();
   test_declared_data_argument();
   test_expanded_data_argument();
   test_declared_source_fields();
