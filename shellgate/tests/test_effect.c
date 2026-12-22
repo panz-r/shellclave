@@ -9205,7 +9205,60 @@ static void test_pipe_run_trailing_different_scope(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_run_rank_boundary(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[] = {
+      pipeline_failure_rule(commands, SG_VERDICT_REVIEW, 4500),
+      pipeline_failure_rule(commands, SG_VERDICT_REVIEW, 4501),
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4507),
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4506),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4506);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4506);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_phase_boundary(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[20];
+  for (size_t j = 0; j < 20; ++j)
+    rules[j] =
+        j < 10
+            ? pipeline_failure_rule(commands, SG_VERDICT_DENY, 4600 + j)
+            : pipeline_setup_failure_rule(commands, SG_VERDICT_DENY, 4600 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 20) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4600);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4610);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_grade_boundary(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[30];
+  for (size_t j = 0; j < 30; ++j)
+    rules[j] = j < 15
+                   ? pipeline_failure_rule(commands, SG_VERDICT_DENY, 4700 + j)
+                   : pipeline_masking_proof_rule(commands, SG_VERDICT_DENY,
+                                                 4700 + j, false);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 30) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4715);
+  check(gate, "false | [[ -e probe ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4700);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_run_grade_boundary();
+  test_pipe_run_phase_boundary();
+  test_pipe_run_rank_boundary();
   test_pipe_run_trailing_different_scope();
   test_pipe_run_proved_id_order();
   test_pipe_run_id_order();
