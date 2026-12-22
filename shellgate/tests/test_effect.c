@@ -8106,6 +8106,45 @@ static void test_output_open_prior_success(void) {
   check_with_limits(gate, "emit x >elsewhere", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 4820);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *emit = command_policy("emit *");
+  sg_effect_rule_t mixed[] = {rule, rule};
+  mixed[0].id = 4819;
+  mixed[0].first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = emit};
+  mixed[0].outcome = SG_VERDICT_NEEDS_REASON;
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check_with_limits(gate, "verify a && emit x >tree/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify a; emit x >tree/out", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  mixed[0].outcome = SG_VERDICT_DENY;
+  mixed[1].outcome = SG_VERDICT_NEEDS_REASON;
+  check_with_limits(gate, "verify a >tree/self-log && emit x", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check_with_limits(gate, "verify a >tree/self-log && emit x", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_NEEDS_REASON, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(emit);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  }
+  large[RULES - 1u].first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate, "verify a; emit x >tree/out", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(gate, "verify a && emit x >tree/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);

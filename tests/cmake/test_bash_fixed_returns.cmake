@@ -172,4 +172,12 @@ check_return(0 FALSE "unset -v FIXTURE_EXPORT; export FIXTURE_EXPORT=''; \"${SHE
 check_return(0 FALSE "export FIXTURE_EXPORT=demo; export -n FIXTURE_EXPORT; [[ -v FIXTURE_EXPORT ]] && \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ ! -v FIXTURE_EXPORT ]]'")
 check_return(0 FALSE "export FIXTURE_EXPORT=demo; unset -v FIXTURE_EXPORT; [[ ! -v FIXTURE_EXPORT ]] && \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ ! -v FIXTURE_EXPORT ]]'")
 check_return(0 FALSE "unset -v FIXTURE_EXPORT; FIXTURE_EXPORT=local \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ -v FIXTURE_EXPORT ]]' && [[ ! -v FIXTURE_EXPORT ]]")
+
+# A command cannot verify its own setup, nor can a compound body.
+# A failed setup may still have truncated an earlier pathname.
+check_return(0 FALSE "printf old >prior-self; false >prior-self || :; [[ -e prior-self && ! -s prior-self ]]")
+check_return(0 FALSE "printf old >prior-group; { false; } >prior-group || :; [[ -e prior-group && ! -s prior-group ]]")
+check_return(0 FALSE "false && : >prior-skipped; [[ ! -e prior-skipped ]]")
+check_return(0 TRUE ": >prior-first >missing-dir/prior-fail || :; [[ -e prior-first ]]")
+check_return(0 FALSE "true && : >prior-guarded; [[ -e prior-guarded ]]")
 file(REMOVE_RECURSE "${fixture}")
