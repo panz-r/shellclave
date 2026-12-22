@@ -1790,7 +1790,9 @@ typedef struct {
    * live for one evaluation and are independent of prefix profile order. */
   env_inherited_entry_t inherited[2];
   bool inherited_ready;
+  bool presence_ready;
   uint8_t last_inherited;
+  shell_flow_owner_set_t presence;
 } env_prefix_index_t;
 
 /* A single graph census collects the rightmost explicit assignment per
@@ -1837,6 +1839,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   if (count > 1)
     memset(index->effective, 0, graph->node_count * sizeof(*index->effective));
   index->inherited_ready = false;
+  index->presence_ready = false;
   index->agreement_ready = false;
   return SG_OK;
 }
@@ -1869,16 +1872,10 @@ static SHELL_NONNULL(2) fact_truth_t
  * the exhausted suffix as before, but without one branch per skipped node.
  * A NULL index retains every occurrence and charges one node at a time. */
 static SHELL_NONNULL(3, 4) uint32_t
-    next_effect_owner(const shell_flow_command_index_t *index,
-                      uint32_t node_count, uint32_t *next, uint32_t *visits) {
-  if (*next == node_count)
-    return EFFECT_OWNER_END;
-  uint32_t owner = *next;
-  if (index) {
-    owner = shell_flow_command_next_invoked(index, (uint8_t)owner);
-    if (owner == SHELL_FLOW_NO_OWNER)
-      owner = node_count;
-  }
+    charge_effect_owner(uint32_t owner, uint32_t node_count, uint32_t *next,
+                        uint32_t *visits) {
+  if (owner == SHELL_FLOW_NO_OWNER)
+    owner = node_count;
   uint32_t end = owner + (owner < node_count);
   uint32_t charge = end - *next;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -1886,6 +1883,16 @@ static SHELL_NONNULL(3, 4) uint32_t
   *visits += charge;
   *next = end;
   return owner == node_count ? EFFECT_OWNER_END : owner;
+}
+
+static SHELL_NONNULL(3, 4) uint32_t
+    next_effect_owner(const shell_flow_command_index_t *index,
+                      uint32_t node_count, uint32_t *next, uint32_t *visits) {
+  if (*next == node_count)
+    return EFFECT_OWNER_END;
+  uint32_t owner =
+      index ? shell_flow_command_next_invoked(index, (uint8_t)*next) : *next;
+  return charge_effect_owner(owner, node_count, next, visits);
 }
 
 /* Derived only from the reached phase projection. A zero intersection
@@ -2315,6 +2322,34 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) const shell_flow_env_index_t *memo_env_flow(
   return &entry->flow;
 }
 
+static inline SHELL_NONNULL(1) uint8_t
+    launch_env_state(const env_prefix_index_t *index,
+                     const shell_flow_env_index_t *inherited, uint32_t owner) {
+  return index->latest[0][owner] ? SHELL_FLOW_ENV_PRESENT
+         : inherited             ? inherited->launch[owner]
+                                 : SHELL_FLOW_ENV_UNKNOWN;
+}
+
+/* Presence uses the same predicate as REQUIRE, projected once for the
+ * active name. A fallback graph contributes certified explicit prefixes
+ * only; a modeled graph also supplies inherited state and reachability. */
+static SHELL_NONNULL(3) void prepare_env_presence(
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *reachable,
+    env_prefix_index_t *index, const shell_flow_env_index_t *inherited,
+    uint32_t node_count) {
+  if (index->presence_ready)
+    return;
+  memset(&index->presence, 0, sizeof index->presence);
+  uint32_t count = flow ? reachable->invocation_count : node_count;
+  for (uint32_t j = 0; j < count; ++j) {
+    uint8_t owner =
+        flow ? flow->points[reachable->invocation[j]].owner : (uint8_t)j;
+    if (launch_env_state(index, inherited, owner) == SHELL_FLOW_ENV_PRESENT)
+      shell_flow_owner_insert(&index->presence, owner);
+  }
+  index->presence_ready = true;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -2348,9 +2383,17 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       inherited = &index->inherited[index->last_inherited].flow;
     }
   }
+  bool presence_only = need_absence && proof_only;
+  if (presence_only)
+    prepare_env_presence(flow, reachable, index, inherited, graph->node_count);
   uint32_t next = 0;
-  for (;;) {
-    uint32_t i = next_effect_owner(reachable, graph->node_count, &next, visits);
+  while (next < graph->node_count) {
+    uint32_t i =
+        presence_only
+            ? charge_effect_owner(
+                  shell_flow_owner_next(&index->presence, (uint8_t)next),
+                  graph->node_count, &next, visits)
+            : next_effect_owner(reachable, graph->node_count, &next, visits);
     if (i == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (i == EFFECT_OWNER_END)
@@ -2360,10 +2403,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t predicate;
-    if (need_absence) {
-      uint8_t state = index->latest[0][i] ? SHELL_FLOW_ENV_PRESENT
-                      : inherited         ? inherited->launch[i]
-                                          : SHELL_FLOW_ENV_UNKNOWN;
+    if (presence_only) {
+      predicate = FACT_NO;
+    } else if (need_absence) {
+      uint8_t state = launch_env_state(index, inherited, i);
       predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
@@ -2387,6 +2430,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       return SG_OK;
     }
   }
+  return SG_OK;
 }
 
 /* Return the selected literal document, or NULL when an opaque or absent
