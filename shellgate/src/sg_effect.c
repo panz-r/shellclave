@@ -20,6 +20,7 @@ enum {
   SG_FLOW_KEYED_PAIR = 1u << 5,
   SG_FLOW_UMASK = 1u << 6,
   SG_FLOW_PIPE_FAILURE = 1u << 7,
+  SG_FLOW_OUTPUT_OPEN = 1u << 8,
 };
 
 typedef enum {
@@ -35,7 +36,7 @@ enum { ENV_PREFIX_WIDTH = 4 };
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
-  uint8_t flow_queries;
+  uint16_t flow_queries;
   union {
     uint8_t route_query;
     uint8_t pipeline_query;
@@ -132,9 +133,14 @@ static bool node_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND;
 }
 
+static bool output_open_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_OUTPUT_OPEN ||
+         kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+}
+
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_FILE_OUTPUT ||
-         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND;
+         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND || output_open_kind(kind);
 }
 
 static bool file_kind(sg_effect_kind_t kind) {
@@ -381,10 +387,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       file_requirement_kind(r->second.kind) ||
+      output_open_kind(r->second.kind) ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (output_open_kind(r->first.kind))
+    return (r->action == SG_EFFECT_DENY_IF ||
+            r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+           unary_effect_rule(r);
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -560,7 +571,9 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
-static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
+static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (output_open_kind(rule->first.kind))
+    return SG_FLOW_OUTPUT_OPEN;
   if (umask_kind(rule->first.kind))
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
@@ -773,10 +786,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
     }
-    if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK) {
+    if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       plan->setup_umask = true;
+    if (plan->setup_umask || output_open_kind(step->rule.first.kind))
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
-    }
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
@@ -2135,7 +2148,7 @@ typedef struct {
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
 } setup_open_index_t;
 
-/* Classify setup phases once per census. FACT_YES means an explicit
+/* Both setup consumers share one census. FACT_YES means an explicit
  * output open belongs to a reached setup, not that the open succeeds.
  * A byte-only or uncertified setup is possible, not a phase proof. */
 static SHELL_NONNULL(1, 3) void index_setup_opens(
@@ -2189,6 +2202,54 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     index->path_truth[slot] = 1u + path_test(graph, doc, clause);
   }
   return (fact_truth_t)(index->path_truth[slot] - 1u);
+}
+
+/* A setup point and an explicit open are joint evidence. The conditional
+ * finding is about that modeled setup, not guaranteed kernel execution. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+    eval_output_open(const sg_effect_step_t *step,
+                     const shell_dep_graph_t *graph,
+                     const shell_flow_command_index_t *phases,
+                     setup_open_index_t *opens,
+                     command_subject_index_t *subjects, uint32_t *visits,
+                     sg_effect_result_t *best, int *rank, bool *decided) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  if (proof_only && (!phases || !graph->output_opens_captured))
+    return SG_OK;
+  index_setup_opens(graph, phases, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    uint16_t i = opens->edges[j];
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
+        output_edge_appends(edge))
+      continue;
+    fact_truth_t truth = cached_open_scope(graph, opens, clause, j);
+    if (opens->phase_truth[j] < truth)
+      truth = (fact_truth_t)opens->phase_truth[j];
+    if (truth == FACT_NO || (truth == FACT_UNKNOWN && proof_only))
+      continue;
+    if (clause->owner_policy) {
+      sg_error_t error = SG_OK;
+      fact_truth_t subject = memoized_command_test(
+          subjects, &graph->nodes[edge->from], clause->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject < truth)
+        truth = subject;
+    }
+    consider(best, rank, step, truth, i, UINT32_MAX, edge->from, UINT32_MAX);
+    if (truth == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -5116,7 +5177,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
-    uint8_t queries = step->flow_queries;
+    uint16_t queries = step->flow_queries;
     if (queries && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
@@ -5184,6 +5245,17 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
 
+    if (queries & SG_FLOW_OUTPUT_OPEN) {
+      bool decided = false;
+      error = eval_output_open(step, graph, modeled ? &commands : NULL,
+                               &setup_opens, &subjects, &visits, &best, &rank,
+                               &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
+    }
     if (queries & SG_FLOW_UMASK) {
       if (modeled && !umask_indexed) {
         shell_flow_umask_index_build_scheduled(

@@ -293,6 +293,15 @@ typedef enum {
    * This checks the requested lexical operand, not on-disk containment,
    * filesystem identity, permissions, symlinks or utility behavior. */
   SG_EFFECT_COMMAND_FILE_IN_TREE,
+  /* Unary DENY_IF or RESTRICT_ON_MATCH. A retained output pathname open
+   * at a reached descriptor-setup phase, not a byte route or proof that
+   * the open actually runs or succeeds. The NONAPPEND form excludes
+   * append opens. Source evaluation requests output-open capture; retained
+   * callers must request capture_output_opens. A byte-only candidate or
+   * uncertified setup is unknown, never a proved finding. An optional
+   * path and file_path_match select a lexical scope. */
+  SG_EFFECT_OUTPUT_OPEN,
+  SG_EFFECT_OUTPUT_OPEN_NONAPPEND,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -363,7 +372,7 @@ typedef struct {
     uint16_t required_umask;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
-    /* sg_effect_path_match_t for retained file reads and outputs.
+    /* sg_effect_path_match_t for retained file reads, outputs and opens.
      * Tree modes require a canonical absolute root without parent
      * components. Unknown identities and retained parent components
      * are unknown in either tree mode. Exact matching is the default.
