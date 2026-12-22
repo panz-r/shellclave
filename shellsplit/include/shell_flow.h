@@ -391,6 +391,11 @@ static inline SHELL_NONNULL(1) bool shell_flow_owner_contains(
   return (set->bits[owner / 8u] & (1u << (owner % 8u))) != 0;
 }
 
+/* Return the first member at or after start in dependency owner order,
+ * or NO_OWNER. start can equal SHELL_DEP_MAX_NODES (past the end). */
+uint8_t shell_flow_owner_next(const shell_flow_owner_set_t *set, uint8_t start)
+    SHELL_NONNULL(1);
+
 typedef enum {
   SHELL_FLOW_SETUP_UNMODELED,
   SHELL_FLOW_SETUP_UNREACHED,

@@ -274,15 +274,25 @@ bool shell_flow_project_owners(const shell_flow_graph_t *graph,
   return any;
 }
 
-uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
-                                        uint8_t start) {
+static inline SHELL_NONNULL(1) uint8_t
+    flow_owner_next(const uint8_t *bits, uint8_t start) {
   unsigned byte = start / 8u, bit = start % 8u;
-  for (; byte < sizeof(index->invoked); ++byte, bit = 0) {
-    unsigned candidate = (unsigned)index->invoked[byte] & (0xffu << bit);
+  for (; byte < sizeof(((shell_flow_owner_set_t *)0)->bits); ++byte, bit = 0) {
+    unsigned candidate = (unsigned)bits[byte] & (0xffu << bit);
     if (candidate)
       return (uint8_t)(byte * 8u + shell_ctz32(candidate));
   }
   return SHELL_FLOW_NO_OWNER;
+}
+
+uint8_t shell_flow_owner_next(const shell_flow_owner_set_t *set,
+                              uint8_t start) {
+  return flow_owner_next(set->bits, start);
+}
+
+uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
+                                        uint8_t start) {
+  return flow_owner_next(index->invoked, start);
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,

@@ -8018,7 +8018,25 @@ static void pipeline_raw_failure_phase_index(void) {
   }
 }
 
+static void pipeline_failure_owner_iterator(void) {
+  shell_flow_owner_set_t owners = {0};
+  CHECK(shell_flow_owner_next(&owners, 0) == SHELL_FLOW_NO_OWNER);
+  CHECK(shell_flow_owner_next(&owners, SHELL_DEP_MAX_NODES) ==
+        SHELL_FLOW_NO_OWNER);
+  const uint8_t values[] = {0, 7, 8, 63, 64, SHELL_DEP_MAX_NODES - 1u};
+  for (size_t j = 0; j < sizeof values; ++j)
+    shell_flow_owner_insert(&owners, values[j]);
+  unsigned expected = 0;
+  for (uint8_t start = 0; start <= SHELL_DEP_MAX_NODES; ++start) {
+    while (expected < sizeof values && values[expected] < start)
+      ++expected;
+    CHECK(shell_flow_owner_next(&owners, start) ==
+          (expected < sizeof values ? values[expected] : SHELL_FLOW_NO_OWNER));
+  }
+}
+
 int main(void) {
+  pipeline_failure_owner_iterator();
   pipeline_raw_failure_phase_index();
   status_outcome_point_kinds();
   status_outcome_divided_continuations();
