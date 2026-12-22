@@ -354,7 +354,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS)
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
+      r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
 
@@ -522,6 +523,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
     return SG_FLOW_ROUTE;
   case SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS:
+  case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
     return SG_FLOW_PIPE_FAILURE;
 
   case SG_EFFECT_REQUIRE_FRESH_FILE:
@@ -4579,15 +4581,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
  * proof. Membership is retained by dependency lowering even for a run
  * whose status is not certified. A null command has no policy subject. */
 static SHELL_NONNULL(1, 2) void pipeline_unproved_owners(
-    const shell_dep_graph_t *graph, shell_flow_owner_set_t *out) {
-  memset(out, 0, sizeof *out);
+    const shell_dep_graph_t *graph,
+    shell_flow_pipeline_masking_t
+        out[static SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT]) {
+  memset(out, 0, SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT * sizeof *out);
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     const shell_dep_node_t *node = &graph->nodes[i];
-    if (node->type == SHELL_NODE_CMD &&
-        node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
-        !node->cmd.status_redirect_only &&
-        node->cmd.status_pipeline != SHELL_DEP_PIPE_STATUS_NONE)
-      shell_flow_owner_insert(out, (uint8_t)i);
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.status_redirect_only ||
+        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
+      continue;
+    shell_flow_owner_insert(&out[SHELL_FLOW_PIPELINE_RAW_FAILURE].possible,
+                            (uint8_t)i);
+    if (node->cmd.has_redirections)
+      shell_flow_owner_insert(&out[SHELL_FLOW_PIPELINE_SETUP_FAILURE].possible,
+                              (uint8_t)i);
   }
 }
 
@@ -4653,9 +4662,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   traces.replace = 0;
   prior_success_results_t results = {0};
   bool model_checked = false, modeled = false;
-  bool commands_indexed = false, pipe_failures_indexed = false;
-  shell_flow_owner_set_t pipe_failures;
-  pipeline_failure_memo_t pipeline_failure_memo = {0};
+  bool commands_indexed = false;
+  uint8_t pipe_failures_indexed = 0;
+  shell_flow_pipeline_masking_t
+      pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
+  pipeline_failure_memo_t
+      pipeline_failure_memo[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT] = {0};
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
@@ -4717,16 +4729,25 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       commands_indexed = true;
     }
     if (queries & SG_FLOW_PIPE_FAILURE) {
-      if (!pipe_failures_indexed) {
-        if (modeled)
-          shell_flow_pipeline_masked_failures(graph, &flow, &commands,
-                                              &pipe_failures);
-        else
-          pipeline_unproved_owners(graph, &pipe_failures);
-        pipe_failures_indexed = true;
+      shell_flow_pipeline_failure_phase_t phase =
+          step->rule.action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS
+              ? SHELL_FLOW_PIPELINE_SETUP_FAILURE
+              : SHELL_FLOW_PIPELINE_RAW_FAILURE;
+      uint8_t bit = (uint8_t)(1u << phase);
+      if (!(pipe_failures_indexed & bit)) {
+        if (modeled) {
+          shell_flow_pipeline_masking_build(graph, &flow, &commands, phase,
+                                            &pipe_failures[phase]);
+        } else {
+          pipeline_unproved_owners(graph, pipe_failures);
+          pipe_failures_indexed =
+              (1u << SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT) - 1u;
+        }
+        pipe_failures_indexed |= bit;
       }
-      error = eval_pipe_failures(step, graph, &pipe_failures, &subjects,
-                                 &visits, &best, &rank, &pipeline_failure_memo);
+      error = eval_pipe_failures(step, graph, &pipe_failures[phase].possible,
+                                 &subjects, &visits, &best, &rank,
+                                 &pipeline_failure_memo[phase]);
       if (error != SG_OK)
         return error;
       continue;

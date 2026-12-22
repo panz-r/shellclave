@@ -555,6 +555,14 @@ typedef enum {
    * failure, nested compound members, or the final script exit code. */
   SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS,
 
+  /* Same unary COMMAND selector shape as REQUIRE_PIPE_FAILURE_STATUS,
+   * but for a reached descriptor setup that fails before invocation.
+   * Check that its pipeline cannot report success on that route.
+   * An uncertified possible direct member with explicit setup remains
+   * UNKNOWN. This does not check raw returns, commandless stages, or
+   * whether a particular pathname open actually completes. */
+  SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
