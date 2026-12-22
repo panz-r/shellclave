@@ -4697,13 +4697,11 @@ _Static_assert((uint64_t)SG_EFFECT_MAX_RULES *SHELL_DEP_MAX_NODES <= UINT32_MAX,
 /* Filter each grade at its own confidence. A proved mask cannot make an
  * unresolved argv selector known. Memoized work and the first witness
  * are independent of the current rule’s outcome and identity. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    eval_pipe_failures(const sg_effect_step_t *step,
-                       const shell_dep_graph_t *graph,
-                       const shell_flow_owner_set_t *owners,
-                       command_subject_index_t *subjects, uint32_t *visits,
-                       sg_effect_result_t *best, int *rank,
-                       pipeline_failure_cache_t *cache, bool proved) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_owner_set_t *owners, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank,
+    pipeline_failure_cache_t *cache, bool proved, uint8_t first) {
   const st_policy_t *selector = step->rule.first.owner_policy;
   pipeline_failure_memo_t *memo = NULL;
   if (cache->entry[0].selector == selector)
@@ -4718,8 +4716,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     witness = memo->owner;
   } else {
     uint32_t before = *visits;
-    for (uint8_t owner = shell_flow_owner_next(owners, 0);
-         owner != SHELL_FLOW_NO_OWNER;
+    for (uint8_t owner = first; owner != SHELL_FLOW_NO_OWNER;
          owner = shell_flow_owner_next(owners, (uint8_t)(owner + 1u))) {
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
@@ -4765,6 +4762,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
   uint8_t pipe_failures_indexed = 0;
+  uint8_t first_pipe_failure[SG_PIPE_QUERY_COUNT];
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
@@ -4846,18 +4844,32 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
           else
             shell_flow_pipeline_masked_failures(graph, &flow, &commands,
                                                 &pipe_failures[phase].possible);
+          first_pipe_failure[phase] =
+              shell_flow_owner_next(&pipe_failures[phase].possible, 0);
+          if (plan->pipeline_proof_phases & bit)
+            first_pipe_failure[phase | SG_PIPE_PROVED] =
+                shell_flow_owner_next(&pipe_failures[phase].proved, 0);
         } else {
           pipeline_unproved_owners(graph, pipe_failures);
+          for (unsigned j = 0; j < SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT; ++j)
+            first_pipe_failure[j] =
+                shell_flow_owner_next(&pipe_failures[j].possible, 0);
           pipe_failures_indexed =
               (1u << SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT) - 1u;
         }
         pipe_failures_indexed |= bit;
       }
+      /* An empty owner set has no selector work and no possible finding. */
+      uint8_t first = first_pipe_failure[query];
+      if (first == SHELL_FLOW_NO_OWNER)
+        continue;
+
       const shell_flow_owner_set_t *owners =
           proved ? &pipe_failures[phase].proved
                  : &pipe_failures[phase].possible;
       error = eval_pipe_failures(step, graph, owners, &subjects, &visits, &best,
-                                 &rank, &pipeline_failure_cache[query], proved);
+                                 &rank, &pipeline_failure_cache[query], proved,
+                                 first);
       if (error != SG_OK)
         return error;
       continue;
