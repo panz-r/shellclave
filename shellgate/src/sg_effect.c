@@ -2998,13 +2998,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
 }
 
 /* A cut walk depends on the borrowed verifier, not the target. Preserve
- * its ordered invocation prefix and suspended cursor for another target.
+ * its ordered phase prefix and suspended cursor for another target.
  * Relative visit offsets preserve the logical work-limit boundary. */
 typedef struct {
   const st_policy_t *verifier; /* NULL until initialized. */
   shell_flow_cursor_t cursor;
-  uint16_t at[SHELL_DEP_MAX_NODES];
-  uint8_t owner[SHELL_DEP_MAX_NODES];
+  /* Shellsplit emits at most one setup and one invocation per owner. */
+  uint16_t at[2u * SHELL_DEP_MAX_NODES];
+  uint16_t point[2u * SHELL_DEP_MAX_NODES];
   uint16_t count, total;
   bool complete;
 } prior_success_trace_t;
@@ -3012,9 +3013,11 @@ typedef struct {
 /* A repeated pair has the same first witness (or none) and logical visit
  * cost. Its verdict and rule identity still belong to the current step. */
 typedef struct {
-  const st_policy_t *target, *verifier; /* target NULL until populated. */
+  const sg_effect_clause_t *target; /* NULL until populated. */
+  const st_policy_t *verifier;
   uint16_t spent;
-  uint8_t owner; /* SHELL_FLOW_NO_OWNER when there is no witness. */
+  uint16_t edge; /* UINT16_MAX if there is no edge witness. */
+  uint8_t owner; /* SHELL_FLOW_NO_OWNER when there is no owner witness. */
 } prior_success_result_t;
 
 enum { PRIOR_RESULT_SLOTS = 4 };
@@ -3025,12 +3028,21 @@ typedef struct {
 
 /* Scope-pair proofs are independent of rule rank and ID. A short exact
  * scan avoids imposing an ordering on unrelated policy pointers. */
+static SHELL_NONNULL(1,
+                     2) bool same_phase_selector(const sg_effect_clause_t *a,
+                                                 const sg_effect_clause_t *b) {
+  return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         scope_path_match(a) == scope_path_match(b) &&
+         a->path_length == b->path_length &&
+         (!a->path_length || !memcmp(a->path, b->path, a->path_length));
+}
+
 static SHELL_NONNULL(1, 2, 3) prior_success_result_t *prior_result_for(
-    prior_success_results_t *results, const st_policy_t *target,
+    prior_success_results_t *results, const sg_effect_clause_t *target,
     const st_policy_t *verifier) {
   for (uint8_t i = 0; i < PRIOR_RESULT_SLOTS; ++i)
-    if (results->entry[i].target == target &&
-        results->entry[i].verifier == verifier)
+    if (results->entry[i].verifier == verifier && results->entry[i].target &&
+        same_phase_selector(results->entry[i].target, target))
       return &results->entry[i];
   unsigned slot = results->next;
   results->next = (uint8_t)((slot + 1u) % PRIOR_RESULT_SLOTS);
@@ -3048,8 +3060,14 @@ typedef struct {
   sg_error_t error;
   command_subject_index_t *subjects;
   uint32_t visit_base;
+  /* Optional map for a setup-target query: first applicable edge by owner. */
+  const uint16_t *open_edges;
   uint8_t witness;
+  uint16_t edge;
 } prior_success_query_t;
+
+_Static_assert(SHELL_DEP_MAX_EDGES + SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
+               "prior-success memo visit cost");
 
 static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
                                                   uint8_t owner) {
@@ -3059,6 +3077,20 @@ static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
   if (q->error != SG_OK || target == FACT_NO)
     return false;
   q->witness = owner;
+  return true;
+}
+
+static SHELL_NONNULL(1,
+                     2) bool prior_success_at(prior_success_query_t *q,
+                                              const shell_flow_point_t *point) {
+  if (!q->open_edges)
+    return point->kind == SHELL_FLOW_INVOKE &&
+           prior_success_target(q, point->owner);
+  if (point->kind != SHELL_FLOW_FILE_SETUP ||
+      q->open_edges[point->owner] == UINT16_MAX)
+    return false;
+  q->witness = point->owner;
+  q->edge = q->open_edges[point->owner];
   return true;
 }
 
@@ -3079,7 +3111,8 @@ static SHELL_NONNULL(1, 2) sg_error_t
     sg_error_t error = prior_charge_through(q, t->at[i]);
     if (error != SG_OK)
       return error;
-    if (prior_success_target(q, t->owner[i]) || q->error != SG_OK)
+    const shell_flow_point_t *point = &t->cursor.graph->points[t->point[i]];
+    if (prior_success_at(q, point) || q->error != SG_OK)
       return q->error;
   }
   return prior_charge_through(q, t->total);
@@ -3087,7 +3120,7 @@ static SHELL_NONNULL(1, 2) sg_error_t
 
 static SHELL_NONNULL(1, 2) sg_error_t
     prior_success_extend(prior_success_query_t *q, prior_success_trace_t *t) {
-  /* Any suspended point was an invocation, so it follows its edges. A cut
+  /* A suspended setup or invocation follows its usual edges. A cut
    * is not a pause: use it only to advance to the next point now. */
   bool follow = true;
   for (;;) {
@@ -3101,11 +3134,12 @@ static SHELL_NONNULL(1, 2) sg_error_t
       return error;
     const shell_flow_point_t *point = &t->cursor.graph->points[id];
     follow = true;
-    if (point->kind == SHELL_FLOW_INVOKE) {
+    if (point->kind == SHELL_FLOW_INVOKE ||
+        point->kind == SHELL_FLOW_FILE_SETUP) {
       uint16_t slot = t->count++;
-      t->owner[slot] = point->owner;
+      t->point[slot] = id;
       t->at[slot] = t->total;
-      if (prior_success_target(q, point->owner) || q->error != SG_OK)
+      if (prior_success_at(q, point) || q->error != SG_OK)
         return q->error;
     } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
       fact_truth_t guard = memoized_command_test(
@@ -3152,11 +3186,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                        prior_success_traces_t *traces,
                        prior_success_results_t *results,
                        command_subject_index_t *subjects) {
-  const st_policy_t *target = step->rule.first.owner_policy;
+  const sg_effect_clause_t *target = &step->rule.first;
   const st_policy_t *verifier = step->rule.second.owner_policy;
   prior_success_result_t *memo = prior_result_for(results, target, verifier);
   uint8_t witness;
-  if (memo->target == target && memo->verifier == verifier) {
+  if (memo->target) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += memo->spent;
@@ -3194,8 +3228,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (q.error != SG_OK)
       return q.error;
     witness = q.witness;
-    *memo = (prior_success_result_t){
-        target, verifier, (uint16_t)(*visits - q.visit_base), witness};
+    *memo = (prior_success_result_t){target, verifier,
+                                     (uint16_t)(*visits - q.visit_base),
+                                     UINT16_MAX, witness};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
