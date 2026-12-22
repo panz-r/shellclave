@@ -1813,6 +1813,12 @@ static void test_two_file_budget(void) {
         "if probe; then discard_item a; else discard_item b; fi; "
         "discard_item c",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "discard_item a; discard_item b; true <settings || discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 406);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 406);
+  check(gate, "discard_item a; discard_item b; true || discard_item c",
+        SG_EFFECT_NO_MATCH, 0, 0);
   /* Use the existing predicate-pipeline status graph. A branch skipped
    * by the composite result does not consume any route's budget. */
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -2093,6 +2099,11 @@ static void test_keyed_command_retry(void) {
   check(gate, "submit_job A | submit_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         404);
   check(gate, "false && submit_job \"$key\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit_job Z; if probe; then submit_job A; exit 0; fi; submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job Z; if probe; then submit_job A; fi; submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
   model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("key=");
   model.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("key=?");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -3294,6 +3305,23 @@ static void test_launch_environment_absence(void) {
   check_with_limits(gate, "TRACK=local build", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 611);
 
+  sg_effect_rule_t combined[] = {
+      {.id = 610,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = worker},
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY},
+      rule,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then unset -v TRACK && build; "
+                    "else unset -v TRACK && build; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then unset -v TRACK && build; "
+                    "else export TRACK=demo && build; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 611);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
@@ -4663,6 +4691,15 @@ static void test_declared_key_cleanup(void) {
         "if probe; then reserve_job A && release_job B; "
         "else reserve_job B && release_job A; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  check(gate,
+        "reserve_job A; reserve_job B; "
+        "release_job A <config; release_job B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 953);
+  check(gate,
+        "reserve_job A; reserve_job B; "
+        "{ release_job A <config || release_job A; }; release_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
   clean.argument = 0;
   clean.from_end = true;
   clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");
@@ -4872,6 +4909,15 @@ static void test_declared_fresh_key(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "build_job A && { revise_job \"$id\"; send_job A; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  check(
+      gate,
+      "build_job A && build_job B && { revise_job B; send_job A; send_job B; }",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 957);
+  check(gate,
+        "build_job A && build_job B && { revise_job B; "
+        "build_job B && { send_job A; send_job B; }; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_clause_t original = rule.second;
   st_policy_t *fixed = command_policy("true A");
   const sg_effect_operand_model_t always = {
@@ -6240,6 +6286,13 @@ static void test_umask_policy(void) {
   check(gate, "umask 077; create; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         4790);
 
+  check(gate,
+        "if probe; then umask 077 && create; else umask 077 && create; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then umask 077 && create; else umask 022 && create; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4791);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);

@@ -3290,40 +3290,25 @@ static SHELL_NONNULL(1,
           equal_operand_model(a->operand_model, b->operand_model));
 }
 
-typedef enum {
-  FLOW_SCHEDULE_EMPTY,
-  FLOW_SCHEDULE_ORDER,
-  FLOW_SCHEDULE_CYCLIC,
-  FLOW_SCHEDULE_COMPONENTS,
-} flow_schedule_kind_t;
-
 typedef struct {
-  union {
-    shell_flow_order_t order;
-    shell_flow_components_t components;
-  };
-  flow_schedule_kind_t kind;
-} flow_order_cache_t;
+  shell_flow_schedule_t value;
+  bool ready;
+} flow_schedule_cache_t;
 
-static SHELL_NONNULL(1, 2, 3) void ensure_flow_order(
+static SHELL_NONNULL(1, 2, 3) void ensure_flow_schedule(
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
-    flow_order_cache_t *cache) {
-  if (cache->kind == FLOW_SCHEDULE_EMPTY) {
-    shell_flow_order_build(flow, reached, &cache->order);
-    cache->kind =
-        cache->order.acyclic ? FLOW_SCHEDULE_ORDER : FLOW_SCHEDULE_CYCLIC;
+    flow_schedule_cache_t *cache) {
+  if (!cache->ready) {
+    shell_flow_schedule_build(flow, reached, &cache->value);
+    cache->ready = true;
   }
 }
 
-static SHELL_NONNULL(1, 2, 3) const shell_flow_components_t
-    *ensure_flow_components(const shell_flow_graph_t *flow,
-                            const shell_flow_point_set_t *reached,
-                            flow_order_cache_t *cache) {
-  if (cache->kind == FLOW_SCHEDULE_CYCLIC) {
-    shell_flow_components_build(flow, reached, &cache->components);
-    cache->kind = FLOW_SCHEDULE_COMPONENTS;
-  }
-  return &cache->components;
+/* Environment and umask queries can reuse the DAG schedule if another
+ * rule already requested it. Their existing worklist remains lazy. */
+static SHELL_NONNULL(1) const shell_flow_order_t *cached_flow_order(
+    const flow_schedule_cache_t *cache) {
+  return cache->ready && cache->value.acyclic ? &cache->value.order : NULL;
 }
 
 typedef struct {
@@ -3343,28 +3328,27 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_route_budget(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
                           route_label_index_t *index,
-                          flow_order_cache_t *schedule, route_query_t query) {
+                          flow_schedule_cache_t *schedule,
+                          route_query_t query) {
   route_label_memo_t *memo = &index->memo;
   uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
-    if (query == ROUTE_LABEL_DISTINCT_TWO &&
-        schedule->kind == FLOW_SCHEDULE_EMPTY &&
+    if (query == ROUTE_LABEL_DISTINCT_TWO && !schedule->ready &&
         ++index->two_target_misses == ROUTE_LABEL_ORDER_AFTER_MISSES)
-      ensure_flow_order(flow, reached, schedule);
+      ensure_flow_schedule(flow, reached, schedule);
     uint16_t witness;
     if (query == ROUTE_LABEL_DISTINCT)
-      witness = schedule->kind == FLOW_SCHEDULE_ORDER
-                    ? shell_flow_label_conflict_ordered(flow, &schedule->order,
-                                                        memo->labels)
+      witness = cached_flow_order(schedule)
+                    ? shell_flow_label_conflict_ordered(
+                          flow, &schedule->value.order, memo->labels)
                     : shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID,
                                                 memo->labels);
-    else if (schedule->kind == FLOW_SCHEDULE_ORDER)
-      witness = shell_flow_label_third_distinct_ordered(flow, &schedule->order,
-                                                        memo->labels);
-    else if (schedule->kind != FLOW_SCHEDULE_EMPTY)
+    else if (cached_flow_order(schedule))
+      witness = shell_flow_label_third_distinct_ordered(
+          flow, &schedule->value.order, memo->labels);
+    else if (schedule->ready)
       witness = shell_flow_label_third_distinct_components(
-          flow, ensure_flow_components(flow, reached, schedule),
-          SHELL_FLOW_ENTRY_ID, memo->labels);
+          flow, &schedule->value.components, SHELL_FLOW_ENTRY_ID, memo->labels);
     else
       witness = shell_flow_label_third_distinct(flow, SHELL_FLOW_ENTRY_ID,
                                                 memo->labels);
@@ -3378,32 +3362,33 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_route_repeat(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
                           route_label_index_t *index,
-                          flow_order_cache_t *schedule, route_query_t query) {
+                          flow_schedule_cache_t *schedule,
+                          route_query_t query) {
   const uint8_t bit = (uint8_t)(1u << query);
   route_label_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
     if (index->only_occurrence != SHELL_FLOW_NO_POINT) {
       uint16_t at = index->only_occurrence;
       bool repeats = false;
-      if (schedule->kind == FLOW_SCHEDULE_COMPONENTS) {
-        const shell_flow_components_t *components = &schedule->components;
+      if (schedule->ready && !schedule->value.acyclic) {
+        const shell_flow_components_t *components = &schedule->value.components;
         repeats = shell_flow_component_is_cyclic(components,
                                                  components->component[at]);
-      } else if (schedule->kind != FLOW_SCHEDULE_ORDER) {
+      } else if (!schedule->ready) {
         repeats = shell_flow_reaches_after_edge(flow, at, at);
       }
       memo->witness[query] = repeats ? at : SHELL_FLOW_NO_POINT;
     } else {
-      ensure_flow_order(flow, reached, schedule);
+      ensure_flow_schedule(flow, reached, schedule);
       bool two = query == ROUTE_LABEL_REPEAT_TWO;
-      if (schedule->kind == FLOW_SCHEDULE_ORDER)
-        memo->witness[query] = two ? shell_flow_label_third_occurrence_ordered(
-                                         flow, &schedule->order, memo->labels)
-                                   : shell_flow_label_repeat_ordered(
-                                         flow, &schedule->order, memo->labels);
+      if (cached_flow_order(schedule))
+        memo->witness[query] =
+            two ? shell_flow_label_third_occurrence_ordered(
+                      flow, &schedule->value.order, memo->labels)
+                : shell_flow_label_repeat_ordered(flow, &schedule->value.order,
+                                                  memo->labels);
       else {
-        const shell_flow_components_t *components =
-            ensure_flow_components(flow, reached, schedule);
+        const shell_flow_components_t *components = &schedule->value.components;
         memo->witness[query] =
             two ? shell_flow_label_third_occurrence_components(flow, components,
                                                                memo->labels)
@@ -3586,7 +3571,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
                            const shell_flow_command_index_t *commands,
                            const shell_flow_point_set_t *reached,
                            route_label_index_t *index,
-                           flow_order_cache_t *schedule, uint32_t *visits,
+                           flow_schedule_cache_t *schedule, uint32_t *visits,
                            sg_effect_result_t *best, int *rank,
                            command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
@@ -3654,7 +3639,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           const shell_flow_command_index_t *commands,
                           const shell_flow_point_set_t *reached,
                           cleanup_flow_index_t *index,
-                          flow_order_cache_t *schedule, uint32_t *visits,
+                          flow_schedule_cache_t *schedule, uint32_t *visits,
                           uint8_t *owner_out,
                           command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
@@ -3734,16 +3719,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   }
 
   ensure_cleanup_exits(flow, index);
-  ensure_flow_order(flow, reached, schedule);
+  ensure_flow_schedule(flow, reached, schedule);
   uint16_t point;
-  if (schedule->kind == FLOW_SCHEDULE_ORDER)
-    point = shell_flow_label_exit_bypass_ordered(
-        flow, &schedule->order, &index->exit_points, observe, stop, keys.count);
+  if (cached_flow_order(schedule))
+    point = shell_flow_label_exit_bypass_ordered(flow, &schedule->value.order,
+                                                 &index->exit_points, observe,
+                                                 stop, keys.count);
   else {
     ensure_cleanup_reverse(flow, index);
     point = shell_flow_label_exit_bypass_components(
-        flow, &index->reverse, ensure_flow_components(flow, reached, schedule),
-        &index->exit_points, observe, stop, keys.count);
+        flow, &index->reverse, &schedule->value.components, &index->exit_points,
+        observe, stop, keys.count);
   }
   if (point != SHELL_FLOW_NO_POINT)
     witness = flow->points[point].owner;
@@ -3759,8 +3745,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                        const shell_flow_command_index_t *commands,
                        const shell_flow_point_set_t *reached,
                        cleanup_flow_index_t *index,
-                       flow_order_cache_t *schedule, keyed_cleanup_memo_t *memo,
-                       uint32_t *visits, sg_effect_result_t *best, int *rank,
+                       flow_schedule_cache_t *schedule,
+                       keyed_cleanup_memo_t *memo, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank,
                        command_subject_index_t *subjects) {
   const sg_effect_clause_t *create = &step->rule.first,
                            *clean = &step->rule.second;
@@ -3861,7 +3848,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
     route_barrier_witness(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
-                          flow_order_cache_t *schedule, const uint64_t *seed,
+                          flow_schedule_cache_t *schedule, const uint64_t *seed,
                           const uint8_t *observe, const uint8_t *barrier,
                           uint8_t count, uint8_t base,
                           forward_cut_memo_t *cache) {
@@ -3881,13 +3868,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
         memoized_forward_cut(flow, &roots, &cuts, cache);
     p = shell_flow_first_intersection(flow, &targets, stale);
   } else {
-    ensure_flow_order(flow, reached, schedule);
-    p = schedule->kind == FLOW_SCHEDULE_ORDER
-            ? shell_flow_label_barrier_ordered(flow, &schedule->order, seed,
-                                               observe, barrier, (uint8_t)base)
+    ensure_flow_schedule(flow, reached, schedule);
+    p = cached_flow_order(schedule)
+            ? shell_flow_label_barrier_ordered(flow, &schedule->value.order,
+                                               seed, observe, barrier,
+                                               (uint8_t)base)
             : shell_flow_label_barrier_components(
-                  flow, ensure_flow_components(flow, reached, schedule), seed,
-                  observe, barrier, (uint8_t)base);
+                  flow, &schedule->value.components, seed, observe, barrier,
+                  (uint8_t)base);
   }
   return p;
 }
@@ -3898,9 +3886,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                         const shell_flow_graph_t *flow,
                         const shell_flow_command_index_t *commands,
                         const shell_flow_point_set_t *reached,
-                        freshness_index_t *index, flow_order_cache_t *schedule,
-                        uint32_t *visits, uint8_t *owner_out,
-                        command_subject_index_t *subjects) {
+                        freshness_index_t *index,
+                        flow_schedule_cache_t *schedule, uint32_t *visits,
+                        uint8_t *owner_out, command_subject_index_t *subjects) {
   unsigned size = flow->point_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -4036,7 +4024,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                                const shell_flow_graph_t *flow,
                                const shell_flow_command_index_t *commands,
                                const shell_flow_point_set_t *reached,
-                               flow_order_cache_t *schedule,
+                               flow_schedule_cache_t *schedule,
                                forward_cut_memo_t *cache, uint32_t *visits,
                                uint8_t *owner_out,
                                command_subject_index_t *subjects) {
@@ -4218,7 +4206,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
     shared_exact_key(const shell_flow_graph_t *flow,
                      const shell_flow_command_index_t *commands,
                      const shell_flow_point_set_t *reached,
-                     flow_order_cache_t *schedule, const uint8_t *before,
+                     flow_schedule_cache_t *schedule, const uint8_t *before,
                      const uint8_t *after, forward_cut_memo_t *cache,
                      const uint64_t *shared) {
   uint64_t seed[SHELL_FLOW_MAX_POINTS];
@@ -4280,7 +4268,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    const shell_flow_point_set_t *reached, flow_order_cache_t *schedule,
+    const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
     forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
     command_subject_index_t *subjects) {
   unsigned scan = flow ? flow->point_count : graph->node_count;
@@ -4344,7 +4332,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      const shell_flow_graph_t *flow,
                      const shell_flow_command_index_t *commands,
                      const shell_flow_point_set_t *reached,
-                     freshness_index_t *index, flow_order_cache_t *schedule,
+                     freshness_index_t *index, flow_schedule_cache_t *schedule,
                      keyed_route_memo_t *memo, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
@@ -4421,8 +4409,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipes.direct_stdin_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
-  flow_order_cache_t schedule;
-  schedule.kind = FLOW_SCHEDULE_EMPTY;
+  flow_schedule_cache_t schedule;
+  schedule.ready = false;
   route_labels.two_target_misses = 0;
   route_labels.selector = NULL;
   freshness_index_t freshness;
@@ -4463,10 +4451,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UMASK) {
       if (modeled && !umask_indexed) {
-        shell_flow_umask_index_build(
-            graph, &flow, &commands,
-            schedule.kind == FLOW_SCHEDULE_ORDER ? &schedule.order : NULL,
-            &umask, plan->setup_umask ? &setup_umask : NULL);
+        shell_flow_umask_index_build(graph, &flow, &commands,
+                                     cached_flow_order(&schedule), &umask,
+                                     plan->setup_umask ? &setup_umask : NULL);
         umask_indexed = true;
       }
       bool decided = false;
@@ -4550,10 +4537,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
-      error = eval_required_env(
-          step, graph, modeled ? &commands : NULL, modeled ? &flow : NULL,
-          schedule.kind == FLOW_SCHEDULE_ORDER ? &schedule.order : NULL,
-          &env_prefix, &subjects, &visits, &best, &rank, &decided);
+      error = eval_required_env(step, graph, modeled ? &commands : NULL,
+                                modeled ? &flow : NULL,
+                                cached_flow_order(&schedule), &env_prefix,
+                                &subjects, &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
