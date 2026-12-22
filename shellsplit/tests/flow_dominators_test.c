@@ -4825,6 +4825,40 @@ static void fixed_return_boundary(void) {
   CHECK(checked == 1 && shell_dep_graph_validate(&graph).valid);
 }
 
+static void expect_standalone_fixed_setup(const char *source, bool success,
+                                          bool inverted) {
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  if (!shell_flow_graph_build(&graph, &flow)) {
+    fprintf(stderr, "missing standalone setup CFG: %s\n", source);
+    CHECK(false);
+  }
+  CHECK(flow.point_count == 6);
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
+  CHECK(phases.success_count == (unsigned)success);
+  const shell_flow_point_t *setup = &flow.points[phases.setup[0]];
+  const shell_flow_point_t *invoke = &flow.points[phases.invocation[0]];
+  CHECK(setup->owner == invoke->owner && invoke->successor_count == 1);
+  CHECK(setup->successor_count == 2 &&
+        setup->successor[0] == phases.invocation[0] &&
+        setup->successor[1] == (inverted ? SHELL_FLOW_EXIT_SUCCESS_ID
+                                         : SHELL_FLOW_EXIT_FAILURE_ID));
+  const shell_flow_point_t *raw = &flow.points[invoke->successor[0]];
+  CHECK(raw->owner == invoke->owner && raw->successor_count == 1);
+  CHECK(raw->kind ==
+        (success ? SHELL_FLOW_RETURN_SUCCESS : SHELL_FLOW_RETURN_FAILURE));
+  CHECK(raw->successor[0] == (success != inverted
+                                  ? SHELL_FLOW_EXIT_SUCCESS_ID
+                                  : SHELL_FLOW_EXIT_FAILURE_ID));
+}
+
 static void fixed_return_preserves_setup(void) {
   const char *const scripts[] = {
       "true <config",           "false <config",
@@ -4834,28 +4868,8 @@ static void fixed_return_preserves_setup(void) {
       "! true >receipt 1>&-",   "! false 2>receipt 2>&-",
       "! true 2<fixture 0<&2-", "! false >>receipt 2>&1-",
   };
-  static shell_dep_graph_t graph;
-  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
-    shell_flow_graph_t flow;
-    shell_flow_point_set_t reached;
-    shell_flow_command_index_t phases;
-    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
-                                          "/project", NULL,
-                                          &graph) == SHELL_DEP_OK);
-    CHECK(shell_dep_graph_validate(&graph).valid);
-    CHECK(shell_flow_graph_build(&graph, &flow));
-    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
-    shell_flow_command_index_build(&flow, &reached, &phases);
-    CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
-    CHECK(phases.success_count == (t % 2 == 0));
-    const shell_flow_point_t *setup = &flow.points[phases.setup[0]];
-    const shell_flow_point_t *invoke = &flow.points[phases.invocation[0]];
-    CHECK(setup->owner == invoke->owner && invoke->successor_count == 1);
-    CHECK(setup->successor_count == 2 &&
-          setup->successor[0] == phases.invocation[0] &&
-          setup->successor[1] == (t >= 2 ? SHELL_FLOW_EXIT_SUCCESS_ID
-                                         : SHELL_FLOW_EXIT_FAILURE_ID));
-  }
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t)
+    expect_standalone_fixed_setup(scripts[t], t % 2 == 0, t >= 2);
 }
 
 static void many_standalone_descriptor_setups(void) {
