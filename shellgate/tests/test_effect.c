@@ -7942,6 +7942,70 @@ static void test_scoped_output_open(void) {
   check_with_limits(gate, "if probe; then emit row; else false; fi >tree/log",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4804);
 
+  const char source[] = "emit row >tree/log";
+  sg_effect_result_t retained;
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_NO_MATCH);
+  sg_effect_rule_t review = rule;
+  review.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &review, 1) == SG_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN &&
+        retained.verdict == SG_VERDICT_REVIEW && retained.rule_id == 4804);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *owner = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.owner_policy = owner;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(gate, "emit private >tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "emit public >tree/log", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "emit \"$mode\" >tree/log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ emit private; } >tree/log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(owner);
+
+  sg_effect_rule_t outside = rule;
+  outside.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &outside, 1) == SG_OK);
+  check_with_limits(gate, "emit row >trees/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "emit row >tree/log", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit row >tree/a/../log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit row >\"$target\"", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  outside.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &outside, 1) == SG_OK);
+  check_with_limits(gate, "emit row >tree/a/../log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_REVIEW, 4804);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t mixed[] = {rule, rule, rule};
+  mixed[0].id = 4803;
+  mixed[0].first.kind = SG_EFFECT_FILE_SETUP_UMASK;
+  mixed[0].first.required_umask = 0077;
+  mixed[1].first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  mixed[2].id = 4805;
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 3) == SG_OK);
+  check_with_limits(gate, "umask 000; emit row >tree/log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4805);
+  check_with_limits(gate, "umask 000; emit row >outside/log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "umask 000; emit row >tree", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4803);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }
