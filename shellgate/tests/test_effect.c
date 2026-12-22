@@ -7870,6 +7870,76 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_output_open_prior_success(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify a");
+  add_command_pattern(commands, "verify b");
+  add_command_pattern(commands, "emit *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verify = command_policy("verify a");
+  add_command_pattern(verify, "verify b");
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4820,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/tree",
+                .path_length = sizeof("/project/tree") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *guarded[] = {"verify a && emit x >tree/out", "emit x >trees/out",
+                           "emit x <tree/out", "probe"};
+  for (size_t j = 0; j < sizeof guarded / sizeof *guarded; ++j)
+    check_with_limits(gate, guarded[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "verify a; emit x >tree/out", &limits,
+                        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4820);
+  check_with_limits(gate, "verify a >tree/verification-log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+
+  const char *short_covered[] = {"verify a && probe && emit x >tree/out",
+                                 "verify a || verify b && >tree/out"};
+  for (size_t j = 0; j < sizeof short_covered / sizeof *short_covered; ++j)
+    check_with_limits(gate, short_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *short_unproved[] = {"verify a || >tree/out",
+                                  "probe || verify a && emit x >tree/out"};
+  for (size_t j = 0; j < sizeof short_unproved / sizeof *short_unproved; ++j)
+    check_with_limits(gate, short_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+
+  const char *invert_covered[] = {"! verify a || emit x >tree/out",
+                                  "! ! verify a && >tree/out"};
+  for (size_t j = 0; j < sizeof invert_covered / sizeof *invert_covered; ++j)
+    check_with_limits(gate, invert_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *invert_unproved[] = {"! verify a && emit x >tree/out",
+                                   "! verify a; >tree/out"};
+  for (size_t j = 0; j < sizeof invert_unproved / sizeof *invert_unproved; ++j)
+    check_with_limits(gate, invert_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+  sg_gate_free(gate);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
 static void test_scoped_output_open(void) {
   sg_gate_t *gate = sg_gate_new();
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -10883,6 +10953,7 @@ int main(void) {
   test_proved_setup_umask();
   test_retained_file_tree_effects();
   test_scoped_output_open();
+  test_output_open_prior_success();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
