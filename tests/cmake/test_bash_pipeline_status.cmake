@@ -395,3 +395,13 @@ EOF
 check_pipeline(+o 1 [=[{ ! { false; } 8<<<word 0<&8- 9</dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[! { false; } 8<<<word 0<&8-]=])
 check_pipeline(+o 0 [=[{ { read -r inner && [[ "$inner" == inner ]]; } 8<<<inner 0<&8- && read -r outer && [[ "$outer" == outer ]]; } <<<outer]=])
+
+# Independent literal inputs may follow a completed transfer in source order.
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&7 && [[ "$a" == one && "$b" == two ]]; } 8<<<one 0<&8- 9<<<two 7<&9-]=])
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&7 && [[ "$a" == one && "$b" == '$two' ]]; } 8<<<one 0<&8- 9<<'EOF' 7<&9-
+$two
+EOF
+]=])
+
+# An interleaved file failure stops setup and does not invert a compound.
+check_pipeline(+o 1 [=[{ ! { false; } 8<<<one 0<&8 9</dev/null/missing 7<<<late; } 2>/dev/null]=])

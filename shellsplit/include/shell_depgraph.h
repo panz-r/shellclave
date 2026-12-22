@@ -885,9 +885,9 @@ typedef struct {
   uint8_t status_stage_count;
   /* A certified foreground compound may set up static pathname opens,
    * distinct literal inputs and compatible local descriptor operations.
-   * Documents precede local copies, moves and closes and never overlap
-   * pathname destinations. Failed setup skips condition and body without
-   * undoing earlier opens. */
+   * Documents occupy fresh slots and never overlap pathname destinations.
+   * Each local operation uses bindings established earlier in source order.
+   * Failed setup skips condition and body without undoing earlier opens. */
   bool status_file_redirections;
   /* A certified case can return success without executing any body
    * (before !). A nonzero stage count also permits entering its list. */

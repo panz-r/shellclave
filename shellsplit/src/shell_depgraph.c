@@ -7253,8 +7253,7 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 
 typedef struct {
   dep_setup_bindings_t read, write;
-  dep_setup_bindings_t documents;
-  bool local_operations;
+  dep_setup_bindings_t documents, pathnames;
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
@@ -7262,6 +7261,7 @@ typedef struct {
 static SHELL_NONNULL(1) void dep_status_record_file_bindings(
     dep_setup_file_access_t *files, dep_redirect_t kind,
     dep_setup_bindings_t bindings) {
+  files->pathnames |= bindings;
   files->read = (dep_setup_bindings_t)((files->read & ~bindings) |
                                        ((kind == DEP_REDIRECT_IN ||
                                          kind == DEP_REDIRECT_READ_WRITE)
@@ -7280,7 +7280,6 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
                                       const dep_token_list_t *tokens,
                                       uint32_t *i,
                                       dep_setup_file_access_t *files) {
-  files->local_operations = true;
   dep_fd_op_t op;
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
       !shell_dep_setup_fd(op.fd))
@@ -7331,17 +7330,16 @@ static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
   return bindings;
 }
 
-/* An admitted document occupies an input slot in the same footprint as
- * pathname opens. The slot may not already be bound. Local operations
- * with documents still need an order-sensitive proof; the descriptor
- * journal, not this mask, owns ordering and resource identity. */
+/* Only a fresh numbered input slot can take a literal document. The
+ * history masks survive moves and closes; a later document cannot reuse
+ * a prior open's slot. The descriptor journal still owns resource identity. */
 static SHELL_NONNULL(1) bool dep_status_document_setup(
     dep_setup_file_access_t *files, shell_dep_doc_kind_t kind, uint8_t flags,
     const char *value, uint32_t length, uint32_t fd) {
-  if (files->local_operations || !shell_dep_setup_fd(fd))
+  if (!shell_dep_setup_fd(fd))
     return false;
   dep_setup_bindings_t slot = dep_status_file_binding(fd);
-  if ((files->read | files->write) & slot)
+  if ((files->read | files->write | files->documents | files->pathnames) & slot)
     return false;
   /* A quoted delimiter certifies even an empty body, represented by a
    * NULL value. Here-strings retain their original word spelling. */
@@ -23552,8 +23550,8 @@ static bool dep_group_event_append(dep_group_redirect_event_t *events,
 
 /* Reduce the same ordered events that drive operand expansion. The
  * document edge owns the destination descriptor; its node owns the bytes.
- * Distinct document destinations cannot overlap pathname opens, and a
- * later document cannot supply an earlier local descriptor operation. */
+ * Distinct document destinations cannot overlap pathname opens. A local
+ * operation can draw only from the bindings already established here. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
     const char *cmd, const shell_dep_graph_t *graph,
     const dep_group_redirect_event_t *event, dep_token_list_t *tokens,

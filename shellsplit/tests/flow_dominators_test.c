@@ -2990,8 +2990,8 @@ static void resumed_literal_group_setup(void) {
 }
 
 static void resumed_ordered_group_setup(void) {
-  const char source[] =
-      "{ verify; } 8<<'EOF' 0<&8-\ntext\nEOF\ninspect \"$(probe)\"";
+  const char source[] = "{ verify; } 8<<'EOF' 0<&8- 9<<<late "
+                        "7<&9\ntext\nEOF\ninspect \"$(probe)\"";
   static shell_dep_graph_t graph;
   CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
                                         NULL, &graph) == SHELL_DEP_OK);
@@ -3086,6 +3086,24 @@ static void negated_file_setup(void) {
       {"{ verify; } 8<<<word 0<&8 8<& -", false, false},
       {"{ verify; } <<<data 9<&0", false, false},
       {"{ verify; } 8<<<first 9<<<second 0<&8-", false, false},
+      {"{ verify; } 8<<<one 0<&8- 9<<'EOF' 7<&9-\ntwo\nEOF\n", false, false},
+      {"! { verify; } 8<<'EOF' 0<&8- 9<<<two 7<&9\none\nEOF\n", true, false},
+      {"{ verify; } 8<<<one 0<&8 9<<-'EOF' 7<&9\n\tEOF\n", false, false},
+      {"if probe; then verify; else inspect; fi 8<<<one 0<&8 9<<<two 7<&9",
+       false, false},
+      {"! if probe; then verify; else inspect; fi 8<<<one 0<&8- 9<<<two", true,
+       false},
+      {"case a in a) verify;; b) probe;; esac 8<<<one 0<&8 9<<<two", false,
+       false},
+      {"! case a in a) inspect;;& b) probe;; a) verify;; esac 8<<<one 0<&8- "
+       "9<<<two",
+       true, false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac 8<<<one 0<&8 9<<<two",
+       true, true},
+      {"{ verify; } 8<<<data 0<&8 9<<<late", false, false},
+      {"{ verify; } 8<<<data 0<&8 9<<'EOF'\nlate\nEOF\n", false, false},
+      {"{ verify; } >log 2>&1 <<<data", false, false},
+      {"{ verify; } >log 2>&1 <<'END'\ntext\nEND\n", false, false},
       {"! { verify; } >log <config", true, false},
       {"! if probe; then verify; else inspect; fi <config >log", true, false},
       {"! case build in build) verify;; esac >log <config", true, false},
@@ -3241,7 +3259,7 @@ static void compact_document_transfer_footprint(void) {
 static void ordered_elif_setup_dominance(void) {
   static const char source[] =
       "if probe; then verify; elif inspect; then other; else fallback; fi "
-      "8<<<aux 0<&8";
+      "8<<<aux 0<&8 9<<<late 7<&9";
   static shell_dep_graph_t graph;
   CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
                                         NULL, &graph) == SHELL_DEP_OK);
@@ -3302,6 +3320,8 @@ static void compact_group_descriptor_setups(void) {
       "9<<<third 9<&-",
       "{ true; } 8<<<first 9<&8 0<&9 8<&- 9<&-; { true; } 9<<<second 8<&9- "
       "0<&8-; { true; } <<<third 0<&-",
+      "{ true; } 8<<<one 0<&8 9<<<two 7<&9-; { true; } 9<trace 8<&9- <<<word; "
+      "{ true; } 8<<<one 0<&8- 9<<<late",
       "{ true; } <<<first; { true; } 8<<<second; { true; } 9<<<third",
       "{ true; } >log; { true; } 2<config; { true; } >>log",
       "{ true; } 9>log 8>&9- 2>&8; { true; } 6<in 0<&6-; { true; } 7>>log 7>&-",
@@ -3447,8 +3467,6 @@ static void uncertified_compounds(void) {
       "{ verify; } 8<<<valid <<OPEN && deploy\n$dynamic\nOPEN\n",
       "{ verify; } 9<<<first 9<<'EOF' && deploy\nsecond\nEOF\n",
       "{ verify; } 9<<<first <<<second 9>path && deploy",
-      "{ verify; } 8<<<data 0<&8 9<<<late && deploy",
-      "{ verify; } 8<<<data 0<&8 9<<'EOF' && deploy\nlate\nEOF\n",
       "{ verify; } 8<<<data 0<&8 8<<<replacement && deploy",
       "{ verify; } 8<<<data 9>&8 && deploy",
       "{ verify; } 8<<<data 8<&8- && deploy",
@@ -3456,10 +3474,14 @@ static void uncertified_compounds(void) {
       "{ verify; } 8<<<valid 9<<<\"$dynamic\" 0<&8 && deploy",
       "{ verify; } 8<<<data 0<&8 8<>path && deploy",
       "{ verify; } 8<<<data 0<&8 >\"$DEST\" && deploy",
+      "{ verify; } 8<<<one 0<&8- 8<<<new && deploy",
+      "{ verify; } 8<input 0<&8- 8<<<two && deploy",
+      "{ verify; } 8<<<one 8<&- 8<<<two && deploy",
+      "{ verify; } 8<<<one 0<&8 9<<<two 9<>path && deploy",
+      "{ verify; } 8<<<one 0<&8 9<<<\"$value\" 7<&9 && deploy",
+      "{ verify; } 8<<<one 0<&8 9<<<two >\"$DEST\" && deploy",
       "{ verify; } 10>log && deploy",
       "{ verify; } <<<\"$input\" && deploy",
-      "{ verify; } >log 2>&1 <<<data && deploy",
-      "{ verify; } >log 2>&1 <<'END' && deploy\ntext\nEND",
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
       "case \"${mode:-build}\" in build) verify;; esac && deploy",
@@ -3469,6 +3491,7 @@ static void uncertified_compounds(void) {
   };
   static shell_dep_graph_t dep;
   const char *invalid_document_order[] = {
+      "{ verify; } 8<<<one 0<&8 7<&9 9<<<two && deploy",
       "{ verify; } 0<&8 8<<<later && deploy",
       "{ verify; } 8<<<data 0<&8- 0<&8 && deploy",
       "{ verify; } 8<<<data 8<&- 0<&8 && deploy",
@@ -4499,6 +4522,11 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 8<<<valid 9<<<\"$dynamic\" 0<&8 && next",
       "[[ -n x ]] 8<<<word 8<input 0<&8 && next",
       "[[ -n x ]] 8<<<word 0<&8 >\"$DEST\" && next",
+      "[[ -n x ]] 8<<<one 0<&8- 8<<<new && next",
+      "[[ -n x ]] 8<input 0<&8- 8<<<two && next",
+      "[[ -n x ]] 8<<<one 8<&- 8<<<two && next",
+      "[[ -n x ]] 8<<<one 0<&8 9<<<\"$value\" 7<&9 && next",
+      "[[ -n x ]] 8<<<one 0<&8 9<<<two >\"$DEST\" && next",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
@@ -4514,6 +4542,7 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 0<&8 8<<<later && next",
       "[[ -n x ]] 8<<<word 0<&8- 0<&8 && next",
       "[[ -n x ]] 8<<<word 8<&- 0<&8 && next",
+      "[[ -n x ]] 8<<<one 0<&8 7<&9 9<<<two && next",
       "[[ -n x ]] 9<input 8<&9- 0<&9 && next",
       "[[ -n x ]] 9>trace 8>&9- 2>&9 && next",
   };
