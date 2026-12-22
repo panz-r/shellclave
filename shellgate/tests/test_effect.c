@@ -3314,6 +3314,14 @@ static void test_launch_environment_absence(void) {
   };
   CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
   check_with_limits(gate,
+                    "if probe; then unset -v TRACK >receipt && build; "
+                    "else unset -v TRACK && build; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then unset -v TRACK >receipt || build; "
+                    "else unset -v TRACK && build; fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
+  check_with_limits(gate,
                     "if probe; then unset -v TRACK && build; "
                     "else unset -v TRACK && build; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

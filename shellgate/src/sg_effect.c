@@ -2155,7 +2155,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_command_index_t *reachable, const shell_flow_graph_t *flow,
-    const shell_flow_order_t *order, env_prefix_index_t *index,
+    const shell_flow_schedule_t *schedule, env_prefix_index_t *index,
     command_subject_index_t *subjects, uint32_t *visits,
     sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *c = &step->rule.first;
@@ -2178,8 +2178,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     if (max_work > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += max_work;
-    shell_flow_env_index_build(graph, flow, reachable, order, name, name_length,
-                               &index->inherited);
+    shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
+                                         name_length, &index->inherited);
     index->inherited_ready = true;
   }
   uint32_t next = 0;
@@ -3304,8 +3304,7 @@ static SHELL_NONNULL(1, 2, 3) void ensure_flow_schedule(
   }
 }
 
-/* Environment and umask queries can reuse the DAG schedule if another
- * rule already requested it. Their existing worklist remains lazy. */
+/* Route queries taking the DAG fast path borrow the shared point order. */
 static SHELL_NONNULL(1) const shell_flow_order_t *cached_flow_order(
     const flow_schedule_cache_t *cache) {
   return cache->ready && cache->value.acyclic ? &cache->value.order : NULL;
@@ -4451,9 +4450,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UMASK) {
       if (modeled && !umask_indexed) {
-        shell_flow_umask_index_build(graph, &flow, &commands,
-                                     cached_flow_order(&schedule), &umask,
-                                     plan->setup_umask ? &setup_umask : NULL);
+        shell_flow_umask_index_build_scheduled(
+            graph, &flow, &commands, schedule.ready ? &schedule.value : NULL,
+            &umask, plan->setup_umask ? &setup_umask : NULL);
         umask_indexed = true;
       }
       bool decided = false;
@@ -4537,10 +4536,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
-      error = eval_required_env(step, graph, modeled ? &commands : NULL,
-                                modeled ? &flow : NULL,
-                                cached_flow_order(&schedule), &env_prefix,
-                                &subjects, &visits, &best, &rank, &decided);
+      error = eval_required_env(
+          step, graph, modeled ? &commands : NULL, modeled ? &flow : NULL,
+          schedule.ready ? &schedule.value : NULL, &env_prefix, &subjects,
+          &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
