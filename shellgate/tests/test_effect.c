@@ -4708,6 +4708,17 @@ static void test_declared_key_cleanup(void) {
         "reserve_job A; reserve_job B; "
         "{ release_job A <config || release_job A; }; release_job B",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "reserve_job A; reserve_job B; if probe; then "
+        "release_job A; release_job B; exit 1; "
+        "else release_job B; release_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  got = check(gate,
+              "reserve_job A; reserve_job B; if probe; then "
+              "release_job A; release_job B; exit 1; else release_job B; fi",
+              SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 953);
+  CHECK(graph.nodes[got.first_owner].cmd.tokens[1][0] == 'A');
   clean.argument = 0;
   clean.from_end = true;
   clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");
