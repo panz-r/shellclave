@@ -791,6 +791,41 @@ static void schedule_sparse_capacity(void) {
   CHECK(schedule.components.component[tail] == 1);
 }
 
+static void sparse_cut_padding_roots(void) {
+  shell_flow_graph_t graph = {.point_count = 31};
+  graph.points[30] =
+      (shell_flow_point_t){.successor = {7, 16}, .successor_count = 2};
+  graph.points[16] =
+      (shell_flow_point_t){.successor = {2}, .successor_count = 1};
+  shell_flow_point_set_t roots = {0}, cuts = {0}, result;
+  memset(&roots.bits[3], 0xff, sizeof roots.bits - 3);
+  roots.bits[3] &= 0xc0u; /* Keep 30 and padding, not the other live IDs. */
+  shell_flow_point_insert(&cuts, 7);
+  shell_flow_forward_cut_index(&graph, &roots, &cuts, &result);
+  for (uint16_t v = 0; v < graph.point_count; ++v)
+    CHECK(shell_flow_point_contains(&result, v) ==
+          (v == 2 || v == 16 || v == 30));
+}
+
+static void schedule_sparse_label_repeat(void) {
+  shell_flow_graph_t graph = {.point_count = 43};
+  graph.points[42] =
+      (shell_flow_point_t){.successor = {7, 16}, .successor_count = 2};
+  graph.points[7] = graph.points[16] =
+      (shell_flow_point_t){.successor = {38}, .successor_count = 1};
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  labels[7] = labels[16] = 129;
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 42, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  CHECK(shell_flow_label_repeat_ordered(&graph, &schedule.order, labels) ==
+        SHELL_FLOW_NO_POINT);
+  labels[38] = 129;
+  CHECK(shell_flow_label_repeat_ordered(&graph, &schedule.order, labels) == 38);
+}
+
 static void schedule_capacity_tail_cycle(void) {
 
   shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
@@ -4392,6 +4427,25 @@ static void check_exit_modes(const shell_flow_graph_t *graph,
   CHECK(got == expected);
 }
 
+static void exit_bitmap_boundary(void) {
+  shell_flow_graph_t graph = {.point_count = 35};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {8}, .successor_count = 1};
+  graph.points[8] =
+      (shell_flow_point_t){.successor = {8, 34}, .successor_count = 2};
+  uint8_t observe[SHELL_FLOW_MAX_POINTS] = {0},
+          stop[SHELL_FLOW_MAX_POINTS] = {0};
+  observe[0] = 193;
+  shell_flow_point_set_t exits = {0};
+  memset(&exits.bits[4], 0xff, sizeof exits.bits - 4);
+  exits.bits[4] &= 0xf8u;
+  check_exit_modes(&graph, &exits, observe, stop, 193, SHELL_FLOW_NO_POINT);
+  shell_flow_point_insert(&exits, 34);
+  check_exit_modes(&graph, &exits, observe, stop, 193, 0);
+  stop[8] = 193;
+  check_exit_modes(&graph, &exits, observe, stop, 193, SHELL_FLOW_NO_POINT);
+}
+
 static void sparse_exit_no_seed(void) {
 
   shell_flow_graph_t graph = {
@@ -7189,6 +7243,8 @@ int main(void) {
   schedule_sparse_parallel();
   schedule_bitmap_random_oracle();
   schedule_sparse_capacity();
+  sparse_cut_padding_roots();
+  schedule_sparse_label_repeat();
   schedule_capacity_tail_cycle();
   schedule_capacity_root_cycle();
   schedule_residual_join();
@@ -7232,6 +7288,7 @@ int main(void) {
   compact_routes();
   command_phase_index();
   owner_phase_projection();
+  exit_bitmap_boundary();
   sparse_exit_no_seed();
   sparse_exit_last_byte();
   sparse_exit_many_planes();
