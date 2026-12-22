@@ -7492,7 +7492,61 @@ static void find_disconnected_target(void) {
   CHECK(shell_flow_find_reached(&graph, 2, &targets) == 3);
 }
 
+static void find_target_across_diamond(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1}}};
+  shell_flow_point_set_t targets = {0};
+  shell_flow_point_insert(&targets, 1);
+  shell_flow_point_insert(&targets, 2);
+  uint16_t at = shell_flow_find_reached(&graph, 0, &targets);
+  CHECK(at == 1 || at == 2);
+  CHECK(shell_flow_find_reached(&graph, 3, &targets) == SHELL_FLOW_NO_POINT);
+}
+
+static void find_target_ignores_padding(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 3, .points = {{.successor = {2}, .successor_count = 1}}};
+  shell_flow_point_set_t targets = {.bits = {0xf8}};
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == SHELL_FLOW_NO_POINT);
+  shell_flow_point_insert(&targets, 2);
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == 2);
+}
+
+static void find_target_beyond_loop(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {1}, .successor_count = 1},
+                 {.successor = {3, 4}, .successor_count = 2},
+                 {.successor = {2}, .successor_count = 1}}};
+  shell_flow_point_set_t targets = {0};
+  shell_flow_point_insert(&targets, 4);
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == 4);
+  CHECK(shell_flow_find_reached(&graph, 1, &targets) == SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_find_reached(&graph, 3, &targets) == 4);
+}
+
+static void find_target_capacity(void) {
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  for (uint16_t at = 0; at + 1u < graph.point_count; ++at) {
+    graph.points[at].successor_count = 1;
+    graph.points[at].successor[0] = at + 1u;
+  }
+  shell_flow_point_set_t targets = {0};
+  uint16_t last = graph.point_count - 1u;
+  shell_flow_point_insert(&targets, last);
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == last);
+  CHECK(shell_flow_find_reached(&graph, last, &targets) == last);
+}
+
 int main(void) {
+  find_target_capacity();
+  find_target_beyond_loop();
+  find_target_ignores_padding();
+  find_target_across_diamond();
   find_disconnected_target();
   find_target_at_root();
   cut_matches_one_key_planes();
