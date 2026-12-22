@@ -400,11 +400,11 @@ typedef struct {
   size_t workspace_size;
   /* Retain bounded per-command launch bindings; ordinary graphs omit them. */
   bool capture_launch_fds;
-  /* Request post-setup fd-0 read bindings for modeled direct launches. */
+  /* Request post-setup fd-0 read bindings for modeled external launches. */
   bool capture_launch_stdin;
   /* Retain output FILE opens even when their byte use also has an edge. */
   bool capture_output_opens;
-  /* Retain bounded current-shell export and direct launch certificates. */
+  /* Retain bounded current-shell export and external launch certificates. */
   bool capture_launch_env;
 } shell_dep_limits_t;
 
@@ -838,18 +838,18 @@ typedef struct {
    * offset is not an authoritative path unless cwd_known is true. */
   bool cwd_known;
   bool cwd_absolute; /* False when CWD is rooted at a relative initial path */
-  /* For opt-in, modeled foreground direct external launches (including
-   * supported in-shell if/brace lists): after successful setup and at
-   * successful exec, one-based FILE document
-   * index in each numeric auxiliary slot. NONE proves no script-established
+  /* For opt-in foreground external launches: after successful setup and
+   * at successful exec, one-based FILE document index in each numeric
+   * auxiliary slot. Includes direct invocations and certified standalone
+   * command searches in supported scopes. NONE proves no script-established
    * FILE binding for that slot; UNKNOWN indicates uncollected or ambiguous
    * state. An open in either direction can qualify, but is not a byte use.
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
-  /* Union of modeled post-setup fd-0 bindings. Zero means unavailable
-   * capture, not a closed descriptor. This does not certify that the
-   * command launches, reads fd 0, or cannot open a terminal itself. */
+  /* Union of modeled post-setup fd-0 bindings for these launches. Zero
+   * means unavailable capture, not a closed descriptor. This does not certify
+   * that the command launches, reads fd 0, or cannot open a terminal itself. */
   uint8_t launch_stdin_routes;
   /* A certified if-list or case-flow marker. Zero means no marker. */
   uint8_t if_status_entry;

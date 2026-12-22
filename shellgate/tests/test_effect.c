@@ -204,11 +204,11 @@ static void test_explicit_launch_stdin(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "worker --batch <params 3<private-data", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
-  /* A policy selects the exact invocation it regulates. A matching
-   * wrapper is not promoted to a direct launch just to satisfy the rule. */
+  /* A policy selects the exact wrapped invocation; the launch evidence
+   * comes from its standalone search certificate. */
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "command worker --batch <params", &limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
@@ -406,7 +406,7 @@ static void test_declared_stdin_classes(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &absent) == SG_OK);
   CHECK(absent.status == SG_EFFECT_UNKNOWN && absent.rule_id == 982);
   check_with_limits(gate, "command worker --batch <params", &limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch <\"$path\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch </dev/fd/0", &limits,

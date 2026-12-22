@@ -19536,11 +19536,13 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
   return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-/* Shell-builtin and wrapper behavior is not a direct external exec
- * contract. Only the producer decides whether a launch supports these facts. */
-static SHELL_NONNULL(1, 2) bool dep_direct_launch_bindings(
+/* A certified standalone search reaches an external invocation with the
+ * same post-setup routes as a direct external launch. All other wrappers
+ * remain outside this descriptor contract. */
+static SHELL_NONNULL(1, 2) bool dep_launch_bindings_supported(
     const shell_dep_cmd_t *cmd, const dep_route_state_t *state) {
-  return !state->truncated && !cmd->backgrounded && dep_direct_external(cmd);
+  return !state->truncated && !cmd->backgrounded &&
+         (cmd->status_search_return || dep_direct_external(cmd));
 }
 
 static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
@@ -19565,7 +19567,7 @@ dep_publish_launch_bindings(shell_dep_graph_t *graph, uint32_t owner,
                             const dep_route_state_t *state, bool files,
                             bool stdin_routes, uint8_t *documents) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  if (!dep_direct_launch_bindings(cmd, state))
+  if (!dep_launch_bindings_supported(cmd, state))
     return;
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
@@ -37543,6 +37545,10 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+      if (node->cmd.status_search_return) {
+        memset(node->cmd.launch_files, 0, sizeof node->cmd.launch_files);
+        node->cmd.launch_stdin_routes = 0;
+      }
       node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -52833,13 +52839,17 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_validation_error(&r, "CMD node %u: duplicate source occurrence",
                                i);
       }
+      bool unsupported_wrapped_launch =
+          n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT &&
+          !n->cmd.status_search_return;
       for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
         uint16_t file = n->cmd.launch_files[slot];
         if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
-            file != SHELL_DEP_LAUNCH_FILE_NONE &&
-            (file > g->node_count ||
-             g->nodes[file - 1].type != SHELL_NODE_DOC ||
-             g->nodes[file - 1].doc.kind != SHELL_DOC_FILE))
+            (unsupported_wrapped_launch ||
+             (file != SHELL_DEP_LAUNCH_FILE_NONE &&
+              (file > g->node_count ||
+               g->nodes[file - 1].type != SHELL_NODE_DOC ||
+               g->nodes[file - 1].doc.kind != SHELL_DOC_FILE))))
           dep_validation_error(&r, "CMD node %u: invalid launch file %u", i,
                                file);
       }
@@ -52858,7 +52868,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             !n->cmd.token_count || !n->cmd.effective_command_known ||
             n->cmd.backgrounded ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)))
+            unsupported_wrapped_launch)))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
       if (n->cmd.status_redirect_only &&
