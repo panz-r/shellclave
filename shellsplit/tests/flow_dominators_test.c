@@ -558,6 +558,101 @@ static void component_capacity(void) {
     CHECK(index.component[v] == 0);
 }
 
+enum { BITMAP_ORACLE_LIMIT = 43 };
+
+/* The positive-length transitive closure is independent of the schedule
+ * and edge degree calculation. Dirty bits lie outside the graph. */
+static void check_bitmap_schedule(const shell_flow_graph_t *graph,
+                                  uint16_t root, bool dirty) {
+  uint16_t n = graph->point_count;
+  CHECK(n <= BITMAP_ORACLE_LIMIT);
+  bool path[BITMAP_ORACLE_LIMIT][BITMAP_ORACLE_LIMIT] = {{0}};
+  for (uint16_t v = 0; v < n; ++v)
+    for (unsigned e = 0; e < graph->points[v].successor_count; ++e)
+      path[v][graph->points[v].successor[e]] = true;
+  for (uint16_t k = 0; k < n; ++k)
+    for (uint16_t i = 0; i < n; ++i)
+      for (uint16_t j = 0; j < n; ++j)
+        path[i][j] |= path[i][k] && path[k][j];
+
+  shell_flow_point_set_t reached = {0};
+  uint16_t live = 0;
+  bool cyclic = false;
+  for (uint16_t v = 0; v < n; ++v)
+    if (v == root || path[root][v]) {
+      shell_flow_point_insert(&reached, v);
+      ++live;
+      cyclic |= path[v][v];
+    }
+  if (dirty)
+    for (unsigned v = n; v < sizeof reached.bits * 8u; ++v)
+      reached.bits[v / 8u] |= (uint8_t)(1u << (v % 8u));
+
+  shell_flow_schedule_t schedule;
+  shell_flow_order_t order;
+  shell_flow_components_t all;
+  shell_flow_order_build(graph, &reached, &order);
+  shell_flow_schedule_build(graph, &reached, &schedule);
+  shell_flow_components_build(graph, &reached, &all);
+  CHECK(order.acyclic == !cyclic && schedule.acyclic == !cyclic);
+  CHECK(order.count == (cyclic ? 0u : live));
+  if (!cyclic) {
+    CHECK(schedule.order.count == live && schedule.order.points[0] == root);
+    CHECK(!memcmp(schedule.order.points, order.points,
+                  live * sizeof order.points[0]));
+    uint16_t rank[BITMAP_ORACLE_LIMIT] = {0};
+    for (uint16_t i = 0; i < live; ++i) {
+      uint16_t v = order.points[i];
+      CHECK(v < n && (v == root || path[root][v]) && !rank[v]);
+      rank[v] = i + 1u;
+    }
+    for (uint16_t v = 0; v < n; ++v)
+      if (rank[v])
+        for (uint16_t w = 0; w < n; ++w)
+          if (path[v][w])
+            CHECK(rank[v] < rank[w]);
+  }
+  for (unsigned pass = 0; pass <= (unsigned)cyclic; ++pass) {
+    const shell_flow_components_t *idx = pass ? &schedule.components : &all;
+    CHECK(idx->count && idx->count <= live && idx->offsets[0] == 0 &&
+          idx->offsets[idx->count] == live);
+    bool seen[BITMAP_ORACLE_LIMIT] = {0};
+    for (uint16_t c = 0; c < idx->count; ++c) {
+      CHECK(idx->offsets[c] < idx->offsets[c + 1u] &&
+            idx->offsets[c + 1u] <= live);
+      for (uint16_t j = idx->offsets[c]; j < idx->offsets[c + 1u]; ++j) {
+        uint16_t v = idx->points[j];
+        CHECK(v < n && !seen[v] && (v == root || path[root][v]));
+        seen[v] = true;
+        CHECK(idx->component[v] == c);
+        CHECK(shell_flow_component_is_cyclic(idx, c) == path[v][v]);
+      }
+    }
+    for (uint16_t v = 0; v < n; ++v) {
+      if (!seen[v]) {
+        CHECK(v != root && !path[root][v] &&
+              idx->component[v] == SHELL_FLOW_NO_POINT);
+        continue;
+      }
+      for (uint16_t w = 0; w < n; ++w) {
+        if (!seen[w])
+          continue;
+        CHECK((idx->component[v] == idx->component[w]) ==
+              (v == w || (path[v][w] && path[w][v])));
+        if (path[v][w])
+          CHECK(idx->component[v] >= idx->component[w]);
+      }
+    }
+  }
+}
+
+static void schedule_nonzero_singleton(void) {
+  shell_flow_graph_t graph = {.point_count = 43};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {0}, .successor_count = 1};
+  check_bitmap_schedule(&graph, 42, true);
+}
+
 static void schedule_capacity_tail_cycle(void) {
 
   shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
@@ -6945,6 +7040,7 @@ int main(void) {
   searched_launch_bindings();
   unknown_return_controls();
   fixed_builtin_list_oracle();
+  schedule_nonzero_singleton();
   schedule_capacity_tail_cycle();
   schedule_capacity_root_cycle();
   schedule_residual_join();
