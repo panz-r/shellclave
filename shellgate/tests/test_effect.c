@@ -3236,6 +3236,21 @@ static void test_keyed_fresh_file(void) {
         "assemble alpha && assemble beta && "
         "{ replace_artifact \"$path\"; assemble alpha && submit alpha; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble alpha && { submit alpha; } >alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 822);
+  check(gate, "assemble alpha && { submit alpha; } <alpha", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "assemble alpha && { probe >>alpha; submit alpha; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  check(gate,
+        "assemble alpha && { probe >>alpha; assemble alpha && submit alpha; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble alpha && { replace_artifact \"$path\"; submit alpha; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  check(gate,
+        "assemble alpha && { if probe; then replace_artifact alpha; false; "
+        "fi && submit alpha; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "assemble alpha && submit \"$path\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 822);
   check(gate, "assemble alpha | submit alpha", SG_EFFECT_UNKNOWN,

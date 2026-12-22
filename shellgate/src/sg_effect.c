@@ -3885,6 +3885,33 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
+/* Observation and repair points already have distinct indexed phases.
+ * A one-key query needs only their point sets, not a byte-wide scan of
+ * every point and a word-sized seed array. */
+static SHELL_NONNULL(1, 2, 4) void project_nonzero_phase(
+    const uint16_t *points, const uint8_t *labels, uint16_t count,
+    shell_flow_point_set_t *out) {
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t at = points[j];
+    if (labels[at])
+      shell_flow_point_insert(out, at);
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
+    project_single_key_cut(const shell_flow_graph_t *flow,
+                           const shell_flow_command_index_t *commands,
+                           const shell_flow_point_set_t *roots,
+                           const uint8_t *observe, const uint8_t *barrier,
+                           forward_cut_memo_t *cache) {
+  shell_flow_point_set_t cuts = {0}, targets = {0};
+  project_nonzero_phase(commands->success, barrier, commands->success_count,
+                        &cuts);
+  project_nonzero_phase(commands->invocation, observe,
+                        commands->invocation_count, &targets);
+  return forward_cut_witness(flow, roots, &cuts, &targets, cache);
+}
+
 /* A single label is ordinary cut reachability. Multiple labels share a
  * bit plane; only a barrier with the same label can discharge a route. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
@@ -3994,6 +4021,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       route_missing_barrier(flow, commands, observe, producer, barrier);
   if (missing != SHELL_FLOW_NO_POINT) {
     witness = flow->points[missing].owner;
+    goto done;
+  }
+
+  if (keys.count == 1) {
+    shell_flow_point_set_t roots = {0};
+    shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+    for (uint16_t j = 0; j < commands->setup_count; ++j) {
+      uint16_t p = commands->setup[j];
+      if (writes[0][flow->points[p].owner])
+        shell_flow_point_insert(&roots, p);
+    }
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t p = commands->invocation[j];
+      uint8_t owner = flow->points[p].owner;
+      if (writes[0][owner] || producer[owner] || invalidator[owner])
+        shell_flow_point_insert(&roots, p);
+    }
+    uint16_t p = project_single_key_cut(flow, commands, &roots, observe,
+                                        barrier, &index->forward);
+    if (p != SHELL_FLOW_NO_POINT)
+      witness = flow->points[p].owner;
     goto done;
   }
 
