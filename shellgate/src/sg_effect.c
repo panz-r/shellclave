@@ -3461,6 +3461,44 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
                                subjects);
 }
 
+typedef struct {
+  const shell_flow_point_set_t *bypass;
+  uint16_t singleton;
+} cleanup_cut_t;
+
+/* The seeds may be raw command returns or descriptor setup. In either
+ * case only an invocation with a proven declared operand cuts a route. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    file_cleanup_cut(const shell_dep_graph_t *graph,
+                     const shell_flow_graph_t *flow,
+                     const shell_flow_command_index_t *commands,
+                     const sg_effect_clause_t *clean,
+                     cleanup_flow_index_t *index,
+                     command_subject_index_t *subjects, cleanup_cut_t *out) {
+  shell_flow_point_set_t cuts = {0};
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  unsigned count = 0;
+  uint16_t first = SHELL_FLOW_NO_POINT;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t i = commands->invocation[j];
+    uint8_t owner = flow->points[i].owner;
+    fact_truth_t cleanup =
+        file_role_match(graph, owner, clean, &storage, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (cleanup == FACT_YES) {
+      shell_flow_point_insert(&cuts, i);
+      ++count;
+      first = i;
+    }
+  }
+  out->singleton = count == 1 ? first : SHELL_FLOW_NO_POINT;
+  out->bypass =
+      cleanup_bypass(flow, index, count ? &cuts : NULL, out->singleton);
+  return SG_OK;
+}
+
 /* A NULL flow selects the conservative retained-occurrence fallback, which
  * does not read commands or the cleanup index. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
@@ -3481,7 +3519,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   operand_storage_t storage;
   shell_flow_owner_set_t creators = {0};
   bool any = false;
-  shell_flow_point_set_t cuts = {0};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   unsigned candidates = flow ? commands->invocation_count : size;
   for (uint16_t j = 0; j < candidates; ++j) {
@@ -3506,30 +3543,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (size > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += size;
-    unsigned cut_count = 0;
-    uint16_t first_cut = SHELL_FLOW_NO_POINT;
-    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-      uint16_t i = commands->invocation[j];
-      const shell_flow_point_t *point = &flow->points[i];
-      fact_truth_t cleanup = file_role_match(graph, point->owner, clean,
-                                             &storage, &error, subjects);
-      if (error != SG_OK)
-        return error;
-      if (cleanup == FACT_YES) {
-        shell_flow_point_insert(&cuts, i);
-        ++cut_count;
-        first_cut = i;
-      }
-    }
-    uint16_t singleton = cut_count == 1 ? first_cut : SHELL_FLOW_NO_POINT;
-    const shell_flow_point_set_t *bypass =
-        cleanup_bypass(flow, index, cut_count ? &cuts : NULL, singleton);
+    cleanup_cut_t cut;
+    error =
+        file_cleanup_cut(graph, flow, commands, clean, index, subjects, &cut);
+    if (error != SG_OK)
+      return error;
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t i = commands->success[j];
       const shell_flow_point_t *point = &flow->points[i];
       if (!shell_flow_owner_contains(&creators, point->owner))
         continue;
-      if (cleanup_has_bypass(index, bypass, i, singleton)) {
+      if (cleanup_has_bypass(index, cut.bypass, i, cut.singleton)) {
         witness = point->owner;
         break;
       }
