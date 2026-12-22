@@ -5252,6 +5252,62 @@ static void searched_pipeline_launch_bindings(void) {
   expect_search_launch(
       "[[ a == a ]] | command -- worker 8<<<source 0<&8- 8<other",
       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 8, "other");
+  expect_search_launch("[[ a == a ]] | command worker 0>receipt",
+                       SHELL_DEP_LAUNCH_STDIN_NO_READ, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command worker <<<ignored 0<&-",
+                       SHELL_DEP_LAUNCH_STDIN_NO_READ, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command -p worker 9>trace",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 9, "trace");
+  expect_search_launch("command -- worker 3<input | (( 1 ))",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("[[ a == a ]] | command worker 8>trace 9>&8-",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 9, "trace");
+  expect_search_launch("[[ a == a ]] | command worker 8<input 8<&-",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 8, NULL);
+  expect_search_launch(
+      "! [[ a == a ]] | command worker 8<input 0<&8- 8<<<later",
+      SHELL_DEP_LAUNCH_STDIN_FILE, 8, NULL);
+  expect_search_launch("[[ a == a ]] | command worker 8<<<earlier 8<input 0<&8",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, "input");
+  expect_search_launch("{ [[ a == a ]] | command worker; }",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("if [[ a == a ]] | command worker; then inspect; fi",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("producer | command worker", SHELL_DEP_LAUNCH_STDIN_PIPE,
+                       0, NULL);
+  expect_search_launch("true | [[ a == a ]] | command worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("[[ a == a ]] <fixture | command worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command worker \"$args\"", 0, 0, NULL);
+  expect_search_launch("feed | builtin command -p worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("command -- feed | command -- worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("feed | command -- worker | sink",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("feed | relay | command -- worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("! feed |& command -p worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("! command -- worker |& sink",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 0, NULL);
+}
+
+static void searched_pipeline_launch_cap(void) {
+  static const char source[] = "[[ a == a ]] | command -- worker row 9<params";
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = limits.capture_launch_fds = true;
+  limits.max_tokens_per_cmd = 3;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_ETRUNC);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  const shell_dep_cmd_t *cmd = searched_worker(&dep);
+  CHECK(cmd->status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED &&
+        !cmd->launch_stdin_routes);
+  for (unsigned i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
+    CHECK(cmd->launch_files[i] == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
 }
 
 static void searched_launch_capture_boundary(void) {
@@ -6831,6 +6887,7 @@ int main(void) {
   standalone_search_routes();
   search_return_publication_boundary();
   searched_launch_capture_boundary();
+  searched_pipeline_launch_cap();
   searched_pipeline_launch_bindings();
   searched_launch_bindings();
   unknown_return_controls();
