@@ -294,7 +294,8 @@ typedef enum {
    * filesystem identity, permissions, symlinks or utility behavior. */
   SG_EFFECT_COMMAND_FILE_IN_TREE,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a REQUIRE_PRIOR_SUCCESS
-   * target. A retained output pathname open
+   * target, or the first clause of REQUIRE_CLEANUP_ATTEMPT.
+   * A retained output pathname open
    * at a reached descriptor-setup phase, not a byte route or proof that
    * the open actually runs or succeeds. The NONAPPEND form excludes
    * append opens. Source evaluation requests output-open capture; retained
@@ -482,6 +483,12 @@ typedef enum {
    * contributes UNKNOWN and the configured outcome. This tests an attempt
    * for an exact lexical path, not deletion success, filesystem identity,
    * cleanup after a failed creator, or unmodeled runtime termination.
+   * With OUTPUT_OPEN[_NONAPPEND] first and COMMAND_FILE_OPERAND second,
+   * JOIN_FILE and the same explicit exact lexical path are required.
+   * A possible open creates the obligation at setup, including modeled
+   * setup failures: an earlier redirect may have opened the file before
+   * failure. This does not prove opening, creation or removal. Missing
+   * retained output-open capture or an unmodeled candidate is UNKNOWN.
    * Alternatively both clauses are COMMAND_KEY, with no join. Every
    * modeled exit route after raw creation success must pass a later cleanup
    * invocation of the same declared byte key. Unresolved cleanup operands
