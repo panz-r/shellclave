@@ -13987,25 +13987,40 @@ static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
 /* A resolved command search can reach an external target; builtin-only
  * wrappers, lookup queries, and replacement do not share that contract.
  * Both callers already have the effective target from the shared decoder. */
-static SHELL_NONNULL(2) bool dep_pipeline_search_target(
+static SHELL_NONNULL(2) bool dep_search_external_target(
     shell_dep_command_wrapper_t wrapper, const dep_token_t *target) {
   return wrapper == SHELL_DEP_COMMAND_SEARCH && target->start && target->len &&
          !shell_source_word_is_builtin(target->start, target->len);
 }
 
-static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
-    const shell_dep_cmd_t *cmd) {
+static SHELL_NONNULL(1) bool dep_external_return_shape(
+    const shell_dep_cmd_t *cmd, bool search_external) {
   if (!dep_pipeline_supported_setup(cmd))
     return false;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
     return dep_pipeline_direct_argv(cmd) && dep_direct_external(cmd) &&
            dep_pipeline_literal_arguments(cmd);
-  uint32_t head = cmd->effective_command_token;
-  if (cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count)
-    return false;
-  const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
-  return dep_pipeline_search_target(cmd->effective_command_wrapper, &target) &&
+  return search_external &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
+         cmd->token_count <= SHELL_DEP_MAX_TOKENS &&
+         cmd->effective_command_token < cmd->token_count &&
          dep_pipeline_literal_arguments(cmd);
+}
+
+/* Retained graphs cross a validation boundary; classify their borrowed
+ * target instead of trusting a positive producer certificate. */
+static SHELL_NONNULL(1) bool dep_validation_external_return(
+    const shell_dep_cmd_t *cmd) {
+  bool search_external = false;
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH) {
+    uint32_t head = cmd->effective_command_token;
+    if (cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count)
+      return false;
+    dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+    search_external =
+        dep_search_external_target(cmd->effective_command_wrapper, &target);
+  }
+  return dep_external_return_shape(cmd, search_external);
 }
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior
@@ -33566,6 +33581,7 @@ typedef struct {
   uint32_t word, token, document_cursor;
   uint32_t cd_next_cwd_offset;
   uint8_t argv_presence, builtin_status;
+  bool search_external;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
   bool isolated_setup, dynamic_command, exec_persistent, current_redirects;
@@ -35105,6 +35121,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     locals->command_resume.builtin_status =
         effective_builtin ? dep_static_command_status(effective_builtin)
                           : DEP_STATUS_EITHER;
+    locals->command_resume.search_external =
+        effective_builtin &&
+        dep_search_external_target(effective_wrapper, effective_builtin);
     dep_exec_analysis_t exec_analysis = {0};
     if (effective_builtin && dep_token_static_equals(effective_builtin, "exec"))
       exec_analysis =
@@ -35370,10 +35389,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         has_inline_input && setup_foreground &&
         (compound_command || command == 0) &&
         argv_presence == DEP_ARGV_PRESENT &&
-        (local_setup_owner ||
-         (setup_in_pipeline && effective_builtin &&
-          exec_analysis.kind == DEP_EXEC_NONE &&
-          dep_pipeline_search_target(effective_wrapper, effective_builtin)));
+        (local_setup_owner || (setup_in_pipeline && effective_builtin &&
+                               exec_analysis.kind == DEP_EXEC_NONE &&
+                               locals->command_resume.search_external));
     for (uint32_t fragment = first_inline;
          has_inline_input && fragment < fast->count &&
          execution->owner[fragment] == si;
@@ -35737,6 +35755,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .cd_next_cwd_offset = cd_next_cwd_offset,
         .argv_presence = argv_presence,
         .builtin_status = command_resume->builtin_status,
+        .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
         .cd_target_kind = cd_target_kind,
         .isolated_setup = isolated_setup,
@@ -36659,7 +36678,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           outcomes == DEP_STATUS_EITHER &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_transfer(&node->cmd) &&
-          dep_pipeline_external_shape(&node->cmd))
+          dep_external_return_shape(&node->cmd,
+                                    command_resume->search_external))
         locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
       if (effective_builtin) {
         outcomes = command_resume->builtin_status;
@@ -52861,7 +52881,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            (n->execution_ordinal || !dep_foreground_transfer(&n->cmd) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (!n->cmd.status_builtin_return &&
-             !dep_pipeline_external_shape(&n->cmd)))))
+             !dep_validation_external_return(&n->cmd)))))
         dep_validation_error(
             &r, "CMD node %u: invalid pipeline invocation fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
