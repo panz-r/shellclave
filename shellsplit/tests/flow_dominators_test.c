@@ -6024,6 +6024,8 @@ static void negated_predicate_file_setup(void) {
     CHECK(flow.points[at].successor[1] == SHELL_FLOW_EXIT_FAILURE_ID);
     const shell_flow_point_t *test = &flow.points[flow.points[at].successor[0]];
     CHECK(test->kind == SHELL_FLOW_PREDICATE && test->successor_count == 1);
+    CHECK(test->returning_status == SHELL_STATUS_SUCCESS);
+    CHECK(!flow.points[at].returning_status);
     CHECK(test->successor[0] == SHELL_FLOW_EXIT_SUCCESS_ID);
     shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
@@ -7923,8 +7925,11 @@ static void budget_pair_large_sink(void) {
 }
 
 static void status_outcome_shared_continuation(void) {
-  const char *const scripts[] = {"[[ a == a ]] | [[ -e resource ]]; proceed",
+  const char *const scripts[] = {"[[ -e resource ]]; proceed",
+                                 "[[ a == a ]] | [[ -e resource ]]; proceed",
                                  "! [[ a == a ]] | [[ -e resource ]]; proceed"};
+  const uint8_t kinds[] = {SHELL_FLOW_PREDICATE, SHELL_FLOW_PIPELINE_STATUS,
+                           SHELL_FLOW_PIPELINE_STATUS};
   static shell_dep_graph_t dep;
   for (size_t j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(scripts[j], strlen(scripts[j]),
@@ -7934,7 +7939,7 @@ static void status_outcome_shared_continuation(void) {
     CHECK(shell_flow_graph_build(&dep, &flow));
     const shell_flow_point_t *status =
         &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
-    CHECK(status->kind == SHELL_FLOW_PIPELINE_STATUS);
+    CHECK(status->kind == kinds[j]);
     CHECK(status->returning_status == SHELL_STATUS_EITHER);
     CHECK(status->successor_count == 1);
     const shell_flow_point_t *next = &flow.points[status->successor[0]];
@@ -7942,7 +7947,31 @@ static void status_outcome_shared_continuation(void) {
   }
 }
 
+static void status_outcome_divided_continuations(void) {
+  const char *const scripts[] = {"[[ -e resource ]] && proceed",
+                                 "[[ a == a ]] | [[ -e resource ]] || proceed"};
+  static shell_dep_graph_t dep;
+  for (size_t j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[j], strlen(scripts[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    const shell_flow_point_t *status =
+        &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(status->returning_status == SHELL_STATUS_EITHER);
+    CHECK(status->successor_count == 2);
+    CHECK(status->successor[0] != status->successor[1]);
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t commands;
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    CHECK(commands.invocation_count == 1);
+  }
+}
+
 int main(void) {
+  status_outcome_divided_continuations();
   status_outcome_shared_continuation();
   budget_pair_large_sink();
   budget_pair_cascade();

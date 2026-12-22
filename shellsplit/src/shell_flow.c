@@ -36,9 +36,9 @@ typedef struct {
  * The layout and the linker share the same normalized status vocabulary. */
 static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
                                                    uint16_t stage,
-                                                   uint8_t status,
                                                    uint16_t success,
                                                    uint16_t failure) {
+  uint8_t status = out->points[stage].returning_status;
   if (status & SHELL_STATUS_SUCCESS)
     control_link(out, stage, success);
   if ((status & SHELL_STATUS_FAILURE) &&
@@ -89,8 +89,7 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
       control_link(out, raw_failure, status);
       if (setup)
         control_link(out, setup_point, status);
-      control_return_status(out, status, out->points[status].returning_status,
-                            success, failure);
+      control_return_status(out, status, success, failure);
     } else {
       /* A tail's raw success and raw failure cannot be merged before
        * routing. Use separate observations to preserve their correlation
@@ -99,11 +98,8 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
       control_link(out, raw_failure, status + 1u);
       if (setup)
         control_link(out, setup_point, status + 1u);
-      control_return_status(out, status, out->points[status].returning_status,
-                            success, failure);
-      control_return_status(out, status + 1u,
-                            out->points[status + 1u].returning_status, success,
-                            failure);
+      control_return_status(out, status, success, failure);
+      control_return_status(out, status + 1u, success, failure);
     }
     return;
   }
@@ -114,19 +110,15 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
   }
   if (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP) {
     control_link(out, setup_point, stage + 1u);
-    control_return_status(out, stage, out->points[stage].returning_status,
-                          success, failure);
-    control_return_status(out, stage + 1u,
-                          out->points[stage + 1u].returning_status, success,
-                          failure);
+    control_return_status(out, stage, success, failure);
+    control_return_status(out, stage + 1u, success, failure);
     return;
   }
   /* A passive setup's two physical outcomes reach the same aggregate
    * observation. Its certified mask already includes possible failure. */
   if (setup && recipe.pipeline_kind != CONTROL_PIPE_PASSIVE)
     control_link(out, setup_point, stage);
-  control_return_status(out, stage, out->points[stage].returning_status,
-                        success, failure);
+  control_return_status(out, stage, success, failure);
 }
 
 static SHELL_NONNULL(1) uint16_t
@@ -198,7 +190,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       /* Foreground compound setup can fail before the dispatcher, so
        * its failure bypasses both the body and normal result inversion. */
       uint16_t setup_failure = failure;
-      if (recipe.flags & CONTROL_NEGATED) {
+      if (recipe.kind != CONTROL_PREDICATE &&
+          (recipe.flags & CONTROL_NEGATED)) {
         uint16_t swap = success;
         success = failure;
         failure = swap;
@@ -220,9 +213,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage, setup_failure);
           ++stage;
         }
-        control_return_status(out, stage,
-                              shell_flow_returning_mask(recipe.flags), success,
-                              failure);
+        control_return_status(out, stage, success, failure);
         continue;
       }
       if (recipe.kind <= CONTROL_MUST_EXIT) {
@@ -380,8 +371,12 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       continue;
     }
     if (recipe.kind == CONTROL_PREDICATE) {
+      uint8_t status = shell_flow_returning_mask(recipe.flags);
+      if (recipe.flags & CONTROL_NEGATED)
+        status = shell_status_invert(status);
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
-                                                 .kind = SHELL_FLOW_PREDICATE};
+                                                 .kind = SHELL_FLOW_PREDICATE,
+                                                 .returning_status = status};
       continue;
     }
     if (recipe.kind >= CONTROL_LIST) {
