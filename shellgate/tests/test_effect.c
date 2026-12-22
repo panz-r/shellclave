@@ -9100,7 +9100,49 @@ static void test_pipe_masking_grade_repeated_selectors(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_masking_grade_ignores_nonmatching_argv(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("command -- worker");
+  sg_effect_rule_t rule =
+      pipeline_masking_proof_rule(subject, SG_VERDICT_DENY, 3111, true);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker <fixture | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- worker <fixture | [[ a == a ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 3111);
+  check(gate, "[[ a == a ]] | command -- worker <fixture", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_masking_proof_installation(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule =
+      pipeline_masking_proof_rule(commands, SG_VERDICT_DENY, 3112, false);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  for (unsigned phase = 0; phase <= 1; ++phase) {
+    sg_effect_rule_t bad =
+        pipeline_masking_proof_rule(commands, SG_VERDICT_DENY, 3113, phase);
+    bad.first.owner_policy = NULL;
+    CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+    bad = pipeline_masking_proof_rule(commands, SG_VERDICT_DENY, 3113, phase);
+    bad.second = bad.first;
+    CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+    bad.second = (sg_effect_clause_t){0};
+    bad.join = SG_EFFECT_JOIN_OWNER;
+    CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  }
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3112);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_masking_proof_installation();
+  test_pipe_masking_grade_ignores_nonmatching_argv();
   test_pipe_masking_grade_repeated_selectors();
   test_pipe_masking_grade_distinct_phase_keys();
   test_pipe_masking_grade_unproved_scope();

@@ -476,3 +476,9 @@ check_pipeline(+o 0 [=[{ true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=
 check_pipeline(+o 1 [=[{ [[ a == a ]] | true </dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true </dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 1 [=[{ true </dev/null/missing | [[ a != a ]]; } 2>/dev/null]=])
+
+# Same failing member, varying the aggregate outcome by the tail and !.
+check_pipeline(+o 0 [=[false | [[ -e /dev/null ]]]=])
+check_pipeline(+o 1 [=[false | [[ -e /dev/null/missing ]]]=])
+check_pipeline(+o 1 [=[! false | [[ -e /dev/null ]]]=])
+check_pipeline(+o 0 [=[! false | [[ -e /dev/null/missing ]]]=])
