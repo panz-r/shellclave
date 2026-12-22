@@ -4197,24 +4197,36 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         }
       }
     }
-    uint64_t seed[SHELL_FLOW_MAX_POINTS];
-    memset(seed, 0, size * sizeof(*seed));
-    for (unsigned base = 1; base <= keys.count; base += 64u) {
-      if (count && base > 1)
-        memset(seed, 0, size * sizeof(*seed));
-      uint64_t all = shell_flow_label_plane(base, keys.count);
-      seed[SHELL_FLOW_ENTRY_ID] = all;
-      /* Observe a target's prerequisite on entry to its invocation. A
-       * possible reset caused by that invocation only affects later phases. */
-      for (uint16_t j = 0; j < count; ++j) {
-        uint64_t stale = route_invalidated_bits(resets[j].producer, base, all) |
-                         route_invalidated_bits(resets[j].other, base, all);
-        route_seed_after(flow, resets[j].at, seed, stale);
+    if (keys.count == 1) {
+      shell_flow_point_set_t roots = {0};
+      shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+      /* The current invocation observes before either declared reset. */
+      for (uint16_t j = 0; j < count; ++j)
+        shell_flow_insert_successors(flow, resets[j].at, &roots);
+      p = project_single_key_cut(flow, commands, &roots, observe, barrier,
+                                 cache);
+    } else {
+      uint64_t seed[SHELL_FLOW_MAX_POINTS];
+      memset(seed, 0, size * sizeof(*seed));
+      for (unsigned base = 1; base <= keys.count; base += 64u) {
+        if (count && base > 1)
+          memset(seed, 0, size * sizeof(*seed));
+        uint64_t all = shell_flow_label_plane(base, keys.count);
+        seed[SHELL_FLOW_ENTRY_ID] = all;
+        /* Observe a target's prerequisite on entry to its invocation. A
+         * possible reset caused by that invocation only affects later phases.
+         */
+        for (uint16_t j = 0; j < count; ++j) {
+          uint64_t stale =
+              route_invalidated_bits(resets[j].producer, base, all) |
+              route_invalidated_bits(resets[j].other, base, all);
+          route_seed_after(flow, resets[j].at, seed, stale);
+        }
+        p = route_barrier_witness(flow, reached, schedule, seed, observe,
+                                  barrier, keys.count, (uint8_t)base, cache);
+        if (p != SHELL_FLOW_NO_POINT)
+          break;
       }
-      p = route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
-                                keys.count, (uint8_t)base, cache);
-      if (p != SHELL_FLOW_NO_POINT)
-        break;
     }
   }
   if (p != SHELL_FLOW_NO_POINT)
