@@ -7141,6 +7141,51 @@ static void test_proved_launch_umask(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(private_creator);
 
+  sg_effect_rule_t strict = rule;
+  strict.id = 4797;
+  strict.action = SG_EFFECT_REQUIRE;
+  strict.outcome = SG_VERDICT_REVIEW;
+  sg_effect_rule_t together[] = {rule, strict};
+  CHECK(sg_gate_set_effect_rules(gate, together, 2) == SG_OK);
+  check(gate, "create", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4797);
+  check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4794);
+  check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  /* At equal severity a later proof replaces an earlier unknown. */
+  together[0].id = 4798;
+  together[1].first.required_umask = 0100;
+  together[1].outcome = SG_VERDICT_DENY;
+  CHECK(sg_gate_set_effect_rules(gate, together, 2) == SG_OK);
+  check(gate, "umask go=r; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4798);
+  check(gate, "umask go=; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4797);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  for (unsigned left = 0; left < 8; ++left) {
+    for (unsigned right = 0; right < 8; ++right) {
+      const unsigned need = 07u;
+      char script[96];
+      int len =
+          snprintf(script, sizeof script,
+                   "if probe; then umask %03o; else umask %03o; fi; create",
+                   left, right);
+      CHECK(len > 0 && (size_t)len < sizeof script);
+      sg_effect_rule_t sampled = rule;
+      sampled.first.required_umask = need;
+      const bool clear = (need & ~(left | right)) != 0;
+      const bool sufficient = (need & left & right) == need;
+      CHECK(sg_gate_set_effect_rules(gate, &sampled, 1) == SG_OK);
+      check(gate, script, clear ? SG_EFFECT_MATCH : SG_EFFECT_NO_MATCH,
+            clear ? SG_VERDICT_DENY : 0, clear ? 4794 : 0);
+      sampled.action = SG_EFFECT_REQUIRE;
+      CHECK(sg_gate_set_effect_rules(gate, &sampled, 1) == SG_OK);
+      sg_effect_status_t expected = clear        ? SG_EFFECT_MATCH
+                                    : sufficient ? SG_EFFECT_NO_MATCH
+                                                 : SG_EFFECT_UNKNOWN;
+      check(gate, script, expected, sufficient ? 0 : SG_VERDICT_DENY,
+            sufficient ? 0 : 4794);
+    }
+  }
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
