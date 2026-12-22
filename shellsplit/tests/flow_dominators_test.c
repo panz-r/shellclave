@@ -7579,23 +7579,29 @@ static void find_target_small_oracle(void) {
 /* Graph fixtures deliberately reuse one component index across starts
  * and queries, like a warmed consumer. Check the returned point itself
  * against the independent product-graph witnesses. */
+static void check_component_budgets(const shell_flow_graph_t *graph,
+                                    const shell_flow_components_t *index,
+                                    uint16_t start, const uint8_t *labels) {
+  for (unsigned limit = 1; limit <= 2; ++limit) {
+    uint8_t expected = distinct_budget_oracle(graph, start, labels, limit);
+    uint16_t got =
+        limit == 1
+            ? shell_flow_label_conflict_components(graph, index, start, labels)
+            : shell_flow_label_third_distinct_components(graph, index, start,
+                                                         labels);
+    CHECK(got == SHELL_FLOW_NO_POINT
+              ? !expected
+              : got < graph->point_count && (expected & (1u << got)));
+  }
+}
+
 static void check_sparse_budgets(const shell_flow_graph_t *graph, uint16_t root,
                                  uint16_t start, const uint8_t *labels) {
   shell_flow_point_set_t reached;
   shell_flow_forward_index(graph, root, &reached);
   shell_flow_components_t index;
   shell_flow_components_build(graph, &reached, &index);
-  for (unsigned limit = 1; limit <= 2; ++limit) {
-    uint8_t expected = distinct_budget_oracle(graph, start, labels, limit);
-    uint16_t got =
-        limit == 1
-            ? shell_flow_label_conflict_components(graph, &index, start, labels)
-            : shell_flow_label_third_distinct_components(graph, &index, start,
-                                                         labels);
-    CHECK(got == SHELL_FLOW_NO_POINT
-              ? !expected
-              : got < graph->point_count && (expected & (1u << got)));
-  }
+  check_component_budgets(graph, &index, start, labels);
 }
 
 static shell_flow_graph_t sparse_budget_graph(void) {
@@ -7729,7 +7735,44 @@ static void budget_sparse_capacity(void) {
                                              labels) == last);
 }
 
+static void budget_pair_local_only(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 0, 0, 1, 0, 0, 2, 0};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* A source at either label must not count the other branch's ingress. */
+  check_sparse_budgets(&graph, 0, 3, labels);
+  check_sparse_budgets(&graph, 0, 6, labels);
+}
+
+static void budget_pair_two_ingress_names(void) {
+  const shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 1, 2, 1, 0, 0, 2, 0};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  labels[7] = 3;
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* Both incoming identities belong to the same SCC pair; the only
+   * third distinct target is at the common exit. */
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 0, labels) ==
+        7);
+}
+
+static void budget_pair_two_ingress_pairs(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  const uint8_t labels[] = {1, 2, 2, 1, 2, 0, 2, 3};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* A paired start appended to its existing identities does not create
+   * a new third identity until a different label is actually reached. */
+  check_sparse_budgets(&graph, 0, 1, labels);
+}
+
 int main(void) {
+  budget_pair_two_ingress_pairs();
+  budget_pair_two_ingress_names();
+  budget_pair_local_only();
   budget_sparse_capacity();
   budget_sparse_label_oracle();
   budget_sparse_internal_roots();
