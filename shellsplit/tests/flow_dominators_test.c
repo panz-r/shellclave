@@ -5910,6 +5910,67 @@ static void mask_cycle_copy_class(void) {
               (shell_flow_umask_bits_t){022, 0555}, NULL);
 }
 
+static void wrapped_export_command(void) {
+
+  CHECK(last_export("command -- export TRACK=demo && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("command -- export OTHER=demo && build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+}
+
+static void wrapped_export_builtin(void) {
+
+  CHECK(last_export("builtin export TRACK='demo text' && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+}
+
+static void wrapped_export_nested(void) {
+
+  CHECK(last_export("builtin command -p command -- export TRACK=demo && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+}
+
+static void wrapped_unset_default_path(void) {
+
+  CHECK(last_export("export TRACK=demo && command -p unset -v TRACK && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(
+      last_export("export TRACK=demo && command -p unset -v TRACKING && build",
+                  "TRACK") == SHELL_FLOW_ENV_PRESENT);
+}
+
+static void wrapped_unexport_builtin(void) {
+
+  CHECK(last_export("export TRACK=demo && builtin export -n TRACK && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
+}
+
+static void wrapped_export_setup(void) {
+
+  CHECK(last_export("unset -v TRACK && command export TRACK=demo >log || build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("command export TRACK=demo >log && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+}
+
+static void wrapped_transfer_negation(void) {
+
+  CHECK(last_export("! command export TRACK=demo >log || build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("! builtin unset -v TRACK || build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+}
+
+static void wrapped_export_branch_join(void) {
+
+  CHECK(last_export("if probe; then command export TRACK=first; else "
+                    "builtin command export TRACK=second; fi && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("if probe; then command export TRACK=demo; else "
+                    "builtin unset -v TRACK; fi && build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+}
+
 static uint16_t wrapper_env_fact(const char *source, bool capture) {
   static shell_dep_graph_t graph;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -5948,6 +6009,24 @@ static void wrapped_env_bounded_forms(void) {
   CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) == 0);
   CHECK(wrapper_env_fact("command unset -- TRACK", true) == 0);
   CHECK(wrapper_env_fact("command export PATH=bin", true) == 0);
+}
+
+static void wrapped_env_scope_boundary(void) {
+
+  CHECK(wrapper_env_fact("(command export TRACK=demo)", true) == 0);
+  CHECK(wrapper_env_fact("command export TRACK=demo | true", true) == 0);
+  CHECK(wrapper_env_fact("command export TRACK=demo &", true) == 0);
+  /* A temporary prefix can be restored after the builtin returns. A
+   * retained prefix document is not the builtin's assignment operand. */
+  static const char source[] = "TRACK=local command export -n TRACK && build";
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_graph_t flow;
+  CHECK(!shell_flow_graph_build(&graph, &flow));
 }
 
 static void wrapped_env_capture_boundary(void) {
@@ -6132,10 +6211,19 @@ int main(void) {
   budget_from_inner_component();
   env_cycle_unreached_setter();
   mask_cycle_copy_class();
+  wrapped_export_command();
+  wrapped_export_builtin();
+  wrapped_export_nested();
+  wrapped_unset_default_path();
+  wrapped_unexport_builtin();
+  wrapped_export_setup();
+  wrapped_transfer_negation();
+  wrapped_export_branch_join();
   wrapped_env_query_no_transfer();
   wrapped_env_dynamic_boundary();
   wrapped_env_external_boundary();
   wrapped_env_bounded_forms();
+  wrapped_env_scope_boundary();
   wrapped_env_capture_boundary();
   env_join_and_key_isolation();
   env_redirection_and_inversion();

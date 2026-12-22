@@ -68,6 +68,16 @@ check_return(0 TRUE "umask 077; umask 000 <missing; [[ $(umask) == 0077 ]]")
 check_return(0 FALSE "umask 022; ( umask 077 ); [[ $(umask) == 0022 ]]")
 check_return(0 FALSE "umask 022; umask 077 | :; [[ $(umask) == 0022 ]]")
 check_return(0 FALSE "umask 000; ! umask 077 || [[ $(umask) == 0077 ]]")
+# Executing command and builtin wrappers return their target's status and
+# change the same shell. Introspection, children and failed setup do not.
+check_return(0 FALSE "unset -v SC_WRAPPED; command -- export SC_WRAPPED=demo; [[ $(export -p) == *'declare -x SC_WRAPPED='* ]]")
+check_return(0 FALSE "builtin command -p command -- export SC_WRAPPED=demo; [[ $(export -p) == *'declare -x SC_WRAPPED='* ]]")
+check_return(0 FALSE "export SC_WRAPPED=demo; builtin export -n SC_WRAPPED; [[ $(export -p) != *'declare -x SC_WRAPPED='* && $SC_WRAPPED == demo ]]")
+check_return(0 FALSE "export SC_WRAPPED=demo; command -p unset -v SC_WRAPPED; [[ ! -v SC_WRAPPED ]]")
+check_return(0 TRUE "unset -v SC_WRAPPED; command export SC_WRAPPED=demo <missing; [[ ! -v SC_WRAPPED ]]")
+check_return(0 FALSE "unset -v SC_WRAPPED; command -v export; [[ ! -v SC_WRAPPED ]]")
+check_return(0 FALSE "unset -v SC_WRAPPED; command export SC_WRAPPED=demo | true; [[ ! -v SC_WRAPPED ]]")
+check_return(0 FALSE "export SC_WRAPPED=original; SC_WRAPPED=temporary command export -n SC_WRAPPED; [[ $(export -p) == *'declare -x SC_WRAPPED='* && $SC_WRAPPED == original ]]")
 # Literal symbolic edits refer to allowed permissions, not blocked bits.
 check_return(0 FALSE "umask 000; umask go-rwx; [[ $(umask) == 0077 ]]")
 check_return(0 FALSE "umask 777; umask u+x; [[ $(umask) == 0677 ]]")

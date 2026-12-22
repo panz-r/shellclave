@@ -3214,6 +3214,8 @@ static void test_launch_environment_absence(void) {
   add_command_pattern(commands, "inspect");
   add_command_pattern(commands, "false");
   st_policy_t *worker = command_policy("build");
+  add_command_pattern(commands, "command -- export *");
+  add_command_pattern(commands, "builtin unset -v *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 611,
@@ -3328,6 +3330,19 @@ static void test_launch_environment_absence(void) {
   check_with_limits(gate,
                     "if probe; then unset -v TRACK && build; "
                     "else export TRACK=demo && build; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 611);
+
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "command -- export TRACK=demo && build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate,
+                    "command -- export TRACK=demo && "
+                    "builtin unset -v TRACK && build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then builtin unset -v TRACK && build; "
+                    "else command -- export TRACK=demo && build; fi",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 611);
   sg_gate_free(gate);

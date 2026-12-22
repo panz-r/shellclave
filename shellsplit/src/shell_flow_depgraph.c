@@ -20,6 +20,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          node->cmd.effective_command_known &&
          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
           node->cmd.status_builtin_return ||
+          (node->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ||
           node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
            node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
@@ -342,7 +343,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_CMD &&
         (to->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ==
             SHELL_DEP_ENV_EXPORT &&
-        from->doc.name == to->cmd.tokens[1] && stage[e->to] == CONTROL_STAGE)
+        from->doc.name == to->cmd.tokens[shell_dep_env_operand_index(
+                              &to->cmd, SHELL_DEP_ENV_EXPORT)] &&
+        stage[e->to] == CONTROL_STAGE)
       continue;
     /* Present byte routes do not define control ordering inside a certified
      * run. A route to another run or scope still blocks admission. */

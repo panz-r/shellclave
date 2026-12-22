@@ -55,6 +55,9 @@ typedef struct {
  * The domain is foreground direct simple commands and certified nested
  * if/elif and brace lists over sequence, && and ||. A certified ordinary
  * case permits alternative bodies and an independent empty-success outcome.
+ * With launch-environment capture enabled, a certified one-name export
+ * or unset can execute through a resolved command or builtin wrapper.
+ * These are current-shell transfers, not modeled external wrappers.
  * Supported local tests route status, not command invocation. These
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
