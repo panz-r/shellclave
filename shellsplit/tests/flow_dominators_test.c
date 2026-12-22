@@ -5077,6 +5077,45 @@ static void standalone_search_routes(void) {
                            false);
   expect_standalone_search("command worker 2<>payload 0<&2 &>receipt", true,
                            false);
+  expect_standalone_search("command -- worker row <<<literal", true, false);
+  expect_standalone_search("! builtin command worker 8<<<source 0<&8-", true,
+                           true);
+  expect_standalone_search("command -p worker <<'EOF'\n$literal\nEOF\n", true,
+                           false);
+  expect_standalone_search("! command worker <<-'EOF'\n\tvalue\nEOF\n", true,
+                           true);
+  expect_standalone_search("command worker 8<input 8<<<later 0<&8", true,
+                           false);
+  expect_standalone_search("! command worker 8<<<earlier 8<input 0<&8", true,
+                           true);
+  expect_standalone_search("command 8<input -- worker row 0<&8", true, false);
+  expect_standalone_search("! command 8<<<first -- worker 0<&8- 8<<<last", true,
+                           true);
+}
+
+static void search_return_publication_boundary(void) {
+  static const char source[] = "command -- worker row";
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_tokens_per_cmd = 3;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_ETRUNC);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  for (uint32_t i = 0; i < dep.node_count; ++i)
+    if (dep.nodes[i].type == SHELL_NODE_CMD)
+      CHECK(!dep.nodes[i].cmd.status_search_return);
+  const char imported[] = "inspect \"$(command worker)\"";
+  CHECK(shellsplit_test_dep_graph_parse(imported, sizeof imported - 1u,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  unsigned commands = 0;
+  for (uint32_t i = 0; i < dep.node_count; ++i)
+    if (dep.nodes[i].type == SHELL_NODE_CMD) {
+      CHECK(!dep.nodes[i].cmd.status_search_return);
+      ++commands;
+    }
+  CHECK(commands == 2);
 }
 
 static void unknown_return_controls(void) {
@@ -5091,6 +5130,17 @@ static void unknown_return_controls(void) {
       {"command true <<<data & later", false},
       {"(builtin true <<<data) && later", false},
       {"builtin umask 077 8<<<data 0<&8 && later", false},
+      {"command \"$name\" && later", false},
+      {"command worker \"$argument\" && later", false},
+      {"command worker a* && later", false},
+      {"command printf literal && later", false},
+      {"command worker <<<\"$input\" && later", false},
+      {"command worker 10<<<data && later", false},
+      {"MODE=set command worker && later", false},
+      {"time command worker && later", false},
+      {"command worker & later", false},
+      {"(command worker) && later", false},
+      {"command -V worker && later", false},
       {"command worker 8<<<first 8<input 0<&8 && later", true},
       {"MODE=set worker 8<<<first 8<input 0<&8", false},
       {"8<input worker 0<&8 8<<<last", false},
@@ -6600,6 +6650,7 @@ int main(void) {
   fixed_builtin_compound_routes();
   fixed_return_chain_size();
   standalone_search_routes();
+  search_return_publication_boundary();
   unknown_return_controls();
   fixed_builtin_list_oracle();
   schedule_capacity_tail_cycle();
