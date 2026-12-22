@@ -7942,6 +7942,73 @@ static void test_output_open_cleanup(void) {
   for (size_t j = 0; j < sizeof setup_unproved / sizeof *setup_unproved; ++j)
     check_with_limits(gate, setup_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4821);
+
+  const char *branch_covered[] = {": >scratch; if probe; then clear_token "
+                                  "scratch; else clear_token scratch; fi"};
+  for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
+    check_with_limits(gate, branch_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *branch_unproved[] = {
+      ": >scratch; if probe; then clear_token scratch; fi",
+      ": >scratch; if probe; then exit 0; else clear_token scratch; fi"};
+  for (size_t j = 0; j < sizeof branch_unproved / sizeof *branch_unproved; ++j)
+    check_with_limits(gate, branch_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  const char *cut_covered[] = {": >scratch; ! clear_token scratch",
+                               ": >scratch; clear_token scratch; exit 0"};
+  for (size_t j = 0; j < sizeof cut_covered / sizeof *cut_covered; ++j)
+    check_with_limits(gate, cut_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *cut_unproved[] = {": >scratch; clear_token scratch <input",
+                                ": >scratch; false && clear_token scratch"};
+  for (size_t j = 0; j < sizeof cut_unproved / sizeof *cut_unproved; ++j)
+    check_with_limits(gate, cut_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  const char *journal_covered[] = {": >scratch >receipt; clear_token scratch",
+                                   ": >scratch 1>&-; clear_token scratch"};
+  for (size_t j = 0; j < sizeof journal_covered / sizeof *journal_covered; ++j)
+    check_with_limits(gate, journal_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *journal_unproved[] = {": >scratch >receipt; clear_token receipt",
+                                    ": >scratch 1>&-"};
+  for (size_t j = 0; j < sizeof journal_unproved / sizeof *journal_unproved;
+       ++j)
+    check_with_limits(gate, journal_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  const char *compound_covered[] = {
+      "{ false; } >scratch; clear_token scratch",
+      "{ clear_token scratch; } >scratch; clear_token scratch"};
+  for (size_t j = 0; j < sizeof compound_covered / sizeof *compound_covered;
+       ++j)
+    check_with_limits(gate, compound_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *compound_unproved[] = {
+      "{ exit 0; } >scratch; clear_token scratch",
+      "{ clear_token scratch; } >scratch"};
+  for (size_t j = 0; j < sizeof compound_unproved / sizeof *compound_unproved;
+       ++j)
+    check_with_limits(gate, compound_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  const char *reach_covered[] = {
+      "false && : >scratch", "exit 0; : >scratch",
+      ": >scratch; clear_token scratch; false && : >scratch"};
+  for (size_t j = 0; j < sizeof reach_covered / sizeof *reach_covered; ++j)
+    check_with_limits(gate, reach_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *reach_unproved[] = {
+      ": >scratch; clear_token scratch; : >scratch",
+      ": >scratch; clear_token scratch; if probe; then : >scratch; fi"};
+  for (size_t j = 0; j < sizeof reach_unproved / sizeof *reach_unproved; ++j)
+    check_with_limits(gate, reach_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
