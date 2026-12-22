@@ -273,6 +273,15 @@ static inline SHELL_NONNULL(1, 3) void shell_flow_insert_successors(
     shell_flow_point_insert(set, point->successor[e]);
 }
 
+/* Return any reached target, or NO_POINT. A zero-edge path can match
+ * start; use reaches_after_edge for a positive-length single-point query.
+ * Graph and target set borrow one unchanged topology with a valid start.
+ * Stops at the first witness, without allocating or building an index. */
+uint16_t shell_flow_find_reached(const shell_flow_graph_t *graph,
+                                 uint16_t start,
+                                 const shell_flow_point_set_t *targets)
+    SHELL_NONNULL(1, 3);
+
 /* Compare only points defined by this graph; trailing bits are ignored.
  * Both sets must be initialized for this unchanged topology. */
 bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,

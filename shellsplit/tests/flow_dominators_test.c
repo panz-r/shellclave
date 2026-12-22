@@ -7471,7 +7471,30 @@ static void cut_matches_one_key_planes(void) {
   }
 }
 
+static void find_target_at_root(void) {
+  shell_flow_graph_t graph = {.point_count = 1};
+  shell_flow_point_set_t targets = {0};
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == SHELL_FLOW_NO_POINT);
+  shell_flow_point_insert(&targets, 0);
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == 0);
+  CHECK(!shell_flow_reaches_after_edge(&graph, 0, 0));
+}
+
+static void find_disconnected_target(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1}}};
+  shell_flow_point_set_t targets = {0};
+  shell_flow_point_insert(&targets, 3);
+  CHECK(shell_flow_find_reached(&graph, 0, &targets) == SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_find_reached(&graph, 2, &targets) == 3);
+}
+
 int main(void) {
+  find_disconnected_target();
+  find_target_at_root();
   cut_matches_one_key_planes();
   cut_successor_backedge();
   cut_successor_projection();

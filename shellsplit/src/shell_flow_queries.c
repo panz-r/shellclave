@@ -150,18 +150,23 @@ void shell_flow_reverse_build(const shell_flow_graph_t *graph,
 
 /* The caller seeds seen and pending together. The plain index inlines this
  * with no cuts so the ordinary edge loop does not test a second bitmap. */
-static inline SHELL_NONNULL(1, 3, 4) void flow_forward_close(
-    const shell_flow_graph_t *graph, const shell_flow_point_set_t *cuts,
-    uint8_t *seen, uint16_t *pending, uint16_t count) {
+static inline SHELL_NONNULL(1, 3, 4) uint16_t
+    flow_forward_search(const shell_flow_graph_t *graph,
+                        const shell_flow_point_set_t *cuts, uint8_t *seen,
+                        uint16_t *pending, uint16_t count,
+                        const shell_flow_point_set_t *targets) {
   while (count) {
-    shell_flow_adjacency_t adjacent =
-        shell_flow_outgoing(graph, pending[--count]);
+    uint16_t at = pending[--count];
+    if (targets && shell_flow_point_contains(targets, at))
+      return at;
+    shell_flow_adjacency_t adjacent = shell_flow_outgoing(graph, at);
     for (uint16_t e = 0; e < adjacent.count; ++e) {
       uint16_t next = adjacent.points[e];
       if (!cuts || !shell_flow_point_contains(cuts, next))
         flow_push_unseen(seen, pending, &count, next);
     }
   }
+  return SHELL_FLOW_NO_POINT;
 }
 
 void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
@@ -169,7 +174,19 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   flow_push_unseen(out->bits, pending, &count, start);
-  flow_forward_close(graph, NULL, out->bits, pending, count);
+  (void)flow_forward_search(graph, NULL, out->bits, pending, count, NULL);
+}
+
+uint16_t shell_flow_find_reached(const shell_flow_graph_t *graph,
+                                 uint16_t start,
+                                 const shell_flow_point_set_t *targets) {
+  if (shell_flow_point_contains(targets, start))
+    return start;
+  shell_flow_point_set_t seen;
+  memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  flow_push_unseen(seen.bits, pending, &count, start);
+  return flow_forward_search(graph, NULL, seen.bits, pending, count, targets);
 }
 
 bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,
@@ -281,7 +298,7 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
       seed &= seed - 1u;
     }
   }
-  flow_forward_close(graph, cuts, out->bits, pending, count);
+  (void)flow_forward_search(graph, cuts, out->bits, pending, count, NULL);
 }
 
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
