@@ -3479,6 +3479,65 @@ static void test_requested_file_tree(void) {
         0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  check(gate, "cd /project/stage && archive_tool unpack --output=folder",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /elsewhere && archive_tool unpack --output=folder",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 161);
+  check(gate, "cd /project/stage; archive_tool unpack --output=folder",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 161);
+  check(gate,
+        "cd /elsewhere; archive_tool unpack --output=/project/stage/folder",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then cd /project/stage; else cd /elsewhere; "
+        "fi && archive_tool unpack --output=folder",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 161);
+  check(gate,
+        "if probe; then cd /project/stage && archive_tool unpack "
+        "--output=folder; else cd /elsewhere && archive_tool unpack "
+        "--output=folder; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 161);
+
+  sg_effect_rule_t filesystem_root = rule;
+  filesystem_root.first.path = "/";
+  filesystem_root.first.path_length = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &filesystem_root, 1) == SG_OK);
+  check(gate, "archive_tool unpack --output=/", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=/elsewhere", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_tool unpack --output=relative", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_tool unpack --output=/../elsewhere", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 161);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t proof = rule;
+  proof.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
+  check(gate, "archive_tool unpack --output=stage/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=stages/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=\"$destination\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=stage/x/../y", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "archive_tool unpack", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  check(gate, "archive_tool list --output=elsewhere", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack positional", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=\"$destination\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=stage/file >elsewhere",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exit 0; archive_tool unpack --output=elsewhere",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && archive_tool unpack --output=elsewhere",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(scope);
