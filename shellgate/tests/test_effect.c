@@ -3463,6 +3463,66 @@ static void test_required_explicit_environment(void) {
   st_policy_free(commands);
 }
 
+static void test_proved_environment_literal_mismatch(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("sort_rows");
+  add_command_pattern(commands, "sort_rows *");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  st_policy_t *worker = command_policy("sort_rows");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 614,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                .environment_assignment = "FORMAT=A",
+                .environment_assignment_length = sizeof("FORMAT=A") - 1u,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "FORMAT=A sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "FORMAT=other sort_rows", SG_EFFECT_MATCH, SG_VERDICT_DENY, 614);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 614);
+  check(gate, "FORMAT= sort_rows", SG_EFFECT_MATCH, SG_VERDICT_DENY, 614);
+  check(gate, "sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate, "FORMAT=other FORMAT=A sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "FORMAT=A FORMAT=other sort_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 614);
+  check(gate, "FORMAT='A' sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "FORMAT=A FORMAT=\"$mode\" sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "FORMAT=A FORMAT+=X sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "export FORMAT=other && sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && FORMAT=other sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t strict = rule;
+  strict.id = 615;
+  strict.action = SG_EFFECT_REQUIRE;
+  strict.outcome = SG_VERDICT_REVIEW;
+  sg_effect_rule_t rules[] = {rule, strict};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "sort_rows", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 615);
+  check(gate, "FORMAT=other sort_rows", SG_EFFECT_MATCH, SG_VERDICT_DENY, 614);
+  check(gate, "FORMAT=A sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].id = 616;
+  rules[1].outcome = SG_VERDICT_DENY;
+  rules[1].first.environment_assignment = "MODE=A";
+  rules[1].first.environment_assignment_length = sizeof("MODE=A") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "FORMAT=other sort_rows", SG_EFFECT_MATCH, SG_VERDICT_DENY, 616);
+  check(gate, "FORMAT=A sort_rows", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 615);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_proved_launch_environment_presence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -10079,6 +10139,7 @@ int main(void) {
   test_required_explicit_environment();
   test_launch_environment_absence();
   test_proved_launch_environment_presence();
+  test_proved_environment_literal_mismatch();
   test_pipe_environment_literal();
   test_pipe_environment_precedence();
   test_child_environment_prefix();
