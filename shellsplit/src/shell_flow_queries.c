@@ -301,8 +301,10 @@ uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
 static inline SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phases(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const uint16_t *points, uint16_t count, bool setup,
-    shell_flow_owner_set_t *out) {
+    shell_flow_owner_set_t *out, shell_flow_owner_set_t *proved) {
   memset(out->bits, 0, sizeof out->bits);
+  if (proved)
+    memset(proved->bits, 0, sizeof proved->bits);
   for (uint16_t j = 0; j < count; ++j) {
     const shell_flow_point_t *phase = &graph->points[points[j]];
     uint8_t owner = phase->owner;
@@ -313,22 +315,40 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phases(
     const shell_flow_point_t *completion =
         &graph->points[phase->successor
                            [setup ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE : 0u]];
-    if (completion->returning_status & SHELL_STATUS_SUCCESS)
+    uint8_t status = completion->returning_status;
+    if (status & SHELL_STATUS_SUCCESS)
       shell_flow_owner_insert(out, owner);
+    if (proved && status == SHELL_STATUS_SUCCESS)
+      shell_flow_owner_insert(proved, owner);
   }
 }
 void shell_flow_pipeline_masked_failures(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
   flow_pipeline_masked_phases(dep, graph, commands->failure,
-                              commands->failure_count, false, out);
+                              commands->failure_count, false, out, NULL);
 }
 
 void shell_flow_pipeline_masked_setup_failures(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
   flow_pipeline_masked_phases(dep, graph, commands->setup,
-                              commands->setup_count, true, out);
+                              commands->setup_count, true, out, NULL);
+}
+
+void shell_flow_pipeline_masking_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_pipeline_failure_phase_t phase,
+    shell_flow_pipeline_masking_t *out) {
+  if (phase == SHELL_FLOW_PIPELINE_SETUP_FAILURE)
+    flow_pipeline_masked_phases(dep, graph, commands->setup,
+                                commands->setup_count, true, &out->possible,
+                                &out->proved);
+  else
+    flow_pipeline_masked_phases(dep, graph, commands->failure,
+                                commands->failure_count, false, &out->possible,
+                                &out->proved);
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,

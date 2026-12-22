@@ -483,6 +483,29 @@ void shell_flow_pipeline_masked_setup_failures(
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+typedef enum {
+  SHELL_FLOW_PIPELINE_RAW_FAILURE,
+  SHELL_FLOW_PIPELINE_SETUP_FAILURE,
+  SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT,
+} shell_flow_pipeline_failure_phase_t;
+
+typedef struct {
+  shell_flow_owner_set_t possible; /* Completion can report success. */
+  shell_flow_owner_set_t proved;   /* Completion can report only success. */
+} shell_flow_pipeline_masking_t;
+
+/* Classify one valid failure phase of direct pipeline invocations, using
+ * the same unchanged dep/graph/entry-reached commands as the earlier
+ * projections. out is disjoint writable storage; both sets are replaced
+ * in one pass. proved is a subset of possible. It is conditional on the
+ * represented failure and normal pipeline completion, not a proof of
+ * runtime reachability, occurrence of failure, or termination. */
+void shell_flow_pipeline_masking_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_pipeline_failure_phase_t phase,
+    shell_flow_pipeline_masking_t *out) SHELL_NONNULL(1, 2, 3, 5);
+
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
  * Only owners in the supplied command-phase index have initialized facts. */
