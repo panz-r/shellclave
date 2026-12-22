@@ -7656,9 +7656,12 @@ static void budget_sparse_dense_fallback(void) {
   shell_flow_graph_t graph = sparse_budget_graph();
   uint8_t labels[] = {0, 1, 0, 0, 2, 0, 3, 4};
   check_sparse_budgets(&graph, 0, 0, labels);
-  /* Two observation points with the same label require the exact point
-   * solver too: an arbitrary representative need not be visited first. */
+  /* A repeated identity on a violating route needs an exact witness.
+   * The same repeated identity need not spend extra budget. */
   labels[6] = 2;
+  check_sparse_budgets(&graph, 0, 0, labels);
+  labels[1] = 2;
+  labels[7] = 2;
   check_sparse_budgets(&graph, 0, 0, labels);
 }
 
@@ -7691,7 +7694,43 @@ static void budget_sparse_label_oracle(void) {
   }
 }
 
+static void budget_sparse_capacity(void) {
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  const uint16_t last = graph.point_count - 1u;
+  graph.points[0] =
+      (shell_flow_point_t){.successor_count = 1, .successor = {1}};
+  graph.points[1] =
+      (shell_flow_point_t){.successor_count = 1, .successor = {2}};
+  for (uint16_t j = 2; j < last; ++j)
+    graph.points[j] =
+        (shell_flow_point_t){.successor_count = 2, .successor = {j + 1u, 2}};
+  graph.points[last] =
+      (shell_flow_point_t){.successor_count = 2, .successor = {2, last}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  CHECK(schedule.components.component[last] == 0);
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  labels[0] = 252;
+  labels[1] = 253;
+  CHECK(shell_flow_label_conflict_components(&graph, &schedule.components, 0,
+                                             labels) == 1);
+  CHECK(shell_flow_label_third_distinct_components(
+            &graph, &schedule.components, 0, labels) == SHELL_FLOW_NO_POINT);
+  labels[last] = UINT8_MAX;
+  CHECK(shell_flow_label_third_distinct_components(&graph, &schedule.components,
+                                                   0, labels) == last);
+  CHECK(shell_flow_label_third_distinct_components(
+            &graph, &schedule.components, last, labels) == SHELL_FLOW_NO_POINT);
+  labels[last] = 252;
+  CHECK(shell_flow_label_conflict_components(&graph, &schedule.components, 1,
+                                             labels) == last);
+}
+
 int main(void) {
+  budget_sparse_capacity();
   budget_sparse_label_oracle();
   budget_sparse_internal_roots();
   budget_sparse_dense_fallback();
