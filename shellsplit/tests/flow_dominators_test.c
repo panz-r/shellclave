@@ -5410,6 +5410,15 @@ static shell_flow_env_presence_t last_export(const char *source,
   shell_flow_env_index_build(&graph, &flow, &phases, &order, name, strlen(name),
                              &ordered);
   CHECK(!memcmp(&worklist, &ordered, sizeof worklist));
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_env_index_t scheduled;
+  shell_flow_env_index_build_scheduled(&graph, &flow, &phases, &schedule, name,
+                                       strlen(name), &scheduled);
+  CHECK(!memcmp(&worklist, &scheduled, sizeof worklist));
+  shell_flow_env_index_build_scheduled(&graph, &flow, &phases, NULL, name,
+                                       strlen(name), &scheduled);
+  CHECK(!memcmp(&worklist, &scheduled, sizeof worklist));
 
   uint16_t at = phases.invocation[phases.invocation_count - 1u];
   const shell_dep_cmd_t *owner = &graph.nodes[flow.points[at].owner].cmd;
@@ -5466,6 +5475,73 @@ static uint8_t launch_named(const shell_dep_graph_t *dep,
   }
   CHECK(false);
   return SHELL_FLOW_NO_OWNER;
+}
+
+static shell_flow_env_presence_t cyclic_export(const char *source,
+                                               const char *reenter) {
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_schedule_t schedule;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  launch_back_edge(&dep, &flow, reenter);
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_env_index_t plain, scheduled;
+  shell_flow_env_index_build(&dep, &flow, &phases, NULL, "TRACK", 5, &plain);
+  shell_flow_env_index_build_scheduled(&dep, &flow, &phases, &schedule, "TRACK",
+                                       5, &scheduled);
+  CHECK(!memcmp(&plain, &scheduled, sizeof plain));
+  return plain.launch[launch_named(&dep, &flow, &phases, "build")];
+}
+
+static void env_cycle_join(void) {
+  CHECK(cyclic_export("unset -v TRACK && { build; export TRACK=demo; }",
+                      "build") == SHELL_FLOW_ENV_UNKNOWN);
+}
+
+static void env_cycle_reset(void) {
+
+  CHECK(cyclic_export("unset -v TRACK && { build; export TRACK=demo; }",
+                      "unset") == SHELL_FLOW_ENV_ABSENT);
+}
+
+static void env_cycle_other_name(void) {
+
+  CHECK(cyclic_export("unset -v TRACK && { build; export OTHER=demo; }",
+                      "build") == SHELL_FLOW_ENV_ABSENT);
+}
+
+static void env_cycle_opaque(void) {
+
+  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK OTHER; }",
+                      "build") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK OTHER; }",
+                      "unset") == SHELL_FLOW_ENV_ABSENT);
+}
+
+static void env_cycle_pipeline(void) {
+
+  CHECK(cyclic_export("unset -v TRACK && { build; probe | [[ -n ok ]]; }",
+                      "build") == SHELL_FLOW_ENV_ABSENT);
+}
+
+static void env_cycle_setup(void) {
+
+  CHECK(cyclic_export(
+            "unset -v TRACK && { build; export TRACK=demo >log || true; }",
+            "build") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(cyclic_export(
+            "unset -v TRACK && { build; export TRACK=demo >log || true; }",
+            "unset") == SHELL_FLOW_ENV_ABSENT);
 }
 
 static void cyclic_mask(const char *source, const char *reenter,
@@ -5561,6 +5637,13 @@ static void budget_from_inner_component(void) {
   labels[4] = 5;
   CHECK(shell_flow_label_third_distinct_components(&graph, &schedule.components,
                                                    2, labels) == 5);
+}
+
+static void env_cycle_unreached_setter(void) {
+
+  CHECK(cyclic_export(
+            "unset -v TRACK && { build; false && export TRACK=demo; true; }",
+            "build") == SHELL_FLOW_ENV_ABSENT);
 }
 
 static void mask_cycle_copy_class(void) {
@@ -5730,12 +5813,19 @@ int main(void) {
   rebound_input_preserves_open_attempt();
   rebound_input_alias_keeps_bytes();
   env_setter_routes();
+  env_cycle_join();
+  env_cycle_reset();
+  env_cycle_other_name();
+  env_cycle_opaque();
+  env_cycle_pipeline();
+  env_cycle_setup();
   mask_cycle_join();
   mask_cycle_reset();
   mask_cycle_copy();
   mask_cycle_open();
   mask_cycle_opaque();
   budget_from_inner_component();
+  env_cycle_unreached_setter();
   mask_cycle_copy_class();
   env_join_and_key_isolation();
   env_redirection_and_inversion();

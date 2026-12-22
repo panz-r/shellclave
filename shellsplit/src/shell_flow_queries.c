@@ -727,7 +727,7 @@ static inline uint8_t flow_env_after(const shell_flow_point_t *point,
 
 static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
-    uint8_t *incoming, flow_label_work_t *work) {
+    uint8_t *incoming, flow_forward_work_t *work) {
   uint8_t after = flow_env_after(&graph->points[at], actions, incoming[at]);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t i = 0; i < next.count; ++i) {
@@ -735,16 +735,15 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
     uint8_t prior = incoming[to];
     incoming[to] = prior | after;
     if (work && incoming[to] != prior)
-      flow_label_push(work, to);
+      flow_forward_queue(work, to);
   }
 }
 
-void shell_flow_env_index_build(const shell_dep_graph_t *dep,
-                                const shell_flow_graph_t *graph,
-                                const shell_flow_command_index_t *commands,
-                                const shell_flow_order_t *order,
-                                const char *name, size_t length,
-                                shell_flow_env_index_t *out) {
+static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
+    const shell_flow_components_t *components, const char *name, size_t length,
+    shell_flow_env_index_t *out) {
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
@@ -787,10 +786,12 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
     for (uint16_t i = 0; i < order->count; ++i)
       flow_env_step(graph, order->points[i], actions, incoming, NULL);
   } else {
-    flow_label_work_t work;
-    flow_label_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID);
-    while (work.count)
-      flow_env_step(graph, flow_label_pop(&work), actions, incoming, &work);
+    flow_forward_work_t work;
+    flow_forward_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                            components);
+    uint16_t at;
+    while ((at = flow_forward_next(&work)) != SHELL_FLOW_NO_POINT)
+      flow_env_step(graph, at, actions, incoming, &work);
   }
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
@@ -800,6 +801,27 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
         (shell_dep_pipeline_invocation(cmd) && !cmd->status_builtin_return))
       out->launch[owner] = incoming[at];
   }
+}
+
+void shell_flow_env_index_build(const shell_dep_graph_t *dep,
+                                const shell_flow_graph_t *graph,
+                                const shell_flow_command_index_t *commands,
+                                const shell_flow_order_t *order,
+                                const char *name, size_t length,
+                                shell_flow_env_index_t *out) {
+  flow_env_index_build(dep, graph, commands, order, NULL, name, length, out);
+}
+
+void shell_flow_env_index_build_scheduled(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_index_t *out) {
+  flow_env_index_build(dep, graph, commands,
+                       schedule && schedule->acyclic ? &schedule->order : NULL,
+                       schedule && !schedule->acyclic ? &schedule->components
+                                                      : NULL,
+                       name, length, out);
 }
 
 enum { FLOW_ONE_EMPTY = 1u, FLOW_ONE_MIXED = UINT8_MAX };

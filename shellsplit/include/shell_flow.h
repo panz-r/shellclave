@@ -482,6 +482,15 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 shell_flow_env_index_t *out)
     SHELL_NONNULL(1, 2, 3, 5, 7);
 
+/* As above with a reusable schedule for the full entry closure. NULL
+ * keeps the worklist fallback. Cyclic schedules preserve the individual
+ * entry and successful-return transfers rather than joining entire loops. */
+void shell_flow_env_index_build_scheduled(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and
