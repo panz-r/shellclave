@@ -710,6 +710,42 @@ static void schedule_bitmap_padding_widths(void) {
   }
 }
 
+static void schedule_sparse_residual_cycle(void) {
+  shell_flow_graph_t graph = {.point_count = 43};
+  graph.points[41] =
+      (shell_flow_point_t){.successor = {15}, .successor_count = 1};
+  graph.points[15] =
+      (shell_flow_point_t){.successor = {8, 42}, .successor_count = 2};
+  graph.points[8] =
+      (shell_flow_point_t){.successor = {15}, .successor_count = 1};
+  graph.points[39] =
+      (shell_flow_point_t){.successor = {39, 8}, .successor_count = 2};
+  check_bitmap_schedule(&graph, 41, true);
+}
+
+static void schedule_sparse_root_cycle(void) {
+  shell_flow_graph_t graph = {.point_count = 37};
+  graph.points[32] =
+      (shell_flow_point_t){.successor = {32, 7}, .successor_count = 2};
+  graph.points[7] =
+      (shell_flow_point_t){.successor = {8}, .successor_count = 1};
+  graph.points[8] =
+      (shell_flow_point_t){.successor = {16}, .successor_count = 1};
+  check_bitmap_schedule(&graph, 32, true);
+}
+
+static void schedule_sparse_parallel(void) {
+  shell_flow_graph_t graph = {.point_count = 38};
+  graph.points[37] =
+      (shell_flow_point_t){.successor = {16, 16}, .successor_count = 2};
+  graph.points[16] =
+      (shell_flow_point_t){.successor = {17, 17}, .successor_count = 2};
+  check_bitmap_schedule(&graph, 37, true);
+  graph.points[17] =
+      (shell_flow_point_t){.successor = {16, 16}, .successor_count = 2};
+  check_bitmap_schedule(&graph, 37, true);
+}
+
 static void schedule_capacity_tail_cycle(void) {
 
   shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
@@ -7103,6 +7139,9 @@ int main(void) {
   schedule_sparse_diamond();
   schedule_full_bitmap_bytes();
   schedule_bitmap_padding_widths();
+  schedule_sparse_residual_cycle();
+  schedule_sparse_root_cycle();
+  schedule_sparse_parallel();
   schedule_capacity_tail_cycle();
   schedule_capacity_root_cycle();
   schedule_residual_join();
