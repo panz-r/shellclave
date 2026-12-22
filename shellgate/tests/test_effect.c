@@ -1750,7 +1750,45 @@ static void test_cleanup_many_singletons(void) {
                  "if probe; then clear_token scratch 0; else probe; fi",
                  tail) > 0);
   check(gate, script, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 219);
+  st_policy_t *key_create = command_policy("make_token A");
+  add_command_pattern(key_create, "make_token B");
+  sg_effect_operand_model_t key_creator = creator;
+  key_creator.shape_policy = key_create;
+  sg_effect_rule_t warm[11];
+  memcpy(warm, rules, sizeof(rules));
+  warm[10] = (sg_effect_rule_t){.id = 220,
+                                .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+                                .outcome = SG_VERDICT_DENY,
+                                .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                                          .owner_policy = key_create,
+                                          .operand_model = &key_creator},
+                                .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                                           .owner_policy = clean,
+                                           .operand_model = &cleaner}};
+  CHECK(sg_gate_set_effect_rules(gate, warm, 11) == SG_OK);
+  const char *prefix = "make_token scratch";
+  char mixed[1024];
+  CHECK(snprintf(mixed, sizeof mixed,
+                 "%s; %s; clear_token scratch 0; make_token A; make_token B; "
+                 "clear_token B release; clear_token A release",
+                 prefix, tail) > 0);
+  check(gate, mixed, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(snprintf(
+            mixed, sizeof mixed,
+            "%s; %s; clear_token scratch 0; make_token A; make_token B; "
+            "clear_token B release; if probe; then clear_token A release; fi",
+            prefix, tail) > 0);
+  sg_effect_result_t bypassed =
+      check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 220);
+  CHECK(graph.nodes[bypassed.first_owner].cmd.tokens[1][0] == 'A');
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 220);
+  CHECK(snprintf(mixed, sizeof mixed,
+                 "%s; %s; clear_token scratch 0; make_token A; make_token B; "
+                 "clear_token B release",
+                 prefix, tail) > 0);
+  check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 220);
   sg_gate_free(gate);
+  st_policy_free(key_create);
   for (size_t i = 0; i < 10; ++i)
     st_policy_free(variants[i]);
   st_policy_free(clean);

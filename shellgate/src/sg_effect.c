@@ -3829,18 +3829,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (simple != SHELL_FLOW_NO_POINT || !remaining)
     goto done;
 
+  record_cold_route_proof(flow, reached, schedule);
   ensure_cleanup_exits(flow, index);
-  ensure_flow_schedule(flow, reached, schedule);
   uint16_t point;
-  if (cached_flow_order(schedule))
+  if (cached_flow_order(schedule)) {
     point = shell_flow_label_exit_bypass_ordered(flow, &schedule->value.order,
                                                  &index->exit_points, observe,
                                                  stop, keys.count);
-  else {
+  } else {
     ensure_cleanup_reverse(flow, index);
-    point = shell_flow_label_exit_bypass_components(
-        flow, &index->reverse, &schedule->value.components, &index->exit_points,
-        observe, stop, keys.count);
+    if (schedule->ready)
+      point = shell_flow_label_exit_bypass_components(
+          flow, &index->reverse, &schedule->value.components,
+          &index->exit_points, observe, stop, keys.count);
+    else
+      point = shell_flow_label_exit_bypass(flow, &index->reverse,
+                                           &index->exit_points, observe, stop,
+                                           keys.count);
   }
   if (point != SHELL_FLOW_NO_POINT)
     witness = flow->points[point].owner;
