@@ -51,7 +51,7 @@ typedef struct {
 struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures, pipeline_proof_phases;
-  bool setup_umask;
+  bool setup_umask, file_projection_reuse;
   sg_effect_step_t steps[];
 };
 
@@ -741,6 +741,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = false;
+  plan->file_projection_reuse = false;
+  bool saw_file_requirement = false;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
@@ -748,6 +750,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    if (file_requirement_kind(step->rule.first.kind)) {
+      plan->file_projection_reuse |= saw_file_requirement;
+      saw_file_requirement = true;
+    }
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK) {
       plan->setup_umask = true;
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
@@ -1642,14 +1648,89 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
                              .parent = key->has_parent_component};
 }
 
+/* Indexed by owner for the active immutable model. Store just the path
+ * payload, not a document per owner. Oversized aggregate projections fall
+ * back to the same cold renderer and never lose proof. */
+enum { FILE_PROJECTION_BYTES = 8192 };
+enum file_projection_kind {
+  FILE_PROJECTION_UNTESTED = 0,
+  FILE_PROJECTION_OUTSIDE,
+  FILE_PROJECTION_UNKNOWN,
+  FILE_PROJECTION_KNOWN,
+  FILE_PROJECTION_PARENT,
+};
+typedef struct {
+  uint16_t offset, length;
+  uint8_t kind;
+  operand_shape_t shape;
+} file_projection_slot_t;
+typedef struct {
+  const sg_effect_operand_model_t *model;
+  file_projection_slot_t owners[SHELL_DEP_MAX_NODES];
+  uint16_t used;
+  char bytes[FILE_PROJECTION_BYTES];
+} file_projection_cache_t;
+
+_Static_assert(FILE_PROJECTION_BYTES <= UINT16_MAX &&
+                   SG_EFFECT_MAX_PATH <= UINT16_MAX,
+               "file projection span");
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
+    memo_file_projection(const shell_dep_graph_t *g,
+                         const sg_effect_operand_model_t *model, uint32_t owner,
+                         operand_storage_t *storage, effect_file_key_t *key,
+                         sg_error_t *error, command_subject_index_t *subjects,
+                         file_projection_cache_t *cache) {
+  if (!cache)
+    return project_file_requirement(g, model, owner, storage, key, error,
+                                    subjects);
+  if (!cache->model || !equal_operand_model(cache->model, model)) {
+    cache->model = model;
+    cache->used = 0;
+    for (uint32_t j = 0; j < g->node_count; ++j)
+      cache->owners[j].kind = FILE_PROJECTION_UNTESTED;
+  }
+  file_projection_slot_t *slot = &cache->owners[owner];
+  if (slot->kind == FILE_PROJECTION_OUTSIDE)
+    return (file_projection_t){.outside = true};
+  if (slot->kind != FILE_PROJECTION_UNTESTED) {
+    bool unknown = slot->kind == FILE_PROJECTION_UNKNOWN;
+    return (file_projection_t){
+        .path = cache->bytes + (unknown ? 0u : slot->offset),
+        .length = unknown ? FILE_KEY_UNKNOWN : slot->length,
+        .shape = slot->shape,
+        .parent = slot->kind == FILE_PROJECTION_PARENT};
+  }
+  file_projection_t out =
+      project_file_requirement(g, model, owner, storage, key, error, subjects);
+  if (*error != SG_OK)
+    return out;
+  if (out.outside) {
+    slot->kind = FILE_PROJECTION_OUTSIDE;
+  } else if (out.length == FILE_KEY_UNKNOWN) {
+    slot->shape = out.shape;
+    slot->kind = FILE_PROJECTION_UNKNOWN;
+  } else if (out.length <= (size_t)FILE_PROJECTION_BYTES - cache->used) {
+    memcpy(cache->bytes + cache->used, out.path, out.length);
+    *slot = (file_projection_slot_t){.offset = cache->used,
+                                     .length = (uint16_t)out.length,
+                                     .kind = out.parent ? FILE_PROJECTION_PARENT
+                                                        : FILE_PROJECTION_KNOWN,
+                                     .shape = out.shape};
+    cache->used += (uint16_t)out.length;
+  }
+  return out;
+}
+
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, operand_storage_t *storage,
                                      sg_error_t *error,
-                                     command_subject_index_t *subjects) {
+                                     command_subject_index_t *subjects,
+                                     file_projection_cache_t *cache) {
   effect_file_key_t key;
-  file_projection_t projected = project_file_requirement(
-      g, c->operand_model, owner, storage, &key, error, subjects);
+  file_projection_t projected = memo_file_projection(
+      g, c->operand_model, owner, storage, &key, error, subjects, cache);
   if (projected.outside)
     return FACT_NO;
   fact_truth_t path =
@@ -2300,7 +2381,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           uint32_t *visits, sg_effect_result_t *best, int *rank,
                           bool *decided, command_subject_index_t *subjects,
                           argv_property_memo_t *form_memo,
-                          pipe_endpoint_index_t *pipes) {
+                          pipe_endpoint_index_t *pipes,
+                          file_projection_cache_t *file_cache) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
   bool argv_property = argv_property_kind(clause->kind);
@@ -2330,8 +2412,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                                                  &storage, &error, subjects)
         : destination
             ? destination_requirement(node, clause, &storage, &error, subjects)
-            : file_requirement(graph, clause, owner, &storage, &error,
-                               subjects);
+            : file_requirement(graph, clause, owner, &storage, &error, subjects,
+                               file_cache);
     if (error != SG_OK)
       return error;
     consider(best, rank, step, violation, edge, UINT32_MAX, owner,
@@ -4962,6 +5044,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   env_prefix.last_inherited = 1;
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   argv_property_memo_t data_form = {0};
+  file_projection_cache_t file_cache;
+  file_cache.model = NULL;
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
   pipes.mates_ready = false;
@@ -5161,9 +5245,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UNARY_COMMAND) {
       bool decided = false;
-      error = eval_required_command(step, graph, modeled ? &commands : NULL,
-                                    &visits, &best, &rank, &decided, &subjects,
-                                    &data_form, &pipes);
+      error = eval_required_command(
+          step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
+          &decided, &subjects, &data_form, &pipes,
+          plan->file_projection_reuse ? &file_cache : NULL);
       if (error != SG_OK)
         return error;
       if (decided)
