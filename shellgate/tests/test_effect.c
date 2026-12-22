@@ -5993,6 +5993,57 @@ static void test_configurable_attempt_limit(void) {
   CHECK(graph.nodes[got.first_owner].cmd.tokens[0] ==
         four + 3u * (sizeof("submit_job A; ") - 1u));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 985);
+
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rule.max_attempts = 4;
+  check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  sg_effect_rule_t invalid = rule;
+  invalid.max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid.max_attempts = SG_EFFECT_MAX_ATTEMPTS + 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.invalidator = &invalid.first;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  rule.max_attempts = 3;
+
+  check(gate, "submit_job A; submit_job B; submit_job A; submit_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t keyed = rule.first;
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = selector};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job A; submit_job B; submit_job C; submit_job D",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  rule.first = keyed;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_clause_t file = keyed;
+  file.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.first = file;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char lexical[] =
+      "submit_job A; submit_job ./A; submit_job /project/A; submit_job A";
+  check(gate, lexical, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  rule.first.path = "/project/B";
+  rule.first.path_length = sizeof("/project/B") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, lexical, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/A";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, lexical, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  rule.first = keyed;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
