@@ -3538,6 +3538,28 @@ static void test_requested_file_tree(void) {
   check(gate, "false && archive_tool unpack --output=elsewhere",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  char mutable_root[] = "/project/stage";
+  sg_effect_rule_t copied = rule;
+  copied.first.path = mutable_root;
+  CHECK(sg_gate_set_effect_rules(gate, &copied, 1) == SG_OK);
+  mutable_root[9] = 'X';
+  check(gate, "archive_tool unpack --output=stage/x", SG_EFFECT_NO_MATCH, 0, 0);
+  const char *invalid[] = {"stage",           "/project/./stage",
+                           "/project/stage/", "/project/../stage",
+                           "/project//stage", ""};
+  for (size_t j = 0; j < sizeof invalid / sizeof *invalid; ++j) {
+    sg_effect_rule_t malformed = rule;
+    malformed.first.path = invalid[j];
+    malformed.first.path_length = strlen(invalid[j]);
+    CHECK(sg_gate_set_effect_rules(gate, &malformed, 1) == SG_ERR_INVALID);
+  }
+  sg_effect_rule_t malformed = rule;
+  malformed.second = malformed.first;
+  malformed.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &malformed, 1) == SG_ERR_INVALID);
+  check(gate, "archive_tool unpack --output=stage/x", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(scope);
