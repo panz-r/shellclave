@@ -5219,10 +5219,39 @@ static void searched_launch_bindings(void) {
                        SHELL_DEP_LAUNCH_STDIN_FILE, 3, NULL);
   expect_search_launch("command worker \"$arg\" <params 3<input", 0, 0, NULL);
   expect_search_launch("command worker <\"$path\" 3<input", 0, 0, NULL);
-  expect_search_launch("[[ a == a ]] | command worker <params", 0, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command worker <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 0, NULL);
   expect_search_launch("MODE=next command worker <params", 0, 0, NULL);
   expect_search_launch("time command worker <params", 0, 0, NULL);
   expect_search_launch("command worker <params & next", 0, 0, NULL);
+}
+
+static void searched_pipeline_launch_bindings(void) {
+  expect_search_launch("[[ a == a ]] | command worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("command -- worker | [[ a == a ]]",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 0, NULL);
+  expect_search_launch("! [[ a == a ]] |& command -p worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("! command worker |& (( 1 ))",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 0, NULL);
+  expect_search_launch("[[ a != a ]] | builtin command -- worker | (( 1 ))",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("(( 0 )) | command -p command -- worker",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command -- worker <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 0, NULL);
+  expect_search_launch("[[ a == a ]] | builtin command worker </dev/null",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command worker <<<params",
+                       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 0, NULL);
+  expect_search_launch("(( 1 )) | command worker <<-'EOF'\n\tvalue\nEOF\n",
+                       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command worker 8<input 7<&8- 0<&7-",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, NULL);
+  expect_search_launch(
+      "[[ a == a ]] | command -- worker 8<<<source 0<&8- 8<other",
+      SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 8, "other");
 }
 
 static void searched_launch_capture_boundary(void) {
@@ -6802,6 +6831,7 @@ int main(void) {
   standalone_search_routes();
   search_return_publication_boundary();
   searched_launch_capture_boundary();
+  searched_pipeline_launch_bindings();
   searched_launch_bindings();
   unknown_return_controls();
   fixed_builtin_list_oracle();

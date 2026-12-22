@@ -237,7 +237,7 @@ static void test_explicit_launch_stdin(void) {
   check_with_limits(gate, "command worker --batch <\"$path\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
   check_with_limits(gate, "producer | command worker --batch", &limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "false && command worker --batch 8<private-data",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   const char retained_search[] = "command worker --batch <params";
@@ -679,7 +679,7 @@ static void test_declared_pipe_producer(void) {
   check_with_limits(gate, "feed | worker --batch 3<&0 0<&3 <params", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
   check_with_limits(gate, "feed | command worker --batch", &limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "feed | worker --batch <\"$input\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
   const char missing[] = "feed | worker --batch";

@@ -19536,9 +19536,8 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
   return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-/* A certified standalone search reaches an external invocation with the
- * same post-setup routes as a direct external launch. All other wrappers
- * remain outside this descriptor contract. */
+/* Search launch evidence requires a local invocation certificate; the
+ * surrounding pipeline's aggregate outcome is a separate fact. */
 static SHELL_NONNULL(1, 2) bool dep_launch_bindings_supported(
     const shell_dep_cmd_t *cmd, const dep_route_state_t *state) {
   return !state->truncated && !cmd->backgrounded &&
@@ -36681,8 +36680,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                     command_resume->search_external)) {
         if (in_pipeline)
           locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
-        else
-          node->cmd.status_search_return = true;
+        /* Local launch evidence does not depend on a proof of the whole
+         * pipeline's status or the behavior of another member. */
+        node->cmd.status_search_return = command_resume->search_external;
       }
       if (effective_builtin) {
         outcomes = command_resume->builtin_status;
@@ -37541,14 +37541,14 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
           node->cmd.token_count <= limits->max_tokens_per_cmd)
         continue;
       node->cmd.token_count = limits->max_tokens_per_cmd;
-      if (node->cmd.status_pipeline)
-        node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
-      node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
-      node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       if (node->cmd.status_search_return) {
         memset(node->cmd.launch_files, 0, sizeof node->cmd.launch_files);
         node->cmd.launch_stdin_routes = 0;
       }
+      if (node->cmd.status_pipeline)
+        node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
+      node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
+      node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -52890,7 +52890,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_search_return &&
           (n->execution_ordinal || n->cmd.status_builtin_return ||
-           n->cmd.status_pipeline || n->cmd.status_shell_exit ||
+           n->cmd.status_shell_exit ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !dep_foreground_transfer(&n->cmd) ||
@@ -52900,7 +52900,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           (shell_dep_pipeline_invocation(&n->cmd) &&
            (n->execution_ordinal || !dep_foreground_transfer(&n->cmd) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-            (!n->cmd.status_builtin_return &&
+            (!n->cmd.status_builtin_return && !n->cmd.status_search_return &&
              !dep_validation_external_return(&n->cmd)))))
         dep_validation_error(
             &r, "CMD node %u: invalid pipeline invocation fact", i);

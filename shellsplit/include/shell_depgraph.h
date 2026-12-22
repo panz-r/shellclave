@@ -800,10 +800,11 @@ typedef struct {
    * When unknown, the token index is zero and the wrapper is DIRECT. */
   uint32_t effective_command_token;
   bool effective_command_known;
-  /* A standalone foreground command search of an external name with
-   * bounded literal argv and supported local setup. It can return either
-   * status; this neither identifies an executable nor certifies setup
-   * success. Imported and capped argv views do not retain this proof. */
+  /* A locally certified foreground command search of an external name,
+   * with bounded literal argv and supported local setup. If invoked it can
+   * return either status. For a pipeline member this describes only the
+   * local launch, not the aggregate outcome or other members. Imported and
+   * capped argv views do not retain this proof. */
   bool status_search_return;
   shell_dep_command_wrapper_t effective_command_wrapper;
   uint32_t cwd_offset;  /* Offset into graph->cwd_buf.data */
@@ -840,8 +841,9 @@ typedef struct {
   bool cwd_absolute; /* False when CWD is rooted at a relative initial path */
   /* For opt-in foreground external launches: after successful setup and
    * at successful exec, one-based FILE document index in each numeric
-   * auxiliary slot. Includes direct invocations and certified standalone
-   * command searches in supported scopes. NONE proves no script-established
+   * auxiliary slot. Includes direct invocations and locally certified
+   * command searches in supported scopes, including inside pipelines whose
+   * aggregate control flow is not modeled. NONE proves no script-established
    * FILE binding for that slot; UNKNOWN indicates uncollected or ambiguous
    * state. An open in either direction can qualify, but is not a byte use.
    * Entries do not include close-on-exec saves or describe process startup
