@@ -3733,6 +3733,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
+/* Try one missing-stop obligation without first building reverse adjacency.
+ * A negative answer is local to this creator; it says nothing about the
+ * completions of other creators, including other creations of the same key. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    probe_missing_cleanup_completion(const shell_flow_graph_t *flow,
+                                     const shell_flow_command_index_t *commands,
+                                     cleanup_flow_index_t *index,
+                                     const uint16_t *sites, uint8_t *observe) {
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    uint8_t key = observe[at];
+    if (!key || sites[key])
+      continue;
+    ensure_cleanup_exits(flow, index);
+    if (shell_flow_find_reached(flow, at, &index->exit_points) !=
+        SHELL_FLOW_NO_POINT)
+      return at;
+    observe[at] = 0;
+    break;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* Both selectors are path-free. Intern only keys mentioned by creators;
  * a cleanup for any other key cannot discharge a selected obligation. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -3798,6 +3821,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     }
   }
 
+  if (!index->reverse_ready && stopped_keys != keys.count) {
+    uint16_t early =
+        probe_missing_cleanup_completion(flow, commands, index, sites, observe);
+    if (early != SHELL_FLOW_NO_POINT) {
+      witness = flow->points[early].owner;
+      goto done;
+    }
+  }
+
   /* One identity reduces exactly to the existing cut-set query. Preserve
    * its laziness and singleton postdominator promotion. */
   if (keys.count == 1) {
@@ -3825,7 +3857,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   }
 
   uint8_t last_pending_key = keys.count;
-  if (index->completion_ready || stopped_keys != keys.count) {
+  if (index->completion_ready ||
+      (index->reverse_ready && stopped_keys != keys.count)) {
     uint16_t simple = settle_simple_cleanup(flow, commands, index, sites,
                                             observe, &last_pending_key);
     if (simple != SHELL_FLOW_NO_POINT)
@@ -3834,7 +3867,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       goto done;
   }
 
-  record_cold_route_proof(flow, reached, schedule);
+  /* If neither representation exists, an ordered sweep on a DAG avoids
+   * writing the reverse adjacency. A warm reverse index can serve a few
+   * one-offs before the shared promotion threshold. */
+  if (index->reverse_ready)
+    record_cold_route_proof(flow, reached, schedule);
+  else
+    ensure_flow_schedule(flow, reached, schedule);
   ensure_cleanup_exits(flow, index);
   uint16_t point;
   if (cached_flow_order(schedule)) {

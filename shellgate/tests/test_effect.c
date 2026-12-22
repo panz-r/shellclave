@@ -5094,6 +5094,27 @@ static void test_declared_key_cleanup(void) {
         "reserve_job A; reserve_job B; release_job A; "
         "release_job B <config || release_job B",
         SG_EFFECT_NO_MATCH, 0, 0);
+  const char *cold_source =
+      "reserve_job B; release_job B; reserve_job A; exit 0";
+  sg_effect_result_t cold_got =
+      check(gate, cold_source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  CHECK(graph.nodes[cold_got.first_owner].cmd.tokens[0] ==
+        strstr(cold_source, "reserve_job A"));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 953);
+  check(gate, "reserve_job A && exit 1", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        953);
+  check(gate, "false && reserve_job A; exit 1", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reserve_job A; reserve_job B; release_job A; release_job C",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  check(gate, "! reserve_job A || exit 0", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        953);
+  check(gate,
+        "true <config && reserve_job A || { reserve_job B; release_job B; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  check(gate,
+        "reserve_job A; reserve_job B; "
+        "release_job A <config || release_job A; release_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
   clean.argument = 0;
   clean.from_end = true;
   clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");
