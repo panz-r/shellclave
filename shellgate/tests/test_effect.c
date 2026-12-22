@@ -6032,6 +6032,14 @@ static void test_fixed_builtin_prior_success(void) {
   add_command_pattern(signed_verifier, "command -- true signed");
   rule.second.owner_policy = signed_verifier;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command -- true signed >receipt 2>&1 && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- true signed >receipt 2>&1 || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "! command -- true signed 9<input 0<&9- || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! command -- true signed 9<input 0<&9- && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "[[ a == a ]] | command -- true signed <fixture && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | command -- true signed <fixture || deploy",
@@ -6110,6 +6118,18 @@ static void test_fixed_builtin_prior_success(void) {
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
                         SHELL_FEAT_CONDITIONALS | SHELL_FEAT_CASE)) == SG_OK);
+  check(gate, "command -- true signed 8<input 8<<<later 0<&8 && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- true signed 8<input 8<<<later 0<&8 || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate,
+        "if command -- true signed <<'DOC'; then deploy; fi\n"
+        "$literal\nDOC\n",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case build in build) { command -- true signed 8<<<one 0<&8-; };"
+        " deploy;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "[[ a == a ]] | command -- true signed <<<receipt && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | command -- true signed <<<receipt || deploy",
@@ -6413,6 +6433,7 @@ static void test_setup_umask_policy(void) {
   add_command_pattern(commands, "inspect *");
   add_command_pattern(commands, "true");
   add_command_pattern(commands, "true note");
+  add_command_pattern(commands, "command -- true");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "probe");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -6459,6 +6480,10 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 000; true || emit row >vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077; command -- true >vault 2>&1",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; command -- true >vault 2>&1",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 000; >vault", &open_limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 077; >./vault", &open_limits,

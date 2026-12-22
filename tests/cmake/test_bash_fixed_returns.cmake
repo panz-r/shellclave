@@ -42,6 +42,21 @@ check_return(0 FALSE "true <present")
 check_return(1 TRUE "true <missing")
 check_return(0 TRUE "! true <missing")
 check_return(1 TRUE "! { true; } <missing")
+# Static wrappers still perform their local redirections before invoking
+# the fixed-return target, in source order. A later binding cannot
+# erase an earlier attempted open.
+check_return(0 FALSE [=[command -- true signed >receipt 2>&1]=])
+check_return(1 FALSE [=[builtin false 9<present 0<&9-]=])
+check_return(0 TRUE [=[! command -p true 8<missing 8<<<later 0<&8]=])
+check_return(1 TRUE [=[builtin true 8<<<literal 8<missing 0<&8 >wrapped-skipped]=])
+check_return(0 FALSE [=[builtin command -- true <<-'DOC'
+	literal
+DOC
+]=])
+check_return(0 FALSE [=[command -- true 8<<<data 0<&8- 8<<<again]=])
+if(NOT EXISTS "${fixture}/receipt" OR EXISTS "${fixture}/wrapped-skipped")
+  message(FATAL_ERROR "Unexpected lifetime or order of wrapped file opens")
+endif()
 # Redirect failure precedes predicate evaluation and is not inverted by
 # compound-command negation. Successful opens are not undone by false results.
 check_return(0 FALSE "! [[ -z x ]] <present")
