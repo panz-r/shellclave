@@ -8823,7 +8823,79 @@ static void test_pipe_failure_not_byteflow(void) {
   st_policy_free(commands);
 }
 
+static sg_effect_rule_t pipeline_setup_failure_rule(const st_policy_t *selector,
+                                                    sg_verdict_t verdict,
+                                                    uint64_t id) {
+  sg_effect_rule_t rule = pipeline_failure_rule(selector, verdict, id);
+  rule.action = SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS;
+  return rule;
+}
+
+static void test_pipe_setup_failure_preservation(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("true");
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(subject, SG_VERDICT_DENY, 2801);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got = check(gate, "true <fixture | [[ a == a ]]",
+                                 SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 2801);
+  CHECK(!strncmp(graph.nodes[got.first_owner].cmd.tokens[0], "true", 4));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 2801);
+  check(gate, "[[ a == a ]] | true <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | true <fixture", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2801);
+  check(gate, "true | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_setup_failure_scope_separation(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[] = {
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 2802),
+      pipeline_setup_failure_rule(commands, SG_VERDICT_REVIEW, 2803),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 2803);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 2802);
+  check(gate, "false <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2802);
+  rules[0].outcome = SG_VERDICT_REVIEW;
+  rules[1].outcome = SG_VERDICT_DENY;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW,
+        2802);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_setup_failure_unsupported_direct(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("worker");
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(subject, SG_VERDICT_DENY, 2804);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker <fixture | peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        2804);
+  check(gate, "peer | worker <fixture", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        2804);
+  check(gate, "worker | peer <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | peer", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker <fixture; peer | proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_setup_failure_unsupported_direct();
+  test_pipe_setup_failure_scope_separation();
+  test_pipe_setup_failure_preservation();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();
