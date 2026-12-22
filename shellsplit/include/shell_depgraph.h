@@ -743,13 +743,16 @@ typedef struct {
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
   /* A supported foreground stage with certified pathname opens and optional
-   * local descriptor operations, or certified literal inputs on distinct
-   * numeric slots disjoint from all pathname opens, without local descriptor
-   * operations. Path opens admit input, output, append or read-write on
+   * local descriptor operations and literal inputs. With local operations,
+   * distinct literal inputs must precede the first copy, move or close and
+   * not overlap a pathname binding in that prefix. Otherwise literal inputs
+   * must not overlap any pathname binding. Path opens admit input, output,
+   * append or read-write on
    * numbered fd 0 through 9, and combined output or append on fd 1 and 2. A
    * combined or read-write redirect can have two bindings for a single file
    * open. In a certified stage a numeric descriptor copy can reuse the
-   * compatible binding of an earlier static open in that stage. A local move
+   * compatible binding of an earlier static open or literal input in that
+   * stage. A local move
    * transfers the binding and closes its source; a local close removes only its
    * own binding. Neither operation is another file open. A failed setup
    * precedes body evaluation. Simple command failure is subject to !; a local
@@ -880,9 +883,10 @@ typedef struct {
    * Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
-  /* This certified foreground compound uses the same pathname and literal
-   * input certificates as a command, including disjoint mixed setup.
-   * Failure can skip the condition and body without undoing earlier opens. */
+  /* A certified foreground compound can use pathname opens with local
+   * descriptor operations, or disjoint literal inputs with pathname opens
+   * but without local operations in the tail. Failure can skip the condition
+   * and body without undoing earlier opens. */
   bool status_file_redirections;
   /* A certified case can return success without executing any body
    * (before !). A nonzero stage count also permits entering its list. */

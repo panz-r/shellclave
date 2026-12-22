@@ -1682,6 +1682,10 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<aux 0<&8-", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true 9<<<aux 0<&9 9<&-", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 9<<<aux <<<data", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("! [[ a == a ]] | true <<<data 9<<<aux", true,
@@ -1854,6 +1858,9 @@ static void expect_passive_pipeline_setup(const char *source,
 }
 
 static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 8<<<aux 0<&8",
+                                SHELL_COMMAND_ARITHMETIC, false,
+                                SHELL_STATUS_EITHER);
   expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 9<<<aux <<<data",
                                 SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
@@ -2224,6 +2231,10 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker 9<<<aux 0<&9", true, false,
+                             SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker 8<<<aux 0<&8- | [[ a == a ]]", false,
+                             false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | worker 9<<<aux <<<data >receipt",
                              true, false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker 8<<<aux <<<data | [[ a == a ]]", false,
@@ -3160,6 +3171,34 @@ static void compact_document_setup_footprint(void) {
   CHECK(documents == 10 && slots == ((UINT32_C(1) << 10) - 1u));
 }
 
+/* Ordered local operations change bindings, not the number of setup phases. */
+static void compact_document_transfer_footprint(void) {
+  static const char *const scripts[] = {
+      "worker 8<<<data 0<&8",
+      "worker 8<<<data 0<&8-",
+      "worker 8<<<data 0<&8 8<&-",
+      "worker 8<<<data 9<&8 0<&9 9<&- 8<&-",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t cfg;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &cfg) && cfg.point_count == 7);
+    shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&cfg, &reached, &phases);
+    CHECK(phases.invocation_count == 1 && phases.setup_count == 1);
+    const shell_flow_point_t *setup = &cfg.points[phases.setup[0]];
+    CHECK(setup->successor[0] == phases.invocation[0]);
+    CHECK(setup->successor[1] == SHELL_FLOW_EXIT_FAILURE_ID);
+    CHECK(setup->owner == cfg.points[phases.invocation[0]].owner);
+  }
+}
+
 static void compact_group_descriptor_setups(void) {
   const char *const scripts[] = {
       "{ true; } <<<first; { true; } 8<<<second; { true; } 9<<<third",
@@ -4056,6 +4095,48 @@ static void fixed_builtin_list_oracle(void) {
           }
 }
 
+/* An admitted predicate enters its successor only after setup and truth. */
+static void ordered_document_predicate_routes(void) {
+  static const char *const scripts[] = {
+      "[[ -n x ]] 8<<<word 9<&8 0<&9 9<&- && next",
+      "(( 1 )) 9<<<word 8<&9- 0<&8 && next",
+      "[[ -n x ]] <<<word 0<&- && next",
+      "[[ -n x ]] 8<<'EOF' 0<&8- && next\nbody\nEOF\n",
+      "(( 1 )) 9<<-'EOF' 0<&9 && next\n\tEOF\n",
+      "[[ -n x ]] 9<<<side 8<<'EOF' 0<&8 7<&9- && next\nliteral\nEOF\n",
+      "(( 1 )) 8<<'EOF' 9<<<side 7<&8- 0<&9 && next\nliteral\nEOF\n",
+      "[[ -n x ]] 9>trace 8<<<word 0<&8 2>&9 && next",
+      "(( 1 )) 8<<<word 9<input 0<&9 9<&8- && next",
+      "[[ -n x ]] 8<<<word 0<&8 9>trace 2>&9 && next",
+      "(( 1 )) 8<<<word 0<&8 8<>path 9>&8 && next",
+      "[[ -n x ]] <<<literal >receipt 2>&1 && next",
+      "[[ -n x ]] <<<literal >receipt 2>&1- && next",
+      "[[ -n x ]] <<<literal >receipt 1>&- && next",
+      "[[ -n x ]] 8<<<first 9<<<second 0<&8 && next",
+      "[[ -n x ]] <<<first 9<<<second 9<&- && next",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t cfg;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &cfg));
+    shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&cfg, &reached, &phases);
+    CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
+    const shell_flow_point_t *setup = &cfg.points[phases.setup[0]];
+    shell_flow_point_set_t failed;
+    shell_flow_forward_index(&cfg, setup->successor[1], &failed);
+    CHECK(!shell_flow_point_contains(&failed, phases.invocation[0]));
+    CHECK(shell_flow_point_contains(&failed, SHELL_FLOW_EXIT_FAILURE_ID));
+    CHECK(cfg.points[setup->successor[0]].kind == SHELL_FLOW_PREDICATE);
+  }
+}
+
 static void predicate_file_setup_points(void) {
   static const char *const scripts[] = {
       "[[ -n ready ]] 3>receipt",
@@ -4135,9 +4216,10 @@ static void predicate_file_setup_points(void) {
 
 static void negated_predicate_file_setup(void) {
   const char *const scripts[] = {
-      "! [[ -z ready ]] <config", "! (( 0 )) >receipt",
+      "! [[ -z ready ]] <config",    "! (( 0 )) >receipt",
       "! ! [[ -n ready ]] 2>>trace", "! [[ -z ready ]] >receipt 2>&1",
-      "! (( 0 )) 2<config 0<&2-"};
+      "! (( 0 )) 2<config 0<&2-",    "! [[ -z ready ]] 8<<<word 0<&8",
+      "! (( 0 )) 8<<<word 0<&8-"};
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
@@ -4283,16 +4365,20 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 1<<<literal &>receipt && next",
       "[[ -n x ]] 2<<<literal &>>receipt && next",
       "[[ -n x ]] 8<<<literal 8<>config && next",
-      "[[ -n x ]] <<<literal >receipt 2>&1 && next",
-      "[[ -n x ]] <<<literal >receipt 2>&1- && next",
-      "[[ -n x ]] <<<literal >receipt 1>&- && next",
       "[[ -n x ]] 8<<<\"$dynamic\" <<<valid && next",
       "[[ -n x ]] <<<valid 8<<<\"$dynamic\" 9<<<later && next",
       "[[ -n x ]] 8<<<first 8<<<second && next",
       "[[ -n x ]] 9<<<first 9<<'EOF' && next\nsecond\nEOF\n",
       "[[ -n x ]] 8<<<first <<<second 8<>path && next",
-      "[[ -n x ]] 8<<<first 9<<<second 0<&8 && next",
-      "[[ -n x ]] <<<first 9<<<second 9<&- && next",
+      "[[ -n x ]] 8<<<data 0<&8 9<<<later && next",
+      "[[ -n x ]] 8<<<data 0<&8 8<<<replacement && next",
+      "[[ -n x ]] 8<<<data 0<&8 9<<'EOF' && next\nlate\nEOF\n",
+      "[[ -n x ]] 8<<<data 9>&8 && next",
+      "[[ -n x ]] 8<<<data 8<&8- && next",
+      "[[ -n x ]] 8<<<data 10<&8 && next",
+      "[[ -n x ]] 8<<<valid 9<<<\"$dynamic\" 0<&8 && next",
+      "[[ -n x ]] 8<<<word 8<input 0<&8 && next",
+      "[[ -n x ]] 8<<<word 0<&8 >\"$DEST\" && next",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
@@ -4305,6 +4391,9 @@ static void unsupported_predicate_setup(void) {
       "[[ -f config && -n \"$mode\" ]] && next",
   };
   const char *const moved_source[] = {
+      "[[ -n x ]] 0<&8 8<<<later && next",
+      "[[ -n x ]] 8<<<word 0<&8- 0<&8 && next",
+      "[[ -n x ]] 8<<<word 8<&- 0<&8 && next",
       "[[ -n x ]] 9<input 8<&9- 0<&9 && next",
       "[[ -n x ]] 9>trace 8>&9- 2>&9 && next",
   };
@@ -4947,6 +5036,7 @@ int main(void) {
   wide_forward_planes();
   first_point_overlap();
   literal_local_predicate();
+  ordered_document_predicate_routes();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();
@@ -4962,6 +5052,7 @@ int main(void) {
   resumed_compound_setup();
   negated_file_setup();
   compact_document_setup_footprint();
+  compact_document_transfer_footprint();
   compact_group_descriptor_setups();
   excluded_case_commands();
   wide_case_routes();

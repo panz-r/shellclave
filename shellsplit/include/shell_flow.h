@@ -77,13 +77,11 @@ typedef struct {
  * If its return determines the tail result, distinct composite points retain
  * that correlation. Both invocation kinds may have literal arguments and
  * certified pathname opens on numbered descriptors 0 through 9, including
- * combined output and read-write setup. Certified literal inputs can join
- * these opens on separate descriptors without local copies, moves
- * or closes. Descriptor numbers do not imply access direction.
- * Supported local copies, moves and closes reuse that pathname setup point.
- * Failed setup
- * reaches the same aggregate route
- * as a failed stage without reaching invocation or raw return. An argument
+ * combined output and read-write setup. Literal inputs, pathname opens and
+ * local copies, moves and closes share one setup point. A copy or move
+ * requires a compatible earlier binding. Descriptor numbers do not imply
+ * access direction. Failed setup follows the same aggregate route as a
+ * failed stage without reaching invocation or raw return. An argument
  * that requires expansion does not qualify for the literal-argument proof.
  * An otherwise passive run may have one certified setup on a
  * predicate or a redirect-only stage, instead of a command invocation.

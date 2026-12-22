@@ -296,6 +296,7 @@ file(REMOVE "${aux_move_path}")
 
 # A here string overrides the pipeline input and supplies one literal line.
 check_pipeline(+o 0 [=[false | { read -r line && [[ "$line" == "one two" ]]; } <<<"one two"]=])
+check_pipeline(+o 0 [=[read -r line 8<<<literal <&8 && [[ "$line" == literal ]] ]=])
 check_pipeline(+o 0 [=[read -r line <<<'' && [[ -z "$line" ]] ]=])
 check_pipeline(+o 0 [=[read -r line <<<a* && [[ "$line" == "a*" ]] ]=])
 
@@ -367,3 +368,17 @@ second
 TWO
 ]=])
 check_pipeline(+o 1 [=[{ ! { false; } <<<stdin 9<<<aux 8</dev/null/missing; } 2>/dev/null]=])
+
+# A copy and a move draw from the previously established literal input.
+check_pipeline(+o 0 [=[read -r value 8<<<word 0<&8 8<&- && [[ "$value" == word ]]]=])
+check_pipeline(+o 0 [=[read -r value 8<<<word 9<&8- 0<&9 9<&- && [[ "$value" == word ]]]=])
+check_pipeline(+o 0 [=[read -r value 8<<'EOF' 0<&8- && [[ "$value" == '$literal' ]]
+$literal
+EOF
+]=])
+
+# Setup failure, command negation and compound-predicate negation differ.
+check_pipeline(+o 0 [=[{ ! true 8<<<word 0<&8 9</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ ! [[ -z word ]] 8<<<word 0<&8- 9</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | read -r value 8<<<word 0<&8-]=])
+check_pipeline(+o 1 [=[! [[ a == a ]] | read -r value 8<<<word 0<&8-]=])

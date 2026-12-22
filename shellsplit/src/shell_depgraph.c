@@ -35190,6 +35190,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool local_file_bindings =
         file_redirections && (setup_in_pipeline || direct_setup_owner);
     bool has_ordinary_redirection = false;
+    /* The existing owner map keeps this stage's inline fragments adjacent.
+     * With no continuation we need no prefix snapshot in the ordinary walk. */
+    const bool may_have_inline_input =
+        shell_execution_document(&lexical_documents[si]) ||
+        (si + 1 < fast->count && execution->owner[si + 1] == si);
+    uint32_t first_local_dup = UINT32_MAX;
+    dep_setup_file_access_t before_local_dup = {0};
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35200,6 +35207,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       has_ordinary_redirection = true;
       node->cmd.has_redirections = true;
       if (file_redirections) {
+        if (kind == DEP_REDIRECT_DUP && local_file_bindings &&
+            may_have_inline_input && first_local_dup == UINT32_MAX) {
+          first_local_dup = t;
+          before_local_dup = files;
+        }
         dep_setup_bindings_t affected = dep_status_ordered_binding(
             cmd, tokens, kind, &t, local_file_bindings, &files);
         file_redirections = affected != 0;
@@ -35286,17 +35298,28 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Install each inline document once before expanding later redirect
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
-    bool input_setup = setup_foreground && direct_setup_owner &&
-                       (!has_ordinary_redirection || file_redirections) &&
-                       (compound_command || command == 0) &&
-                       argv_presence == DEP_ARGV_PRESENT;
+    /* Disjoint documents can be folded into the pathname prefix before
+     * the first local operation. Only the rare mixed suffix needs a second
+     * reduction, using the same transfer as the ordinary token walk. */
+    bool ordered_inputs = first_local_dup != UINT32_MAX;
+    dep_setup_file_access_t *input_files =
+        ordered_inputs ? &before_local_dup : &files;
+    bool input_setup =
+        setup_foreground && direct_setup_owner &&
+        (!has_ordinary_redirection || file_redirections || ordered_inputs) &&
+        (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
+    bool saw_input = false;
     for (uint32_t fragment = si;
          fragment < fast->count && execution->owner[fragment] == si;
          fragment++) {
       const shell_range_t *document_range = &lexical_documents[fragment];
       if (!shell_execution_document(document_range))
         continue;
-      bool input_candidate = input_setup;
+      saw_input = true;
+      bool input_candidate =
+          input_setup &&
+          (!ordered_inputs ||
+           cmd + document_range->start < tokens->tokens[first_local_dup].start);
       /* Malformed, missing or rejected input must not let a later
        * literal document revive the setup certificate. */
       input_setup = false;
@@ -35351,9 +35374,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         continue;
       }
       input_setup =
-          input_candidate &&
-          dep_status_document_setup(&files, kind, flags, value, value_len, fd);
-      node->cmd.status_file_redirections = input_setup;
+          input_candidate && dep_status_document_setup(input_files, kind, flags,
+                                                       value, value_len, fd);
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;
         uint32_t fd_name_len = 0;
@@ -35363,6 +35385,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                          fd_name_len);
       }
     }
+    if (saw_input && ordered_inputs && input_setup) {
+      for (uint32_t t = first_local_dup; t < tokens->count; ++t) {
+        dep_redirect_t kind = classify_redirect(&tokens->tokens[t]);
+        if (kind != DEP_REDIRECT_NONE &&
+            !dep_status_ordered_binding(cmd, tokens, kind, &t, true,
+                                        input_files)) {
+          input_setup = false;
+          break;
+        }
+      }
+    }
+    if (saw_input)
+      node->cmd.status_file_redirections = input_setup;
     if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
                                           readonly_stop, argv_presence)) {
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
