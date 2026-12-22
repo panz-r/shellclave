@@ -59,7 +59,7 @@ typedef struct {
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
  * checked pure numeric arithmetic from a bounded source alphabet.
- * Supported local descriptor operations and single literal inputs also
+ * Supported local descriptor operations and disjoint literal inputs also
  * apply to trailing setup on a certified compound group, before any body
  * command starts.
  * A certified static file open may precede a local predicate. Its failure

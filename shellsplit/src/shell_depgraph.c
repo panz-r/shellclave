@@ -7254,7 +7254,6 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 typedef struct {
   dep_setup_bindings_t read, write;
   bool local_operations;
-  bool seen_document;
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
@@ -15043,14 +15042,13 @@ static bool dep_status_group_setup_owner(int depth, uint8_t kind) {
          (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE);
 }
 
-/* The ordinary tail census runs first. Accept at most one independent
- * document after that census, without replaying either redirect list. */
-static SHELL_NONNULL(1, 2, 3) void dep_record_group_input_setup(
-    dep_group_exec_t *group, bool *unsupported, dep_setup_file_access_t *files,
-    bool certified) {
+/* The ordinary tail census runs first. Certify each subsequent document
+ * against the same occupied slots without replaying either redirect list.
+ * An unsupported operand blocks the whole compound certificate. */
+static SHELL_NONNULL(1, 2) void dep_record_group_input_setup(
+    dep_group_exec_t *group, bool *unsupported, bool certified) {
   group->setup_can_fail = true;
-  *unsupported |= files->seen_document || !certified;
-  files->seen_document = true;
+  *unsupported |= !certified;
   group->status_file_setup = !*unsupported;
 }
 
@@ -34353,20 +34351,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         &fast->groups[group], items, SHELL_DEP_MAX_EDGES, &complete);
     if (!complete)
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-    if (count) {
-      bool certified =
-          count == 1 && !unsupported_status_setup[group] &&
-          dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
-          dep_status_document_setup(&group_file_access[group],
-                                    SHELL_DOC_HERESTRING,
-                                    SHELL_DEP_DOC_FLAG_NONE, items[0].value,
-                                    items[0].value_len, items[0].target_fd);
-      dep_record_group_input_setup(&group_exec[group],
-                                   &unsupported_status_setup[group],
-                                   &group_file_access[group], certified);
-    }
+    bool setup_owner =
+        dep_status_group_setup_owner(depth, fast->groups[group].kind);
     for (uint32_t index = 0; index < count; index++) {
       const dep_group_herestring_t *item = &items[index];
+      bool certified = setup_owner && !unsupported_status_setup[group] &&
+                       dep_status_document_setup(
+                           &group_file_access[group], SHELL_DOC_HERESTRING,
+                           SHELL_DEP_DOC_FLAG_NONE, item->value,
+                           item->value_len, item->target_fd);
+      dep_record_group_input_setup(&group_exec[group],
+                                   &unsupported_status_setup[group], certified);
       uint32_t document = UINT32_MAX;
       if (!add_document_read(out, max_nodes, max_edges, group_node[group],
                              SHELL_DOC_HERESTRING, NULL, 0, item->value,
@@ -34423,12 +34418,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     if (hd->literal)
       flags |= SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
     bool certified =
+        !unsupported_status_setup[group] &&
         dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
         dep_status_document_setup(&group_file_access[group], SHELL_DOC_HEREDOC,
                                   flags, content, content_length, target_fd);
     dep_record_group_input_setup(&group_exec[group],
-                                 &unsupported_status_setup[group],
-                                 &group_file_access[group], certified);
+                                 &unsupported_status_setup[group], certified);
     if (!add_document_read(out, max_nodes, max_edges, group_node[group],
                            SHELL_DOC_HEREDOC, hd->delimiter, hd->delimiter_len,
                            content, content_length, target_fd, flags,

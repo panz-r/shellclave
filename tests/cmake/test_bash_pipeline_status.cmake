@@ -349,3 +349,21 @@ if(EXISTS "${mixed_path}")
   file(REMOVE "${mixed_path}")
   message(FATAL_ERROR "Later output open ran after setup failure")
 endif()
+
+# Independent literal inputs stay bound to the selected numbered slots.
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&9 && [[ "$a" == stdin && "$b" == aux ]]; } <<<stdin 9<<<aux]=])
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&9 && [[ "$a" == stdin && "$b" == aux ]]; } 9<<<aux <<<stdin]=])
+check_pipeline(+o 0 [=[if read -r a && read -r b <&9; then [[ "$a" == stdin && "$b" == aux ]]; else false; fi 9<<<aux <<<stdin]=])
+
+# Quoted documents and here-strings share the same setup, not their data.
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&9 && [[ "$a" == '$literal' && "$b" == aux ]]; } <<-'EOF' 9<<<aux
+	$literal
+	EOF
+]=])
+check_pipeline(+o 0 [=[! case build in build) false;; esac <<'ONE' 9<<'TWO'
+first
+ONE
+second
+TWO
+]=])
+check_pipeline(+o 1 [=[{ ! { false; } <<<stdin 9<<<aux 8</dev/null/missing; } 2>/dev/null]=])

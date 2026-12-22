@@ -880,8 +880,8 @@ typedef struct {
    * Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
-  /* This certified foreground compound uses the same pathname or single
-   * literal input certificate as a command, including disjoint mixed setup.
+  /* This certified foreground compound uses the same pathname and literal
+   * input certificates as a command, including disjoint mixed setup.
    * Failure can skip the condition and body without undoing earlier opens. */
   bool status_file_redirections;
   /* A certified case can return success without executing any body
