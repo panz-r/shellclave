@@ -263,6 +263,16 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
   return (set->bits[id / 8u] & (1u << (id % 8u))) != 0;
 }
 
+/* Union the immediate successors of at into an initialized set for graph.
+ * Does not include at unless it is its own successor or is already in set.
+ * A terminal point leaves set unchanged. */
+static inline SHELL_NONNULL(1, 3) void shell_flow_insert_successors(
+    const shell_flow_graph_t *graph, uint16_t at, shell_flow_point_set_t *set) {
+  const shell_flow_point_t *point = &graph->points[at];
+  for (uint8_t e = 0; e < point->successor_count; ++e)
+    shell_flow_point_insert(set, point->successor[e]);
+}
+
 /* Compare only points defined by this graph; trailing bits are ignored.
  * Both sets must be initialized for this unchanged topology. */
 bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,

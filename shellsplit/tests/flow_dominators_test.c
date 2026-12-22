@@ -7331,7 +7331,42 @@ static void late_ordered_budget_labels(void) {
                                                 labels) == end);
 }
 
+static void cut_successor_projection(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1}}};
+  shell_flow_point_set_t roots = {0};
+  shell_flow_point_insert(&roots, 4);
+  shell_flow_insert_successors(&graph, 0, &roots);
+  shell_flow_insert_successors(&graph, 4, &roots);
+  CHECK(!shell_flow_point_contains(&roots, 0));
+  CHECK(shell_flow_point_contains(&roots, 1));
+  CHECK(shell_flow_point_contains(&roots, 2));
+  CHECK(!shell_flow_point_contains(&roots, 3));
+  CHECK(shell_flow_point_contains(&roots, 4));
+}
+
+static void cut_successor_backedge(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 3,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 2}, .successor_count = 2}}};
+  shell_flow_point_set_t roots = {0}, cuts = {0}, reached;
+  shell_flow_insert_successors(&graph, 1, &roots);
+  CHECK(shell_flow_point_contains(&roots, 1));
+  shell_flow_forward_cut_index(&graph, &roots, &cuts, &reached);
+  CHECK(shell_flow_point_contains(&reached, 1));
+  shell_flow_point_insert(&cuts, 1);
+  shell_flow_forward_cut_index(&graph, &roots, &cuts, &reached);
+  CHECK(!shell_flow_point_contains(&reached, 1));
+  CHECK(shell_flow_point_contains(&reached, 2));
+}
+
 int main(void) {
+  cut_successor_backedge();
+  cut_successor_projection();
   late_ordered_budget_labels();
   conflict_duplicate_component_exit();
   conflict_max_label();

@@ -2943,6 +2943,17 @@ static SHELL_NONNULL(1, 2, 3, 4) const shell_flow_point_set_t
   return &memo->reached;
 }
 
+/* Multiple policy roles can ask different questions of the same cut. */
+static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    forward_cut_witness(const shell_flow_graph_t *flow,
+                        const shell_flow_point_set_t *roots,
+                        const shell_flow_point_set_t *cuts,
+                        const shell_flow_point_set_t *targets,
+                        forward_cut_memo_t *memo) {
+  return shell_flow_first_intersection(
+      flow, targets, memoized_forward_cut(flow, roots, cuts, memo));
+}
+
 typedef struct {
   /* Borrowed compiled role, valid for the current lexical path. */
   const sg_effect_clause_t *clause;
@@ -3164,9 +3175,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
     witness = first_consumer;
     goto done;
   }
-  const shell_flow_point_set_t *unproved = memoized_forward_cut(
-      flow, &roots, &producer->success_cuts, &index->forward);
-  uint16_t first = shell_flow_first_intersection(flow, &consumers, unproved);
+  uint16_t first = forward_cut_witness(flow, &roots, &producer->success_cuts,
+                                       &consumers, &index->forward);
   if (first != SHELL_FLOW_NO_POINT)
     witness = flow->points[first].owner;
 
@@ -3896,9 +3906,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9) uint16_t
       if (observe[v])
         shell_flow_point_insert(&targets, v);
     }
-    const shell_flow_point_set_t *stale =
-        memoized_forward_cut(flow, &roots, &cuts, cache);
-    p = shell_flow_first_intersection(flow, &targets, stale);
+    p = forward_cut_witness(flow, &roots, &cuts, &targets, cache);
   } else {
     ensure_flow_schedule(flow, reached, schedule);
     p = cached_flow_order(schedule)
@@ -4214,11 +4222,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j];
     if (unknown_before ? before[at] == ROUTE_KEY_UNRESOLVED : before[at] != 0) {
-      const shell_flow_point_t *source = &flow->points[at];
-      for (uint8_t e = 0; e < source->successor_count; ++e) {
-        shell_flow_point_insert(&roots, source->successor[e]);
-        has_roots = true;
-      }
+      shell_flow_insert_successors(flow, at, &roots);
+      has_roots |= flow->points[at].successor_count != 0;
     }
     if (unknown_before ? after[at] != 0 : after[at] == ROUTE_KEY_UNRESOLVED) {
       shell_flow_point_insert(&targets, at);
@@ -4227,9 +4232,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
   }
   if (!has_roots || !has_targets)
     return SHELL_FLOW_NO_POINT;
-  const shell_flow_point_set_t *closure =
-      memoized_forward_cut(flow, &roots, &cuts, cache);
-  return shell_flow_first_intersection(flow, &targets, closure);
+  return forward_cut_witness(flow, &roots, &cuts, &targets, cache);
 }
 
 /* Exact labels never combine across alternatives unless a continuation
