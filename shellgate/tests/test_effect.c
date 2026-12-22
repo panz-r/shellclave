@@ -7217,6 +7217,42 @@ static void test_proved_setup_umask(void) {
   check_with_limits(gate, "umask 000; true || emit row >vault", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
 
+  check_with_limits(gate, "umask 000; emit row >other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >\"$name\"", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; (emit row >vault)", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *owner = command_policy("emit *");
+  rule.first.owner_policy = owner;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; inspect row >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >vault", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; { emit row; } >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(owner);
+
+  sg_effect_rule_t launch = rule;
+  launch.id = 4796;
+  launch.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
+                                      .required_umask = 0077};
+  st_policy_t *emitter = command_policy("emit *");
+  launch.first.owner_policy = emitter;
+  const sg_effect_rule_t combined[] = {rule, launch};
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_with_limits(gate, "umask 000; umask 077 >vault && emit row", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 077; umask 000 >vault && emit row", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4796);
+  check_with_limits(gate, "umask 077; emit row >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(emitter);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }
