@@ -8952,7 +8952,26 @@ static void test_pipe_setup_failure_installation(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_setup_failure_opaque_wrapper(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("command -- worker");
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(subject, SG_VERDICT_DENY, 2807);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command -- worker <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2807);
+  check(gate, "[[ a == a ]] | command -- worker <fixture", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "! [[ a == a ]] | command -- worker <fixture", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2807);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_setup_failure_opaque_wrapper();
   test_pipe_setup_failure_installation();
   test_pipe_setup_failure_reuses_ranked_projection();
   test_pipe_setup_failure_keeps_byteflow_distinct();

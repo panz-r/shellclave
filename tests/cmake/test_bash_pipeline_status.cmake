@@ -470,3 +470,9 @@ check_pipeline(+o 0 [=[false >/dev/null | [[ a == a ]]]=])
 check_pipeline(+o 1 [=[false >/dev/null |& [[ a != a ]]]=])
 check_pipeline(+o 0 [=[false | [[ a != a ]] || [[ "$?" == 1 ]]]=])
 check_pipeline(+o 0 [=[! false | [[ a != a ]]; [[ "$?" == 0 ]]]=])
+
+# A failed open skips the body; only the aggregate outcome is observed.
+check_pipeline(+o 0 [=[{ true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ true </dev/null/missing | [[ a != a ]]; } 2>/dev/null]=])
