@@ -3463,6 +3463,82 @@ static void test_required_explicit_environment(void) {
   st_policy_free(commands);
 }
 
+static void test_proved_launch_environment_presence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  st_policy_t *commands = command_policy("build");
+  add_command_pattern(commands, "build *");
+  add_command_pattern(commands, "command -- build");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "export -n *");
+  add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "exit 0");
+  st_policy_t *worker = command_policy("build");
+  add_command_pattern(worker, "command -- build");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 613,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .environment_name = "TRACK",
+                .environment_name_length = 5,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "build", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "export TRACK=demo && build", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  CHECK(hit.first_edge == UINT32_MAX);
+  CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 5);
+  CHECK(!memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "build", 5));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 613);
+  check_with_limits(gate, "unset -v TRACK && build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo; build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  check_with_limits(gate, "TRACK= build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "TRACK=\"$value\" build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "unset -v TRACK && TRACK=local build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "unset -v TRACK && OTHER=local build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TRACK=local build; build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "export TRACK='' && build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 613);
+
+  check_with_limits(
+      gate, "if probe; then export TRACK=a; else export TRACK=b; fi && build",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(
+      gate, "if probe; then export TRACK=a; else unset -v TRACK; fi && build",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export TRACK=a && build; else "
+                    "unset -v TRACK && build; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "export TRACK=a && { unset -v TRACK && build; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=a && { export -n TRACK && build; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_launch_environment_absence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -9964,6 +10040,7 @@ int main(void) {
   test_requested_staging_path();
   test_required_explicit_environment();
   test_launch_environment_absence();
+  test_proved_launch_environment_presence();
   test_pipe_environment_literal();
   test_pipe_environment_precedence();
   test_child_environment_prefix();
