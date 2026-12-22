@@ -7364,7 +7364,61 @@ static void cut_successor_backedge(void) {
   CHECK(shell_flow_point_contains(&reached, 2));
 }
 
+static void cut_matches_one_key_planes(void) {
+  uint32_t random = 0xc07b58e1u;
+  for (unsigned trial = 0; trial < 2400; ++trial) {
+    shell_flow_graph_t graph = {.point_count = 17};
+    for (uint16_t at = 0; at + 1u < graph.point_count; ++at) {
+      graph.points[at].successor_count = 1;
+      graph.points[at].successor[0] = at + 1u;
+      uint32_t bits = next_random(&random);
+      if ((trial & 1u) && (bits & 7u) < 3u) {
+        graph.points[at].successor_count = 2;
+        graph.points[at].successor[1] = (uint16_t)(bits % (at + 1u));
+      }
+    }
+    shell_flow_point_set_t roots = {0}, cuts = {0}, targets = {0}, reached;
+    shell_flow_point_set_t whole;
+    shell_flow_forward_index(&graph, 0, &whole);
+    shell_flow_schedule_t schedule;
+    shell_flow_schedule_build(&graph, &whole, &schedule);
+    uint8_t label = (trial & 2u) ? 128 : 64;
+    uint8_t base = (trial & 2u) ? 65 : 1;
+    uint64_t seeds[17] = {0};
+    uint8_t observe[17] = {0}, barrier[17] = {0};
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      uint32_t bits = next_random(&random);
+      if ((bits & 7u) == 1) {
+        shell_flow_point_insert(&roots, at);
+        seeds[at] = shell_flow_label_bit(label, base);
+      }
+      if ((bits & 0x18u) == 8u) {
+        shell_flow_point_insert(&cuts, at);
+        barrier[at] = label;
+      }
+      if ((bits & 0x60u) == 0x20u) {
+        shell_flow_point_insert(&targets, at);
+        observe[at] = label;
+      }
+    }
+    shell_flow_forward_cut_index(&graph, &roots, &cuts, &reached);
+    uint16_t bit = shell_flow_first_intersection(&graph, &targets, &reached);
+    uint16_t plane =
+        schedule.acyclic
+            ? shell_flow_label_barrier_ordered(&graph, &schedule.order, seeds,
+                                               observe, barrier, base)
+            : shell_flow_label_barrier_components(
+                  &graph, &schedule.components, seeds, observe, barrier, base);
+    CHECK((bit == SHELL_FLOW_NO_POINT) == (plane == SHELL_FLOW_NO_POINT));
+    if (plane != SHELL_FLOW_NO_POINT) {
+      CHECK(shell_flow_point_contains(&targets, plane));
+      CHECK(shell_flow_point_contains(&reached, plane));
+    }
+  }
+}
+
 int main(void) {
+  cut_matches_one_key_planes();
   cut_successor_backedge();
   cut_successor_projection();
   late_ordered_budget_labels();
