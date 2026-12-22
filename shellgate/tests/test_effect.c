@@ -275,6 +275,17 @@ static void test_explicit_launch_stdin(void) {
    * complete control-flow projection. Do not infer proof of absence. */
   check_with_limits(gate, "exit 0; command worker --batch | [[ a == a ]]",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "producer | command worker --batch <<<params",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "producer | command worker --batch <<<params 0<&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  CHECK(sg_gate_set_effect_rules(gate, together, 2) == SG_OK);
+  check_with_limits(gate, "producer | command worker --batch 3<private-data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(gate,
+                    "producer | command worker --batch 3<private-data 3<&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char retained_search[] = "command worker --batch <params";
   CHECK(shell_dep_graph_parse(retained_search, sizeof retained_search - 1u,
                               "/project", NULL, &graph) == SHELL_DEP_OK);
@@ -721,6 +732,30 @@ static void test_declared_pipe_producer(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "feed | worker --batch <\"$input\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  sg_effect_result_t wrong_search_peer =
+      check_with_limits(gate, "other | command worker --batch", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  CHECK(wrong_search_peer.first_edge < graph.edge_count);
+  CHECK(graph.edges[wrong_search_peer.first_edge].source_fd == 1);
+  check_with_limits(gate, "relay | feed | command worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "feed | relay | command worker --batch", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed | command worker --batch <params", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed >sink | command worker --batch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed |& command worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ feed; } | command worker --batch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  const char missing_search[] = "feed | command worker --batch";
+  CHECK(shell_dep_graph_parse(missing_search, sizeof missing_search - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t no_capture;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &no_capture) ==
+        SG_OK);
+  CHECK(no_capture.status == SG_EFFECT_UNKNOWN && no_capture.rule_id == 986);
   const char missing[] = "feed | worker --batch";
   CHECK(shell_dep_graph_parse(missing, sizeof missing - 1u, "/project", NULL,
                               &graph) == SHELL_DEP_OK);
@@ -6318,6 +6353,8 @@ static void test_external_pipeline_prior_success(void) {
       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "other | command -- verify && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 518);
   check(gate, "command -- verify && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "command -- verify || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         518);

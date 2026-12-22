@@ -72,3 +72,12 @@ check_stdin("literal/aux" [=[[[ a == a ]] | builtin command -- "$BASH" -p -c '
 check_stdin("closed" [=[[[ a == a ]] | command -- "$BASH" -p -c '
   IFS= read -r line || printf closed
 ' <<<ignored 0<&- 2>/dev/null]=])
+
+# A producer and the reference child both run; this confirms stream
+# binding only and does not prescribe a control order between them.
+check_stdin("stream" [=[printf 'stream\n' | command -- "$BASH" -p -c '
+  IFS= read -r line; printf %s "$line"
+']=])
+check_stdin("inline" [=[printf 'stream\n' | builtin command -- "$BASH" -p -c '
+  IFS= read -r line; printf %s "$line"
+' <<<inline]=])
