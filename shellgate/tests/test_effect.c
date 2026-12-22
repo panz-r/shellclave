@@ -3637,6 +3637,44 @@ static void test_requested_file_tree(void) {
   }
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  char source[12000] = "";
+  size_t used = 0;
+  for (unsigned j = 0; j < 5; ++j) {
+    const char *dir = j == 4 ? "outside" : "stage";
+    int n = snprintf(source + used, sizeof source - used,
+                     "archive_tool unpack --output=%s/", dir);
+    CHECK(n > 0 && (size_t)n < sizeof source - used);
+    used += (size_t)n;
+    memset(source + used, (int)('a' + j), 1800);
+    used += 1800;
+    source[used++] = ';';
+    source[used] = '\0';
+  }
+  sg_effect_rule_t overflow[] = {rule, rule};
+  overflow[0].id = 160;
+  overflow[0].first.path = "/";
+  overflow[0].first.path_length = 1;
+  CHECK(sg_gate_set_effect_rules(gate, overflow, 2) == SG_OK);
+  check(gate, source, SG_EFFECT_MATCH, SG_VERDICT_DENY, 161);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].first.path = j % 2 ? "/project/stage" : "/project";
+    large[j].first.path_length = strlen(large[j].first.path);
+  }
+  large[RULES - 1u].first.path = "/project/stage-other";
+  large[RULES - 1u].first.path_length = sizeof("/project/stage-other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check(gate, "archive_tool unpack --output=stage/item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 14999);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(scope);
