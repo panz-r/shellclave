@@ -204,11 +204,48 @@ static void test_explicit_launch_stdin(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "worker --batch <params 3<private-data", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(gate, "command worker --batch <params 3<private-data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(gate, "command worker --batch <params 3<public-data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "command worker --batch <params 3<private-data 3<&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_HERESTRING) == SG_OK);
+  check_with_limits(gate,
+                    "command worker --batch 8<<<data 0<&8- 8<private-data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(gate,
+                    "command worker --batch 8<private-data 0<&8- 8<<<data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ command worker --batch; } <params 3<private-data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(
+      gate, "{ command worker --batch 3<public-data; } <params 3<private-data",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   /* A policy selects the exact wrapped invocation; the launch evidence
    * comes from its standalone search certificate. */
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "command worker --batch <params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "command worker --batch <<<params", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "command worker --batch <<<params 0<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "command worker --batch 0>receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "command worker --batch <\"$path\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "producer | command worker --batch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "false && command worker --batch 8<private-data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char retained_search[] = "command worker --batch <params";
+  CHECK(shell_dep_graph_parse(retained_search, sizeof retained_search - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 701);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

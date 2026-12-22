@@ -42,3 +42,19 @@ check_stdin("restored" [=[printf 'restored
 ' 3>&1 >/dev/null 1>&3 3>&- | { IFS= read -r line; printf %s "$line"; }]=])
 check_stdin("diagnostic" [=[{ printf 'diagnostic
 ' >&2; } 2>&1 >/dev/null | { IFS= read -r line; printf %s "$line"; }]=])
+
+
+# Only the fixed reference Bash subprocess is invoked. Its descriptor
+# observations confirm aliasing, independent rebinding, and closed input.
+check_stdin("first/second" [=[command -- "$BASH" -p -c '
+  IFS= read -r first
+  IFS= read -r second <&8
+  printf "%s/%s" "$first" "$second"
+' 8<<<first 0<&8- 8<<<second]=])
+check_stdin("inherited" [=[{ builtin command -- "$BASH" -p -c '
+  IFS= read -r line <&3
+  printf %s "$line"
+'; } 3<<<inherited]=])
+check_stdin("closed" [=[command -- "$BASH" -p -c '
+  IFS= read -r line || printf closed
+' <<<ignored 0<&- 2>/dev/null]=])
