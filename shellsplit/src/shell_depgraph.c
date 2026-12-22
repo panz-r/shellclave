@@ -33547,7 +33547,7 @@ typedef struct {
   uint32_t command, effective_command, readonly_stop, assignment_stop;
   uint32_t word, token, document_cursor;
   uint32_t cd_next_cwd_offset;
-  uint8_t argv_presence;
+  uint8_t argv_presence, builtin_status;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
   bool isolated_setup, dynamic_command, exec_persistent, current_redirects;
@@ -35084,6 +35084,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &dynamic_command, &exec_persistent,
                                            &effective_wrapper,
                                            &current_redirects, NULL);
+    locals->command_resume.builtin_status =
+        effective_builtin ? dep_static_command_status(effective_builtin)
+                          : DEP_STATUS_EITHER;
     dep_exec_analysis_t exec_analysis = {0};
     if (effective_builtin && dep_token_static_equals(effective_builtin, "exec"))
       exec_analysis =
@@ -35705,6 +35708,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .word = command,
         .cd_next_cwd_offset = cd_next_cwd_offset,
         .argv_presence = argv_presence,
+        .builtin_status = command_resume->builtin_status,
         .effective_wrapper = effective_wrapper,
         .cd_target_kind = cd_target_kind,
         .isolated_setup = isolated_setup,
@@ -36630,7 +36634,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_pipeline_external_shape(&node->cmd))
         locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
       if (effective_builtin) {
-        outcomes = dep_static_command_status(effective_builtin);
+        outcomes = command_resume->builtin_status;
         if (outcomes != DEP_STATUS_EITHER && !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_transfer(&node->cmd) &&

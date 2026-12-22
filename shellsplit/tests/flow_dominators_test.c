@@ -1816,6 +1816,31 @@ static void expect_builtin_pipeline(const char *source, bool raw_success,
         !!(expected & SHELL_STATUS_FAILURE));
 }
 
+static void fixed_return_through_source_resume(void) {
+  /* Parsing the substitution suspends the outer command. Its certificate
+   * must not take the child's unknown result or the next builtin's false. */
+  static const char source[] =
+      "command -- true signed \"$(worker)\"; builtin false; inspect";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  const uint8_t expected[] = {
+      SHELL_DEP_RETURN_SUCCESS, SHELL_DEP_RETURN_UNPROVED,
+      SHELL_DEP_RETURN_FAILURE, SHELL_DEP_RETURN_UNPROVED};
+  unsigned at = 0;
+  bool substitution = false;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    if (graph.nodes[j].type != SHELL_NODE_CMD)
+      continue;
+    CHECK(at < sizeof expected);
+    CHECK(graph.nodes[j].cmd.status_builtin_return == expected[at++]);
+  }
+  for (uint32_t j = 0; j < graph.edge_count; ++j)
+    substitution |= graph.edges[j].type == SHELL_EDGE_SUBST;
+  CHECK(at == sizeof expected && substitution);
+}
+
 static void mixed_builtin_pipelines(void) {
   expect_builtin_pipeline("command -p false |& [[ -f config ]]", false,
                           SHELL_STATUS_EITHER);
@@ -6342,6 +6367,7 @@ int main(void) {
   pipeline_status_keeps_effects_and_unknown_routes();
   bounded_pipeline_publication();
   uncertified_pipelines_are_not_ordinary_steps();
+  fixed_return_through_source_resume();
   mixed_builtin_pipelines();
   fixed_pipeline_file_setup();
   passive_pipeline_file_setup();
