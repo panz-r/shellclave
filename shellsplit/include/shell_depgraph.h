@@ -880,10 +880,9 @@ typedef struct {
    * Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
-  /* This certified foreground compound has either static pathname opens
-   * with optional local descriptor operations or one certified literal
-   * input document in its trailing setup. Failure can skip the condition
-   * and body without undoing earlier opens. */
+  /* This certified foreground compound uses the same pathname or single
+   * literal input certificate as a command, including disjoint mixed setup.
+   * Failure can skip the condition and body without undoing earlier opens. */
   bool status_file_redirections;
   /* A certified case can return success without executing any body
    * (before !). A nonzero stage count also permits entering its list. */

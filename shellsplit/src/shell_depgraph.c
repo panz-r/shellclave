@@ -1849,19 +1849,6 @@ static SHELL_NONNULL(1, 3) dep_setup_bindings_t
   return bindings;
 }
 
-/* The lexical document owns its bytes. A here-document body is optional
- * when empty, but its delimiter must have made the body literal. */
-static bool dep_status_literal_input(shell_dep_doc_kind_t kind, uint8_t flags,
-                                     const char *value, uint32_t length,
-                                     uint32_t fd) {
-  return shell_dep_setup_fd(fd) &&
-         ((kind == SHELL_DOC_HEREDOC &&
-           (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
-          (kind == SHELL_DOC_HERESTRING && length &&
-           !shell_source_word_has_dynamic_syntax_in_context(
-               value, length, SHELL_SOURCE_WORD_HERESTRING)));
-}
-
 static bool
 dep_redirect_target_is_process_substitution(const dep_token_t *target) {
   return target &&
@@ -7331,9 +7318,16 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
 static SHELL_NONNULL(1) bool dep_status_document_setup(
     const dep_setup_file_access_t *files, shell_dep_doc_kind_t kind,
     uint8_t flags, const char *value, uint32_t length, uint32_t fd) {
-  return !files->local_operations &&
-         dep_status_literal_input(kind, flags, value, length, fd) &&
-         !((files->read | files->write) & dep_status_file_binding(fd));
+  if (files->local_operations || !shell_dep_setup_fd(fd) ||
+      ((files->read | files->write) & dep_status_file_binding(fd)))
+    return false;
+  /* A quoted delimiter certifies even an empty body, represented by a
+   * NULL value. Here-strings retain their original word spelling. */
+  return (kind == SHELL_DOC_HEREDOC &&
+          (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
+         (kind == SHELL_DOC_HERESTRING && length &&
+          !shell_source_word_has_dynamic_syntax_in_context(
+              value, length, SHELL_SOURCE_WORD_HERESTRING));
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
@@ -15044,12 +15038,14 @@ static bool dep_status_group_setup_owner(int depth, uint8_t kind) {
          (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE);
 }
 
-/* This certificate admits one standalone document, not a document mixed
- * with existing pathname/local descriptor setup or a second document. */
-static SHELL_NONNULL(1, 2) void dep_record_group_input_setup(
-    dep_group_exec_t *group, bool *unsupported, bool certified) {
+/* The ordinary tail census runs first. Accept at most one independent
+ * document after that census, without replaying either redirect list. */
+static SHELL_NONNULL(1, 2, 3) void dep_record_group_input_setup(
+    dep_group_exec_t *group, bool *unsupported, dep_setup_file_access_t *files,
+    bool certified) {
   group->setup_can_fail = true;
-  *unsupported |= group->status_file_setup || !certified;
+  *unsupported |= files->seen_document || !certified;
+  files->seen_document = true;
   group->status_file_setup = !*unsupported;
 }
 
@@ -34355,13 +34351,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     if (count) {
       bool certified =
           count == 1 && !unsupported_status_setup[group] &&
-          !group_exec[group].status_file_setup &&
           dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
-          dep_status_literal_input(SHELL_DOC_HERESTRING,
-                                   SHELL_DEP_DOC_FLAG_NONE, items[0].value,
-                                   items[0].value_len, items[0].target_fd);
+          dep_status_document_setup(&group_file_access[group],
+                                    SHELL_DOC_HERESTRING,
+                                    SHELL_DEP_DOC_FLAG_NONE, items[0].value,
+                                    items[0].value_len, items[0].target_fd);
       dep_record_group_input_setup(&group_exec[group],
-                                   &unsupported_status_setup[group], certified);
+                                   &unsupported_status_setup[group],
+                                   &group_file_access[group], certified);
     }
     for (uint32_t index = 0; index < count; index++) {
       const dep_group_herestring_t *item = &items[index];
@@ -34422,10 +34419,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       flags |= SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
     bool certified =
         dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
-        dep_status_literal_input(SHELL_DOC_HEREDOC, flags, content,
-                                 content_length, target_fd);
+        dep_status_document_setup(&group_file_access[group], SHELL_DOC_HEREDOC,
+                                  flags, content, content_length, target_fd);
     dep_record_group_input_setup(&group_exec[group],
-                                 &unsupported_status_setup[group], certified);
+                                 &unsupported_status_setup[group],
+                                 &group_file_access[group], certified);
     if (!add_document_read(out, max_nodes, max_edges, group_node[group],
                            SHELL_DOC_HEREDOC, hd->delimiter, hd->delimiter_len,
                            content, content_length, target_fd, flags,

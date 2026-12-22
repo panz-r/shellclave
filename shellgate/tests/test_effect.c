@@ -303,6 +303,10 @@ static void test_declared_stdin_classes(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch <<<params >log", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } >log <<<params", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 9<<<params >log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch <<<params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
@@ -2295,6 +2299,14 @@ static void test_protected_declared_operand(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "record >audit 2>&1- 2>&-", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 146);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_HERESTRING) == SG_OK);
+  check_with_limits(gate, "{ record; } <<<data >>audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ record; } >>audit <<<data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ record; } <<<data >audit", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
   check_with_limits(gate, "{ record; } 9>>audit 8>&9- 8>&-", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ record; } 9>audit 8>&9- 8>&-", &limits,
@@ -5966,6 +5978,10 @@ static void test_fixed_builtin_prior_success(void) {
         SG_VERDICT_DENY, 479);
   check(gate, "if true signed; then deploy; fi <<'EOF'\nreceipt\nEOF\n",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ true signed; } <<<receipt >log && deploy", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "{ true signed; } >log <<<receipt || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "true signed <<<receipt >log && deploy", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "true signed <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
@@ -6411,6 +6427,10 @@ static void test_setup_umask_policy(void) {
                     &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<<data >vault", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; { umask 000; emit row; } >vault <<<data",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; { umask 077; emit row; } <<<data >vault",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 000; emit row <<<vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<'EOF'\nvault\nEOF\n",

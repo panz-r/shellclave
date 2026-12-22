@@ -329,3 +329,23 @@ EOF
 check_pipeline(+o 0 [=[case skipped in build) false;; esac <<'EOF'
 EOF
 ]=])
+
+# Independent descriptors keep the same routing in either source order.
+check_pipeline(+o 0 [=[{ read -r line && [[ "$line" == literal ]]; } <<<literal >/dev/null]=])
+check_pipeline(+o 0 [=[{ read -r line && [[ "$line" == literal ]]; } >/dev/null <<<literal]=])
+check_pipeline(+o 1 [=[{ ! { false; } <<<literal >/dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ ! { false; } >/dev/null/missing <<<literal; } 2>/dev/null]=])
+
+# A failing later setup does not undo an earlier output open.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" mixed_nonce)
+set(mixed_path "shellclave-mixed-${mixed_nonce}.txt")
+check_pipeline(+o 1 "{ { false; } >${mixed_path} <<<literal 9</dev/null/missing; } 2>/dev/null")
+if(NOT EXISTS "${mixed_path}")
+  message(FATAL_ERROR "Earlier output open was not retained")
+endif()
+file(REMOVE "${mixed_path}")
+check_pipeline(+o 1 "{ { false; } <<<literal 9</dev/null/missing >${mixed_path}; } 2>/dev/null")
+if(EXISTS "${mixed_path}")
+  file(REMOVE "${mixed_path}")
+  message(FATAL_ERROR "Later output open ran after setup failure")
+endif()
