@@ -116,6 +116,15 @@ check_return(0 FALSE "umask 077; umask g=u; [[ $(umask) == 0007 ]]")
 check_return(0 FALSE "umask 072; umask u=,g=u; [[ $(umask) == 0702 ]]")
 check_return(0 FALSE "umask 077; umask u=,u=u; [[ $(umask) == 0077 ]]")
 check_return(0 TRUE "umask 077; umask u=rwx,go=,; [[ $(umask) == 0077 ]]")
+# Common clear bits and mutually exclusive mask settings. These fixed
+# traces check the concrete values that the static branch tests join.
+check_return(0 FALSE "if true; then umask 037; else umask 040; fi; [[ $(umask) == 0037 ]]")
+check_return(0 FALSE "if false; then umask 037; else umask 040; fi; [[ $(umask) == 0040 ]]")
+check_return(0 FALSE "if false; then umask 022; else umask 000; fi; [[ $(umask) == 0000 ]]")
+check_return(0 FALSE "umask 000; umask g=o; [[ $(umask) == 0000 ]]")
+check_return(0 TRUE "umask 000; umask 077 <missing || [[ $(umask) == 0000 ]]")
+check_return(0 FALSE "umask 022 <present && [[ $(umask) == 0022 ]]")
+
 # Redirect-only commands have the status of setup, including inversion.
 # A setter with its own redirection cannot change the prior setup phase.
 check_return(1 FALSE "! >redirect-only")

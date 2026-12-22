@@ -7298,6 +7298,59 @@ static void test_proved_setup_umask(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(emitter);
 
+  enum { RULES = 5000 };
+  sg_effect_rule_t *many = malloc(RULES * sizeof(*many));
+  CHECK(many);
+  st_policy_t *cohort = command_policy("emit *");
+  launch.first.owner_policy = cohort;
+  for (unsigned j = 0; j < RULES; ++j) {
+    many[j] = j % 2 ? launch : rule;
+    many[j].id = 10000u + j;
+    many[j].first.required_umask = 0077;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, many, RULES) == SG_OK);
+  check_with_limits(gate, "emit row >vault", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077; emit row >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  many[RULES - 1u].first.required_umask = 0100;
+  CHECK(sg_gate_set_effect_rules(gate, many, RULES) == SG_OK);
+  free(many);
+  check_with_limits(gate, "umask 077; emit row >vault", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 14999);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(cohort);
+
+  sg_effect_rule_t bad = rule;
+  bad.first.required_umask = 01000;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad.first.required_umask = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.first.path = "vault";
+  bad.first.path_length = 5;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "umask 000; emit row >vault", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+
+  check_with_limits(
+      gate, "if probe; then umask 022; else umask 000; fi; emit row >vault",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(
+      gate, "if probe; then umask 022; else umask 077; fi; emit row >vault",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then umask 022; emit row >vault; "
+                    "else umask 077; emit row >vault; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; true || { emit row; } >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }
