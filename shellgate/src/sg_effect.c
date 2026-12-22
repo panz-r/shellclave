@@ -43,6 +43,7 @@ typedef struct {
   uint8_t env_profile_count;
   union {
     uint16_t env_name_length;
+    uint16_t pipeline_repeat;
     uint16_t env_profile_lengths[ENV_PREFIX_WIDTH];
   };
 } sg_effect_step_t;
@@ -578,6 +579,39 @@ static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
   }
 }
 
+/* Called after the rank/ID sort. Different ranks, queries or selectors
+ * must remain in their original order. Counts exclude the first step. */
+static SHELL_NONNULL(1,
+                     2) bool same_pipeline_run(const sg_effect_step_t *head,
+                                               const sg_effect_step_t *next) {
+  return (next->flow_queries & SG_FLOW_PIPE_FAILURE) &&
+         next->rank == head->rank && next->rule.outcome == head->rule.outcome &&
+         next->pipeline_query == head->pipeline_query &&
+         next->rule.first.owner_policy == head->rule.first.owner_policy;
+}
+
+_Static_assert(SG_EFFECT_MAX_RULES <= UINT16_MAX, "pipeline run count");
+
+static SHELL_NONNULL(1) void prepare_pipeline_runs(sg_effect_plan_t *plan) {
+  size_t emitted = 0;
+  for (size_t first = 0; first < plan->count;) {
+    sg_effect_step_t *head = &plan->steps[first];
+    size_t end = first + 1u;
+    if (head->flow_queries & SG_FLOW_PIPE_FAILURE) {
+      while (end < plan->count && same_pipeline_run(head, &plan->steps[end]))
+        ++end;
+      head->pipeline_repeat = (uint16_t)(end - first - 1u);
+    }
+    if (emitted != first)
+      plan->steps[emitted] = *head;
+    ++emitted;
+    first = end;
+  }
+  /* Borrowed clauses and compiled operands stay in the original trailing
+   * allocation. Only the sorted, executable prefix becomes shorter. */
+  plan->count = emitted;
+}
+
 /* Only a step with SG_FLOW_ROUTE uses this selector. */
 static route_query_t compiled_route_query(sg_effect_action_t action) {
   switch (action) {
@@ -704,7 +738,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       step->route_query = (uint8_t)compiled_route_query(step->rule.action);
     }
     step->env_profile_count = 0;
-    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
+    if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
+      step->pipeline_repeat = 0;
+    } else if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
       size_t n = split_env_profile(
           step->rule.first.environment_precedence,
@@ -734,6 +770,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), step_cmp);
+  prepare_pipeline_runs(plan);
   *out = plan;
   return SG_OK;
 }
@@ -4646,6 +4683,12 @@ typedef struct {
   uint8_t owner;
 } pipeline_failure_memo_t;
 
+/* Each represented rule touches at most the dependency owner bound.
+ * Charging its compiled run multiplies bounded counts, not untrusted
+ * lengths or a counter that has already accumulated earlier work. */
+_Static_assert((uint64_t)SG_EFFECT_MAX_RULES *SHELL_DEP_MAX_NODES <= UINT32_MAX,
+               "pipeline run work accounting");
+
 /* Filter each grade at its own confidence. A proved mask cannot make an
  * unresolved argv selector known. Memoized work and the first witness
  * are independent of the current rule’s outcome and identity. */
@@ -4682,6 +4725,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     *memo = (pipeline_failure_memo_t){selector, (uint16_t)(*visits - before),
                                       witness};
+  }
+  if (step->pipeline_repeat && (!proved || witness == SHELL_FLOW_NO_OWNER)) {
+    uint32_t extra = (uint32_t)step->pipeline_repeat * memo->spent;
+    if (extra > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += extra;
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, proved ? FACT_YES : FACT_UNKNOWN, UINT32_MAX,
