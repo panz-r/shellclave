@@ -58,6 +58,8 @@ typedef struct {
  * With launch-environment capture enabled, a certified one-name export
  * or unset can execute through a resolved command or builtin wrapper.
  * These are current-shell transfers, not modeled external wrappers.
+ * Resolved umask invocations with a retained mutation fact may use the
+ * same wrappers; an opaque mutation gives no precise mask or return status.
  * Supported local tests route status, not command invocation. These
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and

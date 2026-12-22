@@ -6036,6 +6036,24 @@ static void wrapped_env_capture_boundary(void) {
         SHELL_DEP_ENV_EXPORT);
 }
 
+static void wrapped_mask_opaque_then_reset(void) {
+
+  shell_flow_umask_bits_t got =
+      last_umask("umask 077; command -p umask -S 022; create");
+  CHECK(got.set == 0 && got.clear == 0);
+  got = last_umask("command -p umask -S 022; builtin umask 077; create");
+  CHECK(got.set == 077 && got.clear == 0700);
+}
+
+static void wrapped_mask_redirect_failure(void) {
+
+  shell_flow_umask_bits_t got =
+      last_umask("umask 077; command -p umask -S 022 >log; create");
+  CHECK(got.set == 0 && got.clear == 0);
+  got = last_umask("umask 077; builtin umask 022 >log || create");
+  CHECK(got.set == 077 && got.clear == 0700);
+}
+
 static void env_join_and_key_isolation(void) {
   CHECK(last_export("if probe; then export TRACK=first; else "
                     "export TRACK=second; fi && build",
@@ -6225,6 +6243,8 @@ int main(void) {
   wrapped_env_bounded_forms();
   wrapped_env_scope_boundary();
   wrapped_env_capture_boundary();
+  wrapped_mask_opaque_then_reset();
+  wrapped_mask_redirect_failure();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
   env_opaque_state_boundaries();

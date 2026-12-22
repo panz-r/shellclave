@@ -21,7 +21,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
           node->cmd.status_builtin_return ||
           (node->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ||
-          node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER ||
+          node->cmd.status_umask != SHELL_DEP_UMASK_NONE ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
            node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
          !node->cmd.backgrounded &&

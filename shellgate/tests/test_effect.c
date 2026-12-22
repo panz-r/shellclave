@@ -6237,6 +6237,8 @@ static void test_umask_policy(void) {
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "true");
   add_command_pattern(commands, "false");
+  add_command_pattern(commands, "command -p umask * *");
+  add_command_pattern(commands, "builtin umask *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *creator = command_policy("create");
   sg_effect_rule_t rule = {
@@ -6337,6 +6339,12 @@ static void test_umask_policy(void) {
         "if probe; then umask 077 && create; else umask 022 && create; fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4791);
+
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "umask 077; command -p umask -S 022; create", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4791);
+  check(gate, "command -p umask -S 022; builtin umask 077; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
