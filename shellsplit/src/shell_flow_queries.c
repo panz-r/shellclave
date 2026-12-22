@@ -1594,61 +1594,65 @@ static inline SHELL_NONNULL(1) void flow_repeat_register(
     labels->lane[label] = (uint8_t)++labels->count;
 }
 
-/* Update one label's unary count. The second plane, when present, records
- * that two visits occurred on some single path, not two incoming paths.
- * A NULL second plane is the existing at-most-one solver. */
-static inline SHELL_NONNULL(2) bool flow_repeat_advance(uint64_t own,
-                                                        uint64_t *first,
-                                                        uint64_t *second) {
-  if (((second ? *second : *first) & own) != 0)
+/* Plane k records a path with at least k+1 occurrences for each
+ * active label. Updating high to low prevents counting this point twice.
+ * Joining alternate paths uses OR, never addition. */
+static inline SHELL_NONNULL(1) bool flow_repeat_advance(uint64_t *history,
+                                                        unsigned limit,
+                                                        uint64_t own) {
+  if (!own)
+    return true;
+  if (history[limit - 1u] & own)
     return false;
-  if (second)
-    *second |= *first & own;
-  *first |= own;
+  for (unsigned k = limit - 1u; k; --k)
+    history[k] |= history[k - 1u] & own;
+  history[0] |= own;
   return true;
 }
 
+static inline SHELL_NONNULL(1, 2) void flow_repeat_join(uint64_t *to,
+                                                        const uint64_t *from,
+                                                        unsigned limit) {
+  for (unsigned k = 0; k < limit; ++k)
+    to[k] |= from[k];
+}
+
 /* Only labels with enough static occurrences can cross a finite attempt
- * limit on a DAG. Process one 64-key plane per pass. */
-static SHELL_NONNULL(1, 2, 3) uint16_t
+ * limit on a DAG. Process one 64-key group per pass. */
+static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
     flow_occurrences_ordered(const shell_flow_graph_t *graph,
                              const shell_flow_order_t *order,
-                             const uint8_t *labels, uint64_t *twice) {
+                             const uint8_t *labels, unsigned limit,
+                             uint64_t *histories) {
   flow_repeat_lanes_t lanes = {0};
-  uint8_t threshold = twice ? 3u : 2u;
   for (uint16_t j = 0; j < order->count; ++j)
-    flow_repeat_register(&lanes, labels[order->points[j]], threshold);
+    flow_repeat_register(&lanes, labels[order->points[j]], limit + 1u);
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    uint64_t once[SHELL_FLOW_MAX_POINTS];
-    memset(once, 0, graph->point_count * sizeof(*once));
-    if (twice)
-      memset(twice, 0, graph->point_count * sizeof(*twice));
+    memset(histories, 0,
+           (size_t)graph->point_count * limit * sizeof(*histories));
     for (uint16_t j = 0; j < order->count; ++j) {
       uint16_t id = order->points[j];
-      uint64_t first = once[id], second = twice ? twice[id] : 0;
+      uint64_t *history = histories + (size_t)id * limit;
       uint64_t own = shell_flow_label_bit(lanes.lane[labels[id]], base);
-      if (!flow_repeat_advance(own, &first, twice ? &second : NULL))
+      if (!flow_repeat_advance(history, limit, own))
         return id;
-      if (!first)
+      if (!history[0])
         continue;
       shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-      for (uint16_t e = 0; e < next.count; ++e) {
-        uint16_t to = next.points[e];
-        once[to] |= first;
-        if (twice)
-          twice[to] |= second;
-      }
+      for (uint16_t e = 0; e < next.count; ++e)
+        flow_repeat_join(histories + (size_t)next.points[e] * limit, history,
+                         limit);
     }
   }
   return SHELL_FLOW_NO_POINT;
 }
 
-static SHELL_NONNULL(1, 2, 3) uint16_t
+static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
     flow_occurrences_components(const shell_flow_graph_t *graph,
                                 const shell_flow_components_t *index,
-                                const uint8_t *labels, uint64_t *twice) {
+                                const uint8_t *labels, unsigned limit,
+                                uint64_t *histories) {
   flow_repeat_lanes_t lanes = {0};
-  uint8_t threshold = twice ? 3u : 2u;
   for (uint16_t c = 0; c < index->count; ++c) {
     if (shell_flow_component_is_cyclic(index, c)) {
       for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j)
@@ -1656,37 +1660,30 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
           return index->points[j];
     } else {
       flow_repeat_register(&lanes, labels[index->points[index->offsets[c]]],
-                           threshold);
+                           limit + 1u);
     }
   }
 
   /* All remaining observations are in singleton, noncyclic components.
-   * Any path entering a label-free component can reach each of its exits.
-   * OR joins each threshold separately, without adding alternative counts. */
+   * Any path entering a label-free component can reach each of its exits. */
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    uint64_t once[SHELL_FLOW_MAX_POINTS];
-    memset(once, 0, index->count * sizeof(*once));
-    if (twice)
-      memset(twice, 0, index->count * sizeof(*twice));
+    memset(histories, 0, (size_t)index->count * limit * sizeof(*histories));
     for (uint16_t i = index->count; i; --i) {
       uint16_t c = i - 1u, first_point = index->offsets[c];
       uint16_t end = index->offsets[i], point = index->points[first_point];
-      uint64_t first = once[c], second = twice ? twice[c] : 0;
+      uint64_t *history = histories + (size_t)c * limit;
       uint64_t own = shell_flow_label_bit(lanes.lane[labels[point]], base);
-      if (!flow_repeat_advance(own, &first, twice ? &second : NULL))
+      if (!flow_repeat_advance(history, limit, own))
         return point;
-      if (!first)
+      if (!history[0])
         continue;
       for (uint16_t j = first_point; j < end; ++j) {
         shell_flow_adjacency_t next =
             shell_flow_outgoing(graph, index->points[j]);
         for (uint16_t e = 0; e < next.count; ++e) {
           uint16_t to = index->component[next.points[e]];
-          if (to == c)
-            continue;
-          once[to] |= first;
-          if (twice)
-            twice[to] |= second;
+          if (to != c)
+            flow_repeat_join(histories + (size_t)to * limit, history, limit);
         }
       }
     }
@@ -1697,29 +1694,31 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
 uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
                                          const shell_flow_order_t *order,
                                          const uint8_t *labels) {
-  return flow_occurrences_ordered(graph, order, labels, NULL);
+  uint64_t histories[SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_ordered(graph, order, labels, 1, histories);
 }
 
 uint16_t
 shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
                                    const shell_flow_components_t *index,
                                    const uint8_t *labels) {
-  return flow_occurrences_components(graph, index, labels, NULL);
+  uint64_t histories[SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_components(graph, index, labels, 1, histories);
 }
 
 uint16_t
 shell_flow_label_third_occurrence_ordered(const shell_flow_graph_t *graph,
                                           const shell_flow_order_t *order,
                                           const uint8_t *labels) {
-  uint64_t twice[SHELL_FLOW_MAX_POINTS];
-  return flow_occurrences_ordered(graph, order, labels, twice);
+  uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_ordered(graph, order, labels, 2, histories);
 }
 
 uint16_t shell_flow_label_third_occurrence_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     const uint8_t *labels) {
-  uint64_t twice[SHELL_FLOW_MAX_POINTS];
-  return flow_occurrences_components(graph, index, labels, twice);
+  uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_components(graph, index, labels, 2, histories);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
