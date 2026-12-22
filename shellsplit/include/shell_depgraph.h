@@ -742,22 +742,16 @@ typedef struct {
   bool
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
-  /* A supported foreground stage with certified pathname opens and optional
-   * local descriptor operations and literal inputs. Each distinct literal
-   * input needs a fresh slot in source order. A copy, move or close can use
-   * only a binding established before it. Path opens admit input, output,
-   * append or read-write on
-   * numbered fd 0 through 9, and combined output or append on fd 1 and 2. A
-   * combined or read-write redirect can have two bindings for a single file
-   * open. In a certified stage a numeric descriptor copy can reuse the
-   * compatible binding of an earlier static open or literal input in that
-   * stage. A local move
-   * transfers the binding and closes its source; a local close removes only its
-   * own binding. Neither operation is another file open. A failed setup
-   * precedes body evaluation. Simple command failure is subject to !; a local
-   * compound predicate's setup failure is not inverted. Other effects are not
-   * certified by this bit. Imported or lowered commands do not carry the
-   * certificate. */
+  /* A certified foreground stage may combine pathname opens, literal
+   * inputs and local descriptor operations on descriptors 0 through 9.
+   * Pathname opens support input, output, append and read-write access.
+   * Combined output and append bind descriptors 1 and 2 to one open file.
+   * A literal input needs an unbound slot. A copy or move requires a
+   * compatible earlier binding. A move closes its source. Closing a slot
+   * releases it for reuse and leaves other aliases intact.
+   * Setup failure precedes body evaluation. Negation inverts simple command
+   * failure but leaves a local compound predicate's setup failure intact.
+   * This bit covers only setup. Imported and lowered commands lack it. */
   bool status_file_redirections;
   /* Raw outcomes of a certified direct exit or exec replacement, after
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.
@@ -883,8 +877,9 @@ typedef struct {
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
   /* A certified foreground compound may set up static pathname opens,
-   * distinct literal inputs and compatible local descriptor operations.
-   * Documents occupy fresh slots and never overlap pathname destinations.
+   * literal inputs and compatible local descriptor operations.
+   * A document may reuse a released slot. Pathname opens cannot reuse
+   * a document slot even after release.
    * Each local operation uses bindings established earlier in source order.
    * Failed setup skips condition and body without undoing earlier opens. */
   bool status_file_redirections;

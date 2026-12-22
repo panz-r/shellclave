@@ -7253,7 +7253,8 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 
 typedef struct {
   dep_setup_bindings_t read, write;
-  dep_setup_bindings_t documents, pathnames;
+  dep_setup_bindings_t
+      documents; /* Live literal slots reserved in a compound. */
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
@@ -7261,7 +7262,6 @@ typedef struct {
 static SHELL_NONNULL(1) void dep_status_record_file_bindings(
     dep_setup_file_access_t *files, dep_redirect_t kind,
     dep_setup_bindings_t bindings) {
-  files->pathnames |= bindings;
   files->read = (dep_setup_bindings_t)((files->read & ~bindings) |
                                        ((kind == DEP_REDIRECT_IN ||
                                          kind == DEP_REDIRECT_READ_WRITE)
@@ -7347,16 +7347,16 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
   return true;
 }
 
-/* Only a fresh numbered input slot can take a literal document. The
- * history masks survive moves and closes; a later document cannot reuse
- * a prior open's slot. The descriptor journal still owns resource identity. */
+/* Only a locally unbound numbered slot can take a literal document.
+ * An explicit close or successful move can release that slot. The
+ * descriptor journal still owns resource identity and existing aliases. */
 static SHELL_NONNULL(1) bool dep_status_document_setup(
     dep_setup_file_access_t *files, shell_dep_doc_kind_t kind, uint8_t flags,
     const char *value, uint32_t length, uint32_t fd) {
   if (!shell_dep_setup_fd(fd))
     return false;
   dep_setup_bindings_t slot = dep_status_file_binding(fd);
-  if ((files->read | files->write | files->documents | files->pathnames) & slot)
+  if ((files->read | files->write) & slot)
     return false;
   /* A quoted delimiter certifies even an empty body, represented by a
    * NULL value. Here-strings retain their original word spelling. */

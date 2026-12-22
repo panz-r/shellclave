@@ -1682,6 +1682,8 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<one 0<&8- 8<<<two", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<one 0<&8- 9<<<two", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<aux 0<&8-", true,
@@ -1860,6 +1862,9 @@ static void expect_passive_pipeline_setup(const char *source,
 }
 
 static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup(
+      "! [[ a == a ]] | (( 1 )) 8<<<one 0<&8- 8<<<two",
+      SHELL_COMMAND_ARITHMETIC, false, SHELL_STATUS_EITHER);
   expect_passive_pipeline_setup("! [[ a == a ]] | (( 1 )) 8<<<one 0<&8 9<<<two",
                                 SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
@@ -2236,6 +2241,10 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker 8<<<one 0<&8- 8<<<two",
+                             true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker 8<<<one 0<&8 8<&- 8<<<two | [[ a == a ]]",
+                             false, false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | worker 8<<<one 0<&8 9<<<two 7<&9",
                              true, false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker 8<<<one 0<&8- 9<<<two | [[ a == a ]]",
@@ -2999,8 +3008,8 @@ static void resumed_literal_group_setup(void) {
 }
 
 static void resumed_ordered_group_setup(void) {
-  const char source[] = "{ verify; } 8<<'EOF' 0<&8- 9<<<late "
-                        "7<&9\ntext\nEOF\ninspect \"$(probe)\"";
+  const char source[] = "{ verify; } 8<<'EOF' 0<&8- 8<<<late "
+                        "7<&8\ntext\nEOF\ninspect \"$(probe)\"";
   static shell_dep_graph_t graph;
   CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
                                         NULL, &graph) == SHELL_DEP_OK);
@@ -3113,6 +3122,23 @@ static void negated_file_setup(void) {
       {"{ verify; } 8<<<data 0<&8 9<<'EOF'\nlate\nEOF\n", false, false},
       {"{ verify; } >log 2>&1 <<<data", false, false},
       {"{ verify; } >log 2>&1 <<'END'\ntext\nEND\n", false, false},
+      {"{ verify; } 8>log 9>&8- 8<<<two 0<&8", false, false},
+      {"{ verify; } 8<<'ONE' 0<&8- 8<<'TWO' 7<&8\none\nONE\ntwo\nTWO\n", false,
+       false},
+      {"if probe; then verify; else inspect; fi 8<<<one 0<&8- 8<<<two", false,
+       false},
+      {"! if probe; then verify; else inspect; fi 8<<<one 0<&8 8<&- 8<<<two",
+       true, false},
+      {"case a in a) verify;; b) probe;; esac 8<<<one 0<&8- 8<<<two", false,
+       false},
+      {"! case a in a) inspect;;& b) probe;; a) verify;; esac 8<<<one 0<&8- "
+       "8<<<two",
+       true, false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac 8<<<one 0<&8- 8<<<two",
+       true, true},
+      {"{ verify; } 8<<<one 0<&8- 8<<<new", false, false},
+      {"{ verify; } 8<input 0<&8- 8<<<two", false, false},
+      {"{ verify; } 8<<<one 8<&- 8<<<two", false, false},
       {"! { verify; } >log <config", true, false},
       {"! if probe; then verify; else inspect; fi <config >log", true, false},
       {"! case build in build) verify;; esac >log <config", true, false},
@@ -3242,6 +3268,10 @@ static void compact_document_transfer_footprint(void) {
   static const char *const scripts[] = {
       "worker 8<<<one 0<&8 9<<<two 7<&9-",
       "worker 8<<<one 0<&8 9<<<two 7<&9 6<<<three 5<&6",
+      "worker 8<<<one 0<&8- 8<<<two",
+      "worker 8<<<one 0<&8 8<&- 8<<<two",
+      "worker 8<<<one 8<&- 8<<<two 0<&8",
+      "worker 8<<<one 0<&8- 8<<<two 7<&8- 8<<<three 6<&8",
       "worker 8<<<data 0<&8",
       "worker 8<<<data 0<&8-",
       "worker 8<<<data 0<&8 8<&-",
@@ -3270,7 +3300,7 @@ static void compact_document_transfer_footprint(void) {
 static void ordered_elif_setup_dominance(void) {
   static const char source[] =
       "if probe; then verify; elif inspect; then other; else fallback; fi "
-      "8<<<aux 0<&8 9<<<late 7<&9";
+      "8<<<aux 0<&8- 8<<<late 7<&8";
   static shell_dep_graph_t graph;
   CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
                                         NULL, &graph) == SHELL_DEP_OK);
@@ -3333,6 +3363,8 @@ static void compact_group_descriptor_setups(void) {
       "0<&8-; { true; } <<<third 0<&-",
       "{ true; } 8<<<one 0<&8 9<<<two 7<&9-; { true; } 9<trace 8<&9- <<<word; "
       "{ true; } 8<<<one 0<&8- 9<<<late",
+      "{ true; } 8<<<one 0<&8- 8<<<two; { true; } 8<<<one 8<&- 8<<<two 0<&8; { "
+      "true; } 8<<<one 0<&8- 8<<<two 7<&8- 8<<<three",
       "{ true; } <<<first; { true; } 8<<<second; { true; } 9<<<third",
       "{ true; } >log; { true; } 2<config; { true; } >>log",
       "{ true; } 9>log 8>&9- 2>&8; { true; } 6<in 0<&6-; { true; } 7>>log 7>&-",
@@ -3485,12 +3517,13 @@ static void uncertified_compounds(void) {
       "{ verify; } 8<<<valid 9<<<\"$dynamic\" 0<&8 && deploy",
       "{ verify; } 8<<<data 0<&8 8<>path && deploy",
       "{ verify; } 8<<<data 0<&8 >\"$DEST\" && deploy",
-      "{ verify; } 8<<<one 0<&8- 8<<<new && deploy",
-      "{ verify; } 8<input 0<&8- 8<<<two && deploy",
-      "{ verify; } 8<<<one 8<&- 8<<<two && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<two 9<>path && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<\"$value\" 7<&9 && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<two >\"$DEST\" && deploy",
+      "{ verify; } 8<<<one 0<&8 8<<<two && deploy",
+      "{ verify; } 8<<<one 0<&8 8>log && deploy",
+      "{ verify; } 8<<<one 8<&- 8<<<\"$new\" && deploy",
+      "{ verify; } 8<<<one 0<&8- 8>\"$dest\" && deploy",
       "{ verify; } 10>log && deploy",
       "{ verify; } <<<\"$input\" && deploy",
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
@@ -3503,6 +3536,7 @@ static void uncertified_compounds(void) {
   static shell_dep_graph_t dep;
   const char *invalid_document_order[] = {
       "{ verify; } 8<<<one 0<&8 7<&9 9<<<two && deploy",
+      "{ verify; } 8<<<one 0<&8- 7<&8 8<<<two && deploy",
       "{ verify; } 0<&8 8<<<later && deploy",
       "{ verify; } 8<<<data 0<&8- 0<&8 && deploy",
       "{ verify; } 8<<<data 8<&- 0<&8 && deploy",
@@ -4259,6 +4293,15 @@ static void ordered_document_predicate_routes(void) {
       "[[ -n x ]] 9<>state 8<&9- 0<<<word 7>&8 && next",
       "[[ -n x ]] 8<<<data 0<&8 9<<<later && next",
       "[[ -n x ]] 8<<<data 0<&8 9<<'EOF' && next\nlate\nEOF\n",
+      "[[ -n x ]] 8<<<one 0<&8- 8<<'EOF' 7<&8 && next\ntwo\nEOF\n",
+      "(( 1 )) 8<<'EOF' 0<&8- 8<<<two 7<&8 && next\none\nEOF\n",
+      "(( 1 )) 8<<'ONE' 0<&8- 8<<-'TWO' 7<&8 && next\none\nONE\n\tTWO\n",
+      "[[ -n x ]] 8<<<one 0<&8- 8<<<two 7<&8- 8<<<three 6<&8 && next",
+      "[[ -n x ]] 8>log 9>&8- 8<<<two 0<&8 && next",
+      "(( 1 )) 8<>state 9<&8- 8<<<two 0<&8 2>&9 && next",
+      "[[ -n x ]] 8<<<one 0<&8- 8<<<new && next",
+      "[[ -n x ]] 8<input 0<&8- 8<<<two && next",
+      "[[ -n x ]] 8<<<one 8<&- 8<<<two && next",
       "[[ -n x ]] 8<<<word 9<&8 0<&9 9<&- && next",
       "(( 1 )) 9<<<word 8<&9- 0<&8 && next",
       "[[ -n x ]] <<<word 0<&- && next",
@@ -4376,7 +4419,8 @@ static void predicate_file_setup_points(void) {
 }
 
 static void negated_predicate_file_setup(void) {
-  const char *const scripts[] = {"! [[ -z ready ]] 8<<<data 0<&8- 9<<<late",
+  const char *const scripts[] = {"! [[ -z ready ]] 8<<<old 0<&8- 8<<<new",
+                                 "! [[ -z ready ]] 8<<<data 0<&8- 9<<<late",
                                  "! [[ -z ready ]] <config",
                                  "! (( 0 )) >receipt",
                                  "! ! [[ -n ready ]] 2>>trace",
@@ -4541,11 +4585,10 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 8<<<valid 9<<<\"$dynamic\" 0<&8 && next",
       "[[ -n x ]] 8<<<word 8<input 0<&8 && next",
       "[[ -n x ]] 8<<<word 0<&8 >\"$DEST\" && next",
-      "[[ -n x ]] 8<<<one 0<&8- 8<<<new && next",
-      "[[ -n x ]] 8<input 0<&8- 8<<<two && next",
-      "[[ -n x ]] 8<<<one 8<&- 8<<<two && next",
       "[[ -n x ]] 8<<<one 0<&8 9<<<\"$value\" 7<&9 && next",
       "[[ -n x ]] 8<<<one 0<&8 9<<<two >\"$DEST\" && next",
+      "[[ -n x ]] 8<<<one 0<&8 8<<<two && next",
+      "[[ -n x ]] 8<<<one 8<&- 8<<<\"$new\" && next",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
@@ -4562,6 +4605,7 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 8<<<word 0<&8- 0<&8 && next",
       "[[ -n x ]] 8<<<word 8<&- 0<&8 && next",
       "[[ -n x ]] 8<<<one 0<&8 7<&9 9<<<two && next",
+      "[[ -n x ]] 8<<<one 0<&8- 7<&8 8<<<two && next",
       "[[ -n x ]] 9<input 8<&9- 0<&9 && next",
       "[[ -n x ]] 9>trace 8>&9- 2>&9 && next",
   };

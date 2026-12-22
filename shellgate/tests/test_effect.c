@@ -337,6 +337,10 @@ static void test_declared_stdin_classes(void) {
   check_with_limits(
       gate, "{ worker --batch; } 8<<<side 7<&8 <<<params; worker --batch",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch 8<<<params 0<&8- 8<other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker --batch 8<params 0<&8- 8<<<other", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch <<<params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
@@ -6032,6 +6036,10 @@ static void test_fixed_builtin_prior_success(void) {
   check(gate, "true signed 8<<<receipt 0<&8 9<<<late && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ true signed; } 8<<<receipt 0<&8- 9<<<late || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "true signed 8<<<receipt 0<&8- 8<<<again && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ true signed; } 8<<<receipt 0<&8- 8<<<again || deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "true signed <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "true signed <<<receipt || deploy", SG_EFFECT_UNKNOWN,

@@ -408,3 +408,13 @@ EOF
 check_pipeline(+o 1 [=[{ ! { false; } 8<<<one 0<&8 9</dev/null/missing 7<<<late; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ ! true 8<<<one 0<&8 9</dev/null/missing 7<<<late; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | read -r value 8<<<side 7<&8- <<<main]=])
+
+# Reopening a released slot does not redirect an existing alias.
+check_pipeline(+o 0 [=[read -r a 8<<<old 0<&8- 8<<<new && [[ "$a" == old ]]]=])
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&8 && [[ "$a" == old && "$b" == new ]]; } 8<<<old 0<&8 8<&- 8<<<new]=])
+check_pipeline(+o 0 [=[{ read -r a && read -r b <&8 && [[ "$a" == old && "$b" == '$new' ]]; } 8<<<old 0<&8- 8<<'EOF'
+$new
+EOF
+]=])
+
+check_pipeline(+o 0 [=[[[ a == a ]] | read -r value 8<<<old 0<&8- 8<<<new]=])
