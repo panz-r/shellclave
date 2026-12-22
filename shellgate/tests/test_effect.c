@@ -3560,6 +3560,83 @@ static void test_requested_file_tree(void) {
   check(gate, "archive_tool unpack --output=stage/x", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  sg_effect_rule_t exact = rule;
+  exact.id = 160;
+  exact.first.kind = SG_EFFECT_COMMAND_FILE_IS;
+  exact.first.path = "/project/stage/item";
+  exact.first.path_length = sizeof("/project/stage/item") - 1u;
+  sg_effect_rule_t tree = rule;
+  tree.first.path = "/project/stage/another";
+  tree.first.path_length = sizeof("/project/stage/another") - 1u;
+  sg_effect_rule_t both[] = {exact, tree};
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "archive_tool unpack --output=stage/item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 161);
+  both[1] = rule;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "archive_tool unpack --output=stage/item", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_tool unpack --output=stage/different", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 160);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_operand_model_t last = model;
+  last.argument = 0;
+  last.from_end = true;
+  sg_effect_rule_t shifted[] = {rule, rule};
+  shifted[0].id = 160;
+  shifted[1].first.operand_model = &last;
+  CHECK(sg_gate_set_effect_rules(gate, shifted, 2) == SG_OK);
+  check(gate, "archive_tool unpack --output=stage/one --output=outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=outside --output=stage/two",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 160);
+  check(gate, "archive_tool unpack --output=stage/one --output=stage/two",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *other = command_policy("archive_tool unpack unrelated");
+  sg_effect_rule_t scoped[] = {rule, rule, rule};
+  scoped[0].id = 160;
+  scoped[0].first.owner_policy = other;
+  scoped[0].action = SG_EFFECT_DENY_IF;
+  scoped[1].outcome = SG_VERDICT_REVIEW;
+  scoped[2].id = 162;
+  scoped[2].first.path = "/project/alternate";
+  scoped[2].first.path_length = sizeof("/project/alternate") - 1u;
+  scoped[2].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, scoped, 3) == SG_OK);
+  check(gate, "archive_tool unpack --output=elsewhere", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 162);
+  check(gate, "archive_tool unpack --output=alternate", SG_EFFECT_MATCH,
+        SG_VERDICT_REVIEW, 161);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(other);
+
+  const char *root[] = {"/", "/project", "/project/stage", "/project/stage/a",
+                        "/project/stages"};
+  const char *spelling[] = {"stage",    "stage/a",    "stages",
+                            "stage//a", "/elsewhere", "stage/a/.."};
+  static const unsigned expected[] = {0x1f, 0x0f, 0x0b, 0x0a, 0x04};
+  for (size_t j = 0; j < sizeof root / sizeof *root; ++j) {
+    sg_effect_rule_t tested = rule;
+    tested.first.path = root[j];
+    tested.first.path_length = strlen(root[j]);
+    CHECK(sg_gate_set_effect_rules(gate, &tested, 1) == SG_OK);
+    for (size_t i = 0; i < sizeof spelling / sizeof *spelling; ++i) {
+      char source[80];
+      int len = snprintf(source, sizeof source,
+                         "archive_tool unpack --output=%s", spelling[i]);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      sg_effect_status_t status = expected[j] & (1u << i) ? SG_EFFECT_NO_MATCH
+                                  : i == 5                ? SG_EFFECT_UNKNOWN
+                                                          : SG_EFFECT_MATCH;
+      check(gate, source, status, status ? SG_VERDICT_DENY : 0,
+            status ? 161 : 0);
+    }
+  }
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(scope);
