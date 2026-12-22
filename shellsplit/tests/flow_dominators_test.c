@@ -3987,6 +3987,34 @@ static void sparse_exit_last_byte(void) {
   check_exit_modes(&graph, &exits, observe, stop, 255, 0);
 }
 
+static void sparse_exit_many_planes(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 3,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1}}};
+  shell_flow_point_set_t exits = {0};
+  shell_flow_point_insert(&exits, 2);
+  const uint8_t lanes[] = {1, 64, 65, 128, 129, 192, 193, 255};
+  for (size_t j = 0; j < sizeof lanes; ++j) {
+    uint8_t observe[3] = {lanes[j]}, stop[3] = {0, lanes[j], 0};
+    check_exit_modes(&graph, &exits, observe, stop, 255, SHELL_FLOW_NO_POINT);
+    stop[1] = 0;
+    check_exit_modes(&graph, &exits, observe, stop, 255, 0);
+  }
+}
+
+static void sparse_exit_no_observations(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 2,
+      .points = {{.successor = {0, 1}, .successor_count = 2}}};
+  shell_flow_point_set_t exits = {0};
+  shell_flow_point_insert(&exits, 1);
+  const uint8_t observe[2] = {0}, stop[2] = {0, 255};
+  check_exit_modes(&graph, &exits, observe, stop, 255, SHELL_FLOW_NO_POINT);
+}
+
 static void sparse_exit_same_point(void) {
 
   shell_flow_graph_t graph = {
@@ -4016,6 +4044,33 @@ static void sparse_exit_nested_bound(void) {
   check_exit_modes(&graph, &exits, observe, stop, 193, 0);
   stop[2] = 65;
   check_exit_modes(&graph, &exits, observe, stop, 193, SHELL_FLOW_NO_POINT);
+}
+
+static void sparse_exit_high_predecessor_census(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 4}, .successor_count = 2},
+                 {.successor = {4}, .successor_count = 1}}};
+  shell_flow_point_set_t exits = {0}, reached;
+  shell_flow_point_insert(&exits, 4);
+  uint8_t observe[] = {0, 0, 193, 0, 0}, stop[5] = {0};
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&graph, &reverse);
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_exit_bypass(&graph, &reverse, &exits, observe, stop,
+                                     255) == 2);
+  CHECK(shell_flow_label_exit_bypass_components(
+            &graph, &reverse, &schedule.components, &exits, observe, stop,
+            255) == SHELL_FLOW_NO_POINT);
+  observe[0] = 193;
+  CHECK(shell_flow_label_exit_bypass_components(&graph, &reverse,
+                                                &schedule.components, &exits,
+                                                observe, stop, 255) == 0);
 }
 
 static void sparse_exit_disjoint_root_lanes(void) {
@@ -6093,8 +6148,11 @@ int main(void) {
   owner_phase_projection();
   sparse_exit_no_seed();
   sparse_exit_last_byte();
+  sparse_exit_many_planes();
+  sparse_exit_no_observations();
   sparse_exit_same_point();
   sparse_exit_nested_bound();
+  sparse_exit_high_predecessor_census();
   sparse_exit_disjoint_root_lanes();
   sparse_exit_flat_seed_order();
   forward_sibling_seeds();

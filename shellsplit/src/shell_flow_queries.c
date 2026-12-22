@@ -996,12 +996,40 @@ uint16_t shell_flow_label_third_distinct_components(
   return SHELL_FLOW_NO_POINT;
 }
 
+/* Small label universes keep the single-plane fast path. For wide
+ * universes, bits never observed anywhere in the graph cannot witness
+ * a bypass, even if they occur at a stop. A single census serves all
+ * traversal modes. Including observations outside a scheduled closure
+ * can cost work but cannot admit them into that closure. */
+enum { FLOW_EXIT_PLANES = (UINT8_MAX + 63u) / 64u };
+
+static SHELL_NONNULL(2, 4) void flow_exit_planes(
+    uint16_t n, const uint8_t *observe, uint8_t label_count,
+    uint64_t planes[static FLOW_EXIT_PLANES]) {
+  if (label_count <= 64u) {
+    planes[0] = label_count ? shell_flow_label_plane(1, label_count) : 0;
+    return;
+  }
+  memset(planes, 0, FLOW_EXIT_PLANES * sizeof(*planes));
+  for (uint16_t id = 0; id < n; ++id) {
+    unsigned label = observe[id];
+    if (label) {
+      unsigned lane = label - 1u;
+      planes[lane / 64u] |= UINT64_C(1) << (lane % 64u);
+    }
+  }
+}
+
 uint16_t shell_flow_label_exit_bypass_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const shell_flow_point_set_t *exits, const uint8_t *observe,
     const uint8_t *stop, uint8_t label_count) {
+  uint64_t planes[FLOW_EXIT_PLANES];
+  flow_exit_planes(graph->point_count, observe, label_count, planes);
   for (unsigned base = 1; base <= label_count; base += 64u) {
-    uint64_t exits_mask = shell_flow_label_plane(base, label_count);
+    uint64_t exits_mask = planes[(base - 1u) / 64u];
+    if (!exits_mask)
+      continue;
     uint64_t before[SHELL_FLOW_MAX_POINTS];
     for (uint16_t j = order->count; j; --j) {
       uint16_t id = order->points[j - 1u];
@@ -1029,8 +1057,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
     const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
     const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
   uint16_t n = graph->point_count;
+  uint64_t planes[FLOW_EXIT_PLANES];
+  flow_exit_planes(graph->point_count, observe, label_count, planes);
   for (unsigned base = 1; base <= label_count; base += 64u) {
-    uint64_t exits_mask = shell_flow_label_plane(base, label_count);
+    uint64_t exits_mask = planes[(base - 1u) / 64u];
+    if (!exits_mask)
+      continue;
     uint64_t state[SHELL_FLOW_MAX_POINTS];
     flow_scheduled_work_t work;
     memset(state, 0, n * sizeof(*state));
