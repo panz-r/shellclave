@@ -3680,6 +3680,27 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return SG_OK;
 }
 
+/* Project existing phase data without rescanning the whole graph. */
+static SHELL_NONNULL(1, 2, 4) void project_nonzero_phase(
+    const uint16_t *points, const uint8_t *labels, uint16_t count,
+    shell_flow_point_set_t *out) {
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t at = points[j];
+    if (labels[at])
+      shell_flow_point_insert(out, at);
+  }
+}
+
+enum { CLEANUP_MANY_STOPS = UINT16_MAX };
+_Static_assert(SHELL_FLOW_MAX_POINTS < CLEANUP_MANY_STOPS,
+               "one-based cleanup point must not alias multiple stops");
+
+static inline SHELL_NONNULL(1) void note_cleanup_stop(uint16_t *sites,
+                                                      uint8_t key,
+                                                      uint16_t at) {
+  sites[key] = sites[key] ? CLEANUP_MANY_STOPS : at + 1u;
+}
+
 /* Both selectors are path-free. Intern only keys mentioned by creators;
  * a cleanup for any other key cannot discharge a selected obligation. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -3729,6 +3750,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   *visits += size;
 
   memset(stop, 0, size);
+  uint16_t sites[SHELL_DEP_MAX_NODES + 1u];
+  memset(sites, 0, (keys.count + 1u) * sizeof(*sites));
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t p = commands->invocation[j];
     uint8_t key =
@@ -3736,26 +3759,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                              &keys, &storage, &error, subjects, false);
     if (error != SG_OK)
       return error;
-    if (key != ROUTE_KEY_UNRESOLVED)
+    if (key && key != ROUTE_KEY_UNRESOLVED) {
       stop[p] = key;
+      note_cleanup_stop(sites, key, p);
+    }
   }
 
   /* One identity reduces exactly to the existing cut-set query. Preserve
    * its laziness and singleton postdominator promotion. */
   if (keys.count == 1) {
     shell_flow_point_set_t cuts = {0};
-    uint16_t first_cut = SHELL_FLOW_NO_POINT, cut_count = 0;
-    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-      uint16_t id = commands->invocation[j];
-      if (stop[id]) {
-        shell_flow_point_insert(&cuts, id);
-        first_cut = id;
-        ++cut_count;
-      }
+    uint16_t single = SHELL_FLOW_NO_POINT;
+    if (sites[1] == CLEANUP_MANY_STOPS) {
+      project_nonzero_phase(commands->invocation, stop,
+                            commands->invocation_count, &cuts);
+    } else if (sites[1]) {
+      single = sites[1] - 1u;
+      shell_flow_point_insert(&cuts, single);
     }
-    uint16_t single = cut_count == 1 ? first_cut : SHELL_FLOW_NO_POINT;
     const shell_flow_point_set_t *bypass =
-        cleanup_bypass(flow, index, cut_count ? &cuts : NULL, single);
+        cleanup_bypass(flow, index, sites[1] ? &cuts : NULL, single);
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t id = commands->success[j];
       if (!observe[id])
@@ -3891,19 +3914,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
   }
 
   return SHELL_FLOW_NO_POINT;
-}
-
-/* Observation and repair points already have distinct indexed phases.
- * A one-key query needs only their point sets, not a byte-wide scan of
- * every point and a word-sized seed array. */
-static SHELL_NONNULL(1, 2, 4) void project_nonzero_phase(
-    const uint16_t *points, const uint8_t *labels, uint16_t count,
-    shell_flow_point_set_t *out) {
-  for (uint16_t j = 0; j < count; ++j) {
-    uint16_t at = points[j];
-    if (labels[at])
-      shell_flow_point_insert(out, at);
-  }
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
