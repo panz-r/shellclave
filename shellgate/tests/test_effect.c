@@ -6074,6 +6074,62 @@ static void test_configurable_attempt_limit(void) {
   check(gate, "submit_job A | submit_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         985);
   check(gate, "true | probe", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t profiles[3] = {rule, rule, rule};
+  profiles[0].id = 985;
+  profiles[0].max_attempts = 6;
+  profiles[1].id = 986;
+  profiles[1].max_attempts = 8;
+  profiles[2].id = 987;
+  profiles[2].max_attempts = 3;
+  CHECK(sg_gate_set_effect_rules(gate, profiles, 3) == SG_OK);
+  check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 987);
+  profiles[0].max_attempts = 2;
+  profiles[0].outcome = SG_VERDICT_REVIEW;
+  CHECK(sg_gate_set_effect_rules(gate, profiles, 3) == SG_OK);
+  check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 987);
+  check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 985);
+
+  st_policy_t *target_b = command_policy("submit_job B");
+  sg_effect_rule_t different[3] = {rule, rule, rule};
+  different[0].id = 985;
+  different[0].first.owner_policy = target_b;
+  different[0].max_attempts = 1;
+  different[1].id = 986;
+  different[1].max_attempts = 4;
+  different[2].id = 987;
+  CHECK(sg_gate_set_effect_rules(gate, different, 3) == SG_OK);
+  check(gate,
+        "submit_job B; submit_job A; submit_job A; submit_job A; "
+        "submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 987);
+  check(gate, "submit_job B; submit_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        985);
+  different[0].first.owner_policy = selector;
+  different[0].max_attempts = 1;
+  different[1].first.owner_policy = target_b;
+  different[1].max_attempts = 4;
+  different[2].max_attempts = 3;
+  CHECK(sg_gate_set_effect_rules(gate, different, 3) == SG_OK);
+  check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(target_b);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].max_attempts = 4u + j % 5u;
+  }
+  large[RULES - 1u].max_attempts = 3;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_NO_MATCH, 0,
+        0);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);

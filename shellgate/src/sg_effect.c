@@ -3383,6 +3383,9 @@ typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
   uint16_t witness[ROUTE_LABEL_QUERY_COUNT];
   uint16_t known;
+  /* Smallest proved passing occurrence limit, or zero if none.
+   * Only byte-equal label projections may share this implication. */
+  uint8_t proved_attempt_limit;
 } route_label_memo_t;
 
 _Static_assert(ROUTE_LABEL_QUERY_COUNT <= 16, "route memo mask width");
@@ -3393,6 +3396,7 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
   if (!memo->known || memcmp(labels, memo->labels, count)) {
     memcpy(memo->labels, labels, count);
     memo->known = 0;
+    memo->proved_attempt_limit = 0;
   }
 }
 
@@ -3521,7 +3525,10 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                           flow_schedule_cache_t *schedule,
                           route_query_t query) {
   const uint16_t bit = (uint16_t)(1u << query);
+  uint8_t limit = (uint8_t)(query - ROUTE_LABEL_REPEAT + 1u);
   route_label_memo_t *memo = &index->memo;
+  if (memo->proved_attempt_limit && limit >= memo->proved_attempt_limit)
+    return SHELL_FLOW_NO_POINT;
   if (!(memo->known & bit)) {
     if (index->only_occurrence != SHELL_FLOW_NO_POINT) {
       uint16_t at = index->only_occurrence;
@@ -3530,11 +3537,12 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                                  : SHELL_FLOW_NO_POINT;
     } else {
       ensure_flow_schedule(flow, reached, schedule);
-      uint8_t limit = (uint8_t)(query - ROUTE_LABEL_REPEAT + 1u);
       memo->witness[query] = shell_flow_label_attempt_limit(
           flow, &schedule->value, memo->labels, limit);
     }
     memo->known |= bit;
+    if (memo->witness[query] == SHELL_FLOW_NO_POINT)
+      memo->proved_attempt_limit = limit;
   }
   return memo->witness[query];
 }
