@@ -1682,6 +1682,10 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 9<<<aux <<<data", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true <<<data 9<<<aux", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("[[ a == a ]] | true >receipt <<<literal", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("! [[ a == a ]] | true <<<literal >receipt", true,
@@ -1850,6 +1854,9 @@ static void expect_passive_pipeline_setup(const char *source,
 }
 
 static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 9<<<aux <<<data",
+                                SHELL_COMMAND_ARITHMETIC, false,
+                                SHELL_STATUS_EITHER);
   expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 9<<<literal >receipt",
                                 SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
@@ -2217,6 +2224,10 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker 9<<<aux <<<data >receipt",
+                             true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker 8<<<aux <<<data | [[ a == a ]]", false,
+                             false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | worker <<<literal >receipt", true,
                              false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker >receipt <<<literal | [[ a == a ]]", false,
@@ -3102,6 +3113,39 @@ static void negated_file_setup(void) {
       CHECK(normal.exit_failure != normal.exit_success);
     }
   }
+}
+
+/* All numbered slots can be occupied without growing the control graph.
+ * The dependency graph still retains one input document per slot. */
+static void compact_document_setup_footprint(void) {
+  const char source[] =
+      "worker 0<<<a 1<<<b 2<<<c 3<<<d 4<<<e 5<<<f 6<<<g 7<<<h 8<<<i 9<<<j";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_graph_t cfg;
+  CHECK(shell_flow_graph_build(&graph, &cfg) && cfg.point_count == 7);
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&cfg, &reached, &phases);
+  CHECK(phases.invocation_count == 1 && phases.setup_count == 1);
+  unsigned owner = cfg.points[phases.setup[0]].owner;
+  CHECK(cfg.points[phases.invocation[0]].owner == owner);
+  uint32_t slots = 0;
+  unsigned documents = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->to != owner || graph.nodes[edge->from].type != SHELL_NODE_DOC ||
+        graph.nodes[edge->from].doc.kind != SHELL_DOC_HERESTRING)
+      continue;
+    CHECK(edge->type == SHELL_EDGE_READ || edge->type == SHELL_EDGE_FD_OPEN);
+    CHECK(edge->target_fd < 10);
+    slots |= UINT32_C(1) << edge->target_fd;
+    ++documents;
+  }
+  CHECK(documents == 10 && slots == ((UINT32_C(1) << 10) - 1u));
 }
 
 static void compact_group_descriptor_setups(void) {
@@ -4021,6 +4065,12 @@ static void predicate_file_setup_points(void) {
       "(( 0 )) 8<<<literal 9>>log 7<>config",
       "[[ -n ready ]] <<'EOF' >receipt\ntext\nEOF\n",
       "(( 0 )) 9>>trace 8<<-'EOF'\n\t$literal\n\tEOF\n",
+      "[[ -n ready ]] <<<one 8<<<two",
+      "(( 0 )) 8<<<one 9<<<two >receipt",
+      "[[ -n ready ]] <<'ONE' 9<<'TWO'\nfirst\nONE\nsecond\nTWO\n",
+      "(( 0 )) 8<<'ONE' 9<<-'TWO'\nONE\n\tsecond\n\tTWO\n",
+      "[[ -n ready ]] 9<<<side <<'EOF'\nbody\nEOF\n",
+      "(( 0 )) <<'EOF' 9<<<side\nbody\nEOF\n",
       "[[ -n ready ]] >receipt",
       "[[ -z ready ]] <config",
       "(( 1 )) 2>>trace",
@@ -4219,6 +4269,8 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] <<<literal >receipt 2>&1 && next",
       "[[ -n x ]] <<<literal >receipt 2>&1- && next",
       "[[ -n x ]] <<<literal >receipt 1>&- && next",
+      "[[ -n x ]] 8<<<first <<<second 8<>path && next",
+      "[[ -n x ]] <<<first 9<<<second 9<&- && next",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
@@ -4887,6 +4939,7 @@ int main(void) {
   resumed_literal_group_setup();
   resumed_compound_setup();
   negated_file_setup();
+  compact_document_setup_footprint();
   compact_group_descriptor_setups();
   excluded_case_commands();
   wide_case_routes();

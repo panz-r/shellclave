@@ -743,19 +743,19 @@ typedef struct {
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
   /* A supported foreground stage with certified pathname opens and optional
-   * local descriptor operations, or one certified literal input on a numeric
-   * slot disjoint from all pathname opens, without local descriptor
+   * local descriptor operations, or certified literal inputs on distinct
+   * numeric slots disjoint from all pathname opens, without local descriptor
    * operations. Path opens admit input, output, append or read-write on
-   * numbered fd 0 through 9, and combined
-   * output or append on fd 1 and 2. A combined or read-write redirect can have
-   * two bindings for a single file open. In a certified stage a numeric
-   * descriptor copy can reuse the compatible binding of an earlier static open
-   * in that stage. A local move transfers the binding and closes its source; a
-   * local close removes only its own binding. Neither operation is another file
-   * open. A failed setup precedes body evaluation. Simple command failure is
-   * subject to !; a local compound predicate's setup failure is not inverted.
-   * Other effects are not certified by this bit. Imported or lowered commands
-   * do not carry the certificate. */
+   * numbered fd 0 through 9, and combined output or append on fd 1 and 2. A
+   * combined or read-write redirect can have two bindings for a single file
+   * open. In a certified stage a numeric descriptor copy can reuse the
+   * compatible binding of an earlier static open in that stage. A local move
+   * transfers the binding and closes its source; a local close removes only its
+   * own binding. Neither operation is another file open. A failed setup
+   * precedes body evaluation. Simple command failure is subject to !; a local
+   * compound predicate's setup failure is not inverted. Other effects are not
+   * certified by this bit. Imported or lowered commands do not carry the
+   * certificate. */
   bool status_file_redirections;
   /* Raw outcomes of a certified direct exit or exec replacement, after
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.

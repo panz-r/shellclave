@@ -35285,18 +35285,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Install each inline document once before expanding later redirect
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
-    bool single_input_setup =
-        setup_foreground && direct_setup_owner &&
-        (!has_ordinary_redirection || file_redirections) &&
-        (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
+    bool input_setup = setup_foreground && direct_setup_owner &&
+                       (!has_ordinary_redirection || file_redirections) &&
+                       (compound_command || command == 0) &&
+                       argv_presence == DEP_ARGV_PRESENT;
     for (uint32_t fragment = si;
          fragment < fast->count && execution->owner[fragment] == si;
          fragment++) {
       const shell_range_t *document_range = &lexical_documents[fragment];
       if (!shell_execution_document(document_range))
         continue;
-      single_input_setup &= !files.seen_document;
-      files.seen_document = true;
+      bool input_candidate = input_setup;
+      /* Malformed, missing or rejected input must not let a later
+       * literal document revive the setup certificate. */
+      input_setup = false;
       node->cmd.has_redirections = true;
       node->cmd.status_file_redirections = false;
       node->cmd.status_redirect_only = false;
@@ -35347,11 +35349,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         continue;
       }
-      /* A single literal input supplies bytes before invocation. Only
-       * independent slots may share this certificate with pathname opens. */
-      if (single_input_setup &&
-          dep_status_document_setup(&files, kind, flags, value, value_len, fd))
-        node->cmd.status_file_redirections = true;
+      input_setup =
+          input_candidate &&
+          dep_status_document_setup(&files, kind, flags, value, value_len, fd);
+      node->cmd.status_file_redirections = input_setup;
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;
         uint32_t fd_name_len = 0;
