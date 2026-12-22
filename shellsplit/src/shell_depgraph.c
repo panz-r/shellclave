@@ -35361,14 +35361,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    /* The later pipeline reducer still decides whether the whole run can
-     * use this setup. Here only admit a known fixed-return wrapper, not
-     * arbitrary external wrappers or current-shell replacement. */
+    /* The pipeline reducer still certifies the run and its literal argv.
+     * Here a resolved search can share the same ordered descriptor setup
+     * as a fixed-return wrapper, without assuming the target will succeed. */
     bool pipeline_setup_owner =
         has_inline_input && setup_in_pipeline && effective_builtin &&
-        locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
-        dep_builtin_return_wrapper(effective_wrapper) &&
-        exec_analysis.kind == DEP_EXEC_NONE;
+        exec_analysis.kind == DEP_EXEC_NONE &&
+        ((locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
+          dep_builtin_return_wrapper(effective_wrapper)) ||
+         dep_pipeline_search_target(effective_wrapper, effective_builtin));
     bool input_setup =
         setup_foreground && (direct_setup_owner || pipeline_setup_owner) &&
         (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;

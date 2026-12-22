@@ -86,8 +86,8 @@ typedef struct {
  * that correlation. Both invocation kinds may have literal arguments and
  * certified pathname opens on numbered descriptors 0 through 9, including
  * combined output and read-write setup. Literal inputs, pathname opens and
- * local copies, moves and closes share one setup point. Fixed builtin
- * wrappers can use the same certified literal input as direct members.
+ * local copies, moves and closes share one setup point for direct
+ * members and admitted wrappers alike.
  * A copy or move requires a compatible earlier binding. Descriptor numbers do
  * not imply access direction. Failed setup follows the same aggregate route as
  * a failed stage without reaching invocation or raw return. An argument that

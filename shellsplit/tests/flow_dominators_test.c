@@ -1642,7 +1642,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "time builtin true <<<data | [[ a == a ]]",
       "[[ a == a ]] <fixture | command true <<<data",
       "command true <<<left | [[ a == a ]] | builtin false <<<right",
-      "[[ a == a ]] | command worker <<<data",
       "[[ a == a ]] | builtin umask 077 <<<data",
       "[[ a == a ]] | builtin true 10<<<data",
       "[[ a == a ]] | command true 8<<<\"$WORD\" 8<<<known 0<&8",
@@ -1675,6 +1674,9 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] <fixture | command worker",
       "command worker | [[ a == a ]] | command reader",
       "command worker | [[ a == a ]] | builtin true",
+      "[[ a == a ]] | command worker 10<<<data",
+      "[[ a == a ]] | command worker <<<\"$payload\"",
+      "[[ a == a ]] | command worker <<EOF\n$payload\nEOF\n",
       "worker | reader",
       "worker | [[ a == a ]] | reader",
       "true | [[ a == a ]] | worker",
@@ -2585,6 +2587,30 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 static void external_pipeline_file_setup(void) {
   expect_pipeline_file_setup("[[ a == a ]] | command <fixture -- worker row",
                              true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("[[ a == a ]] | command 8<<<one worker 0<&8", true,
+                             false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup(
+      "[[ a == a ]] | command worker 8<<<one 0<&8- 8<<<two", true, false,
+      SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup(
+      "! command worker 8<<<one 0<&8 8<&- 8<<<two | [[ a == a ]]", false, true,
+      SHELL_STATUS_FAILURE);
+  expect_pipeline_file_setup(
+      "[[ a == a ]] | command worker 8<input 8<<<lit 0<&8", true, false,
+      SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup(
+      "command -- worker 8<<<lit 8<input 0<&8 | [[ a == a ]]", false, false,
+      SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup(
+      "[[ a == a ]] | command worker <<'EOF'\n$literal\nEOF\n", true, false,
+      SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup(
+      "! [[ a == a ]] | builtin command worker <<-'EOF'\n\tvalue\nEOF\n", true,
+      true, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("[[ a == a ]] | command worker <<<literal", true,
+                             false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("command -p worker <<<literal | (( 1 ))", false,
+                             false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | command -- worker >receipt 2>&1",
                              true, false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup(

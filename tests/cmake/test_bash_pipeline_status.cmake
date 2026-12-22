@@ -77,8 +77,11 @@ check_pipeline(+o 0 [=["$BASH" -p -c 'exit 1' | [[ a == a ]]]=])
 check_pipeline(+o 1 [=["$BASH" -p -c 'exit 0' | [[ a != a ]]]=])
 
 # The command wrapper preserves the external result and runs only after setup.
+check_pipeline(+o 0 [=[[[ a == a ]] | command -- "$BASH" -p -c 'exit 0' <<<literal]=])
 check_pipeline(+o 1 [=[[[ a == a ]] | command -p "$BASH" -p -c 'exit 1']=])
 check_pipeline(+o 0 [=[builtin command -- "$BASH" -p -c 'exit 1' | [[ a == a ]]]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | command -- "$BASH" -p -c 'exit 0' 8</dev/null/missing 8<<<later 0<&8; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | command -- "$BASH" -p -c 'read -r word && [[ $word == one ]]' 8<<<one 0<&8- 8<<<two]=])
 
 # ENOTDIR is deterministic here. Suppress only the expected setup diagnostic.
 check_pipeline(+o 1 [=[{ [[ a == a ]] | "$BASH" -p -c 'exit 0' </dev/null/missing; } 2>/dev/null]=])

@@ -6192,13 +6192,16 @@ static void test_external_pipeline_prior_success(void) {
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
-                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_HERESTRING)) == SG_OK);
   st_policy_t *commands = command_policy("verify");
   add_command_pattern(commands, "deploy");
   add_command_pattern(commands, "other");
   add_command_pattern(commands, "verify signed");
   add_command_pattern(commands, "verify unsigned");
   add_command_pattern(commands, "command -- verify");
+  add_command_pattern(commands, "command -- verify signed");
+  add_command_pattern(commands, "command -- verify unsigned");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *target = command_policy("deploy");
   st_policy_t *verify = command_policy("verify");
@@ -6249,12 +6252,25 @@ static void test_external_pipeline_prior_success(void) {
         SG_VERDICT_DENY, 518);
   check(gate, "command -- verify | [[ a == a ]] && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 518);
+  check(gate,
+        "[[ a == a ]] | command -- verify 8<input 8<<<later 0<&8 && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "command -- verify 8<input 8<<<later 0<&8 | [[ a == a ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
   st_policy_t *signed_verifier = command_policy("verify signed");
+  add_command_pattern(signed_verifier, "command -- verify signed");
   rule.second.owner_policy = signed_verifier;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "[[ a == a ]] | verify 'signed' <fixture && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | verify unsigned <fixture && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
+  check(gate, "[[ a == a ]] | command -- verify 'signed' <<<receipt && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | command -- verify unsigned <<<receipt && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
+  check(gate, "[[ a == a ]] | command -- verify 'signed' <<<receipt || deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
   st_policy_free(signed_verifier);
