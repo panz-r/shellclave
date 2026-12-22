@@ -35218,15 +35218,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
          exec_analysis.kind == DEP_EXEC_NONE);
     /* Inline input and ordinary redirects use one lexical proof. The
      * fast ordinary-only case still works directly off the token stream. */
-    bool has_inline_input = false;
-    for (uint32_t fragment = si;
-         fragment < fast->count && execution->owner[fragment] == si;
-         ++fragment) {
-      if (shell_execution_document(&lexical_documents[fragment])) {
-        has_inline_input = true;
-        break;
-      }
-    }
+    uint32_t first_inline = si;
+    while (first_inline < fast->count && execution->owner[first_inline] == si &&
+           !shell_execution_document(&lexical_documents[first_inline]))
+      ++first_inline;
+    const bool has_inline_input =
+        first_inline < fast->count && execution->owner[first_inline] == si;
     bool file_redirections = setup_foreground && !has_inline_input;
     const bool local_file_bindings =
         file_redirections && (setup_in_pipeline || direct_setup_owner);
@@ -35329,14 +35326,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool input_setup = setup_foreground && direct_setup_owner &&
                        (compound_command || command == 0) &&
                        argv_presence == DEP_ARGV_PRESENT;
-    bool saw_input = false;
-    for (uint32_t fragment = si;
-         fragment < fast->count && execution->owner[fragment] == si;
-         fragment++) {
+    for (uint32_t fragment = first_inline;
+         has_inline_input && fragment < fast->count &&
+         execution->owner[fragment] == si;
+         ++fragment) {
       const shell_range_t *document_range = &lexical_documents[fragment];
       if (!shell_execution_document(document_range))
         continue;
-      saw_input = true;
       bool input_candidate =
           input_setup &&
           dep_status_binding_prefix(cmd, tokens, &setup_token,
@@ -35406,10 +35402,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                          fd_name_len);
       }
     }
-    if (saw_input && input_setup)
+    if (has_inline_input && input_setup)
       input_setup =
           dep_status_binding_prefix(cmd, tokens, &setup_token, NULL, &files);
-    if (saw_input)
+    if (has_inline_input)
       node->cmd.status_file_redirections = input_setup;
     if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
                                           readonly_stop, argv_presence)) {
