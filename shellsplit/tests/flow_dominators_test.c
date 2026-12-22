@@ -2989,6 +2989,25 @@ static void resumed_literal_group_setup(void) {
   CHECK(groups == 1);
 }
 
+static void resumed_ordered_group_setup(void) {
+  const char source[] =
+      "{ verify; } 8<<'EOF' 0<&8-\ntext\nEOF\ninspect \"$(probe)\"";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned groups = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type == SHELL_NODE_GROUP) {
+      CHECK(node->group.status_stage_count == 1);
+      CHECK(node->group.status_file_redirections);
+      ++groups;
+    }
+  }
+  CHECK(groups == 1);
+}
+
 static void resumed_compound_setup(void) {
   static const char *scripts[] = {
       "if verify; then inspect; fi >log 2>&1; inspect \"$(probe)\"",
@@ -3047,6 +3066,26 @@ static void negated_file_setup(void) {
     bool negated;
     bool trailing_empty;
   } cases[] = {
+      {"{ verify; } 8<<<data 0<&8 9>trace 2>&9", false, false},
+      {"! { verify; } 9>trace 8<<<data 0<&8- 2>&9", true, false},
+      {"{ verify; } 8<<<data 9<input 0<&8 6<&9-", false, false},
+      {"{ verify; } 8<<'EOF' 0<&8-\nbody\nEOF\n", false, false},
+      {"! { verify; } 9<<-'EOF' 0<&9\n\tEOF\n", true, false},
+      {"{ verify; } 9<<<side 8<<'EOF' 0<&8 7<&9-\nbody\nEOF\n", false, false},
+      {"! { verify; } 8<<'EOF' 9<<<side 7<&8- 0<&9\nbody\nEOF\n", true, false},
+      {"if probe; then verify; else inspect; fi 8<<<aux 0<&8-", false, false},
+      {"! if probe; then verify; else inspect; fi 8<<<aux 0<&8 8<&-", true,
+       false},
+      {"case a in a) verify;; b) probe;; esac 8<<<aux 0<&8", false, false},
+      {"! case a in a) inspect;;& b) probe;; a) verify;; esac 8<<<aux 0<&8-",
+       true, false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac 8<<<aux 0<&8-", true,
+       true},
+      {"{ verify; } 8<<<word 0<& 8", false, false},
+      {"{ verify; } 8<<<word 0<&8 \\\n9>trace", false, false},
+      {"{ verify; } 8<<<word 0<&8 8<& -", false, false},
+      {"{ verify; } <<<data 9<&0", false, false},
+      {"{ verify; } 8<<<first 9<<<second 0<&8-", false, false},
       {"! { verify; } >log <config", true, false},
       {"! if probe; then verify; else inspect; fi <config >log", true, false},
       {"! case build in build) verify;; esac >log <config", true, false},
@@ -3199,8 +3238,70 @@ static void compact_document_transfer_footprint(void) {
   }
 }
 
+static void ordered_elif_setup_dominance(void) {
+  static const char source[] =
+      "if probe; then verify; elif inspect; then other; else fallback; fi "
+      "8<<<aux 0<&8";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_graph_t cfg;
+  CHECK(shell_flow_graph_build(&graph, &cfg));
+  shell_flow_point_set_t reached, failure;
+  shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&cfg, &reached, &phases);
+  CHECK(phases.setup_count == 1 && phases.invocation_count == 5);
+  shell_flow_dominators_t dominators;
+  shell_flow_dominators_build(&cfg, SHELL_FLOW_ENTRY_ID, &dominators);
+  uint16_t setup = phases.setup[0];
+  shell_flow_forward_index(&cfg, cfg.points[setup].successor[1], &failure);
+  for (uint16_t i = 0; i < phases.invocation_count; ++i) {
+    CHECK(shell_flow_dominates(&dominators, setup, phases.invocation[i]));
+    CHECK(!shell_flow_point_contains(&failure, phases.invocation[i]));
+  }
+  CHECK(shell_flow_point_contains(&failure, SHELL_FLOW_EXIT_FAILURE_ID));
+}
+
+/* Ordered operations add no routing inside the same nested scopes. */
+static void nested_ordered_group_setup(void) {
+  static const char *const scripts[] = {
+      "{ { worker; } <<<data; } 9<<<outer",
+      "{ { worker; } 8<<<data 0<&8-; } 9<<<outer",
+  };
+  static shell_dep_graph_t graph;
+  uint16_t points = 0;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t cfg;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &cfg));
+    if (!t)
+      points = cfg.point_count;
+    else
+      CHECK(points == cfg.point_count);
+    shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&cfg, &reached, &phases);
+    CHECK(phases.setup_count == 2 && phases.invocation_count == 1);
+    shell_flow_dominators_t dominators;
+    shell_flow_dominators_build(&cfg, SHELL_FLOW_ENTRY_ID, &dominators);
+    CHECK(shell_flow_dominates(&dominators, phases.setup[0], phases.setup[1]));
+    CHECK(shell_flow_dominates(&dominators, phases.setup[1],
+                               phases.invocation[0]));
+  }
+}
+
 static void compact_group_descriptor_setups(void) {
   const char *const scripts[] = {
+      "{ true; } 8<<<first 0<&8; { true; } 8<<<second 0<&8-; { true; } "
+      "9<<<third 9<&-",
+      "{ true; } 8<<<first 9<&8 0<&9 8<&- 9<&-; { true; } 9<<<second 8<&9- "
+      "0<&8-; { true; } <<<third 0<&-",
       "{ true; } <<<first; { true; } 8<<<second; { true; } 9<<<third",
       "{ true; } >log; { true; } 2<config; { true; } >>log",
       "{ true; } 9>log 8>&9- 2>&8; { true; } 6<in 0<&6-; { true; } 7>>log 7>&-",
@@ -3329,7 +3430,6 @@ static void uncertified_compounds(void) {
       "{ verify <<<data 0>receipt; } && deploy",
       "{ verify; } 0>log <<<data && deploy",
       "{ verify; } <<<data 0>log && deploy",
-      "{ verify; } <<<data 9<&0 && deploy",
       "{ verify; } 9<&0 <<<data && deploy",
       "{ verify; } <<<one <<<two && deploy",
       "{ verify; } <<<one <<'EOF' && deploy\ntext\nEOF\n",
@@ -3347,7 +3447,15 @@ static void uncertified_compounds(void) {
       "{ verify; } 8<<<valid <<OPEN && deploy\n$dynamic\nOPEN\n",
       "{ verify; } 9<<<first 9<<'EOF' && deploy\nsecond\nEOF\n",
       "{ verify; } 9<<<first <<<second 9>path && deploy",
-      "{ verify; } 8<<<first 9<<<second 0<&8- && deploy",
+      "{ verify; } 8<<<data 0<&8 9<<<late && deploy",
+      "{ verify; } 8<<<data 0<&8 9<<'EOF' && deploy\nlate\nEOF\n",
+      "{ verify; } 8<<<data 0<&8 8<<<replacement && deploy",
+      "{ verify; } 8<<<data 9>&8 && deploy",
+      "{ verify; } 8<<<data 8<&8- && deploy",
+      "{ verify; } 8<<<data 10<&8 && deploy",
+      "{ verify; } 8<<<valid 9<<<\"$dynamic\" 0<&8 && deploy",
+      "{ verify; } 8<<<data 0<&8 8<>path && deploy",
+      "{ verify; } 8<<<data 0<&8 >\"$DEST\" && deploy",
       "{ verify; } 10>log && deploy",
       "{ verify; } <<<\"$input\" && deploy",
       "{ verify; } >log 2>&1 <<<data && deploy",
@@ -3360,6 +3468,18 @@ static void uncertified_compounds(void) {
       "case build in build) verify;; esac 10<config && deploy",
   };
   static shell_dep_graph_t dep;
+  const char *invalid_document_order[] = {
+      "{ verify; } 0<&8 8<<<later && deploy",
+      "{ verify; } 8<<<data 0<&8- 0<&8 && deploy",
+      "{ verify; } 8<<<data 8<&- 0<&8 && deploy",
+  };
+  for (size_t t = 0;
+       t < sizeof invalid_document_order / sizeof *invalid_document_order;
+       ++t) {
+    const char *src = invalid_document_order[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &dep) == SHELL_DEP_EUNMODELED);
+  }
   const char before_open[] = "{ verify; } 9>&8 8>log && deploy";
   CHECK(shellsplit_test_dep_graph_parse(before_open, sizeof before_open - 1,
                                         "/project", NULL,
@@ -5048,11 +5168,14 @@ int main(void) {
   unsupported_predicate_setup();
   nested_local_predicate();
   unknown_local_predicates();
+  resumed_ordered_group_setup();
   resumed_literal_group_setup();
   resumed_compound_setup();
   negated_file_setup();
   compact_document_setup_footprint();
   compact_document_transfer_footprint();
+  ordered_elif_setup_dominance();
+  nested_ordered_group_setup();
   compact_group_descriptor_setups();
   excluded_case_commands();
   wide_case_routes();

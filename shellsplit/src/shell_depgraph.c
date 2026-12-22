@@ -7253,6 +7253,7 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 
 typedef struct {
   dep_setup_bindings_t read, write;
+  dep_setup_bindings_t documents;
   bool local_operations;
 } dep_setup_file_access_t;
 
@@ -7349,8 +7350,10 @@ static SHELL_NONNULL(1) bool dep_status_document_setup(
                  (kind == SHELL_DOC_HERESTRING && length &&
                   !shell_source_word_has_dynamic_syntax_in_context(
                       value, length, SHELL_SOURCE_WORD_HERESTRING));
-  if (literal)
+  if (literal) {
     files->read |= slot;
+    files->documents |= slot;
+  }
   return literal;
 }
 
@@ -15060,16 +15063,6 @@ static bool dep_status_group_supported(uint8_t kind) {
 static bool dep_status_group_setup_owner(int depth, uint8_t kind) {
   return !depth &&
          (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE);
-}
-
-/* The ordinary tail census runs first. Certify each subsequent document
- * against the same occupied slots without replaying either redirect list.
- * An unsupported operand blocks the whole compound certificate. */
-static SHELL_NONNULL(1, 2) void dep_record_group_input_setup(
-    dep_group_exec_t *group, bool *unsupported, bool certified) {
-  group->setup_can_fail = true;
-  *unsupported |= !certified;
-  group->status_file_setup = !*unsupported;
 }
 
 static SHELL_NONNULL(1, 2) void dep_group_status_lists(
@@ -23554,6 +23547,56 @@ static bool dep_group_event_append(dep_group_redirect_event_t *events,
   if (*count >= capacity)
     return false;
   events[(*count)++] = event;
+  return true;
+}
+
+/* Reduce the same ordered events that drive operand expansion. The
+ * document edge owns the destination descriptor; its node owns the bytes.
+ * Distinct document destinations cannot overlap pathname opens, and a
+ * later document cannot supply an earlier local descriptor operation. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
+    const char *cmd, const shell_dep_graph_t *graph,
+    const dep_group_redirect_event_t *event, dep_token_list_t *tokens,
+    dep_setup_file_access_t *files) {
+  switch (event->kind) {
+  case DEP_GROUP_EVENT_REDIRECT: {
+    if (event->document == UINT32_MAX)
+      return false;
+    dep_setup_bindings_t bindings = dep_status_file_bindings(
+        &event->redirect_token, event->redirect, &event->target);
+    if (!bindings || (bindings & files->documents))
+      return false;
+    dep_status_record_file_bindings(files, event->redirect, bindings);
+    return true;
+  }
+  case DEP_GROUP_EVENT_DUP_OPERAND: {
+    tokens->tokens[0] = event->redirect_token;
+    tokens->tokens[1] = event->target;
+    tokens->count = event->target.start ? 2 : 1;
+    uint32_t pos = 0;
+    return dep_status_file_binding_operation(cmd, tokens, &pos, files) != 0;
+  }
+  case DEP_GROUP_EVENT_HERESTRING:
+  case DEP_GROUP_EVENT_HEREDOC: {
+    const shell_dep_doc_t *doc = &graph->nodes[event->document].doc;
+    uint32_t fd = graph->edges[event->input_edge].target_fd;
+    return dep_status_document_setup(files, doc->kind, doc->flags, doc->value,
+                                     doc->value_len, fd);
+  }
+  }
+  return false;
+}
+
+/* Literal heredocs and attached descriptor operations have no operand to
+ * expand. They appear in the setup proof but need no runtime event link. */
+static SHELL_NONNULL(1, 2) bool dep_group_event_expands(
+    const shell_dep_graph_t *graph, const dep_group_redirect_event_t *event) {
+  if (event->kind == DEP_GROUP_EVENT_DUP_OPERAND)
+    return event->target.start != NULL;
+  if (event->kind == DEP_GROUP_EVENT_HEREDOC) {
+    const shell_dep_doc_t *doc = &graph->nodes[event->document].doc;
+    return doc->value_len && !(doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL);
+  }
   return true;
 }
 
@@ -34149,7 +34192,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
    * entering the group. */
   bool *prebuilt_group_tail = locals->prebuilt_group_tail;
   bool unsupported_status_setup[SHELL_MAX_GROUPS] = {0};
-  dep_setup_file_access_t group_file_access[SHELL_MAX_GROUPS] = {0};
   dep_group_redirects_t *group_redirects = NULL;
   if (fast->group_count) {
     memset(prebuilt_group_tail, 0, fast->count * sizeof(*prebuilt_group_tail));
@@ -34209,11 +34251,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     }
 
     prebuilt_group_tail[si] = true;
-    uint8_t group_kind = fast->groups[group].kind;
-    bool candidate = dep_status_group_setup_owner(depth, group_kind);
-    /* Ranges and their operators are in source order. Collect admissibility
-     * during this existing setup walk; linked event indexing later need not
-     * infer which file binding an earlier operator established. */
+    /* Set up operands and document edges here. Their shared source order
+     * with literal inputs is available after the event collection is built. */
     for (uint32_t token = 0; token < tokens->count;) {
       const dep_token_t *operator_token = &tokens->tokens[token];
       dep_redirect_t redirect = classify_redirect(operator_token);
@@ -34229,12 +34268,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                                  &tokens->tokens[token + 1]))
         redirect = DEP_REDIRECT_BOTH;
       if (redirect == DEP_REDIRECT_DUP) {
-        if (candidate && !unsupported_status_setup[group]) {
-          uint32_t proof_token = token;
-          if (!dep_status_file_binding_operation(cmd, tokens, &proof_token,
-                                                 &group_file_access[group]))
-            unsupported_status_setup[group] = true;
-        }
         uint32_t source_fd = redirect_fd(operator_token, redirect);
         uint32_t target_fd = SHELL_DEP_FD_NONE;
         bool self = false;
@@ -34250,14 +34283,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         }
         if (!self)
           group_exec[group].setup_can_fail = true;
-        if (consumes_word && token + 1 < tokens->count &&
-            !dep_group_event_append(
-                group_redirects->events, &group_event_count,
-                SHELL_DEP_MAX_EDGES,
-                (dep_group_redirect_event_t){
-                    (uint32_t)(operator_token->start - cmd), group_node[group],
-                    UINT32_MAX, DEP_GROUP_EVENT_DUP_OPERAND, redirect,
-                    *operator_token, tokens->tokens[token + 1], 0}))
+        dep_token_t operand = {0};
+        if (consumes_word && token + 1 < tokens->count)
+          operand = tokens->tokens[token + 1];
+        if (!dep_group_event_append(group_redirects->events, &group_event_count,
+                                    SHELL_DEP_MAX_EDGES,
+                                    (dep_group_redirect_event_t){
+                                        (uint32_t)(operator_token->start - cmd),
+                                        group_node[group], UINT32_MAX,
+                                        DEP_GROUP_EVENT_DUP_OPERAND, redirect,
+                                        *operator_token, operand, 0}))
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         token += consumes_word && token + 1 < tokens->count ? 2 : 1;
         continue;
@@ -34332,19 +34367,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   document, DEP_GROUP_EVENT_REDIRECT, redirect, *operator_token,
                   *target, 0}))
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-      if (candidate && !unsupported_status_setup[group]) {
-        dep_setup_bindings_t bindings =
-            document != UINT32_MAX
-                ? dep_status_file_bindings(operator_token, redirect, target)
-                : 0;
-        if (bindings) {
-          dep_status_record_file_bindings(&group_file_access[group], redirect,
-                                          bindings);
-          group_exec[group].status_file_setup = true;
-        } else {
-          unsupported_status_setup[group] = true;
-        }
-      }
       token += 2;
     }
   }
@@ -34370,17 +34392,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         &fast->groups[group], items, SHELL_DEP_MAX_EDGES, &complete);
     if (!complete)
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-    bool setup_owner =
-        dep_status_group_setup_owner(depth, fast->groups[group].kind);
     for (uint32_t index = 0; index < count; index++) {
       const dep_group_herestring_t *item = &items[index];
-      bool certified = setup_owner && !unsupported_status_setup[group] &&
-                       dep_status_document_setup(
-                           &group_file_access[group], SHELL_DOC_HERESTRING,
-                           SHELL_DEP_DOC_FLAG_NONE, item->value,
-                           item->value_len, item->target_fd);
-      dep_record_group_input_setup(&group_exec[group],
-                                   &unsupported_status_setup[group], certified);
+      group_exec[group].setup_can_fail = true;
       uint32_t document = UINT32_MAX;
       if (!add_document_read(out, max_nodes, max_edges, group_node[group],
                              SHELL_DOC_HERESTRING, NULL, 0, item->value,
@@ -34435,13 +34449,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                         : SHELL_DEP_DOC_FLAG_NONE;
     if (hd->literal)
       flags |= SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
-    bool certified =
-        !unsupported_status_setup[group] &&
-        dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
-        dep_status_document_setup(&group_file_access[group], SHELL_DOC_HEREDOC,
-                                  flags, content, content_length, target_fd);
-    dep_record_group_input_setup(&group_exec[group],
-                                 &unsupported_status_setup[group], certified);
+    group_exec[group].setup_can_fail = true;
     if (!add_document_read(out, max_nodes, max_edges, group_node[group],
                            SHELL_DOC_HEREDOC, hd->delimiter, hd->delimiter_len,
                            content, content_length, target_fd, flags,
@@ -34463,8 +34471,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                        fd_name_len);
     }
     hd->document_built = true;
-    if (!hd->literal && content_length != 0 &&
-        !dep_group_event_append(
+    if (!dep_group_event_append(
             group_redirects->events, &group_event_count, SHELL_DEP_MAX_EDGES,
             (dep_group_redirect_event_t){marker_start,
                                          group_node[group],
@@ -34488,10 +34495,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     }
   uint32_t *group_event_head = locals->group_event_head;
   uint32_t *group_file_head = locals->group_file_head;
-  for (uint32_t group = 0; group < fast->group_count; group++) {
+  for (uint32_t group = 0; group < fast->group_count; ++group) {
     group_event_head[group] = UINT32_MAX;
     group_file_head[group] = UINT32_MAX;
-    group_exec[group].status_file_setup &= !unsupported_status_setup[group];
   }
   if (group_redirects) {
     group_redirects->event_next = dep_snapshot_array(
@@ -34504,14 +34510,32 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         (out->edge_count && !group_redirects->file_next))
       return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   }
-  for (uint32_t event = group_event_count; event-- > 0;) {
+  dep_setup_file_access_t group_file_access[SHELL_MAX_GROUPS] = {0};
+  /* The file heads are not live yet. Use those slots as event tails so
+   * proof reduction and link assembly share one forward pass. */
+  for (uint32_t index = 0; index < group_event_count; ++index) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
-    const dep_group_redirect_event_t *redirect =
-        &group_redirects->events[event];
-    uint32_t group = node_group[redirect->owner];
-    group_redirects->event_next[event] = group_event_head[group];
-    group_event_head[group] = event;
+    const dep_group_redirect_event_t *event = &group_redirects->events[index];
+    uint32_t group = node_group[event->owner];
+    if (!unsupported_status_setup[group] &&
+        dep_status_group_setup_owner(depth, fast->groups[group].kind)) {
+      bool proved = dep_group_event_setup(cmd, out, event, &locals->tokens,
+                                          &group_file_access[group]);
+      unsupported_status_setup[group] = !proved;
+      group_exec[group].status_file_setup = proved;
+    }
+    if (!dep_group_event_expands(out, event))
+      continue;
+    uint32_t tail = group_file_head[group];
+    if (tail == UINT32_MAX)
+      group_event_head[group] = index;
+    else
+      group_redirects->event_next[tail] = index;
+    group_file_head[group] = index;
+    group_redirects->event_next[index] = UINT32_MAX;
   }
+  for (uint32_t group = 0; group < fast->group_count; ++group)
+    group_file_head[group] = UINT32_MAX;
   if (fast->group_count) {
     for (uint32_t edge = out->edge_count; edge-- > 0;) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);

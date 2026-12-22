@@ -382,3 +382,16 @@ check_pipeline(+o 0 [=[{ ! true 8<<<word 0<&8 9</dev/null/missing; } 2>/dev/null
 check_pipeline(+o 1 [=[{ ! [[ -z word ]] 8<<<word 0<&8- 9</dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | read -r value 8<<<word 0<&8-]=])
 check_pipeline(+o 1 [=[! [[ a == a ]] | read -r value 8<<<word 0<&8-]=])
+
+# Compound setup moves or copies the existing literal input before entry.
+check_pipeline(+o 0 [=[{ read -r value && [[ "$value" == word ]]; } 8<<<word 0<&8 8<&-]=])
+check_pipeline(+o 0 [=[if read -r value; then [[ "$value" == word ]]; else false; fi 8<<<word 0<&8-]=])
+check_pipeline(+o 0 [=[case a in a) read -r value && [[ "$value" == '$literal' ]];; esac 8<<'EOF' 0<&8-
+$literal
+EOF
+]=])
+
+# Failure of the setup skips the compound, including negated bodies.
+check_pipeline(+o 1 [=[{ ! { false; } 8<<<word 0<&8- 9</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[! { false; } 8<<<word 0<&8-]=])
+check_pipeline(+o 0 [=[{ { read -r inner && [[ "$inner" == inner ]]; } 8<<<inner 0<&8- && read -r outer && [[ "$outer" == outer ]]; } <<<outer]=])
