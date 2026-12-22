@@ -7253,8 +7253,6 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 
 typedef struct {
   dep_setup_bindings_t read, write;
-  dep_setup_bindings_t
-      documents; /* Live literal slots reserved in a compound. */
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
@@ -7290,7 +7288,6 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
       return 0;
     files->read &= (dep_setup_bindings_t)~dest;
     files->write &= (dep_setup_bindings_t)~dest;
-    files->documents &= (dep_setup_bindings_t)~dest;
     return dest;
   }
   if (!dep_fd_op_copies(op.kind) || !shell_dep_setup_fd(op.target_fd) ||
@@ -7304,8 +7301,6 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
     return 0;
   bool move = op.kind == DEP_FD_OP_MOVE;
   dep_setup_bindings_t affected = dest | (move ? source : 0);
-  if (move)
-    files->documents &= (dep_setup_bindings_t)~source;
   files->read = (dep_setup_bindings_t)((files->read & ~affected) |
                                        ((files->read & source) ? dest : 0));
   files->write = (dep_setup_bindings_t)((files->write & ~affected) |
@@ -7368,10 +7363,8 @@ static SHELL_NONNULL(1) bool dep_status_document_setup(
                  (kind == SHELL_DOC_HERESTRING && length &&
                   !shell_source_word_has_dynamic_syntax_in_context(
                       value, length, SHELL_SOURCE_WORD_HERESTRING));
-  if (literal) {
+  if (literal)
     files->read |= slot;
-    files->documents |= slot;
-  }
   return literal;
 }
 
@@ -23570,8 +23563,7 @@ static bool dep_group_event_append(dep_group_redirect_event_t *events,
 
 /* Reduce the same ordered events that drive operand expansion. The
  * document edge owns the destination descriptor; its node owns the bytes.
- * A pathname opening still cannot replace an occupied literal slot.
- * Explicit closes and successful moves release that slot for later opens.
+ * A pathname open can replace a document on the same descriptor.
  * Each operation uses only bindings already established here. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
     const char *cmd, const shell_dep_graph_t *graph,
@@ -23583,7 +23575,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
       return false;
     dep_setup_bindings_t bindings = dep_status_file_bindings(
         &event->redirect_token, event->redirect, &event->target);
-    if (!bindings || (bindings & files->documents))
+    if (!bindings)
       return false;
     dep_status_record_file_bindings(files, event->redirect, bindings);
     return true;

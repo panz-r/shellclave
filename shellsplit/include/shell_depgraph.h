@@ -879,8 +879,8 @@ typedef struct {
   uint8_t status_stage_count;
   /* A certified foreground compound may set up static pathname opens,
    * literal inputs and compatible local descriptor operations.
-   * Documents and pathname opens may reuse a slot released by a local close
-   * or move, but pathname opens do not replace an occupied literal slot.
+   * Pathname opens may replace literal inputs without changing aliases.
+   * A literal input still needs an unbound slot.
    * Failed setup skips condition and body without undoing earlier opens. */
   bool status_file_redirections;
   /* A certified case can return success without executing any body

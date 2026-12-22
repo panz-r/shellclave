@@ -2562,6 +2562,12 @@ static void launch_stdin_alternatives(void) {
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker <<<first <input 0<&-", true) ==
         SHELL_DEP_LAUNCH_STDIN_NO_READ);
+  CHECK(launch_stdin("{ worker; } 8<<<literal 0<&8 8<file", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("{ worker; } 8<<<literal 8<file 0<&8", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("{ { worker; } <<<local; } <<<first <outer", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
 }
 
 static void script_flows(void) {
@@ -2570,6 +2576,7 @@ static void script_flows(void) {
     bool single_guard_dominates;
   } cases[] = {
       {"verify 8<<<first 8<input 0<&8 && deploy", true},
+      {"{ verify; } <<<first <input && deploy", true},
       {"verify && deploy", true},
       {"verify >log || deploy", false},
       {"! verify || deploy", true},
@@ -2625,6 +2632,13 @@ static void script_flows(void) {
       {"case build in other) ;; bu*) verify;; esac && deploy", true},
       {"case build in build) verify; inspect;; esac && deploy", false},
       {"if probe; then case build in build) verify;; esac && deploy; fi", true},
+      {"{ verify; } <<<data 0>log && deploy", true},
+      {"{ verify; } <<<literal <config && deploy", true},
+      {"{ verify; } 1<<<literal &>log && deploy", true},
+      {"{ verify; } 9<<<first <<<second 9>path && deploy", true},
+      {"{ verify; } 8<<<data 0<&8 8<>path && deploy", true},
+      {"{ verify; } 8<<<one 0<&8 9<<<two 9<>path && deploy", true},
+      {"{ verify; } 8<<<one 0<&8 8>log && deploy", true},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t g;
@@ -3103,6 +3117,7 @@ static void negated_file_setup(void) {
     bool negated;
     bool trailing_empty;
   } cases[] = {
+      {"! { verify; } 8<<<first 8<input 0<&8", true, false},
       {"{ verify; } 8<<<data 0<&8 9>trace 2>&9", false, false},
       {"! { verify; } 9>trace 8<<<data 0<&8- 2>&9", true, false},
       {"{ verify; } 8<<<data 9<input 0<&8 6<&9-", false, false},
@@ -3521,7 +3536,6 @@ static void uncertified_compounds(void) {
       "{ verify <<<\"$payload\"; } && deploy",
       "{ verify <<<data 0>receipt; } && deploy",
       "{ verify; } 0>log <<<data && deploy",
-      "{ verify; } <<<data 0>log && deploy",
       "{ verify; } 9<&0 <<<data && deploy",
       "{ verify; } <<<one <<<two && deploy",
       "{ verify; } <<<one <<'EOF' && deploy\ntext\nEOF\n",
@@ -3530,27 +3544,21 @@ static void uncertified_compounds(void) {
       "{ verify; } {input}<<<data && deploy",
       "{ verify; } <<<data | inspect && deploy",
       "{ verify; } <<<data & deploy",
-      "{ verify; } <<<literal <config && deploy",
-      "{ verify; } 1<<<literal &>log && deploy",
       "{ verify; } 8<<<\"$input\" >log && deploy",
       "{ verify; } <<<literal >\"$path\" && deploy",
       "{ verify; } <<<literal >log <<<again && deploy",
       "{ verify; } 8<<<\"$dynamic\" <<<valid && deploy",
       "{ verify; } 8<<<valid <<OPEN && deploy\n$dynamic\nOPEN\n",
       "{ verify; } 9<<<first 9<<'EOF' && deploy\nsecond\nEOF\n",
-      "{ verify; } 9<<<first <<<second 9>path && deploy",
       "{ verify; } 8<<<data 0<&8 8<<<replacement && deploy",
       "{ verify; } 8<<<data 9>&8 && deploy",
       "{ verify; } 8<<<data 8<&8- && deploy",
       "{ verify; } 8<<<data 10<&8 && deploy",
       "{ verify; } 8<<<valid 9<<<\"$dynamic\" 0<&8 && deploy",
-      "{ verify; } 8<<<data 0<&8 8<>path && deploy",
       "{ verify; } 8<<<data 0<&8 >\"$DEST\" && deploy",
-      "{ verify; } 8<<<one 0<&8 9<<<two 9<>path && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<\"$value\" 7<&9 && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<two >\"$DEST\" && deploy",
       "{ verify; } 8<<<one 0<&8 8<<<two && deploy",
-      "{ verify; } 8<<<one 0<&8 8>log && deploy",
       "{ verify; } 8<<<one 8<&- 8<<<\"$new\" && deploy",
       "{ verify; } 8<<<one 0<&8- 8>\"$dest\" && deploy",
       "{ verify; } 10>log && deploy",
