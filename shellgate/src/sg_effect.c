@@ -859,6 +859,12 @@ typedef struct {
   shell_dep_doc_t file;
 } operand_storage_t;
 
+static SHELL_NONNULL(1) bool output_edge_appends(const shell_dep_edge_t *edge) {
+  return edge->type == SHELL_EDGE_APPEND ||
+         (edge->type == SHELL_EDGE_FD_OPEN &&
+          (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND));
+}
+
 /* A direct graph projection, including reached setup-only output opens. An
  * ARG edge is not a read or a write. Descriptor duplication is not an open.
  * Expansion failure publishes no open; an unresolved name is a candidate. */
@@ -892,10 +898,7 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
   if (e->type == SHELL_EDGE_FD_OPEN &&
       (e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
     return false;
-  if (kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND &&
-      (e->type == SHELL_EDGE_APPEND ||
-       (e->type == SHELL_EDGE_FD_OPEN &&
-        (e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND))))
+  if (kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND && output_edge_appends(e))
     return false;
   const shell_dep_node_t *node = &g->nodes[read ? e->from : e->to];
   if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
@@ -2129,20 +2132,34 @@ typedef struct {
   bool ready;
   const sg_effect_clause_t *scope;
   uint8_t path_truth[SHELL_DEP_MAX_EDGES];
+  uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
 } setup_open_index_t;
 
-static SHELL_NONNULL(1,
-                     2) void index_setup_opens(const shell_dep_graph_t *graph,
-                                               setup_open_index_t *index) {
+/* Classify setup phases once per census. FACT_YES means an explicit
+ * output open belongs to a reached setup, not that the open succeeds.
+ * A byte-only or uncertified setup is possible, not a phase proof. */
+static SHELL_NONNULL(1, 3) void index_setup_opens(
+    const shell_dep_graph_t *graph, const shell_flow_command_index_t *phases,
+    setup_open_index_t *index) {
   if (index->ready)
     return;
   index->count = 0;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
     effect_fact_t fact;
-    if ((graph->edges[i].type == SHELL_EDGE_FD_OPEN ||
-         !graph->output_opens_captured) &&
-        project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
-      index->edges[index->count++] = (uint16_t)i;
+    if ((edge->type != SHELL_EDGE_FD_OPEN && graph->output_opens_captured) ||
+        !project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
+      continue;
+    uint8_t phase =
+        phases ? phases->setup_status[edge->from] : SHELL_FLOW_SETUP_UNMODELED;
+    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+      continue;
+    uint16_t slot = index->count++;
+    index->edges[slot] = (uint16_t)i;
+    index->phase_truth[slot] =
+        phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN
+            ? FACT_YES
+            : FACT_UNKNOWN;
   }
   index->ready = true;
 }
@@ -2152,10 +2169,26 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1, 2) void prepare_open_scope(
     setup_open_index_t *index, const sg_effect_clause_t *clause) {
   if (index->scope && index->scope->path_length == clause->path_length &&
+      scope_path_match(index->scope) == scope_path_match(clause) &&
       !memcmp(index->scope->path, clause->path, clause->path_length))
     return;
   index->scope = clause;
   memset(index->path_truth, 0, index->count);
+}
+
+/* Shared by every setup-path consumer. The cached relation belongs to the
+ * occurrence (including its CWD), not just the spelling on the edge. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    cached_open_scope(const shell_dep_graph_t *graph, setup_open_index_t *index,
+                      const sg_effect_clause_t *clause, uint16_t slot) {
+  if (!clause->path)
+    return FACT_YES;
+  if (!index->path_truth[slot]) {
+    uint16_t edge = index->edges[slot];
+    const shell_dep_doc_t *doc = &graph->nodes[graph->edges[edge].to].doc;
+    index->path_truth[slot] = 1u + path_test(graph, doc, clause);
+  }
+  return (fact_truth_t)(index->path_truth[slot] - 1u);
 }
 
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -2173,30 +2206,19 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  index_setup_opens(graph, opens);
+  index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
   for (uint16_t j = 0; j < opens->count; ++j) {
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
 
-    uint8_t phase =
-        phases ? phases->setup_status[edge->from] : SHELL_FLOW_SETUP_UNMODELED;
-    if (phase == SHELL_FLOW_SETUP_UNREACHED)
-      continue;
-    shell_flow_umask_bits_t bits =
-        phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN
-            ? umask->setup[edge->from]
-            : (shell_flow_umask_bits_t){0};
+    shell_flow_umask_bits_t bits = opens->phase_truth[j] == FACT_YES
+                                       ? umask->setup[edge->from]
+                                       : (shell_flow_umask_bits_t){0};
     if (!umask_can_contribute(bits, clause->required_umask, proof_only))
       continue;
-    fact_truth_t target = FACT_YES;
-    if (clause->path) {
-      if (!opens->path_truth[j])
-        opens->path_truth[j] =
-            1u + path_test(graph, &graph->nodes[edge->to].doc, clause);
-      target = (fact_truth_t)(opens->path_truth[j] - 1u);
-    }
+    fact_truth_t target = cached_open_scope(graph, opens, clause, j);
     if (target == FACT_NO)
       continue;
     fact_truth_t subject =
