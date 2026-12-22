@@ -8064,6 +8064,48 @@ static void test_output_open_prior_success(void) {
   check_with_limits(gate, "verify a && emit x >trees/out", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  const char uncaptured[] = "verify a && : >tree/out 1>&-";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof uncaptured - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t incomplete;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &incomplete) ==
+        SG_OK);
+  CHECK(incomplete.status == SG_EFFECT_UNKNOWN &&
+        incomplete.verdict == SG_VERDICT_DENY && incomplete.rule_id == 4820);
+  CHECK(incomplete.first_edge == UINT32_MAX &&
+        incomplete.first_owner == UINT32_MAX);
+  check_with_limits(gate, uncaptured, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char async_open[] = "verify a && emit x >tree/out &";
+  CHECK(shell_dep_graph_parse(async_open, sizeof async_open - 1u, "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check_with_limits(gate, async_open, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, "verify a && emit x >trees/out &", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.second.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.kind = SG_EFFECT_OUTPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = NULL;
+  invalid.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid.first.file_path_match = SG_EFFECT_PATH_EXACT;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_OK);
+  check_with_limits(gate, "emit x >elsewhere", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);
