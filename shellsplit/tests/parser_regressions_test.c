@@ -15,6 +15,7 @@
 #include "shell_sequence.h"
 #include "shell_source.h"
 #include "shell_transform.h"
+#include "source_compare.h"
 #include <stdlib.h>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
@@ -3537,14 +3538,14 @@ static bool diagnostic_open_parent_pipeline_metadata(void) {
           prefix.case_clause_count == 0);
     for (uint32_t j = 0; j < complete.count; ++j) {
       const shell_range_t *a = &complete.cmds[j], *b = &prefix.cmds[j];
-      if (memcmp(a, b, sizeof(*a)) != 0) {
+      if (shellsplit_test_range_difference(a, b) != NULL) {
         fprintf(stderr, "diagnostic compound range %u: %s\n", j, source);
         CHECK(false);
       }
     }
     for (uint32_t j = 0; j < prefix.group_count; ++j)
-      CHECK(memcmp(&complete.groups[j], &prefix.groups[j],
-                   sizeof(complete.groups[j])) == 0);
+      CHECK(shellsplit_test_group_difference(&complete.groups[j],
+                                             &prefix.groups[j]) == NULL);
   }
   return true;
 }
@@ -17191,14 +17192,15 @@ static bool fast_closed_case_diagnostic_prefix(void) {
             diagnostic.group_count == complete.group_count &&
             diagnostic.case_clause_count == complete.case_clause_count);
       for (uint32_t r = 0; r < complete.count; ++r)
-        CHECK(memcmp(&diagnostic.cmds[r], &complete.cmds[r],
-                     sizeof(shell_range_t)) == 0);
+        CHECK(shellsplit_test_range_difference(&diagnostic.cmds[r],
+                                               &complete.cmds[r]) == NULL);
       for (uint32_t g = 0; g < complete.group_count; ++g)
-        CHECK(memcmp(&diagnostic.groups[g], &complete.groups[g],
-                     sizeof(shell_group_t)) == 0);
+        CHECK(shellsplit_test_group_difference(&diagnostic.groups[g],
+                                               &complete.groups[g]) == NULL);
       for (uint16_t c = 0; c < complete.case_clause_count; ++c)
-        CHECK(memcmp(&diagnostic.case_clauses[c], &complete.case_clauses[c],
-                     sizeof(shell_case_clause_t)) == 0);
+        CHECK(shellsplit_test_case_clause_difference(
+                  &diagnostic.case_clauses[c], &complete.case_clauses[c]) ==
+              NULL);
       const shell_range_t *last = &diagnostic.cmds[complete.count];
       CHECK(last->start == n + (j ? 2u : 3u) && last->len == (j ? 3u : 1u) &&
             last->group_depth == (j ? 0u : 1u) &&
