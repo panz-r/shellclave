@@ -5013,6 +5013,16 @@ static void test_declared_key_cleanup(void) {
               SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 953);
   CHECK(graph.nodes[got.first_owner].cmd.tokens[1][0] == 'A');
+  sg_effect_result_t missing =
+      check(gate, "reserve_job B; reserve_job A; release_job B",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  CHECK(graph.nodes[missing.first_owner].cmd.tokens[1][0] == 'A');
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 953);
+  check(gate,
+        "reserve_job A; reserve_job B; release_job A; release_job \"$id\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  check(gate, "reserve_job A; reserve_job B; release_job C", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
   clean.argument = 0;
   clean.from_end = true;
   clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");

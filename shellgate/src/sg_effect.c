@@ -3701,6 +3701,36 @@ static inline SHELL_NONNULL(1) void note_cleanup_stop(uint16_t *sites,
   sites[key] = sites[key] ? CLEANUP_MANY_STOPS : at + 1u;
 }
 
+/* Elide only observations that have been answered exactly. A missing
+ * cleanup still needs a completing path; a dead-end success is not a
+ * violation. A warm tree can also answer all singleton cuts. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
+    settle_simple_cleanup(const shell_flow_graph_t *flow,
+                          const shell_flow_command_index_t *commands,
+                          cleanup_flow_index_t *index, const uint16_t *sites,
+                          uint8_t *observe, bool *remaining) {
+  const shell_flow_point_set_t *uncut = NULL;
+  *remaining = false;
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    uint8_t key = observe[at];
+    if (!key)
+      continue;
+    uint16_t site = sites[key];
+    if (site == CLEANUP_MANY_STOPS || (site && !index->completion_ready)) {
+      *remaining = true;
+      continue;
+    }
+    if (!site && !index->completion_ready && !uncut)
+      uncut = cleanup_bypass(flow, index, NULL, SHELL_FLOW_NO_POINT);
+    uint16_t single = site ? site - 1u : SHELL_FLOW_NO_POINT;
+    if (cleanup_has_bypass(index, uncut, at, single))
+      return at;
+    observe[at] = 0;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* Both selectors are path-free. Intern only keys mentioned by creators;
  * a cleanup for any other key cannot discharge a selected obligation. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -3790,6 +3820,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     }
     goto done;
   }
+
+  bool remaining;
+  uint16_t simple =
+      settle_simple_cleanup(flow, commands, index, sites, observe, &remaining);
+  if (simple != SHELL_FLOW_NO_POINT)
+    witness = flow->points[simple].owner;
+  if (simple != SHELL_FLOW_NO_POINT || !remaining)
+    goto done;
 
   ensure_cleanup_exits(flow, index);
   ensure_flow_schedule(flow, reached, schedule);
