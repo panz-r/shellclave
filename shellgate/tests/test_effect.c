@@ -240,6 +240,41 @@ static void test_explicit_launch_stdin(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "false && command worker --batch 8<private-data",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_HERESTRING)) == SG_OK);
+  check_with_limits(gate, "[[ a == a ]] | command worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "command worker --batch | [[ a == a ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "[[ a == a ]] | command worker --batch <params",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | command worker --batch <<<params",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ a == a ]] | command worker --batch <<<params 0<&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  CHECK(sg_gate_set_effect_rules(gate, together, 2) == SG_OK);
+  check_with_limits(gate,
+                    "[[ a == a ]] | command worker --batch 3<private-data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  check_with_limits(gate,
+                    "[[ a == a ]] | command worker --batch 3<private-data 3<&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ a == a ]] <params | command worker --batch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "true | [[ a == a ]] | command worker --batch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ [[ a == a ]] | command worker --batch; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if [[ a == a ]] | command worker --batch; then probe; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* A skipped pipeline whose recipe is absent is still outside the
+   * complete control-flow projection. Do not infer proof of absence. */
+  check_with_limits(gate, "exit 0; command worker --batch | [[ a == a ]]",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
   const char retained_search[] = "command worker --batch <params";
   CHECK(shell_dep_graph_parse(retained_search, sizeof retained_search - 1u,
                               "/project", NULL, &graph) == SHELL_DEP_OK);
@@ -678,6 +713,10 @@ static void test_declared_pipe_producer(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "feed | worker --batch 3<&0 0<&3 <params", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "command worker --batch <params", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "command worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 986);
   check_with_limits(gate, "feed | command worker --batch", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "feed | worker --batch <\"$input\"", &limits,

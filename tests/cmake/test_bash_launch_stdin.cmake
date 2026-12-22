@@ -58,3 +58,17 @@ check_stdin("inherited" [=[{ builtin command -- "$BASH" -p -c '
 check_stdin("closed" [=[command -- "$BASH" -p -c '
   IFS= read -r line || printf closed
 ' <<<ignored 0<&- 2>/dev/null]=])
+
+# Only fixed reference-shell fixtures: an empty upstream still supplies a
+# pipe, which can be replaced by literal input before the child is called.
+check_stdin("EOF" [=[[[ a == a ]] | command -- "$BASH" -p -c '
+  IFS= read -r line || printf EOF
+']=])
+check_stdin("literal/aux" [=[[[ a == a ]] | builtin command -- "$BASH" -p -c '
+  IFS= read -r first
+  IFS= read -r second <&8
+  printf "%s/%s" "$first" "$second"
+' <<<literal 8<<<aux]=])
+check_stdin("closed" [=[[[ a == a ]] | command -- "$BASH" -p -c '
+  IFS= read -r line || printf closed
+' <<<ignored 0<&- 2>/dev/null]=])
