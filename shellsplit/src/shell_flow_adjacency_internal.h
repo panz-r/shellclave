@@ -24,4 +24,13 @@ static inline SHELL_NONNULL(1) shell_flow_adjacency_t
       (uint16_t)(reverse->offsets[point + 1u] - first)};
 }
 
+/* For a certified pipeline's invoked member (not passive setup), its
+ * FILE_SETUP successors are invocation and its own completion after
+ * failed setup. Neither is evidence about any particular open. */
+enum {
+  SHELL_FLOW_PIPE_SETUP_INVOCATION_EDGE,
+  SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE,
+  SHELL_FLOW_PIPE_SETUP_EDGE_COUNT,
+};
+
 #endif

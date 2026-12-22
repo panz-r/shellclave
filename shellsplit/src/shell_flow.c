@@ -1,3 +1,4 @@
+#include "shell_flow_adjacency_internal.h"
 #include "shell_flow_program_internal.h"
 
 static unsigned control_case_outcomes(control_stage_t recipe) {
@@ -31,6 +32,14 @@ typedef struct {
   uint16_t on_success, on_failure;
   uint8_t head;
 } control_list_job_t;
+
+static SHELL_NONNULL(1) void control_pipeline_setup_links(
+    shell_flow_graph_t *out, uint16_t at, uint16_t failed) {
+  shell_flow_point_t *setup = &out->points[at];
+  setup->successor[SHELL_FLOW_PIPE_SETUP_INVOCATION_EDGE] = at + 1u;
+  setup->successor[SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE] = failed;
+  setup->successor_count = SHELL_FLOW_PIPE_SETUP_EDGE_COUNT;
+}
 
 /* Status bits describe the completed observation, not the edge order.
  * The layout and the linker share the same normalized status vocabulary. */
@@ -75,10 +84,8 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
                                                     uint16_t failure) {
   bool setup = recipe.flags & CONTROL_SETUP;
   uint16_t setup_point = stage;
-  if (setup) {
+  if (setup)
     ++stage;
-    control_link(out, setup_point, stage);
-  }
   if (control_pipeline_variable_return(recipe)) {
     uint16_t raw_success = stage + 1u, raw_failure = stage + 2u;
     uint16_t status = stage + 3u;
@@ -88,7 +95,7 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status);
       if (setup)
-        control_link(out, setup_point, status);
+        control_pipeline_setup_links(out, setup_point, status);
       control_return_status(out, status, success, failure);
     } else {
       /* A tail's raw success and raw failure cannot be merged before
@@ -97,7 +104,7 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status + 1u);
       if (setup)
-        control_link(out, setup_point, status + 1u);
+        control_pipeline_setup_links(out, setup_point, status + 1u);
       control_return_status(out, status, success, failure);
       control_return_status(out, status + 1u, success, failure);
     }
@@ -109,15 +116,19 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     stage += 2u;
   }
   if (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP) {
-    control_link(out, setup_point, stage + 1u);
+    control_pipeline_setup_links(out, setup_point, stage + 1u);
     control_return_status(out, stage, success, failure);
     control_return_status(out, stage + 1u, success, failure);
     return;
   }
   /* A passive setup's two physical outcomes reach the same aggregate
    * observation. Its certified mask already includes possible failure. */
-  if (setup && recipe.pipeline_kind != CONTROL_PIPE_PASSIVE)
-    control_link(out, setup_point, stage);
+  if (setup) {
+    if (recipe.pipeline_kind == CONTROL_PIPE_PASSIVE)
+      control_link(out, setup_point, stage);
+    else
+      control_pipeline_setup_links(out, setup_point, stage);
+  }
   control_return_status(out, stage, success, failure);
 }
 
