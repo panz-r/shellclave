@@ -7935,6 +7935,73 @@ static void test_output_open_prior_success(void) {
   for (size_t j = 0; j < sizeof invert_unproved / sizeof *invert_unproved; ++j)
     check_with_limits(gate, invert_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4820);
+
+  const char *compound_covered[] = {"verify a && { probe; } >tree/out",
+                                    "{ verify a && emit x >tree/out; }"};
+  for (size_t j = 0; j < sizeof compound_covered / sizeof *compound_covered;
+       ++j)
+    check_with_limits(gate, compound_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *compound_unproved[] = {"{ verify a; } >tree/out",
+                                     "if verify a; then :; fi >tree/out"};
+  for (size_t j = 0; j < sizeof compound_unproved / sizeof *compound_unproved;
+       ++j)
+    check_with_limits(gate, compound_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+
+  const char *branch_covered[] = {
+      "if probe; then verify a; else verify b; fi && >tree/out",
+      "if verify a; then >tree/out; fi"};
+  for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
+    check_with_limits(gate, branch_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *branch_unproved[] = {
+      "if probe; then verify a; else :; fi && >tree/out",
+      "if verify a; then :; else >tree/out; fi"};
+  for (size_t j = 0; j < sizeof branch_unproved / sizeof *branch_unproved; ++j)
+    check_with_limits(gate, branch_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+
+  const char *prune_covered[] = {"false && emit x >tree/out",
+                                 "exit 0; emit x >tree/out",
+                                 "true || { :; } >tree/out"};
+  for (size_t j = 0; j < sizeof prune_covered / sizeof *prune_covered; ++j)
+    check_with_limits(gate, prune_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *prune_unproved[] = {">tree/out", "{ :; } >tree/out"};
+  for (size_t j = 0; j < sizeof prune_unproved / sizeof *prune_unproved; ++j)
+    check_with_limits(gate, prune_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+
+  const char *journal_covered[] = {"verify a && emit x >tree/out >elsewhere",
+                                   "verify a && : >tree/out 1>&-"};
+  for (size_t j = 0; j < sizeof journal_covered / sizeof *journal_covered; ++j)
+    check_with_limits(gate, journal_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *journal_unproved[] = {"emit x >tree/out >elsewhere",
+                                    ": >tree/out 1>&-",
+                                    "emit x >tree/out 2>&1"};
+  for (size_t j = 0; j < sizeof journal_unproved / sizeof *journal_unproved;
+       ++j)
+    check_with_limits(gate, journal_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+
+  const char *ordering_covered[] = {"verify a && emit x >tree/out; verify b"};
+  for (size_t j = 0; j < sizeof ordering_covered / sizeof *ordering_covered;
+       ++j)
+    check_with_limits(gate, ordering_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *ordering_unproved[] = {
+      ">tree/out; verify a", "verify a && >tree/first; emit x >tree/second"};
+  for (size_t j = 0; j < sizeof ordering_unproved / sizeof *ordering_unproved;
+       ++j)
+    check_with_limits(gate, ordering_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);
