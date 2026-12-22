@@ -320,11 +320,11 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
   flow_reverse_close(graph, index, roots, root_count, cuts, out);
 }
 
-void shell_flow_order_build(const shell_flow_graph_t *graph,
-                            const shell_flow_point_set_t *reached,
-                            shell_flow_order_t *out) {
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    flow_kahn_prefix(const shell_flow_graph_t *graph,
+                     const shell_flow_point_set_t *reached, uint16_t *degree,
+                     uint16_t *points, uint16_t *reached_count) {
   uint16_t n = graph->point_count, total = 0;
-  uint16_t degree[SHELL_FLOW_MAX_POINTS];
   memset(degree, 0, n * sizeof(*degree));
   for (uint16_t id = 0; id < n; ++id) {
     if (!shell_flow_point_contains(reached, id))
@@ -339,20 +339,30 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
    * closure, there is at most one point that can seed Kahn's queue. */
   for (uint16_t id = 0; id < n; ++id) {
     if (!degree[id] && shell_flow_point_contains(reached, id)) {
-      out->points[tail++] = id;
+      points[tail++] = id;
       break;
     }
   }
   for (uint16_t head = 0; head < tail; ++head) {
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, out->points[head]);
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, points[head]);
     for (uint16_t edge = 0; edge < next.count; ++edge) {
       uint16_t to = next.points[edge];
       if (--degree[to] == 0)
-        out->points[tail++] = to;
+        points[tail++] = to;
     }
   }
-  out->acyclic = tail == total;
-  out->count = out->acyclic ? tail : 0;
+  *reached_count = total;
+  return tail;
+}
+
+void shell_flow_order_build(const shell_flow_graph_t *graph,
+                            const shell_flow_point_set_t *reached,
+                            shell_flow_order_t *out) {
+  uint16_t degree[SHELL_FLOW_MAX_POINTS], total;
+  uint16_t prefix =
+      flow_kahn_prefix(graph, reached, degree, out->points, &total);
+  out->acyclic = prefix == total;
+  out->count = out->acyclic ? prefix : 0;
 }
 
 /* The DFS stack holds unfinished edge scans; live holds points discovered
