@@ -5061,6 +5061,16 @@ static void test_declared_key_cleanup(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
   check(gate, "reserve_job A; reserve_job B; release_job C", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 953);
+  check(gate,
+        "if probe; then reserve_job A; release_job B; "
+        "else reserve_job B; release_job A; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
+  check(gate,
+        "if probe; then reserve_job A; release_job A; exit 1; "
+        "else reserve_job B; release_job B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reserve_job A; release_job A; false && reserve_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
   clean.argument = 0;
   clean.from_end = true;
   clean.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("id=");

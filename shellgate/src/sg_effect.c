@@ -3695,12 +3695,13 @@ enum { CLEANUP_MANY_STOPS = UINT16_MAX };
 _Static_assert(SHELL_FLOW_MAX_POINTS < CLEANUP_MANY_STOPS,
                "one-based cleanup point must not alias multiple stops");
 
-static inline SHELL_NONNULL(1) void note_cleanup_stop(uint16_t *sites,
+static inline SHELL_NONNULL(1) bool note_cleanup_stop(uint16_t *sites,
                                                       uint8_t key,
                                                       uint16_t at) {
-  sites[key] = sites[key] ? CLEANUP_MANY_STOPS : at + 1u;
+  bool first = !sites[key];
+  sites[key] = first ? at + 1u : CLEANUP_MANY_STOPS;
+  return first;
 }
-
 /* Elide only observations that have been answered exactly. A missing
  * cleanup still needs a completing path; a dead-end success is not a
  * violation. A warm tree can also answer all singleton cuts. */
@@ -3708,9 +3709,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
     settle_simple_cleanup(const shell_flow_graph_t *flow,
                           const shell_flow_command_index_t *commands,
                           cleanup_flow_index_t *index, const uint16_t *sites,
-                          uint8_t *observe, bool *remaining) {
+                          uint8_t *observe, uint8_t *last_pending_key) {
   const shell_flow_point_set_t *uncut = NULL;
-  *remaining = false;
+  *last_pending_key = 0;
   for (uint16_t j = 0; j < commands->success_count; ++j) {
     uint16_t at = commands->success[j];
     uint8_t key = observe[at];
@@ -3718,7 +3719,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
       continue;
     uint16_t site = sites[key];
     if (site == CLEANUP_MANY_STOPS || (site && !index->completion_ready)) {
-      *remaining = true;
+      if (key > *last_pending_key)
+        *last_pending_key = key;
       continue;
     }
     if (!site && !index->completion_ready && !uncut)
@@ -3781,6 +3783,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 
   memset(stop, 0, size);
   uint16_t sites[SHELL_DEP_MAX_NODES + 1u];
+  uint8_t stopped_keys = 0;
   memset(sites, 0, (keys.count + 1u) * sizeof(*sites));
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t p = commands->invocation[j];
@@ -3791,7 +3794,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       return error;
     if (key && key != ROUTE_KEY_UNRESOLVED) {
       stop[p] = key;
-      note_cleanup_stop(sites, key, p);
+      stopped_keys += note_cleanup_stop(sites, key, p);
     }
   }
 
@@ -3821,13 +3824,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     goto done;
   }
 
-  bool remaining;
-  uint16_t simple =
-      settle_simple_cleanup(flow, commands, index, sites, observe, &remaining);
-  if (simple != SHELL_FLOW_NO_POINT)
-    witness = flow->points[simple].owner;
-  if (simple != SHELL_FLOW_NO_POINT || !remaining)
-    goto done;
+  uint8_t last_pending_key = keys.count;
+  if (index->completion_ready || stopped_keys != keys.count) {
+    uint16_t simple = settle_simple_cleanup(flow, commands, index, sites,
+                                            observe, &last_pending_key);
+    if (simple != SHELL_FLOW_NO_POINT)
+      witness = flow->points[simple].owner;
+    if (simple != SHELL_FLOW_NO_POINT || !last_pending_key)
+      goto done;
+  }
 
   record_cold_route_proof(flow, reached, schedule);
   ensure_cleanup_exits(flow, index);
@@ -3835,17 +3840,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (cached_flow_order(schedule)) {
     point = shell_flow_label_exit_bypass_ordered(flow, &schedule->value.order,
                                                  &index->exit_points, observe,
-                                                 stop, keys.count);
+                                                 stop, last_pending_key);
   } else {
     ensure_cleanup_reverse(flow, index);
     if (schedule->ready)
       point = shell_flow_label_exit_bypass_components(
           flow, &index->reverse, &schedule->value.components,
-          &index->exit_points, observe, stop, keys.count);
+          &index->exit_points, observe, stop, last_pending_key);
     else
       point = shell_flow_label_exit_bypass(flow, &index->reverse,
                                            &index->exit_points, observe, stop,
-                                           keys.count);
+                                           last_pending_key);
   }
   if (point != SHELL_FLOW_NO_POINT)
     witness = flow->points[point].owner;
