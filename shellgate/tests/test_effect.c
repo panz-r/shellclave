@@ -3534,6 +3534,44 @@ static void test_proved_launch_environment_presence(void) {
   check_with_limits(gate, "export TRACK=a && { export -n TRACK && build; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
 
+  check_with_limits(gate, "export TRACK=demo && command -- build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "export TRACK=demo <config || build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo <config && build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "(export TRACK=demo); build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "false && TRACK=local build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exit 0; TRACK=local build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char inherited_source[] = "export TRACK=value && build";
+  const char prefix_source[] = "TRACK=value build";
+  sg_effect_result_t retained;
+  CHECK(shell_dep_graph_parse(inherited_source, sizeof inherited_source - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_NO_MATCH);
+  CHECK(shell_dep_graph_parse(prefix_source, sizeof prefix_source - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_MATCH && retained.rule_id == 613);
+
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check_with_limits(gate, "export TRACK=a && [[ a == a ]] | build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "unset -v TRACK && [[ a == a ]] | build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=a && inspect | [[ a == a ]] && build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "export TRACK=a && inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
