@@ -77,8 +77,9 @@ typedef struct {
  * If its return determines the tail result, distinct composite points retain
  * that correlation. Both invocation kinds may have literal arguments and
  * certified pathname opens on numbered descriptors 0 through 9, including
- * combined output and read-write setup, or a single certified literal input.
- * Descriptor numbers do not imply access direction.
+ * combined output and read-write setup. A single certified literal input
+ * can join these opens on a separate descriptor without local copies, moves
+ * or closes. Descriptor numbers do not imply access direction.
  * Supported local copies, moves and closes reuse that pathname setup point.
  * Failed setup
  * reaches the same aggregate route

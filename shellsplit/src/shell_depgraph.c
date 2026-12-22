@@ -7266,6 +7266,8 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 
 typedef struct {
   dep_setup_bindings_t read, write;
+  bool local_operations;
+  bool seen_document;
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
@@ -7291,6 +7293,7 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
                                       const dep_token_list_t *tokens,
                                       uint32_t *i,
                                       dep_setup_file_access_t *files) {
+  files->local_operations = true;
   dep_fd_op_t op;
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
       !shell_dep_setup_fd(op.fd))
@@ -7319,6 +7322,18 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   files->write = (dep_setup_bindings_t)((files->write & ~affected) |
                                         ((files->write & source) ? dest : 0));
   return affected;
+}
+
+/* Standalone literal documents need no path evidence. In mixed setup the
+ * document must bind a different slot from every pathname open. An ordinary
+ * local operation would need an order-sensitive proof instead, so leave
+ * that combination unsupported. The journal still owns ordering and routes. */
+static SHELL_NONNULL(1) bool dep_status_document_setup(
+    const dep_setup_file_access_t *files, shell_dep_doc_kind_t kind,
+    uint8_t flags, const char *value, uint32_t length, uint32_t fd) {
+  return !files->local_operations &&
+         dep_status_literal_input(kind, flags, value, length, fd) &&
+         !((files->read | files->write) & dep_status_file_binding(fd));
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
@@ -35136,12 +35151,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.arithmetic_expression_length = 0;
     node->cmd.arithmetic_truth = SHELL_ARITHMETIC_UNKNOWN;
     node->cmd.has_redirections =
-        lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
-        lexical_documents[si].type == SHELL_TYPE_HERESTRING;
+        shell_execution_document(&lexical_documents[si]);
     bool setup_foreground =
         !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
         !range_backgrounded;
-    bool file_redirections = setup_foreground && !node->cmd.has_redirections;
+    bool file_redirections = setup_foreground;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     bool redirects_fd_zero = false;
     dep_setup_file_access_t files = {0};
@@ -35189,7 +35203,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
     }
     node->cmd.status_file_redirections =
-        node->cmd.has_redirections && file_redirections;
+        has_ordinary_redirection && file_redirections;
     /* In the pinned Bash a commandless pipeline member that redirects fd 0
      * can fork again after entering the pipeline child. The stage can return
      * success before that separate setup completes. Keep its effects but
@@ -35269,17 +35283,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     bool single_input_setup =
-        setup_foreground && direct_setup_owner && !has_ordinary_redirection &&
+        setup_foreground && direct_setup_owner &&
+        (!has_ordinary_redirection || file_redirections) &&
         (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
-    bool seen_document = false;
     for (uint32_t fragment = si;
          fragment < fast->count && execution->owner[fragment] == si;
          fragment++) {
       const shell_range_t *document_range = &lexical_documents[fragment];
       if (!shell_execution_document(document_range))
         continue;
-      single_input_setup &= !seen_document;
-      seen_document = true;
+      single_input_setup &= !files.seen_document;
+      files.seen_document = true;
       node->cmd.has_redirections = true;
       node->cmd.status_file_redirections = false;
       node->cmd.status_redirect_only = false;
@@ -35330,11 +35344,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         continue;
       }
-      /* A single literal input supplies bytes before invocation. Keep
-       * routing in the document edge; it is not a named-file read. Mixed
-       * setup needs a joint ordering proof and stays outside this slice. */
+      /* A single literal input supplies bytes before invocation. Only
+       * independent slots may share this certificate with pathname opens. */
       if (single_input_setup &&
-          dep_status_literal_input(kind, flags, value, value_len, fd))
+          dep_status_document_setup(&files, kind, flags, value, value_len, fd))
         node->cmd.status_file_redirections = true;
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;

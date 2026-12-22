@@ -1682,6 +1682,10 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true >receipt <<<literal", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true <<<literal >receipt", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("[[ a == a ]] | true <<'EOF'\ntext\nEOF\n", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("! [[ a == a ]] | true <<'EOF'\nEOF\n", true,
@@ -1846,6 +1850,9 @@ static void expect_passive_pipeline_setup(const char *source,
 }
 
 static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 9<<<literal >receipt",
+                                SHELL_COMMAND_ARITHMETIC, false,
+                                SHELL_STATUS_EITHER);
   expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) <<<literal",
                                 SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
@@ -2210,6 +2217,10 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker <<<literal >receipt", true,
+                             false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker >receipt <<<literal | [[ a == a ]]", false,
+                             false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | worker <<<literal", true, false,
                              SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker 3<input | [[ a == a ]]", false, false,
@@ -3208,7 +3219,7 @@ static void uncertified_compounds(void) {
       "{ verify; } 9<input {holder}<&9 && deploy",
       "{ verify; } <<EOF && deploy\ntext\nEOF\n",
       "{ verify <<<\"$payload\"; } && deploy",
-      "{ verify <<<data >receipt; } && deploy",
+      "{ verify <<<data 0>receipt; } && deploy",
       "{ verify; } >log <<<data && deploy",
       "{ verify; } <<<data >log && deploy",
       "{ verify; } <<<data 9<&0 && deploy",
@@ -3987,6 +3998,12 @@ static void predicate_file_setup_points(void) {
       "(( 0 )) 8<<<literal",
       "[[ -n ready ]] <<'EOF'\n$raw\nEOF\n",
       "(( 0 )) 9<<-'EOF'\n\tliteral\n\tEOF\n",
+      "[[ -n ready ]] <<<literal >receipt",
+      "(( 0 )) >receipt <<<literal",
+      "[[ -n ready ]] &>receipt <<<literal",
+      "(( 0 )) 8<<<literal 9>>log 7<>config",
+      "[[ -n ready ]] <<'EOF' >receipt\ntext\nEOF\n",
+      "(( 0 )) 9>>trace 8<<-'EOF'\n\t$literal\n\tEOF\n",
       "[[ -n ready ]] >receipt",
       "[[ -z ready ]] <config",
       "(( 1 )) 2>>trace",
@@ -4174,11 +4191,15 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 9<input 9>output 0<&9 && next",
       "[[ -n x ]] 9>output 9<input 8>&9 && next",
       "[[ -n x ]] <<<first <<<second && next",
-      "[[ -n x ]] <<<first >receipt && next",
+      "[[ -n x ]] <<<first 0>receipt && next",
       "[[ -n x ]] 10<<<value && next",
       "[[ -n x ]] <<<~user && next",
       "[[ -n x ]] <<<\"${payload:-literal}\" && next",
       "[[ -n x ]] <<EOF && next\n$payload\nEOF\n",
+      "[[ -n x ]] 8<<<literal 8<>config && next",
+      "[[ -n x ]] <<<literal >receipt 2>&1 && next",
+      "[[ -n x ]] <<<literal >receipt 2>&1- && next",
+      "[[ -n x ]] <<<literal >receipt 1>&- && next",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
       "[[ -n x ]] >receipt 1>&1- && next",
