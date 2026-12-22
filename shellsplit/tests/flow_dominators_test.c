@@ -4689,6 +4689,60 @@ static void forward_component_revisit(void) {
   check_forward_modes(&graph, seeds, observe, barrier, 65, SHELL_FLOW_NO_POINT);
 }
 
+static void cold_cleanup_unreachable_predecessor(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor_count = 0},
+                 {.successor = {2, 4}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1}}};
+  shell_flow_point_set_t exits = {0};
+  uint8_t observe[] = {1, 2, 0, 0, 0};
+  uint8_t stop[] = {0, 1, 0, 2, 2};
+  shell_flow_point_insert(&exits, 2);
+  check_exit_modes(&graph, &exits, observe, stop, 2, 1);
+  stop[2] = 2;
+  check_exit_modes(&graph, &exits, observe, stop, 2, SHELL_FLOW_NO_POINT);
+}
+
+static void completion_index_singleton_labels(void) {
+  /* Independent vertex-deletion oracle. Include an uncompletable loop,
+   * alternate exits, and observations at the cut itself. */
+  static const uint8_t masks[] = {0, 1, 2, 4, 8, 3, 5, 9, 6, 10, 12};
+  shell_flow_graph_t graph = {.point_count = 4};
+  for (unsigned sample = 0; sample < 14641; ++sample) {
+    unsigned code = sample;
+    for (uint16_t at = 0; at < 4; ++at) {
+      unsigned mask = masks[code % 11u];
+      code /= 11u;
+      graph.points[at].successor_count = 0;
+      for (uint16_t to = 0; to < 4; ++to)
+        if (mask & (1u << to))
+          graph.points[at].successor[graph.points[at].successor_count++] = to;
+    }
+    shell_flow_reverse_t reverse;
+    shell_flow_reverse_build(&graph, &reverse);
+    const uint16_t roots[] = {1, 3};
+    shell_flow_point_set_t exits = {0};
+    shell_flow_point_insert(&exits, roots[0]);
+    shell_flow_point_insert(&exits, roots[1]);
+    shell_flow_dominators_t completion;
+    shell_flow_postdominators_build(&graph, &reverse, roots, 2, &completion);
+    for (uint16_t at = 0; at < 4; ++at) {
+      uint8_t stop[4] = {0};
+      bool any = oracle_exit_bypass(&graph, at, &exits, stop, 1);
+      CHECK(any == shell_flow_reachable(&completion, at));
+      for (uint16_t cut = 0; cut < 4; ++cut) {
+        stop[cut] = 1;
+        CHECK(oracle_exit_bypass(&graph, at, &exits, stop, 1) ==
+              (any && !shell_flow_dominates(&completion, cut, at)));
+        stop[cut] = 0;
+      }
+    }
+  }
+}
+
 static void all_small_exit_obligations(void) {
   shell_flow_graph_t graph = {.point_count = 3};
   for (unsigned sample = 0; sample < 343; ++sample) {
@@ -7575,6 +7629,8 @@ int main(void) {
   forward_stretched_bound();
   forward_disconnected_seed();
   forward_component_revisit();
+  cold_cleanup_unreachable_predecessor();
+  completion_index_singleton_labels();
   all_small_exit_obligations();
   wide_exit_obligations();
   all_small_forward_planes();

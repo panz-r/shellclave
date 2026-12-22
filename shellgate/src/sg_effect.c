@@ -2743,7 +2743,7 @@ typedef struct {
   shell_flow_dominators_t completion;
   uint8_t singleton_misses;
   uint16_t roots[3], root_count;
-  bool uncut_ready, last_cut_ready, reverse_ready;
+  bool uncut_ready, last_cut_ready, reverse_ready, completion_ready;
 } cleanup_flow_index_t;
 
 /* A memo stores the result of an exact pair, not the policy verdict.
@@ -2778,6 +2778,16 @@ static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
   }
 }
 
+static SHELL_NONNULL(1, 2) void ensure_cleanup_completion(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
+  if (!index->completion_ready) {
+    ensure_cleanup_reverse(flow, index);
+    shell_flow_postdominators_build(flow, &index->reverse, index->roots,
+                                    index->root_count, &index->completion);
+    index->completion_ready = true;
+  }
+}
+
 /* The caller zeroes its entire cut bitmap, including padding bits. */
 static SHELL_NONNULL(1, 2, 3) bool cleanup_cut_cached(
     const shell_flow_graph_t *flow, const cleanup_flow_index_t *index,
@@ -2792,13 +2802,10 @@ static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
     const shell_flow_point_set_t *cuts, uint16_t singleton) {
   ensure_cleanup_reverse(flow, index);
   bool cached = cuts && cleanup_cut_cached(flow, index, cuts);
-  if (singleton != SHELL_FLOW_NO_POINT && !cached &&
-      index->singleton_misses < CLEANUP_POSTDOM_THRESHOLD &&
+  if (singleton != SHELL_FLOW_NO_POINT && !cached && !index->completion_ready &&
       ++index->singleton_misses == CLEANUP_POSTDOM_THRESHOLD)
-    shell_flow_postdominators_build(flow, &index->reverse, index->roots,
-                                    index->root_count, &index->completion);
-  if (index->singleton_misses == CLEANUP_POSTDOM_THRESHOLD &&
-      (!cuts || singleton != SHELL_FLOW_NO_POINT))
+    ensure_cleanup_completion(flow, index);
+  if (index->completion_ready && (!cuts || singleton != SHELL_FLOW_NO_POINT))
     return NULL;
   if (cuts) {
     size_t bytes = (flow->point_count + 7u) / 8u;
@@ -4513,6 +4520,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   cleanup_index.uncut_ready = false;
   cleanup_index.reverse_ready = false;
   cleanup_index.last_cut_ready = false;
+  cleanup_index.completion_ready = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
     if (step->rank < rank ||
