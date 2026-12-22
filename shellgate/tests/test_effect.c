@@ -8611,7 +8611,73 @@ static void test_static_effect_argument_shape(void) {
   st_policy_free(selector);
 }
 
+static sg_gate_t *pipeline_failure_gate(st_policy_t **commands) {
+  *commands = command_policy("false");
+  add_command_pattern(*commands, "true");
+  add_command_pattern(*commands, "worker");
+  add_command_pattern(*commands, "peer");
+  add_command_pattern(*commands, "proceed");
+  add_command_pattern(*commands, "exit 0");
+  add_command_pattern(*commands, "command -- worker");
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, *commands, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  return gate;
+}
+
+static sg_effect_rule_t pipeline_failure_rule(const st_policy_t *selector,
+                                              sg_verdict_t verdict,
+                                              uint64_t id) {
+  return (sg_effect_rule_t){
+      .id = id,
+      .outcome = verdict,
+      .action = SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = selector}};
+}
+
+static void test_pipe_failure_different_tail_status(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("false");
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1900);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got = check(gate, "false | [[ a == a ]]",
+                                 SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 1900);
+  CHECK(!strncmp(graph.nodes[got.first_owner].cmd.tokens[0], "false", 5));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 1900);
+  check(gate, "false | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false | [[ -e fixture ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        1900);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_failure_opaque_returns(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("worker");
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1901);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        1901);
+  check(gate, "[[ a == a ]] | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        1901);
+  check(gate, "! worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_failure_opaque_returns();
+  test_pipe_failure_different_tail_status();
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
