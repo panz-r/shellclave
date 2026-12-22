@@ -7970,7 +7970,35 @@ static void status_outcome_divided_continuations(void) {
   }
 }
 
+static void status_outcome_point_kinds(void) {
+  static const char source[] =
+      "if [[ -e candidate ]] | worker <fixture; then (( 1 )); else (( 0 )); fi";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  memset(&flow, 0xff, sizeof flow);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  unsigned aggregate = 0, predicates = 0;
+  for (uint16_t at = 0; at < flow.point_count; ++at) {
+    const shell_flow_point_t *point = &flow.points[at];
+    if (point->kind == SHELL_FLOW_PIPELINE_STATUS) {
+      CHECK(point->returning_status == SHELL_STATUS_SUCCESS ||
+            point->returning_status == SHELL_STATUS_FAILURE);
+      ++aggregate;
+    } else if (point->kind == SHELL_FLOW_PREDICATE) {
+      CHECK(point->returning_status == SHELL_STATUS_SUCCESS ||
+            point->returning_status == SHELL_STATUS_FAILURE);
+      ++predicates;
+    } else {
+      CHECK(!point->returning_status);
+    }
+  }
+  CHECK(aggregate == 2 && predicates == 2);
+}
+
 int main(void) {
+  status_outcome_point_kinds();
   status_outcome_divided_continuations();
   status_outcome_shared_continuation();
   budget_pair_large_sink();

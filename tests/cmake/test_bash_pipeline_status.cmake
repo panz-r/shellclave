@@ -454,3 +454,12 @@ EOF
 check_pipeline(+o 0 [=[{ ! true 8<<<old 0<&8- 8</dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 1 [=[{ ! { false; } 8<<<old 0<&8- 8</dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | read -r value 8<<<old 0<&8- 8<<<new]=])
+
+# A status observation can have the same continuation for either outcome.
+# Keep these controls separate from the shell command's final status.
+check_pipeline(+o 0 [=[[[ a == a ]] | [[ b != b ]]; [[ "$?" == 1 ]]]=])
+check_pipeline(+o 0 [=[! [[ a == a ]] | [[ b != b ]]; [[ "$?" == 0 ]]]=])
+check_pipeline(+o 0 [=[! [[ a != a ]]; [[ "$?" == 0 ]]]=])
+check_pipeline(+o 0 [=[! (( 1 )); [[ "$?" == 1 ]]]=])
+check_pipeline(+o 0 [=[if [[ a == a ]] | [[ b != b ]]; then false; else [[ "$?" == 1 ]]; fi]=])
+check_pipeline(+o 0 [=[if ! [[ a == a ]] | [[ b != b ]]; then [[ "$?" == 0 ]]; else false; fi]=])
