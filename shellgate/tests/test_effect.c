@@ -3632,6 +3632,69 @@ static void test_proved_launch_environment_presence(void) {
   check_with_limits(gate, "export TRACK=a && inspect", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
 
+  static const char *arms[] = {"export TRACK=demo", "unset -v TRACK", "true"};
+  for (unsigned left = 0; left < 3; ++left) {
+    for (unsigned right = 0; right < 3; ++right) {
+      char source[128];
+      int len = snprintf(source, sizeof source,
+                         "if probe; then %s; else %s; fi && build", arms[left],
+                         arms[right]);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      bool expected = !left && !right;
+      check_with_limits(gate, source, &limits,
+                        expected ? SG_EFFECT_MATCH : SG_EFFECT_NO_MATCH,
+                        expected ? SG_VERDICT_DENY : 0, expected ? 613 : 0);
+    }
+  }
+  st_policy_t *private_worker = command_policy("build private");
+  rule.first.owner_policy = private_worker;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TRACK=local build private", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 613);
+  check_with_limits(gate, "TRACK=local build public", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.owner_policy = worker;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(private_worker);
+
+  sg_effect_rule_t interleaved[] = {rule, rule, rule, rule};
+  interleaved[1].id = 617;
+  interleaved[1].first.kind = SG_EFFECT_COMMAND_ENV_LITERAL;
+  interleaved[1].first.environment_assignment = "MODE=stable";
+  interleaved[1].first.environment_assignment_length =
+      sizeof("MODE=stable") - 1u;
+  interleaved[2].id = 618;
+  interleaved[2].first.environment_name = "OTHER";
+  interleaved[3].id = 619;
+  interleaved[3].action = SG_EFFECT_REQUIRE;
+  interleaved[3].outcome = SG_VERDICT_REVIEW;
+  CHECK(sg_gate_set_effect_rules(gate, interleaved, 4) == SG_OK);
+  check_with_limits(gate, "unset -v TRACK && export OTHER=yes && build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 618);
+  check_with_limits(gate,
+                    "unset -v TRACK && unset -v OTHER && MODE=stable build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v OTHER && build", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_REVIEW, 619);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t rotation[] = {rule, rule, rule, rule};
+  rotation[1].first.environment_name = "OTHER";
+  rotation[2].first.environment_name = "THIRD";
+  rotation[3].first.environment_name = "FINAL";
+  for (unsigned j = 0; j < 4; ++j)
+    rotation[j].id = 622 + j;
+  CHECK(sg_gate_set_effect_rules(gate, rotation, 4) == SG_OK);
+  check_with_limits(
+      gate,
+      "unset -v TRACK && unset -v OTHER && unset -v THIRD && FINAL=x build",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 625);
+  check_with_limits(gate, "unset -v TRACK && OTHER=x build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 623);
+  check_with_limits(gate, "THIRD=x build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 624);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
