@@ -4926,6 +4926,16 @@ static void test_declared_fresh_key(void) {
         "build_job A && build_job B && { revise_job B; "
         "build_job B && { send_job A; send_job B; }; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "build_job A && build_job B && { if probe; then "
+        "revise_job A; send_job B; else revise_job B; send_job A; fi; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  got = check(gate,
+              "build_job A && build_job B && { if probe; then "
+              "revise_job A; send_job A; else revise_job B; send_job A; fi; }",
+              SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 957);
+  CHECK(graph.nodes[got.first_owner].cmd.tokens[1][0] == 'A');
   sg_effect_clause_t original = rule.second;
   st_policy_t *fixed = command_policy("true A");
   const sg_effect_operand_model_t always = {

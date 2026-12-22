@@ -3940,6 +3940,83 @@ static bool oracle_exit_bypass(const shell_flow_graph_t *graph, uint16_t start,
   return false;
 }
 
+static void check_forward_modes(const shell_flow_graph_t *graph,
+                                const uint64_t *seeds, const uint8_t *observe,
+                                const uint8_t *barrier, uint8_t base,
+                                uint16_t expected) {
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(graph, 0, &reached);
+  shell_flow_schedule_build(graph, &reached, &schedule);
+  CHECK(shell_flow_label_barrier(graph, &reached, seeds, observe, barrier,
+                                 base) == expected);
+  uint16_t got =
+      schedule.acyclic
+          ? shell_flow_label_barrier_ordered(graph, &schedule.order, seeds,
+                                             observe, barrier, base)
+          : shell_flow_label_barrier_components(graph, &schedule.components,
+                                                seeds, observe, barrier, base);
+  CHECK(got == expected);
+}
+
+static void forward_sibling_seeds(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {1, 3}, .successor_count = 2},
+                 {.successor = {2, 4}, .successor_count = 2}}};
+  const uint64_t seeds[] = {0, 1, 2, 0, 0};
+  const uint8_t observe[] = {0, 0, 0, 65, 66};
+  uint8_t barrier[] = {0, 0, 0, 65, 0};
+  check_forward_modes(&graph, seeds, observe, barrier, 65, 4);
+  barrier[3] = 0;
+  barrier[4] = 66;
+  check_forward_modes(&graph, seeds, observe, barrier, 65, 3);
+}
+
+static void forward_stretched_bound(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor = {1, 5}, .successor_count = 2},
+                 {.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3, 3}, .successor_count = 2},
+                 {.successor = {4}, .successor_count = 1}}};
+  const uint64_t seeds[] = {0, 1, 0, 0, 0, 0};
+  const uint8_t observe[] = {0, 0, 0, 0, 129, 129}, barrier[6] = {0};
+  check_forward_modes(&graph, seeds, observe, barrier, 129, 4);
+}
+
+static void forward_disconnected_seed(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 2}, .successor_count = 2},
+                 {.successor_count = 0},
+                 {.successor = {2}, .successor_count = 1}}};
+  const uint64_t seeds[] = {0, 0, 0, 1};
+  const uint8_t observe[] = {0, 0, 193, 0}, barrier[4] = {0};
+  check_forward_modes(&graph, seeds, observe, barrier, 193,
+                      SHELL_FLOW_NO_POINT);
+}
+
+static void forward_component_revisit(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 3,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {1}, .successor_count = 1}}};
+  const uint64_t seeds[] = {0, 1, 2};
+  const uint8_t observe[] = {0, 66, 0};
+  uint8_t barrier[] = {0, 0, 0};
+  check_forward_modes(&graph, seeds, observe, barrier, 65, 1);
+  barrier[1] = 66;
+  check_forward_modes(&graph, seeds, observe, barrier, 65, SHELL_FLOW_NO_POINT);
+}
+
 static void all_small_exit_obligations(void) {
   shell_flow_graph_t graph = {.point_count = 3};
   for (unsigned sample = 0; sample < 343; ++sample) {
@@ -5902,6 +5979,10 @@ int main(void) {
   compact_routes();
   command_phase_index();
   owner_phase_projection();
+  forward_sibling_seeds();
+  forward_stretched_bound();
+  forward_disconnected_seed();
+  forward_component_revisit();
   all_small_exit_obligations();
   wide_exit_obligations();
   all_small_forward_planes();
