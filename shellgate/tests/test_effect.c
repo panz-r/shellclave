@@ -7005,7 +7005,7 @@ static void test_umask_policy(void) {
   invalid.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
-  invalid.action = SG_EFFECT_DENY_IF;
+  invalid.action = SG_EFFECT_RESTRICT_ON_MATCH;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
   invalid.second = invalid.first;
@@ -7054,6 +7054,41 @@ static void test_umask_policy(void) {
         SG_VERDICT_DENY, 4791);
   check(gate, "command -p umask -S 022; builtin umask 077; create",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(creator);
+  st_policy_free(commands);
+}
+
+static void test_proved_launch_umask(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("umask *");
+  add_command_pattern(commands, "create");
+  add_command_pattern(commands, "create *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *creator = command_policy("create");
+  sg_effect_rule_t rule = {
+      .id = 4794,
+      .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                .required_umask = 0077,
+                .owner_policy = creator},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4794);
+  CHECK(hit.first_edge == UINT32_MAX);
+  CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 6);
+  CHECK(!memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "create", 6));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4794);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
@@ -9682,6 +9717,7 @@ int main(void) {
   test_keyed_verification_reset();
   test_prior_success();
   test_umask_policy();
+  test_proved_launch_umask();
   test_setup_umask_policy();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();

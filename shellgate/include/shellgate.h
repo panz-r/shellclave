@@ -236,19 +236,23 @@ typedef enum {
    * policies still see the final argv, including when that word disappears.
    * No filesystem query is performed. */
   SG_EFFECT_COMMAND_WORD_FIELDS,
-  /* Unary REQUIRE. Selected reached invocations must have all the required
-   * umask bits set on every modeled route. Select creators whose modes are
-   * governed by inherited umask; no external utility behavior is implied.
+  /* Unary REQUIRE or DENY_IF. REQUIRE needs all required umask bits
+   * set on every modeled route to a selected launch. DENY_IF instead
+   * matches only a proven selected launch with at least one required bit
+   * clear on every modeled route to that launch. Unknown state or scope
+   * does not match DENY_IF. Select creators whose modes are governed by
+   * inherited umask; no external utility behavior is implied.
    * This observes launch state, not earlier shell redirects. */
   SG_EFFECT_COMMAND_UMASK,
-  /* Unary REQUIRE. A represented output pathname open must have all the
-   * required_umask bits before setup. Optional path selects an absolute
-   * lexical destination; optional owner_policy narrows command owners.
-   * Includes append and an open whose binding is later replaced. Excludes
-   * reads, descriptor copies and byte routes with no open. A compound
+  /* Unary REQUIRE or DENY_IF, with the same bit proofs as COMMAND_UMASK
+   * at a represented output pathname open before setup. Optional path selects
+   * an absolute lexical destination; optional owner_policy narrows command
+   * owners. Includes append and an open whose binding is later replaced.
+   * Excludes reads, descriptor copies and byte routes with no open. A compound
    * owner has no argv and cannot prove an owner-policy match. No actual
    * creation, filesystem identity or file mode is asserted. For retained
-   * graphs request capture_output_opens; byte-only evidence stays unknown. */
+   * graphs request capture_output_opens; byte-only evidence cannot prove
+   * a DENY_IF finding or discharge a REQUIRE. */
   SG_EFFECT_FILE_SETUP_UMASK,
   /* Unary REQUIRE. A selected direct external invocation must not receive
    * environment_name. An active command-local prefix establishes presence

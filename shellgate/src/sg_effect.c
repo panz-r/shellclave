@@ -55,6 +55,10 @@ struct sg_effect_plan {
   sg_effect_step_t steps[];
 };
 
+static bool umask_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_UMASK || kind == SG_EFFECT_FILE_SETUP_UMASK;
+}
+
 static bool file_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_REQUEST_BODY_FILE ||
          kind == SG_EFFECT_PERMISSION_TARGET ||
@@ -243,8 +247,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
-  if (c->kind == SG_EFFECT_COMMAND_UMASK ||
-      c->kind == SG_EFFECT_FILE_SETUP_UMASK) {
+  if (umask_kind(c->kind)) {
     if (!c->required_umask || c->required_umask > SHELL_DEP_UMASK_BITS)
       return false;
     return c->kind == SG_EFFECT_COMMAND_UMASK
@@ -355,14 +358,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
-      stdin_requirement_kind(r->second.kind) ||
-      r->second.kind == SG_EFFECT_COMMAND_UMASK ||
-      r->second.kind == SG_EFFECT_FILE_SETUP_UMASK ||
+      stdin_requirement_kind(r->second.kind) || umask_kind(r->second.kind) ||
       argv_property_kind(r->second.kind))
     return false;
+  if (umask_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_UMASK ||
-      r->first.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -521,6 +523,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
+  if (umask_kind(rule->first.kind))
+    return SG_FLOW_UMASK;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     return rule->first.kind == SG_EFFECT_COMMAND_KEY ? SG_FLOW_KEYED_PAIR
@@ -546,9 +550,6 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE:
-    if (rule->first.kind == SG_EFFECT_COMMAND_UMASK ||
-        rule->first.kind == SG_EFFECT_FILE_SETUP_UMASK)
-      return SG_FLOW_UMASK;
     if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
         rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
       return SG_FLOW_UNARY_ENV;
@@ -1920,9 +1921,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
-    fact_truth_t violation = subject == FACT_YES && (bits.clear & required)
-                                 ? FACT_YES
-                                 : FACT_UNKNOWN;
+    fact_truth_t violation = umask_violation(bits, required, subject);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
     if (violation == FACT_YES) {
