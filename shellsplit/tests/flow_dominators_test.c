@@ -5910,6 +5910,53 @@ static void mask_cycle_copy_class(void) {
               (shell_flow_umask_bits_t){022, 0555}, NULL);
 }
 
+static uint16_t wrapper_env_fact(const char *source, bool capture) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = capture;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    if (graph.nodes[j].type == SHELL_NODE_CMD)
+      return graph.nodes[j].cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS;
+  CHECK(false);
+  return 0;
+}
+
+static void wrapped_env_query_no_transfer(void) {
+
+  CHECK(wrapper_env_fact("command -v export", true) == 0);
+  CHECK(wrapper_env_fact("command -V unset", true) == 0);
+}
+
+static void wrapped_env_dynamic_boundary(void) {
+
+  CHECK(wrapper_env_fact("command export TRACK=$value", true) == 0);
+  CHECK(wrapper_env_fact("builtin unset -v \"$name\"", true) == 0);
+  CHECK(wrapper_env_fact("command \"$builtin\" TRACK=demo", true) == 0);
+}
+
+static void wrapped_env_external_boundary(void) {
+
+  CHECK(wrapper_env_fact("command ./export TRACK=demo", true) == 0);
+  CHECK(wrapper_env_fact("exec export TRACK=demo", true) == 0);
+}
+
+static void wrapped_env_bounded_forms(void) {
+
+  CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) == 0);
+  CHECK(wrapper_env_fact("command unset -- TRACK", true) == 0);
+  CHECK(wrapper_env_fact("command export PATH=bin", true) == 0);
+}
+
+static void wrapped_env_capture_boundary(void) {
+
+  CHECK(wrapper_env_fact("command export TRACK=demo", false) == 0);
+  CHECK(wrapper_env_fact("command export TRACK=demo", true) ==
+        SHELL_DEP_ENV_EXPORT);
+}
+
 static void env_join_and_key_isolation(void) {
   CHECK(last_export("if probe; then export TRACK=first; else "
                     "export TRACK=second; fi && build",
@@ -6085,6 +6132,11 @@ int main(void) {
   budget_from_inner_component();
   env_cycle_unreached_setter();
   mask_cycle_copy_class();
+  wrapped_env_query_no_transfer();
+  wrapped_env_dynamic_boundary();
+  wrapped_env_external_boundary();
+  wrapped_env_bounded_forms();
+  wrapped_env_capture_boundary();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
   env_opaque_state_boundaries();

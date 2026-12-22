@@ -14025,18 +14025,26 @@ static SHELL_NONNULL(1) uint16_t
     return SHELL_DEP_ENV_OPAQUE;
   if (cmd->status_builtin_return)
     return SHELL_DEP_ENV_PRESERVE;
-  if (!cmd->token_count ||
-      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-      !cmd->tokens[0] || !cmd->token_lens[0])
+  uint32_t head = cmd->effective_command_token;
+  if (!dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count ||
+      !cmd->tokens[head] || !cmd->token_lens[head])
     return SHELL_DEP_ENV_OPAQUE;
   if (dep_direct_external(cmd))
     return SHELL_DEP_ENV_EXTERNAL;
-  dep_token_t target = {cmd->tokens[0], cmd->token_lens[0]};
+
+  /* Only these reached Bash builtins can establish a scalar transfer.
+   * The shared wrapper decoder already ruled out nonexecuting queries,
+   * unresolved targets, and exec replacement. No new argv truncation or
+   * option parser is needed here. */
+  dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
-  if (cmd->token_count == 2 && export_target)
+  if (remaining == 2 && export_target)
     return dep_environment_assignment(cmd);
-  if (cmd->token_count == 3 && cmd->tokens[1] && cmd->token_lens[1]) {
-    const dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
+  if (remaining == 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
+    const dep_token_t option = {cmd->tokens[head + 1u],
+                                cmd->token_lens[head + 1u]};
     if (export_target && dep_token_static_equals(&option, "-n"))
       return dep_environment_removal(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
     if (dep_token_static_equals(&target, "unset") &&
