@@ -13990,8 +13990,9 @@ static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
 
 static SHELL_NONNULL(1) uint16_t
     dep_environment_assignment(const shell_dep_cmd_t *cmd) {
-  const char *word = cmd->tokens[1];
-  size_t end = cmd->token_lens[1];
+  uint32_t index = shell_dep_env_operand_index(cmd, SHELL_DEP_ENV_EXPORT);
+  const char *word = cmd->tokens[index];
+  size_t end = cmd->token_lens[index];
   if (!word || !end)
     return SHELL_DEP_ENV_OPAQUE;
   size_t i = shell_source_prefix_identifier_end(word, end, 0);
@@ -14006,8 +14007,9 @@ static SHELL_NONNULL(1) uint16_t
 
 static SHELL_NONNULL(1) uint16_t
     dep_environment_removal(const shell_dep_cmd_t *cmd, uint16_t operation) {
-  const char *word = cmd->tokens[2];
-  size_t end = cmd->token_lens[2];
+  uint32_t index = shell_dep_env_operand_index(cmd, operation);
+  const char *word = cmd->tokens[index];
+  size_t end = cmd->token_lens[index];
   if (!word || !end || end > SHELL_DEP_ENV_NAME_BITS ||
       shell_source_prefix_identifier_end(word, end, 0) != end ||
       memchr(word, '\\', end) || (end == 1 && word[0] == '_') ||

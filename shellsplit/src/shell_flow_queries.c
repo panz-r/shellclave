@@ -794,7 +794,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     if (!operation || (effect & SHELL_DEP_ENV_NAME_BITS) != length)
       continue;
     const char *defined =
-        cmd->tokens[operation == SHELL_DEP_ENV_EXPORT ? 1 : 2];
+        cmd->tokens[shell_dep_env_operand_index(cmd, operation)];
     if (!memcmp(defined, name, length))
       actions[owner] = operation == SHELL_DEP_ENV_EXPORT
                            ? SHELL_FLOW_ENV_PRESENT

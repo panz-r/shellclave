@@ -54,6 +54,15 @@ shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
   }
 }
 
+/* A certified scalar export operation names its operand relative to the
+ * resolved builtin, not the outer argv head. operation has no name bits. */
+static inline SHELL_NONNULL(1) uint32_t
+    shell_dep_env_operand_index(const shell_dep_cmd_t *cmd,
+                                uint16_t operation) {
+  return cmd->effective_command_token +
+         (operation == SHELL_DEP_ENV_EXPORT ? 1u : 2u);
+}
+
 /* A certified head participates in a status list; the remaining members
  * are retained observations of that same continuation step. */
 static inline bool shell_dep_pipeline_nonhead(uint8_t mark) {
