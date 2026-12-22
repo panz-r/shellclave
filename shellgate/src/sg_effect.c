@@ -4591,33 +4591,54 @@ static SHELL_NONNULL(1, 2) void pipeline_unproved_owners(
   }
 }
 
-/* Only unproved owners need an argv policy match. Both sets represent
- * possible violations; neither is evidence of inevitable runtime failure. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+typedef struct {
+  const st_policy_t *selector;
+  uint16_t spent;
+  uint8_t owner;
+} pipeline_failure_memo_t;
+
+/* Both candidate sets represent possible violations, not inevitable
+ * runtime failures. Matching the same immutable selector uses the same
+ * first witness and logical work, irrespective of the rule's outcome. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_pipe_failures(const sg_effect_step_t *step,
                        const shell_dep_graph_t *graph,
                        const shell_flow_owner_set_t *owners,
                        command_subject_index_t *subjects, uint32_t *visits,
-                       sg_effect_result_t *best, int *rank) {
-  uint8_t owner = shell_flow_owner_next(owners, 0);
-  for (; owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(owners, (uint8_t)(owner + 1u))) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
+                       sg_effect_result_t *best, int *rank,
+                       pipeline_failure_memo_t *memo) {
+  const st_policy_t *selector = step->rule.first.owner_policy;
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  if (memo->selector == selector) {
+    if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
-    sg_error_t error = SG_OK;
-    fact_truth_t subject = memoized_command_test(
-        subjects, &graph->nodes[owner], step->rule.first.owner_policy, &error);
-    if (error != SG_OK)
-      return error;
-    if (subject == FACT_NO)
-      continue;
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
-             UINT32_MAX);
-    break;
+    *visits += memo->spent;
+    witness = memo->owner;
+  } else {
+    uint32_t before = *visits;
+    for (uint8_t owner = shell_flow_owner_next(owners, 0);
+         owner != SHELL_FLOW_NO_OWNER;
+         owner = shell_flow_owner_next(owners, (uint8_t)(owner + 1u))) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      sg_error_t error = SG_OK;
+      fact_truth_t subject = memoized_command_test(
+          subjects, &graph->nodes[owner], selector, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject != FACT_NO) {
+        witness = owner;
+        break;
+      }
+    }
+    *memo = (pipeline_failure_memo_t){selector, (uint16_t)(*visits - before),
+                                      witness};
   }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
   return SG_OK;
 }
-
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out,
@@ -4634,6 +4655,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   bool model_checked = false, modeled = false;
   bool commands_indexed = false, pipe_failures_indexed = false;
   shell_flow_owner_set_t pipe_failures;
+  pipeline_failure_memo_t pipeline_failure_memo = {0};
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
@@ -4704,7 +4726,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         pipe_failures_indexed = true;
       }
       error = eval_pipe_failures(step, graph, &pipe_failures, &subjects,
-                                 &visits, &best, &rank);
+                                 &visits, &best, &rank, &pipeline_failure_memo);
       if (error != SG_OK)
         return error;
       continue;

@@ -8771,7 +8771,31 @@ static void test_pipe_failure_policy_identity(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_failure_repeated_scope(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *worker = command_policy("worker");
+  st_policy_t *false_subject = command_policy("false");
+  enum { RULES = 42 };
+  sg_effect_rule_t rules[RULES];
+  for (size_t j = 0; j < RULES; ++j)
+    rules[j] = pipeline_failure_rule(j < RULES - 2 ? worker : false_subject,
+                                     SG_VERDICT_DENY, 2300 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  check(gate, "false | [[ a == a ]]; [[ a == a ]] | worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2300 + RULES - 2);
+  check(gate, "worker | [[ a == a ]]; false | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 2300);
+  check(gate, "[[ a == a ]] | worker; false | [[ a != a ]]", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(false_subject);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_failure_repeated_scope();
   test_pipe_failure_policy_identity();
   test_pipe_failure_installation_shape();
   test_pipe_failure_setup_not_return();
