@@ -869,15 +869,11 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
  * absolute identity; a known spelling relative to unknown CWD is not one. */
 static SHELL_NONNULL(1, 3, 4) bool resolved_effect_path(
     const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
-    char path[SG_EFFECT_MAX_PATH + 1u], size_t *length) {
-  shell_dep_file_identity_t identity;
-  if (!doc ||
-      !shell_dep_doc_file_identity_write(graph, doc, path,
-                                         SG_EFFECT_MAX_PATH + 1u, &identity) ||
-      !identity.absolute)
-    return false;
-  *length = identity.length;
-  return true;
+    char path[SG_EFFECT_MAX_PATH + 1u], shell_dep_file_identity_t *identity) {
+  return doc &&
+         shell_dep_doc_file_identity_write(graph, doc, path,
+                                           SG_EFFECT_MAX_PATH + 1u, identity) &&
+         identity->absolute;
 }
 
 /* A key belongs to one projected occurrence, including its recorded CWD.
@@ -886,15 +882,23 @@ static SHELL_NONNULL(1, 3, 4) bool resolved_effect_path(
 #define FILE_KEY_UNKNOWN SIZE_MAX
 typedef struct {
   size_t length;
+  bool has_parent_component;
   char bytes[SG_EFFECT_MAX_PATH + 1u];
 } effect_file_key_t;
 
 static SHELL_NONNULL(1, 3) void resolve_file_key(const shell_dep_graph_t *graph,
                                                  const shell_dep_doc_t *doc,
                                                  effect_file_key_t *key) {
-  if (key->length == FILE_KEY_UNREAD &&
-      !resolved_effect_path(graph, doc, key->bytes, &key->length))
+  if (key->length != FILE_KEY_UNREAD)
+    return;
+  shell_dep_file_identity_t identity;
+  if (!resolved_effect_path(graph, doc, key->bytes, &identity)) {
     key->length = FILE_KEY_UNKNOWN;
+    key->has_parent_component = false;
+    return;
+  }
+  key->length = identity.length;
+  key->has_parent_component = identity.has_parent_component;
 }
 
 /* key is optional; when present it is initialized for this same document. */
@@ -2937,8 +2941,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (!direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   *document = fact.document;
-  fact_truth_t path =
-      clause->path ? path_test(graph, fact.document, clause) : fact.certainty;
+  fact_truth_t path = fact.certainty;
+  if (path == FACT_YES && clause->path)
+    path = path_test(graph, fact.document, clause);
   if (path == FACT_NO)
     return FACT_NO;
   fact_truth_t subject =
@@ -3474,10 +3479,10 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
                            const shell_dep_doc_t *doc, route_keys_t *keys,
                            bool create) {
   char path[SG_EFFECT_MAX_PATH + 1u];
-  size_t length;
-  if (!resolved_effect_path(graph, doc, path, &length))
+  shell_dep_file_identity_t identity;
+  if (!resolved_effect_path(graph, doc, path, &identity))
     return ROUTE_KEY_UNRESOLVED;
-  uint16_t n = (uint16_t)length;
+  uint16_t n = (uint16_t)identity.length;
   return create ? route_key_label(keys, path, n)
                 : route_key_lookup(keys, path, n);
 }
