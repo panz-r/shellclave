@@ -7870,6 +7870,82 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_scoped_output_open(void) {
+  sg_gate_t *gate = sg_gate_new();
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit *");
+  add_command_pattern(commands, "inspect *");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "umask *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4804,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/tree",
+                .path_length = sizeof("/project/tree") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "emit row >./tree/sub/file", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4804);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4804);
+  check_with_limits(gate, "emit row >trees/file", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "inspect row <tree/file", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+
+  check_with_limits(gate, "emit row >>tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, "emit row >>tree/log", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit row >tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "emit row &>>tree/log", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "emit row &>tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  check_with_limits(gate, "emit row >tree/before >elsewhere", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "emit row >elsewhere 2>&1", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit row >tree/log 2>&1", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "emit row >tree/log 1>&-", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, ">tree/marker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+
+  check_with_limits(gate, "false && emit row >tree/log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exit 0; emit row >tree/log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "true || { emit row; } >tree/log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ false; } >tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4804);
+  check_with_limits(gate, "if probe; then emit row; else false; fi >tree/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4804);
+
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_proved_setup_umask(void) {
   sg_gate_t *gate = sg_gate_new();
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -10707,6 +10783,7 @@ int main(void) {
   test_setup_umask_policy();
   test_proved_setup_umask();
   test_retained_file_tree_effects();
+  test_scoped_output_open();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
