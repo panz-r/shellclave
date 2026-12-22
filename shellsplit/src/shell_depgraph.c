@@ -7311,23 +7311,28 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   return affected;
 }
 
-/* Standalone literal documents need no path evidence. In mixed setup the
- * document must bind a different slot from every pathname open. An ordinary
- * local operation would need an order-sensitive proof instead, so leave
- * that combination unsupported. The journal still owns ordering and routes. */
+/* An admitted document occupies an input slot in the same footprint as
+ * pathname opens. The slot may not already be bound. Local operations
+ * with documents still need an order-sensitive proof; the descriptor
+ * journal, not this mask, owns ordering and resource identity. */
 static SHELL_NONNULL(1) bool dep_status_document_setup(
-    const dep_setup_file_access_t *files, shell_dep_doc_kind_t kind,
-    uint8_t flags, const char *value, uint32_t length, uint32_t fd) {
-  if (files->local_operations || !shell_dep_setup_fd(fd) ||
-      ((files->read | files->write) & dep_status_file_binding(fd)))
+    dep_setup_file_access_t *files, shell_dep_doc_kind_t kind, uint8_t flags,
+    const char *value, uint32_t length, uint32_t fd) {
+  if (files->local_operations || !shell_dep_setup_fd(fd))
+    return false;
+  dep_setup_bindings_t slot = dep_status_file_binding(fd);
+  if ((files->read | files->write) & slot)
     return false;
   /* A quoted delimiter certifies even an empty body, represented by a
    * NULL value. Here-strings retain their original word spelling. */
-  return (kind == SHELL_DOC_HEREDOC &&
-          (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
-         (kind == SHELL_DOC_HERESTRING && length &&
-          !shell_source_word_has_dynamic_syntax_in_context(
-              value, length, SHELL_SOURCE_WORD_HERESTRING));
+  bool literal = (kind == SHELL_DOC_HEREDOC &&
+                  (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
+                 (kind == SHELL_DOC_HERESTRING && length &&
+                  !shell_source_word_has_dynamic_syntax_in_context(
+                      value, length, SHELL_SOURCE_WORD_HERESTRING));
+  if (literal)
+    files->read |= slot;
+  return literal;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
