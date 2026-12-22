@@ -7762,6 +7762,67 @@ static void test_proved_launch_umask(void) {
   st_policy_free(commands);
 }
 
+static void test_retained_file_tree_effects(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit *");
+  add_command_pattern(commands, "inspect *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4799,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_FILE_READ,
+                .path = "/project/tree",
+                .path_length = sizeof("/project/tree") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "inspect row <tree", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  sg_effect_result_t hit = check(gate, "inspect row <./tree//nested/item",
+                                 SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_READ);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4799);
+  check(gate, "inspect row <trees/item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect row >tree/item", SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "inspect row <trees/item", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4799);
+  check(gate, "inspect row <tree/item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect row <tree/a/../item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect row <\"$source\"", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "inspect row <tree/a/../item", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 4799);
+  check(gate, "inspect row <\"$source\"", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW,
+        4799);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t output = rule;
+  output.first.kind = SG_EFFECT_FILE_OUTPUT;
+  CHECK(sg_gate_set_effect_rules(gate, &output, 1) == SG_OK);
+  check(gate, "emit row >tree/item", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  check(gate, "emit row >>tree/log", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  check(gate, "emit row >trees/item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit row <tree/item", SG_EFFECT_NO_MATCH, 0, 0);
+  output.first.kind = SG_EFFECT_FILE_OUTPUT_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &output, 1) == SG_OK);
+  check(gate, "emit row >tree/item", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  check(gate, "emit row >>tree/log", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_proved_setup_umask(void) {
   sg_gate_t *gate = sg_gate_new();
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -10598,6 +10659,7 @@ int main(void) {
   test_proved_launch_umask();
   test_setup_umask_policy();
   test_proved_setup_umask();
+  test_retained_file_tree_effects();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
