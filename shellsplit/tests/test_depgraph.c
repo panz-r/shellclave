@@ -2278,13 +2278,13 @@ TEST(file_identity_requires_directory) {
   ASSERT(parse_cwd(": >$target/", "/tmp", &graph) == SHELL_DEP_OK);
   for (uint32_t n = 0; n < graph.node_count; n++) {
     char text[SHELL_DEP_CWD_BUF_SIZE];
-    shell_dep_file_identity_t identity = {1, true, true};
+    shell_dep_file_identity_t identity = {1, true, true, true};
     if (graph.nodes[n].type == SHELL_NODE_DOC &&
         graph.nodes[n].doc.kind == SHELL_DOC_FILE)
       ASSERT(!shell_dep_doc_file_identity_write(
                  &graph, &graph.nodes[n].doc, text, sizeof(text), &identity) &&
              identity.length == 0 && !identity.absolute &&
-             !identity.requires_directory);
+             !identity.requires_directory && !identity.has_parent_component);
   }
   pass_count++;
 }
@@ -4657,11 +4657,13 @@ TEST(predecoded_compact_file_identity) {
             &graph, doc, buffer + 24, bytes, buffer + offset, ref.length,
             &got));
         ASSERT(!memcmp(buffer, before, sizeof(buffer)));
-        ASSERT(got.length == 0 && !got.absolute && !got.requires_directory);
+        ASSERT(got.length == 0 && !got.absolute && !got.requires_directory &&
+               !got.has_parent_component);
         ASSERT(shell_dep_doc_file_identity_from_decoded(
             &graph, doc, buffer + 24, bytes, buffer + offset, ref.length + 1,
             &got));
         ASSERT(file_identity_equal(&ref, &got));
+        ASSERT(ref.has_parent_component == got.has_parent_component);
         ASSERT(!strcmp(expected, buffer + offset));
         ASSERT(!memcmp(before, buffer, offset));
         ASSERT(!memcmp(before + offset + ref.length + 1,
@@ -14975,13 +14977,17 @@ TEST(normalized_file_identity_output_capacity) {
   shell_dep_graph_t graph;
   static const struct {
     const char *source, *word, *expected;
-    bool directory;
+    bool directory, parent;
   } cases[] = {
-      {"cat </a//./b/.", "/a//./b/.", "/a/b", true},
-      {"cat <././x//", "././x//", "/base/x", true},
-      {"cat <'/a//../b'", "'/a//../b'", "/a/../b", false},
-      {"cat <///./", "///./", "/", true},
-      {"cat <$'/a//b'", "$'/a//b'", "/a/b", false},
+      {"cat </a//./b/.", "/a//./b/.", "/a/b", true, false},
+      {"cat <././x//", "././x//", "/base/x", true, false},
+      {"cat <'/a//../b'", "'/a//../b'", "/a/../b", false, true},
+      {"cat <///./", "///./", "/", true, false},
+      {"cat <$'/a//b'", "$'/a//b'", "/a/b", false, false},
+      {"cat </a//..", "/a//..", "/a/..", false, true},
+      {"cat </a//.../", "/a//.../", "/a/...", true, false},
+      {"cat </a//..x", "/a//..x", "/a/..x", false, false},
+      {"cat <.././b", ".././b", "/base/../b", false, true},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     ASSERT(shell_dep_graph_parse(cases[i].source, strlen(cases[i].source),
@@ -15004,13 +15010,19 @@ TEST(normalized_file_identity_output_capacity) {
                                              &facts));
     ASSERT(strcmp(buf, cases[i].expected) == 0 && facts.length == length &&
            facts.absolute && facts.requires_directory == cases[i].directory &&
+           facts.has_parent_component == cases[i].parent &&
            buf[length + 1] == '!');
     memset(buf, '!', sizeof(buf));
     ASSERT(
         !shell_dep_doc_file_identity_write(&graph, doc, buf, length, &facts));
-    ASSERT(!facts.length && !facts.absolute && !facts.requires_directory);
+    ASSERT(!facts.length && !facts.absolute && !facts.requires_directory &&
+           !facts.has_parent_component);
     for (size_t j = 0; j < sizeof(buf); ++j)
       ASSERT(buf[j] == '!');
+    ASSERT(shell_dep_doc_file_identity_write(&graph, doc, buf, sizeof(buf),
+                                             &facts));
+    ASSERT(strcmp(buf, cases[i].expected) == 0 &&
+           facts.has_parent_component == cases[i].parent);
   }
 
   ASSERT(shell_dep_graph_parse("cat </a", 7, "/base", NULL, &graph) ==

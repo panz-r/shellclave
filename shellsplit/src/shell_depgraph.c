@@ -422,8 +422,8 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
 
 /* Logical CWD callers may discard a partial path on resource failure.
  * FILE identity rendering requires the exact normalized spelling. */
-static size_t dep_normalize_path(char *path, uint32_t len,
-                                 bool collapse_parent) {
+static size_t dep_normalize_path(char *path, uint32_t len, bool collapse_parent,
+                                 bool *has_parent) {
   if (collapse_parent && shell_source_resource_error() != SHELL_OK)
     return SIZE_MAX;
   if (len == 0)
@@ -454,8 +454,11 @@ static size_t dep_normalize_path(char *path, uint32_t len,
     uint32_t component_len = r - start;
     if (component_len == 0 || (component_len == 1 && path[start] == '.'))
       continue;
-    if (collapse_parent && component_len == 2 && path[start] == '.' &&
-        path[start + 1] == '.') {
+    bool parent =
+        component_len == 2 && path[start] == '.' && path[start + 1] == '.';
+    if (parent && has_parent)
+      *has_parent = true;
+    if (collapse_parent && parent) {
       uint32_t previous = w;
       while (previous > (absolute ? 1u : 0u) && path[previous - 1] != '/') {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
@@ -638,7 +641,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_file_identity_finish(
       last == '/' ||
       (last == '.' && (layout->combined_len == 1 || previous == '/'));
   identity->length =
-      dep_normalize_path(destination, (uint32_t)layout->combined_len, false);
+      dep_normalize_path(destination, (uint32_t)layout->combined_len, false,
+                         &identity->has_parent_component);
   identity->absolute = layout->path_absolute || doc->cwd_absolute;
 }
 
@@ -682,6 +686,7 @@ typedef struct {
   size_t length;
   unsigned char previous, last;
   bool seen_byte, root, active_component, pending_dot;
+  bool pending_parent, has_parent;
 } dep_identity_compact_t;
 
 static void dep_identity_compact_emit(dep_identity_compact_t *sink,
@@ -709,10 +714,14 @@ static bool dep_identity_compact_byte(unsigned char byte, size_t position,
       dep_identity_compact_emit(sink, '/');
       sink->root = true;
     }
+    sink->has_parent |= sink->pending_parent;
+    sink->pending_parent = false;
     sink->active_component = sink->pending_dot = false;
   } else if (sink->active_component) {
+    sink->pending_parent = false;
     dep_identity_compact_emit(sink, byte);
   } else if (sink->pending_dot) {
+    sink->pending_parent = byte == '.';
     dep_identity_compact_component(sink);
     dep_identity_compact_emit(sink, '.');
     dep_identity_compact_emit(sink, byte);
@@ -743,6 +752,7 @@ static void dep_identity_compact_pass(const dep_file_identity_layout_t *layout,
     (void)shell_process_visit_word_value(
         path, length, dep_identity_compact_byte, sink, &written);
   }
+  sink->has_parent |= sink->pending_parent;
   if (sink->length == 0)
     dep_identity_compact_emit(sink, '.');
 }
@@ -762,6 +772,7 @@ static bool dep_identity_compact_write(const shell_dep_doc_t *doc,
   destination[sink.length] = '\0';
   identity->length = sink.length;
   identity->absolute = layout->path_absolute || doc->cwd_absolute;
+  identity->has_parent_component = measure.has_parent;
   identity->requires_directory =
       measure.last == '/' ||
       (measure.last == '.' &&
@@ -851,6 +862,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) bool dep_identity_compact_decoded(
   destination[out] = '\0';
   identity->length = out;
   identity->absolute = layout->path_absolute || doc->cwd_absolute;
+  identity->has_parent_component = measure.has_parent;
   identity->requires_directory =
       measure.last == '/' ||
       (measure.last == '.' &&
@@ -1311,7 +1323,7 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) uint32_t
   size_t length;
   if (rel_len < SHELL_DEP_CWD_BUF_SIZE) {
     memcpy(suffix, rel, rel_len + 1);
-    length = dep_normalize_path(suffix, (uint32_t)rel_len, true);
+    length = dep_normalize_path(suffix, (uint32_t)rel_len, true, NULL);
   } else {
     length = dep_normalize_long_cwd(rel, rel_len, suffix,
                                     SHELL_DEP_CWD_BUF_SIZE, true);
@@ -1452,7 +1464,7 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
   memcpy(combined + prefix_len, rel, rel_len + 1);
   size_t norm_len;
   if (combined == temp_path)
-    norm_len = dep_normalize_path(temp_path, (uint32_t)length, true);
+    norm_len = dep_normalize_path(temp_path, (uint32_t)length, true, NULL);
   else {
     norm_len = dep_normalize_long_cwd(combined, length, temp_path,
                                       SHELL_DEP_CWD_BUF_SIZE, true);
@@ -2362,7 +2374,8 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(
   const char *suffix = path;
   if (word->length <= DEP_WORD_HEAD) {
     memcpy(path, word->head, word->length);
-    if (dep_normalize_path(path, (uint32_t)word->length, true) == SIZE_MAX)
+    if (dep_normalize_path(path, (uint32_t)word->length, true, NULL) ==
+        SIZE_MAX)
       return false;
   } else {
     /* Only parent-component replay needs the bounded head. The streaming
@@ -21073,7 +21086,7 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
   memcpy(normalized, path, sizeof path);
   shellsplit_test_source_scan_reset();
   shell_source_work_limit(4);
-  n = dep_normalize_path(normalized, sizeof path - 1, true);
+  n = dep_normalize_path(normalized, sizeof path - 1, true, NULL);
   CWD_CHECK("in-place normalization",
             n == SIZE_MAX && shell_source_work_exhausted() &&
                 shellsplit_test_metadata_work(
@@ -55148,7 +55161,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                     length && path[0] == '/') {
                   path[length] = '\0';
                   if (!cwd_operand_may_fallback(path, false)) {
-                    dep_normalize_path(path, (uint32_t)length, true);
+                    dep_normalize_path(path, (uint32_t)length, true, NULL);
                     if (!b->cwd_known || !b->cwd_absolute ||
                         strcmp(path, g->cwd_buf.data + b->cwd_offset))
                       dep_validation_error(

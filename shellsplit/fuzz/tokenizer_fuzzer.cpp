@@ -1425,7 +1425,7 @@ static int test_fixed_oracles(void) {
         continue;
       found = true;
       char identity[512];
-      shell_dep_file_identity_t file_identity = {0, false, false};
+      shell_dep_file_identity_t file_identity = {};
 
       bool known = shell_dep_doc_file_identity_write(
           &graph, &node.doc, identity, sizeof(identity), &file_identity);
@@ -1508,7 +1508,7 @@ static int test_fixed_oracles(void) {
           node.doc.path_len != 3 || memcmp(node.doc.path, "out", 3))
         continue;
       char identity[256];
-      shell_dep_file_identity_t file_identity = {0, false, false};
+      shell_dep_file_identity_t file_identity = {};
 
       bool known = shell_dep_doc_file_identity_write(
           &graph, &node.doc, identity, sizeof(identity), &file_identity);
@@ -10567,7 +10567,7 @@ static void run_fixed_oracles() {
                   fixture.argument_dynamic;
       char identity[128];
       std::memset(identity, 'x', sizeof(identity));
-      shell_dep_file_identity_t file_identity = {SIZE_MAX, true, false};
+      shell_dep_file_identity_t file_identity = {SIZE_MAX, true, false, false};
 
       bool known = shell_dep_doc_file_identity_write(
           &graph, &node.doc, identity, sizeof(identity), &file_identity);
@@ -10597,7 +10597,7 @@ static void run_fixed_oracles() {
         continue;
       files++;
       char identity[128];
-      shell_dep_file_identity_t file_identity = {0, false, false};
+      shell_dep_file_identity_t file_identity = {};
 
       bool known = shell_dep_doc_file_identity_write(
           &graph, &node.doc, identity, sizeof(identity), &file_identity);

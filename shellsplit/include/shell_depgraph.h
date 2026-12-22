@@ -2935,6 +2935,9 @@ typedef struct {
    * unchanged: it stays a safe over-approximation of "may name the same
    * file". Parent components are not considered. */
   bool requires_directory;
+  /** True when a preserved component is exactly `..`, including one in
+   * the recorded CWD prefix. Dots within longer names do not count. */
+  bool has_parent_component;
 } shell_dep_file_identity_t;
 
 /** Write a static FILE document's lexical path identity into caller storage.

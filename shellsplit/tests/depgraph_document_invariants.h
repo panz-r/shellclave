@@ -18,7 +18,8 @@ inline bool untouched(const std::vector<char> &bytes) {
 }
 
 inline bool identity_zero(const shell_dep_file_identity_t &id) {
-  return id.length == 0 && !id.absolute && !id.requires_directory;
+  return id.length == 0 && !id.absolute && !id.requires_directory &&
+         !id.has_parent_component;
 }
 
 inline bool file_identity(const shell_dep_graph_t &graph,
@@ -28,7 +29,7 @@ inline bool file_identity(const shell_dep_graph_t &graph,
   const size_t capacity =
       static_cast<size_t>(doc.path_len) + doc.value_len + graph.cwd_buf.len + 2;
   std::vector<char> large(capacity + 1, guard);
-  shell_dep_file_identity_t id = {1, true, true};
+  shell_dep_file_identity_t id = {1, true, true, true};
   bool known = shell_dep_doc_file_identity_write(&graph, &doc, large.data(),
                                                  capacity, &id);
   if (large.back() != guard)
@@ -47,17 +48,18 @@ inline bool file_identity(const shell_dep_graph_t &graph,
                                          id.length + 1, &compact) ||
       compact.length != id.length || compact.absolute != id.absolute ||
       compact.requires_directory != id.requires_directory ||
+      compact.has_parent_component != id.has_parent_component ||
       memcmp(exact.data(), large.data(), id.length + 1) != 0 ||
       exact.back() != guard)
     return false;
 
   std::fill(exact.begin(), exact.end(), guard);
-  compact = {1, true, true};
+  compact = {1, true, true, true};
   if (shell_dep_doc_file_identity_write(&graph, &doc, exact.data(), id.length,
                                         &compact) ||
       !identity_zero(compact) || !untouched(exact))
     return false;
-  compact = {1, true, true};
+  compact = {1, true, true, true};
   return !shell_dep_doc_file_identity_write(&graph, &doc, exact.data(), 0,
                                             &compact) &&
          identity_zero(compact) && untouched(exact);
