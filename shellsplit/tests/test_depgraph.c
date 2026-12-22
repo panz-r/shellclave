@@ -17899,6 +17899,9 @@ TEST(validation_rejects_concealed_bash_stdin_prefix) {
     cmd->effective_command_known = false;
     cmd->effective_command_token = 0;
     cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    if (cmd->status_search_return)
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->status_search_return = false;
     ASSERT(shell_dep_graph_validate(&graph).valid);
     cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
@@ -18391,14 +18394,16 @@ TEST(validation_rejects_inspection_wrapper_stdin_code) {
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
   /* A retained wrapper with no target is not necessarily inspection-only. */
-  ASSERT(parse("command bash", &graph) == SHELL_DEP_OK);
-  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
-  shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
-  cmd->token_count = 1;
-  cmd->effective_command_known = false;
-  cmd->effective_command_token = 0;
-  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+  static const char search[] = "command bash";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_tokens_per_cmd = 1;
+  ASSERT(shell_dep_graph_parse(search, sizeof search - 1u, "/", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0);
+  ASSERT(!graph.nodes[owner].cmd.effective_command_known &&
+         !graph.nodes[owner].cmd.status_search_return);
   pass_count++;
 }
 

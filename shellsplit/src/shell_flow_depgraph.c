@@ -19,7 +19,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
          node->cmd.effective_command_known &&
          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
-          node->cmd.status_builtin_return ||
+          node->cmd.status_builtin_return || node->cmd.status_search_return ||
           (node->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ||
           node->cmd.status_umask != SHELL_DEP_UMASK_NONE ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&

@@ -800,6 +800,11 @@ typedef struct {
    * When unknown, the token index is zero and the wrapper is DIRECT. */
   uint32_t effective_command_token;
   bool effective_command_known;
+  /* A standalone foreground command search of an external name with
+   * bounded literal argv and supported local setup. It can return either
+   * status; this neither identifies an executable nor certifies setup
+   * success. Imported and capped argv views do not retain this proof. */
+  bool status_search_return;
   shell_dep_command_wrapper_t effective_command_wrapper;
   uint32_t cwd_offset;  /* Offset into graph->cwd_buf.data */
   uint16_t group_depth; /* Enclosing command-group nesting depth */

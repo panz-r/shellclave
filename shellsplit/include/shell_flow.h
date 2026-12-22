@@ -72,6 +72,10 @@ typedef struct {
  * predicates, direct invocations and statically wrapped fixed-return
  * builtins can use the same local copies, closes and moves as pipeline
  * stages, following a compatible static open or literal input.
+ * A standalone external invocation through a resolved command search
+ * requires literal argv and supported local setup. It can return either
+ * status after invocation; a setup failure takes the separate failure route.
+ * The search does not certify tool identity or external command semantics.
  * A certified redirect-only simple command consists solely of its setup
  * point, with ordinary simple-command inversion and no invocation.
  * Under the fixed executor’s default pipefail setting, a certified

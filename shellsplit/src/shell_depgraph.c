@@ -21360,6 +21360,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+      node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
@@ -35266,16 +35267,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool setup_in_pipeline =
         execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
-    /* Local setup is not a persistent exec change. Reuse the resolved
-     * fixed return to admit bounded wrappers even outside pipelines;
-     * opaque wrappers still have no standalone setup certificate. */
+    /* As with fixed-return builtins, a resolved external search has
+     * only local setup. The status certificate also requires literal argv. */
     bool local_setup_owner =
         compound_command ||
         (effective_builtin && exec_analysis.kind == DEP_EXEC_NONE &&
          (effective_wrapper == SHELL_DEP_COMMAND_DIRECT ||
           (command == 0 &&
-           locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
-           dep_builtin_return_wrapper(effective_wrapper))));
+           (locals->command_resume.search_external ||
+            (locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
+             dep_builtin_return_wrapper(effective_wrapper))))));
     /* Inline input and ordinary redirects use one lexical proof. The
      * fast ordinary-only case still works directly off the token stream. */
     uint32_t first_inline = si;
@@ -35316,6 +35317,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         range->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+    node->cmd.status_search_return = false;
     node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
     node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
     node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
@@ -35383,15 +35385,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    /* The pipeline reducer still certifies a resolved external search and
-     * its literal argv. Do not extend that special case to standalone opens. */
-    bool input_setup =
-        has_inline_input && setup_foreground &&
-        (compound_command || command == 0) &&
-        argv_presence == DEP_ARGV_PRESENT &&
-        (local_setup_owner || (setup_in_pipeline && effective_builtin &&
-                               exec_analysis.kind == DEP_EXEC_NONE &&
-                               locals->command_resume.search_external));
+    bool input_setup = has_inline_input && setup_foreground &&
+                       (compound_command || command == 0) &&
+                       argv_presence == DEP_ARGV_PRESENT && local_setup_owner;
     for (uint32_t fragment = first_inline;
          has_inline_input && fragment < fast->count &&
          execution->owner[fragment] == si;
@@ -36672,15 +36668,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
-      if (in_pipeline && command == 0 && !depth && !expansion_outcomes &&
+      if ((in_pipeline || (!cwd_isolated && command_resume->search_external)) &&
+          command == 0 && !depth && !expansion_outcomes &&
           (tokens->count == node->cmd.token_count ||
            node->cmd.status_file_redirections) &&
           outcomes == DEP_STATUS_EITHER &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_transfer(&node->cmd) &&
           dep_external_return_shape(&node->cmd,
-                                    command_resume->search_external))
-        locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
+                                    command_resume->search_external)) {
+        if (in_pipeline)
+          locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
+        else
+          node->cmd.status_search_return = true;
+      }
       if (effective_builtin) {
         outcomes = command_resume->builtin_status;
         if (outcomes != DEP_STATUS_EITHER && !depth && !expansion_outcomes &&
@@ -37542,6 +37543,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+      node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       if (node->cmd.effective_command_known &&
@@ -52876,6 +52878,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              i);
       if (n->cmd.status_builtin_return && !dep_validation_builtin_return(n))
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
+      if (n->cmd.status_search_return &&
+          (n->execution_ordinal || n->cmd.status_builtin_return ||
+           n->cmd.status_pipeline || n->cmd.status_shell_exit ||
+           n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH ||
+           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+           !dep_foreground_transfer(&n->cmd) ||
+           !dep_validation_external_return(&n->cmd)))
+        dep_validation_error(&r, "CMD node %u: invalid search return fact", i);
       if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
           (shell_dep_pipeline_invocation(&n->cmd) &&
            (n->execution_ordinal || !dep_foreground_transfer(&n->cmd) ||
