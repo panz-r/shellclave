@@ -5193,6 +5193,57 @@ static void searched_launch_bindings(void) {
                        SHELL_DEP_LAUNCH_STDIN_FILE, 8, NULL);
   expect_search_launch("command -- worker 8<<<data 0<&8- 8<other",
                        SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 8, "other");
+  expect_search_launch("command worker 8<input 0<&8- 8<<<later",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, NULL);
+  expect_search_launch("command worker 8<<<first 8<input 0<&8",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, "input");
+  expect_search_launch("command worker 8<>input 0<&8",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, "input");
+  expect_search_launch("command worker 9>trace 8>&9- <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, "trace");
+  expect_search_launch("{ command worker; } <params 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, "input");
+  expect_search_launch("if probe; then command worker; fi <params 9<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
+  expect_search_launch("{ command worker 9<inner; } <<<data 9<outer",
+                       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 9, "inner");
+  expect_search_launch("{ command worker <inner; } <<<data 3<outer",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, "outer");
+  expect_search_launch("command worker 3<input 3<&- <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, NULL);
+  expect_search_launch("command worker 0<<<data 0<&- 8<input",
+                       SHELL_DEP_LAUNCH_STDIN_NO_READ, 8, "input");
+  expect_search_launch("exec 3<input && command -- worker <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, "input");
+  expect_search_launch("exec 3<input && exec 3<&- && command worker <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, NULL);
+  expect_search_launch("command worker \"$arg\" <params 3<input", 0, 0, NULL);
+  expect_search_launch("command worker <\"$path\" 3<input", 0, 0, NULL);
+  expect_search_launch("[[ a == a ]] | command worker <params", 0, 0, NULL);
+  expect_search_launch("MODE=next command worker <params", 0, 0, NULL);
+  expect_search_launch("time command worker <params", 0, 0, NULL);
+  expect_search_launch("command worker <params & next", 0, 0, NULL);
+}
+
+static void searched_launch_capture_boundary(void) {
+  static const char source[] = "command -- worker row <params 8<input";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  const shell_dep_cmd_t *cmd = searched_worker(&dep);
+  CHECK(cmd->status_search_return && !cmd->launch_stdin_routes);
+  CHECK(cmd->launch_files[8 - SHELL_DEP_LAUNCH_FD_FIRST] ==
+        SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_tokens_per_cmd = 3;
+  limits.capture_launch_stdin = limits.capture_launch_fds = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_ETRUNC);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  cmd = searched_worker(&dep);
+  CHECK(!cmd->status_search_return && !cmd->launch_stdin_routes);
+  for (unsigned i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
+    CHECK(cmd->launch_files[i] == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
 }
 
 static void unknown_return_controls(void) {
@@ -6750,6 +6801,7 @@ int main(void) {
   fixed_return_chain_size();
   standalone_search_routes();
   search_return_publication_boundary();
+  searched_launch_capture_boundary();
   searched_launch_bindings();
   unknown_return_controls();
   fixed_builtin_list_oracle();
