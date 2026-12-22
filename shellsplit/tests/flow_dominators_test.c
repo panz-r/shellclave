@@ -746,6 +746,51 @@ static void schedule_sparse_parallel(void) {
   check_bitmap_schedule(&graph, 37, true);
 }
 
+static uint32_t next_random(uint32_t *state);
+
+static void schedule_bitmap_random_oracle(void) {
+  uint32_t rng = 0xe7d97b39u;
+  for (unsigned trial = 0; trial < 384; ++trial) {
+    shell_flow_graph_t graph = {.point_count = 9u + trial % 35u};
+    uint16_t n = graph.point_count;
+    for (uint16_t v = 0; v < n; ++v) {
+      uint32_t word = next_random(&rng);
+      graph.points[v].successor_count = (uint8_t)(word % 3u);
+      graph.points[v].successor[0] = (uint16_t)((word >> 8u) % n);
+      graph.points[v].successor[1] = (uint16_t)((word >> 16u) % n);
+    }
+    check_bitmap_schedule(&graph, (uint16_t)(next_random(&rng) % n),
+                          (trial % 2u) != 0);
+  }
+}
+
+static void schedule_sparse_capacity(void) {
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  const uint16_t tail = graph.point_count - 1u;
+  graph.points[tail] =
+      (shell_flow_point_t){.successor = {256}, .successor_count = 1};
+  graph.points[256] =
+      (shell_flow_point_t){.successor = {64}, .successor_count = 1};
+  graph.points[64] =
+      (shell_flow_point_t){.successor = {7}, .successor_count = 1};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, tail, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic && schedule.order.count == 4);
+  const uint16_t order[] = {tail, 256, 64, 7};
+  CHECK(!memcmp(schedule.order.points, order, sizeof order));
+  graph.points[7] =
+      (shell_flow_point_t){.successor = {256}, .successor_count = 1};
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic && schedule.components.count == 2);
+  CHECK(schedule.components.offsets[1] == 3 &&
+        schedule.components.offsets[2] == 4);
+  CHECK(shell_flow_component_is_cyclic(&schedule.components, 0));
+  CHECK(!shell_flow_component_is_cyclic(&schedule.components, 1));
+  CHECK(schedule.components.component[tail] == 1);
+}
+
 static void schedule_capacity_tail_cycle(void) {
 
   shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
@@ -7142,6 +7187,8 @@ int main(void) {
   schedule_sparse_residual_cycle();
   schedule_sparse_root_cycle();
   schedule_sparse_parallel();
+  schedule_bitmap_random_oracle();
+  schedule_sparse_capacity();
   schedule_capacity_tail_cycle();
   schedule_capacity_root_cycle();
   schedule_residual_join();
