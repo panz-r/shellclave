@@ -8794,7 +8794,38 @@ static void test_pipe_failure_repeated_scope(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_failure_wrapped_member(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("command -- worker");
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1909);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command -- worker | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1909);
+  check(gate, "[[ a == a ]] | command -- worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_failure_not_byteflow(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("false");
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1910);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false >receipt | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1910);
+  check(gate, "false >receipt |& [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_failure_not_byteflow();
+  test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();
   test_pipe_failure_policy_identity();
   test_pipe_failure_installation_shape();

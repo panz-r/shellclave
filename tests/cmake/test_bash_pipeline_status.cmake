@@ -463,3 +463,10 @@ check_pipeline(+o 0 [=[! [[ a != a ]]; [[ "$?" == 0 ]]]=])
 check_pipeline(+o 0 [=[! (( 1 )); [[ "$?" == 1 ]]]=])
 check_pipeline(+o 0 [=[if [[ a == a ]] | [[ b != b ]]; then false; else [[ "$?" == 1 ]]; fi]=])
 check_pipeline(+o 0 [=[if ! [[ a == a ]] | [[ b != b ]]; then [[ "$?" == 0 ]]; else false; fi]=])
+
+# Status at pipeline completion is independent of later recovery or
+# replacement of its stdout byte route.
+check_pipeline(+o 0 [=[false >/dev/null | [[ a == a ]]]=])
+check_pipeline(+o 1 [=[false >/dev/null |& [[ a != a ]]]=])
+check_pipeline(+o 0 [=[false | [[ a != a ]] || [[ "$?" == 1 ]]]=])
+check_pipeline(+o 0 [=[! false | [[ a != a ]]; [[ "$?" == 0 ]]]=])
