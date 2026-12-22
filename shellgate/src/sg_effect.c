@@ -19,6 +19,7 @@ enum {
   SG_FLOW_ROUTE = 1u << 4,
   SG_FLOW_KEYED_PAIR = 1u << 5,
   SG_FLOW_UMASK = 1u << 6,
+  SG_FLOW_PIPE_FAILURE = 1u << 7,
 };
 
 typedef enum {
@@ -353,6 +354,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           unary_effect_rule(r);
+
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
@@ -516,6 +521,9 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
     return SG_FLOW_ROUTE;
+  case SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS:
+    return SG_FLOW_PIPE_FAILURE;
+
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE:
@@ -4567,6 +4575,49 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   return SG_OK;
 }
 
+/* Without a successful CFG, do not treat a missing raw failure as a
+ * proof. Membership is retained by dependency lowering even for a run
+ * whose status is not certified. A null command has no policy subject. */
+static SHELL_NONNULL(1, 2) void pipeline_unproved_owners(
+    const shell_dep_graph_t *graph, shell_flow_owner_set_t *out) {
+  memset(out, 0, sizeof *out);
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type == SHELL_NODE_CMD &&
+        node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
+        !node->cmd.status_redirect_only &&
+        node->cmd.status_pipeline != SHELL_DEP_PIPE_STATUS_NONE)
+      shell_flow_owner_insert(out, (uint8_t)i);
+  }
+}
+
+/* Only unproved owners need an argv policy match. Both sets represent
+ * possible violations; neither is evidence of inevitable runtime failure. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    eval_pipe_failures(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       const shell_flow_owner_set_t *owners,
+                       command_subject_index_t *subjects, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank) {
+  uint8_t owner = shell_flow_owner_next(owners, 0);
+  for (; owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(owners, (uint8_t)(owner + 1u))) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = memoized_command_test(
+        subjects, &graph->nodes[owner], step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    break;
+  }
+  return SG_OK;
+}
+
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out,
@@ -4581,7 +4632,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   traces.replace = 0;
   prior_success_results_t results = {0};
   bool model_checked = false, modeled = false;
-  bool commands_indexed = false;
+  bool commands_indexed = false, pipe_failures_indexed = false;
+  shell_flow_owner_set_t pipe_failures;
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
@@ -4642,6 +4694,22 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
+    if (queries & SG_FLOW_PIPE_FAILURE) {
+      if (!pipe_failures_indexed) {
+        if (modeled)
+          shell_flow_pipeline_masked_failures(graph, &flow, &commands,
+                                              &pipe_failures);
+        else
+          pipeline_unproved_owners(graph, &pipe_failures);
+        pipe_failures_indexed = true;
+      }
+      error = eval_pipe_failures(step, graph, &pipe_failures, &subjects,
+                                 &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+
     if (queries & SG_FLOW_UMASK) {
       if (modeled && !umask_indexed) {
         shell_flow_umask_index_build_scheduled(

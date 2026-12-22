@@ -546,6 +546,15 @@ typedef enum {
    * This compares declared explicit prefix values, not the inherited
    * environment or actual utility settings. It does not require a pipe. */
   SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
+  /* Unary COMMAND selector with a command policy; no join or invalidator.
+   * For direct synchronous pipeline invocations, require that a reached
+   * raw failure cannot be followed by successful completion of the same
+   * pipeline. Include modeled negation; ignore subsequent list recovery.
+   * A possible masked failure or an uncertified possible direct member
+   * contributes UNKNOWN. This does not set pipefail or check setup
+   * failure, nested compound members, or the final script exit code. */
+  SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
