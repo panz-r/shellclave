@@ -9335,7 +9335,83 @@ static void test_pipe_run_three_selector_eviction(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_run_capacity(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t *rules = malloc(SG_EFFECT_MAX_RULES * sizeof *rules);
+  CHECK(rules);
+  for (size_t j = 0; j < SG_EFFECT_MAX_RULES; ++j)
+    rules[j] = pipeline_setup_failure_rule(commands, SG_VERDICT_DENY,
+                                           6000 + SG_EFFECT_MAX_RULES - j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, SG_EFFECT_MAX_RULES) == SG_OK);
+  free(rules);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 6001);
+  check(gate, "[[ a == a ]] | true <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_differential(void) {
+  st_policy_t *limit;
+  sg_gate_t *gate = pipeline_failure_gate(&limit);
+  st_policy_t *matching[2] = {command_policy("false"), command_policy("false")};
+  st_policy_t *missing[2] = {command_policy("peer"), command_policy("peer")};
+  enum { N = 40 };
+  sg_effect_rule_t joined[N], split[N];
+  static const char *const source[] = {
+      "false | [[ a == a ]]",
+      "false <fixture | [[ -e probe ]]",
+      "! [[ a == a ]] | false <fixture",
+      "false <fixture | peer",
+      "false <fixture | [[ a != a ]] || proceed",
+      "peer | [[ a == a ]]",
+  };
+  static shell_dep_graph_t retained;
+  for (unsigned v = 0; v < 16; ++v) {
+    for (unsigned j = 0; j < N; ++j) {
+      st_policy_t **group = ((j / 5u + v) % 3u) ? matching : missing;
+      bool setup = (j / 5u & 1u) != 0;
+      bool proof = (j / 10u & 1u) != 0;
+      sg_verdict_t severity =
+          (v & 1u) && j >= N / 2u ? SG_VERDICT_DENY : SG_VERDICT_REVIEW;
+      sg_effect_rule_t rule =
+          proof ? pipeline_masking_proof_rule(group[0], severity, 15000 + N - j,
+                                              setup)
+          : setup
+              ? pipeline_setup_failure_rule(group[0], severity, 15000 + N - j)
+              : pipeline_failure_rule(group[0], severity, 15000 + N - j);
+      joined[j] = split[j] = rule;
+      split[j].first.owner_policy = group[j % 2u];
+    }
+    for (size_t i = 0; i < sizeof source / sizeof source[0]; ++i) {
+      CHECK(shell_dep_graph_parse(source[i], strlen(source[i]), "/project",
+                                  NULL, &retained) == SHELL_DEP_OK);
+      sg_effect_result_t a, b;
+      CHECK(sg_gate_set_effect_rules(gate, joined, N) == SG_OK);
+      CHECK(sg_gate_evaluate_effects(gate, &retained, SHELL_DEP_OK, &a) ==
+            SG_OK);
+      CHECK(sg_gate_set_effect_rules(gate, split, N) == SG_OK);
+      CHECK(sg_gate_evaluate_effects(gate, &retained, SHELL_DEP_OK, &b) ==
+            SG_OK);
+      CHECK(a.status == b.status);
+      if (a.status != SG_EFFECT_NO_MATCH)
+        CHECK(a.verdict == b.verdict && a.rule_id == b.rule_id &&
+              a.first_owner == b.first_owner &&
+              a.second_owner == b.second_owner);
+    }
+  }
+  sg_gate_free(gate);
+  st_policy_free(limit);
+  for (unsigned j = 0; j < 2; ++j) {
+    st_policy_free(matching[j]);
+    st_policy_free(missing[j]);
+  }
+}
+
 int main(void) {
+  test_pipe_run_differential();
+  test_pipe_run_capacity();
   test_pipe_run_three_selector_eviction();
   test_pipe_run_two_alternating_scopes();
   test_pipe_run_unmodeled_phases();
