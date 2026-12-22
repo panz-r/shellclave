@@ -8246,7 +8246,53 @@ static void bounded_occurrence_chain(void) {
         SHELL_FLOW_NO_POINT);
 }
 
+static void bounded_occurrence_alternatives(void) {
+
+  shell_flow_graph_t graph = {.point_count = 8};
+  const uint8_t labels[] = {7, 0, 7, 7, 7, 7, 7, 7};
+  for (uint16_t i = 0; i < 7; ++i) {
+    graph.points[i].successor_count = 1;
+    graph.points[i].successor[0] = i + 1u;
+  }
+  graph.points[1].successor_count = 2;
+  graph.points[1].successor[1] = 4;
+  graph.points[3].successor[0] = 6;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 4) == 7);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 5) ==
+        SHELL_FLOW_NO_POINT);
+}
+
+static void bounded_occurrence_cycles(void) {
+
+  shell_flow_graph_t graph = {.point_count = 7};
+  const uint8_t labels[] = {0, 11, 0, 0, 11, 11, 11};
+  for (uint16_t i = 0; i < 6; ++i) {
+    graph.points[i].successor_count = 1;
+    graph.points[i].successor[0] = i + 1u;
+  }
+  graph.points[3].successor_count = 2;
+  graph.points[3].successor[1] = 2;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 1, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 3) == 6);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 4) ==
+        SHELL_FLOW_NO_POINT);
+  graph.points[3].successor[1] = 1;
+  shell_flow_forward_index(&graph, 1, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 8) == 1);
+}
+
 int main(void) {
+  bounded_occurrence_cycles();
+  bounded_occurrence_alternatives();
   bounded_occurrence_chain();
   pipeline_masking_grade_not_completion();
   pipeline_masking_grade_negation();
