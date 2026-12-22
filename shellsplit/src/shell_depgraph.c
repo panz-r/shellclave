@@ -34394,8 +34394,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     if (group < 0 || group_node[group] == UINT32_MAX)
       continue;
     uint32_t content_length = hd->content_end_pos - hd->content_start_pos;
-    dep_record_group_input_setup(&group_exec[group],
-                                 &unsupported_status_setup[group], false);
     const char *content = content_length ? cmd + hd->content_start_pos : NULL;
     uint32_t document = UINT32_MAX;
     uint32_t marker_start = marker->start;
@@ -34407,6 +34405,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                         : SHELL_DEP_DOC_FLAG_NONE;
     if (hd->literal)
       flags |= SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
+    bool certified =
+        dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
+        dep_status_literal_input(SHELL_DOC_HEREDOC, flags, content,
+                                 content_length, target_fd);
+    dep_record_group_input_setup(&group_exec[group],
+                                 &unsupported_status_setup[group], certified);
     if (!add_document_read(out, max_nodes, max_edges, group_node[group],
                            SHELL_DOC_HEREDOC, hd->delimiter, hd->delimiter_len,
                            content, content_length, target_fd, flags,

@@ -316,3 +316,16 @@ check_pipeline(+o 0 [=[{ read -r line && [[ "$line" == "one two" ]]; } <<<"one t
 check_pipeline(+o 0 [=[if read -r line; then [[ "$line" == condition ]]; else false; fi <<<condition]=])
 check_pipeline(+o 0 [=[case build in build) read -r line && [[ "$line" == build ]];; esac <<<build]=])
 check_pipeline(+o 0 [=[! { false; } <<<literal]=])
+
+# The literal group body and tab stripping use the same Bash document.
+check_pipeline(+o 0 [=[{ read -r line && [[ "$line" == '$literal' ]]; } <<-'EOF'
+	$literal
+	EOF
+]=])
+check_pipeline(+o 0 [=[case build in build) read -r line && [[ "$line" == build ]];; esac <<'EOF'
+build
+EOF
+]=])
+check_pipeline(+o 0 [=[case skipped in build) false;; esac <<'EOF'
+EOF
+]=])

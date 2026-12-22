@@ -2862,7 +2862,9 @@ static void compact_routes(void) {
        17, 19},
       {"case build in build) verify;; esac >log && deploy", 11, 12},
       {"case release in build) verify;; esac <<<data", 4, 3},
+      {"case release in build) verify;; esac <<'EOF'\nEOF\n", 4, 3},
       {"{ { verify; } <<<data; inspect; }", 11, 12},
+      {"{ { verify; } <<'EOF'\ntext\nEOF\ninspect; }", 11, 12},
       {"case release in build) ;; esac >log", 4, 3},
       {"case \"$mode\" in build) verify;; release) inspect;; esac >log && "
        "deploy",
@@ -2935,6 +2937,24 @@ static void compact_routes(void) {
 
 /* A later substitution suspends the outer parse between setup admission
  * and publication of its compound census. The evidence must survive it. */
+static void resumed_literal_group_setup(void) {
+  const char source[] = "{ verify; } <<'EOF'\ntext\nEOF\ninspect \"$(probe)\"";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned groups = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type == SHELL_NODE_GROUP) {
+      CHECK(node->group.status_stage_count == 1);
+      CHECK(node->group.status_file_redirections);
+      ++groups;
+    }
+  }
+  CHECK(groups == 1);
+}
+
 static void resumed_compound_setup(void) {
   static const char *scripts[] = {
       "if verify; then inspect; fi >log 2>&1; inspect \"$(probe)\"",
@@ -3008,9 +3028,20 @@ static void negated_file_setup(void) {
       {"! case a in a) inspect;& b) verify;& c) ;; esac 9>>log 8>&9-", true,
        true},
       {"{ verify; } <<<data", false, false},
+      {"{ verify; } <<'EOF'\ntext\nEOF\n", false, false},
       {"if probe; then verify; else inspect; fi <<<data", false, false},
+      {"if probe; then verify; else inspect; fi <<'EOF'\ntext\nEOF\n", false,
+       false},
       {"! { verify; } 9<<<data", true, false},
+      {"! if probe; then verify; else inspect; fi <<'EOF'\ntext\nEOF\n", true,
+       false},
       {"! case a in a) inspect;& b) verify;& c) ;; esac <<<data", true, true},
+      {"case a in a) inspect;;& b) probe;; a) verify;; esac "
+       "<<'EOF'\ntext\nEOF\n",
+       false, false},
+      {"case build in build) verify;; esac <<-'EOF'\n\t$literal\n\tEOF\n",
+       false, false},
+      {"! case build in build) verify;; esac <<'EOF'\nEOF\n", true, false},
       {"! { verify; } >log 2>&1", true, false},
       {"! if probe; then verify; else inspect; fi 2<config 0<&2-", true, false},
       {"! case build in build) verify;; esac >log 1>&-", true, false},
@@ -3175,7 +3206,7 @@ static void uncertified_compounds(void) {
       "{ { verify; } 0<&9; } 9<config && deploy",
       "{ verify; } 9<input 9<&9- && deploy",
       "{ verify; } 9<input {holder}<&9 && deploy",
-      "{ verify; } <<'EOF' && deploy\ntext\nEOF\n",
+      "{ verify; } <<EOF && deploy\ntext\nEOF\n",
       "{ verify <<<\"$payload\"; } && deploy",
       "{ verify <<<data >receipt; } && deploy",
       "{ verify; } >log <<<data && deploy",
@@ -4813,6 +4844,7 @@ int main(void) {
   unsupported_predicate_setup();
   nested_local_predicate();
   unknown_local_predicates();
+  resumed_literal_group_setup();
   resumed_compound_setup();
   negated_file_setup();
   compact_group_descriptor_setups();

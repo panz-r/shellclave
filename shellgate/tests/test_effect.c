@@ -295,6 +295,8 @@ static void test_declared_stdin_classes(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "{ worker --batch; } <<<params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } <<'EOF'\nparams\nEOF\n", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ worker --batch; } 9<<<params", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "{ worker --batch; } <<<params; worker --batch",
@@ -5960,6 +5962,8 @@ static void test_fixed_builtin_prior_success(void) {
         0);
   check(gate, "{ true signed; } <<<receipt || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "if true signed; then deploy; fi <<'EOF'\nreceipt\nEOF\n",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "true signed <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "true signed <<<receipt || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
@@ -6399,6 +6403,8 @@ static void test_setup_umask_policy(void) {
                                             SHELL_FEAT_CONDITIONALS)) == SG_OK);
   check_with_limits(gate, "umask 000; { emit row; } <<<vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; { emit row; } <<'EOF'\nvault\nEOF\n",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<<vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<'EOF'\nvault\nEOF\n",
