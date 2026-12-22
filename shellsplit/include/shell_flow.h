@@ -775,9 +775,9 @@ uint16_t shell_flow_label_third_distinct_ordered(
 /* Component-scheduled third-distinct query. The index is a full forward
  * closure containing start, which need not be its root. Only paths from
  * start contribute. The ordinary path summary is shared: it converges
- * locally, or transfers in one step when all observed points in a
- * component have the same label. If such a component can violate the
- * budget, an exact point walk can locate the first offending occurrence.
+ * locally, or transfers in one step when all possible histories through
+ * the component can include its labels without going over budget.
+ * A point walk can locate an exact witness when the summary cannot.
  * Disjoint paths do not add to each other's count.
  * No heap storage; O(points + edges), including cyclic components. */
 uint16_t shell_flow_label_third_distinct_components(
