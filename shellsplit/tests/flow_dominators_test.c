@@ -4347,60 +4347,63 @@ static void ordered_document_predicate_routes(void) {
 }
 
 static void predicate_file_setup_points(void) {
-  static const char *const scripts[] = {
-      "[[ -n ready ]] 3>receipt",
-      "(( 0 )) 8<input",
-      "[[ -n ready ]] 9<>state",
-      "(( 0 )) 9>>trace",
-      "[[ -n ready ]] 9<input 0<&9",
-      "(( 0 )) 9<input 3<& 9",
-      "[[ -n ready ]] 9<>state 8<&9 7>&8",
-      "(( 0 )) 9<>state 8>&9 7<&8",
-      "[[ -n ready ]] 9<input 8<&9 9<&-",
-      "(( 0 )) 9>trace 8>&9 9>&-",
-      "[[ -n ready ]] 9<input 8<&9- 0<&8-",
-      "(( 0 )) 9>>trace 8>& 9- 2>&8-",
-      "[[ -n ready ]] 9<input 9<&- 9>receipt 8>&9",
-      "(( 0 )) 9>trace 9>&- 9<input 0<&9",
-      "[[ -n ready ]] <<<\"one two\"",
-      "(( 0 )) 8<<<literal",
-      "[[ -n ready ]] <<'EOF'\n$raw\nEOF\n",
-      "(( 0 )) 9<<-'EOF'\n\tliteral\n\tEOF\n",
-      "[[ -n ready ]] <<<literal >receipt",
-      "(( 0 )) >receipt <<<literal",
-      "[[ -n ready ]] &>receipt <<<literal",
-      "(( 0 )) 8<<<literal 9>>log 7<>config",
-      "[[ -n ready ]] <<'EOF' >receipt\ntext\nEOF\n",
-      "(( 0 )) 9>>trace 8<<-'EOF'\n\t$literal\n\tEOF\n",
-      "[[ -n ready ]] <<<one 8<<<two",
-      "(( 0 )) 8<<<one 9<<<two >receipt",
-      "[[ -n ready ]] <<'ONE' 9<<'TWO'\nfirst\nONE\nsecond\nTWO\n",
-      "(( 0 )) 8<<'ONE' 9<<-'TWO'\nONE\n\tsecond\n\tTWO\n",
-      "[[ -n ready ]] 9<<<side <<'EOF'\nbody\nEOF\n",
-      "(( 0 )) <<'EOF' 9<<<side\nbody\nEOF\n",
-      "[[ -n ready ]] >receipt",
-      "[[ -z ready ]] <config",
-      "(( 1 )) 2>>trace",
-      "(( 0 )) <config >receipt",
-      "[[ -n ready ]] &>receipt",
-      "(( 0 )) &>>trace",
-      "[[ -n ready ]] <>receipt",
-      "(( 0 )) 2<>trace",
-      "[[ -n ready ]] 2<fixture",
-      "(( 0 )) 0>receipt",
-      "[[ -n ready ]] >receipt 2>&1",
-      "(( 0 )) 2<config 0<&2",
-      "(( 1 )) >receipt 1>&-",
-      "[[ -z ready ]] 2<config 2<&-",
-      "[[ -n ready ]] 2<config 0<&2-",
-      "(( 0 )) >>trace 2>&1-",
+  static const struct {
+    const char *source;
+    bool predicate_success;
+  } cases[] = {
+      {"[[ -n ready ]] 3>receipt", true},
+      {"(( 0 )) 8<input", false},
+      {"[[ -n ready ]] 9<>state", true},
+      {"(( 0 )) 9>>trace", false},
+      {"[[ -n ready ]] 9<input 0<&9", true},
+      {"(( 0 )) 9<input 3<& 9", false},
+      {"[[ -n ready ]] 9<>state 8<&9 7>&8", true},
+      {"(( 0 )) 9<>state 8>&9 7<&8", false},
+      {"[[ -n ready ]] 9<input 8<&9 9<&-", true},
+      {"(( 0 )) 9>trace 8>&9 9>&-", false},
+      {"[[ -n ready ]] 9<input 8<&9- 0<&8-", true},
+      {"(( 0 )) 9>>trace 8>& 9- 2>&8-", false},
+      {"[[ -n ready ]] 9<input 9<&- 9>receipt 8>&9", true},
+      {"(( 0 )) 9>trace 9>&- 9<input 0<&9", false},
+      {"[[ -n ready ]] <<<\"one two\"", true},
+      {"(( 0 )) 8<<<literal", false},
+      {"[[ -n ready ]] <<'EOF'\n$raw\nEOF\n", true},
+      {"(( 0 )) 9<<-'EOF'\n\tliteral\n\tEOF\n", false},
+      {"[[ -n ready ]] <<<literal >receipt", true},
+      {"(( 0 )) >receipt <<<literal", false},
+      {"[[ -n ready ]] &>receipt <<<literal", true},
+      {"(( 0 )) 8<<<literal 9>>log 7<>config", false},
+      {"[[ -n ready ]] <<'EOF' >receipt\ntext\nEOF\n", true},
+      {"(( 0 )) 9>>trace 8<<-'EOF'\n\t$literal\n\tEOF\n", false},
+      {"[[ -n ready ]] <<<one 8<<<two", true},
+      {"(( 0 )) 8<<<one 9<<<two >receipt", false},
+      {"[[ -n ready ]] <<'ONE' 9<<'TWO'\nfirst\nONE\nsecond\nTWO\n", true},
+      {"(( 0 )) 8<<'ONE' 9<<-'TWO'\nONE\n\tsecond\n\tTWO\n", false},
+      {"[[ -n ready ]] 9<<<side <<'EOF'\nbody\nEOF\n", true},
+      {"(( 0 )) <<'EOF' 9<<<side\nbody\nEOF\n", false},
+      {"[[ -n ready ]] >receipt", true},
+      {"[[ -z ready ]] <config", false},
+      {"(( 1 )) 2>>trace", true},
+      {"(( 0 )) <config >receipt", false},
+      {"[[ -n ready ]] &>receipt", true},
+      {"(( 0 )) &>>trace", false},
+      {"[[ -n ready ]] <>receipt", true},
+      {"(( 0 )) 2<>trace", false},
+      {"[[ -n ready ]] 2<fixture", true},
+      {"(( 0 )) 0>receipt", false},
+      {"[[ -n ready ]] >receipt 2>&1", true},
+      {"(( 0 )) 2<config 0<&2", false},
+      {"(( 1 )) >receipt 1>&-", true},
+      {"[[ -z ready ]] 2<config 2<&-", false},
+      {"[[ -n ready ]] 2<config 0<&2-", true},
+      {"(( 0 )) >>trace 2>&1-", false},
   };
   static shell_dep_graph_t graph;
-  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     shell_flow_graph_t flow;
     shell_flow_point_set_t reached;
     shell_flow_command_index_t phases;
-    const char *src = scripts[t];
+    const char *src = cases[t].source;
     CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
                                           &graph) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&graph).valid);
@@ -4418,7 +4421,7 @@ static void predicate_file_setup_points(void) {
     CHECK(flow.points[at + 1u].owner == setup->owner);
     CHECK(graph.nodes[setup->owner].cmd.status_file_redirections);
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
-          (t % 2u == 0));
+          cases[t].predicate_success);
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
   }
 }
