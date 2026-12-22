@@ -1787,6 +1787,23 @@ static void test_cleanup_many_singletons(void) {
                  "clear_token B release",
                  prefix, tail) > 0);
   check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 220);
+  CHECK(snprintf(mixed, sizeof mixed,
+                 "%s; %s; clear_token scratch 0; make_token A; make_token B; "
+                 "clear_token B release; if probe; then clear_token A one; "
+                 "else clear_token A two; fi",
+                 prefix, tail) > 0);
+  check(gate, mixed, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(snprintf(mixed, sizeof mixed,
+                 "%s; %s; clear_token scratch 0; make_token A; make_token B; "
+                 "clear_token B release; if probe; then clear_token A one; "
+                 "else probe; fi",
+                 prefix, tail) > 0);
+  check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 220);
+  CHECK(snprintf(mixed, sizeof mixed,
+                 "%s; %s; clear_token scratch 0; clear_token A release; "
+                 "make_token A; make_token B; clear_token B release",
+                 prefix, tail) > 0);
+  check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 220);
   sg_gate_free(gate);
   st_policy_free(key_create);
   for (size_t i = 0; i < 10; ++i)
@@ -5070,6 +5087,12 @@ static void test_declared_key_cleanup(void) {
         "else reserve_job B; release_job B; fi",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "reserve_job A; release_job A; false && reserve_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reserve_job A; reserve_job B; ! release_job A; ! release_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "reserve_job A; reserve_job B; release_job A; "
+        "release_job B <config || release_job B",
         SG_EFFECT_NO_MATCH, 0, 0);
   clean.argument = 0;
   clean.from_end = true;
