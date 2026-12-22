@@ -8970,7 +8970,76 @@ static void test_pipe_setup_failure_opaque_wrapper(void) {
   st_policy_free(commands);
 }
 
+static sg_effect_rule_t pipeline_masking_proof_rule(const st_policy_t *selector,
+                                                    sg_verdict_t verdict,
+                                                    uint64_t id, bool setup) {
+  sg_effect_rule_t rule = pipeline_failure_rule(selector, verdict, id);
+  rule.action = setup ? SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED
+                      : SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED;
+  return rule;
+}
+
+static void test_pipe_proved_raw_masking(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("false");
+  sg_effect_rule_t rule =
+      pipeline_masking_proof_rule(subject, SG_VERDICT_DENY, 3100, false);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3100);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 3100);
+  check(gate, "false | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! false | [[ a != a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3100);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_proved_setup_masking(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("true");
+  sg_effect_rule_t rule =
+      pipeline_masking_proof_rule(subject, SG_VERDICT_DENY, 3101, true);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        3101);
+  check(gate, "[[ a == a ]] | true <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | true <fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 3101);
+  check(gate, "true <fixture | [[ -e candidate ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_masking_grade_winner(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[] = {
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 3102),
+      pipeline_masking_proof_rule(commands, SG_VERDICT_DENY, 3103, false),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3103);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 3103);
+  check(gate, "false | [[ -e probe ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        3102);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 3102);
+  rules[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY_ESCALATE, 3102);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_masking_grade_winner();
+  test_pipe_proved_setup_masking();
+  test_pipe_proved_raw_masking();
   test_pipe_setup_failure_opaque_wrapper();
   test_pipe_setup_failure_installation();
   test_pipe_setup_failure_reuses_ranked_projection();
