@@ -7089,6 +7089,58 @@ static void test_proved_launch_umask(void) {
   CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 6);
   CHECK(!memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "create", 6));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4794);
+
+  check(gate, "if probe; then umask 022; else umask 000; fi; create",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4794);
+  check(gate, "if probe; then umask 022; else umask 077; fi; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* Both arms omit something, but no particular required bit is known
+   * clear on both arms. This action uses individual shared bit proofs. */
+  check(gate, "if probe; then umask 037; else umask 040; fi; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then umask 022; create; else umask 077; create; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4794);
+  check(gate, "probe && umask 022; create", SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate, "umask go=r; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4794);
+  check(gate, "umask go=; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask g=o; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 000; umask g=o; create", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4794);
+  check(gate, "umask 000; umask \"$mode\"; create", SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate, "umask 022 <config && create", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4794);
+  check(gate, "umask 022 <config || create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 000; umask 077 <config || create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4794);
+  check(gate, "umask 077; umask 022 <config || create", SG_EFFECT_NO_MATCH, 0,
+        0);
+
+  check(gate, "false && create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 000; exit 0; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "(umask 000); create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 000 | create", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check(gate, "umask 022; false | [[ a == a ]] && create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4794);
+  check(gate, "umask 022; true | [[ a != a ]] && create", SG_EFFECT_NO_MATCH, 0,
+        0);
+
+  check(gate, "umask 000; probe", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 000; create public", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *private_creator = command_policy("create private");
+  rule.first.owner_policy = private_creator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "umask 022; create private", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4794);
+  check(gate, "umask 022; create \"$classification\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  rule.first.owner_policy = creator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(private_creator);
+
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
