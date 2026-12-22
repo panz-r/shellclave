@@ -1,15 +1,10 @@
 #ifndef SHELL_STATUS_INTERNAL_H
 #define SHELL_STATUS_INTERNAL_H
 
+#include "shell_status.h"
+
 #include <stdbool.h>
 #include <stdint.h>
-
-/* Returning statuses, independent of failure codes and shell termination. */
-enum {
-  SHELL_STATUS_SUCCESS = 1u << 0,
-  SHELL_STATUS_FAILURE = 1u << 1,
-  SHELL_STATUS_EITHER = SHELL_STATUS_SUCCESS | SHELL_STATUS_FAILURE,
-};
 
 /* Caller supplies only returning-status bits. The empty set stays empty. */
 static inline uint8_t shell_status_invert(uint8_t status) {

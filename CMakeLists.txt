@@ -55,6 +55,7 @@ set(SHELLCLAVE_PUBLIC_HEADERS
   shellsplit/include/shell_abstract.h
   shellsplit/include/shell_depgraph.h
   shellsplit/include/shell_flow.h
+  shellsplit/include/shell_status.h
   shellsplit/include/shell_expand.h
   shellsplit/include/shell_interop.h
   shellsplit/include/shell_netstring.h

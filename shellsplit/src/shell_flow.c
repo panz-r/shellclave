@@ -39,9 +39,10 @@ static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
                                                    uint8_t flags,
                                                    uint16_t success,
                                                    uint16_t failure) {
-  if (flags & CONTROL_RETURNS_SUCCESS)
+  uint8_t status = shell_flow_returning_mask(flags);
+  if (status & SHELL_STATUS_SUCCESS)
     control_link(out, stage, success);
-  if (flags & CONTROL_RETURNS_FAILURE)
+  if (status & SHELL_STATUS_FAILURE)
     control_link(out, stage, failure);
 }
 

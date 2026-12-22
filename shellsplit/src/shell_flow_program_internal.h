@@ -99,6 +99,13 @@ static inline uint8_t shell_flow_returning_flags(uint8_t status) {
          ((status & SHELL_STATUS_FAILURE) ? CONTROL_RETURNS_FAILURE : 0);
 }
 
+/* Return the semantic vocabulary rather than exposing the encoding of
+ * control recipe flags to clients or the outgoing-edge scan. */
+static inline uint8_t shell_flow_returning_mask(uint8_t flags) {
+  return ((flags & CONTROL_RETURNS_SUCCESS) ? SHELL_STATUS_SUCCESS : 0) |
+         ((flags & CONTROL_RETURNS_FAILURE) ? SHELL_STATUS_FAILURE : 0);
+}
+
 /* Normalize a producer’s truth: unknown contributes both routes. A
  * pipeline inversion is applied only once, while linking continuations. */
 static inline uint8_t
