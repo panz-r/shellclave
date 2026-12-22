@@ -3417,6 +3417,74 @@ static void test_requested_staging_path(void) {
   st_policy_free(commands);
 }
 
+static void test_requested_file_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("archive_tool unpack *");
+  add_command_pattern(commands, "archive_tool unpack * *");
+  add_command_pattern(commands, "archive_tool unpack");
+  add_command_pattern(commands, "archive_tool list *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *scope = command_policy("archive_tool unpack *");
+  add_command_pattern(scope, "archive_tool unpack * *");
+  add_command_pattern(scope, "archive_tool unpack");
+  st_policy_t *shape = command_policy("archive_tool unpack *");
+  add_command_pattern(shape, "archive_tool unpack * *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("archive_tool"),
+      .operand_prefix = OPERAND_TEXT("--output="),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 161,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_IN_TREE,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1u,
+                .owner_policy = scope,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "archive_tool unpack --output=./stage", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=/project/stage/a/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=stage//./a/.", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "archive_tool unpack --output=stage-other", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 161);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 161);
+
+  check(gate, "archive_tool unpack --output=stage/a/../b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=elsewhere/../stage",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 161);
+  check(gate, "archive_tool unpack --output=stage/.../b", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_tool unpack --output=stage/a..", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_effect_rule_t legacy = rule;
+  legacy.first.kind = SG_EFFECT_COMMAND_FILE_IS;
+  legacy.first.path = "/project/stage/a/../b";
+  legacy.first.path_length = sizeof("/project/stage/a/../b") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &legacy, 1) == SG_OK);
+  check(gate, "archive_tool unpack --output=stage/a/../b", SG_EFFECT_NO_MATCH,
+        0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(scope);
+  st_policy_free(commands);
+}
+
 static void test_required_explicit_environment(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -10261,6 +10329,7 @@ int main(void) {
   test_fresh_file_policy();
   test_keyed_fresh_file();
   test_requested_staging_path();
+  test_requested_file_tree();
   test_required_explicit_environment();
   test_launch_environment_absence();
   test_proved_launch_environment_presence();
