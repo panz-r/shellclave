@@ -653,6 +653,63 @@ static void schedule_nonzero_singleton(void) {
   check_bitmap_schedule(&graph, 42, true);
 }
 
+static void schedule_sparse_chain(void) {
+  shell_flow_graph_t graph = {.point_count = 43};
+  const uint16_t live[] = {2, 8, 17, 26, 42};
+  for (unsigned i = 0; i + 1 < sizeof live / sizeof *live; ++i)
+    graph.points[live[i]] =
+        (shell_flow_point_t){.successor = {live[i + 1]}, .successor_count = 1};
+  graph.points[4] =
+      (shell_flow_point_t){.successor = {17, 42}, .successor_count = 2};
+  check_bitmap_schedule(&graph, 2, true);
+}
+
+static void schedule_reverse_sparse_chain(void) {
+  shell_flow_graph_t graph = {.point_count = 39};
+  const uint16_t live[] = {38, 34, 24, 16, 8, 7, 0};
+  for (unsigned i = 0; i + 1 < sizeof live / sizeof *live; ++i)
+    graph.points[live[i]] =
+        (shell_flow_point_t){.successor = {live[i + 1]}, .successor_count = 1};
+  graph.points[3] =
+      (shell_flow_point_t){.successor = {3, 38}, .successor_count = 2};
+  check_bitmap_schedule(&graph, 38, true);
+}
+
+static void schedule_sparse_diamond(void) {
+  shell_flow_graph_t graph = {.point_count = 43};
+  graph.points[40] =
+      (shell_flow_point_t){.successor = {8, 7}, .successor_count = 2};
+  graph.points[7] = graph.points[8] =
+      (shell_flow_point_t){.successor = {24}, .successor_count = 1};
+  graph.points[24] =
+      (shell_flow_point_t){.successor = {42}, .successor_count = 1};
+  check_bitmap_schedule(&graph, 40, true);
+}
+
+static void schedule_full_bitmap_bytes(void) {
+  shell_flow_graph_t graph = {.point_count = 40};
+  for (uint16_t v = 1; v < graph.point_count; ++v)
+    graph.points[v] =
+        (shell_flow_point_t){.successor = {v - 1u}, .successor_count = 1};
+  check_bitmap_schedule(&graph, 39, true);
+  graph.points[4].successor[1] = 37;
+  graph.points[4].successor_count = 2;
+  check_bitmap_schedule(&graph, 39, true);
+}
+
+static void schedule_bitmap_padding_widths(void) {
+  for (uint16_t n = 9; n <= 16; ++n) {
+    shell_flow_graph_t graph = {.point_count = n};
+    graph.points[0] =
+        (shell_flow_point_t){.successor = {n - 1u}, .successor_count = 1};
+    check_bitmap_schedule(&graph, 0, true);
+    for (uint16_t v = 1; v < n; ++v)
+      graph.points[v] =
+          (shell_flow_point_t){.successor = {v - 1u}, .successor_count = 1};
+    check_bitmap_schedule(&graph, n - 1u, true);
+  }
+}
+
 static void schedule_capacity_tail_cycle(void) {
 
   shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
@@ -7041,6 +7098,11 @@ int main(void) {
   unknown_return_controls();
   fixed_builtin_list_oracle();
   schedule_nonzero_singleton();
+  schedule_sparse_chain();
+  schedule_reverse_sparse_chain();
+  schedule_sparse_diamond();
+  schedule_full_bitmap_bytes();
+  schedule_bitmap_padding_widths();
   schedule_capacity_tail_cycle();
   schedule_capacity_root_cycle();
   schedule_residual_join();
