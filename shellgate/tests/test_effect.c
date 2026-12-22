@@ -8725,7 +8725,55 @@ static void test_pipe_failure_setup_not_return(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_failure_installation_shape(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule =
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 1905);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t bad = rule;
+  bad.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.invalidator = &rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 1905);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_failure_policy_identity(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *false_subject = command_policy("false");
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rules[] = {
+      pipeline_failure_rule(false_subject, SG_VERDICT_REVIEW, 1906),
+      pipeline_failure_rule(worker, SG_VERDICT_DENY, 1907),
+      pipeline_failure_rule(false_subject, SG_VERDICT_NEEDS_REASON, 1908),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "false | [[ a == a ]]; worker | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1907);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 1907);
+  check(gate, "false | [[ a == a ]]; [[ a == a ]] | worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_NEEDS_REASON, 1908);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 1908);
+  sg_gate_free(gate);
+  st_policy_free(false_subject);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_failure_policy_identity();
+  test_pipe_failure_installation_shape();
   test_pipe_failure_setup_not_return();
   test_pipe_failure_unknown_model();
   test_pipe_failure_list_and_reachability();
