@@ -4719,6 +4719,54 @@ static void test_shared_key_route(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
   check(gate, "publish_job A; archive_job C; publish_job B; archive_job B",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
+  check(gate,
+        "if probe; then publish_job A; else archive_job A; fi; "
+        "publish_job B; archive_job C",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const char *only_common = "archive_job X; publish_job B; archive_job A; "
+                            "publish_job A; archive_job Y";
+  sg_effect_result_t one =
+      check(gate, only_common, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
+  CHECK(graph.nodes[one.first_owner].cmd.tokens[0] ==
+        strstr(only_common, "publish_job A"));
+  /* Two slots on one invocation give two labels without exceeding the
+   * dependency edge budget. Only the last second slot can match across roles.
+   */
+  sg_effect_rule_t boundary = rule;
+  sg_effect_operand_model_t boundary_slot = publish;
+  boundary_slot.argument = 2;
+  boundary.second.owner_policy = left;
+  boundary.second.operand_model = &boundary_slot;
+  CHECK(sg_gate_set_effect_rules(gate, &boundary, 1) == SG_OK);
+  char high_key[1800];
+  size_t end = 0;
+  for (unsigned i = 0; i < 33; ++i) {
+    unsigned first = 2u * i, second = first + 1u;
+    if (i == 31) {
+      first = 63;
+      second = 62;
+    }
+    int appended = snprintf(high_key + end, sizeof high_key - end,
+                            "publish_job K%02u K%02u; ", first, second);
+    CHECK(appended > 0 && (size_t)appended < sizeof high_key - end);
+    end += (size_t)appended;
+  }
+  /* Use key 62 to select the second role of the 32nd command (label 64),
+   * and 64 to select the first role of the 33rd command (label 65). */
+  const unsigned keys[] = {62, 64, 66};
+  for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i) {
+    int appended = i == 0 ? snprintf(high_key + end, sizeof high_key - end,
+                                     "publish_job K62 K67")
+                          : snprintf(high_key + end, sizeof high_key - end,
+                                     "publish_job K67 K%02u", keys[i]);
+    CHECK(appended > 0 && (size_t)appended < sizeof high_key - end);
+    sg_effect_result_t plane =
+        check(gate, high_key, i < 2 ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+              i < 2 ? SG_VERDICT_DENY : 0, i < 2 ? 946 : 0);
+    if (i < 2)
+      CHECK(graph.nodes[plane.first_owner].cmd.tokens[0] == high_key + end);
+  }
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t invalid = rule;
   invalid.join = SG_EFFECT_JOIN_SCOPE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
