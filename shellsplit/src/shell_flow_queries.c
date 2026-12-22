@@ -520,6 +520,53 @@ static inline SHELL_NONNULL(1) void flow_label_work_start(
   flow_label_push(work, start);
 }
 
+/* One forward worklist for monotone point transfers. With a component
+ * schedule, queued points outside the current component are marked but
+ * not pushed until that component is entered. Outgoing edges to another
+ * component always descend, so they cannot reopen a finished component. */
+typedef struct {
+  flow_label_work_t work;
+  const shell_flow_components_t *components;
+  uint16_t component;
+} flow_forward_work_t;
+
+static inline SHELL_NONNULL(1) void flow_forward_queue(
+    flow_forward_work_t *state, uint16_t at) {
+  if (state->components && state->components->component[at] != state->component)
+    state->work.queued[at] = true;
+  else
+    flow_label_push(&state->work, at);
+}
+
+static inline SHELL_NONNULL(1) void flow_forward_work_start(
+    flow_forward_work_t *state, uint16_t n, uint16_t start,
+    const shell_flow_components_t *components) {
+  flow_label_work_reset(&state->work, n);
+  state->components = components;
+  /* No route from start can enter a component with a larger ID.
+   * Begin at the component containing the seed, not at graph entry. */
+  state->component = components ? components->component[start] + 1u : 0;
+  flow_forward_queue(state, start);
+}
+
+static inline SHELL_NONNULL(1) uint16_t
+    flow_forward_next(flow_forward_work_t *state) {
+  while (!state->work.count) {
+    if (!state->component)
+      return SHELL_FLOW_NO_POINT;
+    const shell_flow_components_t *components = state->components;
+    uint16_t c = --state->component;
+    for (uint16_t j = components->offsets[c]; j < components->offsets[c + 1u];
+         ++j) {
+      uint16_t at = components->points[j];
+      /* A deferred point already has its queued bit set. */
+      if (state->work.queued[at])
+        state->work.pending[state->work.count++] = at;
+    }
+  }
+  return flow_label_pop(&state->work);
+}
+
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
   uint32_t after = 0;
   for (unsigned i = 0; i < SHELL_UMASK_BIT_COUNT;
@@ -855,26 +902,18 @@ uint16_t shell_flow_label_third_distinct_components(
   shell_flow_point_set_t seen;
   memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
   shell_flow_point_insert(&seen, start);
-  flow_label_work_t work;
-  flow_label_work_reset(&work, graph->point_count);
-  for (uint16_t c = index->count; c; --c) {
-    for (uint16_t j = index->offsets[c - 1u]; j < index->offsets[c]; ++j) {
-      uint16_t at = index->points[j];
-      if (shell_flow_point_contains(&seen, at))
-        flow_label_push(&work, at);
-    }
-    while (work.count) {
-      uint16_t at = flow_label_pop(&work);
-      shell_budget_two_t history = in[at];
-      if (!shell_budget_two_visit(&history, labels[at]))
-        return at;
-      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
-      for (uint16_t e = 0; e < next.count; ++e) {
-        uint16_t to = next.points[e];
-        if (flow_budget_join(in, &seen, to, history) &&
-            index->component[to] == c - 1u)
-          flow_label_push(&work, to);
-      }
+  flow_forward_work_t work;
+  flow_forward_work_start(&work, graph->point_count, start, index);
+  uint16_t at;
+  while ((at = flow_forward_next(&work)) != SHELL_FLOW_NO_POINT) {
+    shell_budget_two_t history = in[at];
+    if (!shell_budget_two_visit(&history, labels[at]))
+      return at;
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+    for (uint16_t e = 0; e < next.count; ++e) {
+      uint16_t to = next.points[e];
+      if (flow_budget_join(in, &seen, to, history))
+        flow_forward_queue(&work, to);
     }
   }
   return SHELL_FLOW_NO_POINT;

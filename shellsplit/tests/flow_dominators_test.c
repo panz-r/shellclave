@@ -5408,6 +5408,28 @@ static shell_flow_env_presence_t last_export(const char *source,
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
 
+static void budget_from_inner_component(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {2, 3}, .successor_count = 2},
+                 {.successor = {4}, .successor_count = 1},
+                 {.successor = {5}, .successor_count = 1}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  uint8_t labels[] = {1, 2, 0, 3, 0, 4};
+  CHECK(shell_flow_label_third_distinct_components(
+            &graph, &schedule.components, 2, labels) == SHELL_FLOW_NO_POINT);
+  labels[4] = 5;
+  CHECK(shell_flow_label_third_distinct_components(&graph, &schedule.components,
+                                                   2, labels) == 5);
+}
+
 static void env_join_and_key_isolation(void) {
   CHECK(last_export("if probe; then export TRACK=first; else "
                     "export TRACK=second; fi && build",
@@ -5569,6 +5591,7 @@ int main(void) {
   rebound_input_preserves_open_attempt();
   rebound_input_alias_keeps_bytes();
   env_setter_routes();
+  budget_from_inner_component();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
   env_opaque_state_boundaries();
