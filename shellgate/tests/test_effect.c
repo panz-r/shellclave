@@ -9140,7 +9140,76 @@ static void test_pipe_masking_proof_installation(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_run_duplicate_id_validation(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t saved =
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4110);
+  CHECK(sg_gate_set_effect_rules(gate, &saved, 1) == SG_OK);
+  sg_effect_rule_t repeated[] = {
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4111),
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4111),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, repeated, 2) == SG_ERR_INVALID);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4110);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_id_order(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[24];
+  for (size_t j = 0; j < sizeof rules / sizeof rules[0]; ++j)
+    rules[j] = pipeline_failure_rule(commands, SG_VERDICT_DENY, 4200 + 23u - j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 24) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4200);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4200);
+  check(gate, "false | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_proved_id_order(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rules[32];
+  for (size_t j = 0; j < sizeof rules / sizeof rules[0]; ++j)
+    rules[j] = pipeline_masking_proof_rule(commands, SG_VERDICT_DENY,
+                                           4300 + 31u - j, false);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 32) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4300);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4300);
+  check(gate, "false | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_trailing_different_scope(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *miss = command_policy("worker");
+  st_policy_t *hit = command_policy("false");
+  enum { N = 72 };
+  sg_effect_rule_t rules[N];
+  for (size_t j = 0; j < N; ++j)
+    rules[j] = pipeline_failure_rule(j < N - 1 ? miss : hit, SG_VERDICT_DENY,
+                                     4400 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, N) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4400 + N - 1);
+  check(gate, "false | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(miss);
+  st_policy_free(hit);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_run_trailing_different_scope();
+  test_pipe_run_proved_id_order();
+  test_pipe_run_id_order();
+  test_pipe_run_duplicate_id_validation();
   test_pipe_masking_proof_installation();
   test_pipe_masking_grade_ignores_nonmatching_argv();
   test_pipe_masking_grade_repeated_selectors();
