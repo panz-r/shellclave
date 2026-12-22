@@ -392,10 +392,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
-  if (output_open_kind(r->first.kind))
+  if (output_open_kind(r->first.kind)) {
+    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
+      return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+             !r->join && valid_clause(&r->second);
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            unary_effect_rule(r);
+  }
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -573,7 +577,9 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (output_open_kind(rule->first.kind))
-    return SG_FLOW_OUTPUT_OPEN;
+    return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
+               ? SG_FLOW_OUTPUT_OPEN | SG_FLOW_PRIOR
+               : SG_FLOW_OUTPUT_OPEN;
   if (umask_kind(rule->first.kind))
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
@@ -3178,16 +3184,71 @@ static SHELL_NONNULL(1, 2, 3) prior_success_trace_t *prior_trace_for(
   return &traces->entry[slot];
 }
 
-/* flow is NULL when Shellsplit could not certify the graph shape. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
-    eval_prior_success(const sg_effect_step_t *step, const shell_dep_graph_t *g,
-                       const shell_flow_graph_t *flow, uint32_t *visits,
-                       sg_effect_result_t *best, int *rank,
-                       prior_success_traces_t *traces,
-                       prior_success_results_t *results,
-                       command_subject_index_t *subjects) {
+typedef struct {
+  uint16_t by_owner[SHELL_DEP_MAX_NODES];
+  uint16_t unmodeled;
+  bool any;
+} setup_open_targets_t;
+
+/* Bind one edge to each reached setup using the same scope projection as
+ * unary open rules. Unknown scope or owner is still a possible target.
+ * Unmodeled candidates cannot be discharged by a graph proof. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const shell_flow_command_index_t *phases, setup_open_index_t *opens,
+    command_subject_index_t *subjects, setup_open_targets_t *targets) {
+  memset(targets->by_owner, 0xff, graph->node_count * sizeof(uint16_t));
+  targets->unmodeled = UINT16_MAX;
+  targets->any = false;
+  index_setup_opens(graph, phases, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    uint16_t i = opens->edges[j];
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    uint8_t owner = (uint8_t)edge->from;
+    if (targets->by_owner[owner] != UINT16_MAX ||
+        (clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
+         output_edge_appends(edge)) ||
+        cached_open_scope(graph, opens, clause, j) == FACT_NO)
+      continue;
+    if (clause->owner_policy) {
+      sg_error_t error = SG_OK;
+      fact_truth_t subject = memoized_command_test(
+          subjects, &graph->nodes[owner], clause->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+    }
+    if (opens->phase_truth[j] != FACT_YES) {
+      targets->unmodeled = i;
+      break;
+    }
+    targets->by_owner[owner] = i;
+    targets->any = true;
+  }
+  return SG_OK;
+}
+
+/* flow and phases are NULL when Shellsplit could not certify the shape.
+ * Phases are needed only for a setup-target query. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
+    const sg_effect_step_t *step, const shell_dep_graph_t *g,
+    const shell_flow_graph_t *flow, uint32_t *visits, sg_effect_result_t *best,
+    int *rank, prior_success_traces_t *traces, prior_success_results_t *results,
+    command_subject_index_t *subjects, const shell_flow_command_index_t *phases,
+    setup_open_index_t *opens) {
   const sg_effect_clause_t *target = &step->rule.first;
   const st_policy_t *verifier = step->rule.second.owner_policy;
+  bool open_target = output_open_kind(target->kind);
+  /* Byte routes omit overwritten or closed bindings. Their absence cannot
+   * discharge a strict open obligation, even when there is no edge witness. */
+  if (open_target && !g->output_opens_captured) {
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+             UINT32_MAX);
+    return SG_OK;
+  }
   prior_success_result_t *memo = prior_result_for(results, target, verifier);
   uint8_t witness;
   uint16_t edge;
@@ -3206,8 +3267,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                                .subjects = subjects,
                                .witness = SHELL_FLOW_NO_OWNER,
                                .edge = UINT16_MAX};
+    setup_open_targets_t targets;
+    if (open_target) {
+      if (g->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += g->edge_count;
+      sg_error_t error = project_setup_open_targets(g, target, phases, opens,
+                                                    subjects, &targets);
+      if (error != SG_OK)
+        return error;
+      if (targets.unmodeled != UINT16_MAX) {
+        q.edge = targets.unmodeled;
+        q.witness = (uint8_t)g->edges[q.edge].from;
+      } else if (targets.any) {
+        q.open_edges = targets.by_owner;
+      }
+    }
     q.visit_base = *visits;
-    if (flow) {
+    if (flow && (!open_target || q.open_edges) &&
+        q.witness == SHELL_FLOW_NO_OWNER) {
       prior_success_trace_t *trace = prior_trace_for(traces, verifier, flow);
       sg_error_t error = prior_success_replay(&q, trace);
       if (error != SG_OK)
@@ -3217,7 +3295,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         if (error != SG_OK)
           return error;
       }
-    } else {
+    } else if (!open_target) {
       for (uint32_t i = 0; i < g->node_count; ++i) {
         const shell_dep_node_t *node = &g->nodes[i];
         if (node->type != SHELL_NODE_CMD ||
@@ -5271,8 +5349,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       commands_indexed = true;
     }
     if (queries & SG_FLOW_PRIOR) {
-      error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
-                                 &best, &rank, &traces, &results, &subjects);
+      error =
+          eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
+                             &best, &rank, &traces, &results, &subjects,
+                             commands_indexed ? &commands : NULL, &setup_opens);
       if (error != SG_OK)
         return error;
       continue;

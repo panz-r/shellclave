@@ -293,7 +293,8 @@ typedef enum {
    * This checks the requested lexical operand, not on-disk containment,
    * filesystem identity, permissions, symlinks or utility behavior. */
   SG_EFFECT_COMMAND_FILE_IN_TREE,
-  /* Unary DENY_IF or RESTRICT_ON_MATCH. A retained output pathname open
+  /* Unary DENY_IF or RESTRICT_ON_MATCH, or a REQUIRE_PRIOR_SUCCESS
+   * target. A retained output pathname open
    * at a reached descriptor-setup phase, not a byte route or proof that
    * the open actually runs or succeeds. The NONAPPEND form excludes
    * append opens. Source evaluation requests output-open capture; retained
@@ -457,6 +458,11 @@ typedef enum {
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,
    * not a runtime guarantee or executable identity check.
+   * An OUTPUT_OPEN[_NONAPPEND] first clause tests routes to descriptor
+   * setup, before the owning invocation or compound body. Its optional
+   * owner policy filters the setup owner. Possible in-scope opens with
+   * no modeled phase are unproved. Without retained output-open capture
+   * the rule contributes UNKNOWN even when no edge can be reported.
    * Alternatively both clauses are COMMAND_KEY, with no join. Every
    * selected invocation of the first command must follow a raw successful
    * return from the second with the same declared byte key on each modeled
