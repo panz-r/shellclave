@@ -295,6 +295,25 @@ uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
   return flow_owner_next(index->invoked, start);
 }
 
+void shell_flow_pipeline_masked_failures(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
+  memset(out->bits, 0, sizeof out->bits);
+  for (uint16_t j = 0; j < commands->failure_count; ++j) {
+    const shell_flow_point_t *failure = &graph->points[commands->failure[j]];
+    uint8_t owner = failure->owner;
+    if (!shell_dep_pipeline_invocation(&dep->nodes[owner].cmd))
+      continue;
+    /* The emitter connects a certified member's raw return directly to
+     * its aggregate status. This is not a reachability query to any
+     * later pipeline (an ordinary command can precede one in a list). */
+    const shell_flow_point_t *completion =
+        &graph->points[failure->successor[0]];
+    if (completion->returning_status & SHELL_STATUS_SUCCESS)
+      shell_flow_owner_insert(out, owner);
+  }
+}
+
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *roots,
                                   const shell_flow_point_set_t *cuts,

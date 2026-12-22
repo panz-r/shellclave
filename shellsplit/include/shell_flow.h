@@ -460,6 +460,18 @@ static inline SHELL_NONNULL(1) bool shell_flow_command_is_invoked(
 uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
                                         uint8_t start) SHELL_NONNULL(1);
 
+/* Replace out with direct pipeline invocation owners whose reached raw
+ * failure can produce a successful completion of that same pipeline.
+ * dep and graph are the unchanged result pair from successful flow
+ * construction, and commands is its entry-reached phase index. Storage
+ * must not overlap. Ordinary commands, unreachable failures, descriptor
+ * setup failures and recovery after completion do not contribute.
+ * O(reached raw failures), no heap allocation or second graph walk. */
+void shell_flow_pipeline_masked_failures(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
  * Only owners in the supplied command-phase index have initialized facts. */

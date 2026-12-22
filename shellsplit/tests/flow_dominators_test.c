@@ -8035,7 +8035,54 @@ static void pipeline_failure_owner_iterator(void) {
   }
 }
 
+static void expect_pipeline_masked_failure(const char *source,
+                                           const char *selected) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t index;
+  shell_flow_owner_set_t owners;
+  memset(&owners, 0xff, sizeof owners);
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &index);
+  shell_flow_pipeline_masked_failures(&dep, &flow, &index, &owners);
+  uint8_t v = shell_flow_owner_next(&owners, 0);
+  if (!selected) {
+    CHECK(v == SHELL_FLOW_NO_OWNER);
+  } else {
+    CHECK(v != SHELL_FLOW_NO_OWNER && v < dep.node_count);
+    CHECK(!strncmp(dep.nodes[v].cmd.tokens[0], selected, strlen(selected)));
+    CHECK(shell_flow_owner_next(&owners, (uint8_t)(v + 1u)) ==
+          SHELL_FLOW_NO_OWNER);
+  }
+}
+
+static void pipeline_failure_projected_cases(void) {
+  expect_pipeline_masked_failure("false | [[ a == a ]]", "false");
+  expect_pipeline_masked_failure("false | [[ a != a ]]", NULL);
+  expect_pipeline_masked_failure("! false | [[ a != a ]]", "false");
+  expect_pipeline_masked_failure("false | [[ -e fixture ]]", "false");
+  expect_pipeline_masked_failure("worker | [[ a == a ]]", "worker");
+  expect_pipeline_masked_failure("[[ a == a ]] | worker", NULL);
+  expect_pipeline_masked_failure("! [[ a == a ]] | worker", "worker");
+}
+
+static void pipeline_failure_joins_and_setup(void) {
+  expect_pipeline_masked_failure("false; [[ a == a ]] | [[ a == a ]]", NULL);
+  expect_pipeline_masked_failure("[[ a == a ]] | true <fixture", NULL);
+  expect_pipeline_masked_failure("true <fixture | [[ a == a ]]", NULL);
+  expect_pipeline_masked_failure("false <fixture | [[ a == a ]]", "false");
+  expect_pipeline_masked_failure("if false | [[ a != a ]]; then worker; else "
+                                 "proceed; fi",
+                                 NULL);
+}
+
 int main(void) {
+  pipeline_failure_joins_and_setup();
+  pipeline_failure_projected_cases();
   pipeline_failure_owner_iterator();
   pipeline_raw_failure_phase_index();
   status_outcome_point_kinds();
