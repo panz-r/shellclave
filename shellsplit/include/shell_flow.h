@@ -651,7 +651,9 @@ uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
 
 /* Same query with a previously built acyclic order of the intended root's
  * full closure. The order belongs to graph and starts with that root.
- * Labels follow the same contract. Visits each point once; no worklist. */
+ * Labels follow the same contract. Visits each point once, without
+ * carrying reachability through empty histories or using a worklist.
+ * Witness selection need not match the ordinary traversal's order. */
 uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
                                            const shell_flow_order_t *order,
                                            const uint8_t *labels)
@@ -743,8 +745,8 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
 /* Same two-target query using an existing acyclic order of the intended
  * root’s full reached subgraph. Graph and order must be unchanged and refer
  * to the same topology. Every reached point is transferred exactly once
- * unless the query finds a witness sooner. The witness need not match the
- * worklist’s visitation order. */
+ * unless the query finds a witness sooner. An empty history needs no
+ * successor joins. The witness need not match the worklist’s order. */
 uint16_t shell_flow_label_third_distinct_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const uint8_t *labels) SHELL_NONNULL(1, 2, 3);

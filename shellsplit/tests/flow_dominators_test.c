@@ -7305,7 +7305,34 @@ static void conflict_duplicate_component_exit(void) {
                                              labels) == SHELL_FLOW_NO_POINT);
 }
 
+static void late_ordered_budget_labels(void) {
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  for (uint16_t i = 0; i + 1u < graph.point_count; ++i) {
+    graph.points[i].successor_count = 1;
+    graph.points[i].successor[0] = i + 1u;
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t end = graph.point_count - 1u;
+  labels[end - 2u] = 253;
+  CHECK(shell_flow_label_conflict_ordered(&graph, &schedule.order, labels) ==
+        SHELL_FLOW_NO_POINT);
+  labels[end - 1u] = 252;
+  CHECK(shell_flow_label_conflict_ordered(&graph, &schedule.order, labels) ==
+        end - 1u);
+  CHECK(shell_flow_label_third_distinct_ordered(&graph, &schedule.order,
+                                                labels) == SHELL_FLOW_NO_POINT);
+  labels[end] = UINT8_MAX;
+  CHECK(shell_flow_label_third_distinct_ordered(&graph, &schedule.order,
+                                                labels) == end);
+}
+
 int main(void) {
+  late_ordered_budget_labels();
   conflict_duplicate_component_exit();
   conflict_max_label();
   conflict_skips_sibling_component();

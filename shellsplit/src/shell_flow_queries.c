@@ -945,10 +945,12 @@ static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
   uint8_t history = incoming[id];
   if (labels[id]) {
     uint8_t label = (uint8_t)(labels[id] + 1u);
-    if (history != FLOW_ONE_EMPTY && history != label)
+    if (history > FLOW_ONE_EMPTY && history != label)
       return false;
     history = label;
   }
+  if (!history)
+    return true;
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -999,7 +1001,8 @@ uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
                                            const uint8_t *labels) {
   uint8_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
-  in[order->points[0]] = FLOW_ONE_EMPTY;
+  /* The order already excludes unreachable points. Propagate only
+   * nonempty histories rather than carrying reachability a second time. */
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t id = order->points[j];
     if (!flow_label_one_step(graph, id, labels, in, NULL))
@@ -1056,6 +1059,10 @@ shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
     shell_budget_two_t history = in[id];
     if (!shell_budget_two_visit(&history, labels[id]))
       return id;
+    /* Every nonempty history supplies a singleton subset, including
+     * histories already containing a pair. */
+    if (!history.singles.a)
+      continue;
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e)
       shell_budget_two_merge(&in[next.points[e]], history);
