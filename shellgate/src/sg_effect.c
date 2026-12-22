@@ -3190,19 +3190,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   const st_policy_t *verifier = step->rule.second.owner_policy;
   prior_success_result_t *memo = prior_result_for(results, target, verifier);
   uint8_t witness;
+  uint16_t edge;
   if (memo->target) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += memo->spent;
     witness = memo->owner;
+    edge = memo->edge;
   } else {
+    uint32_t before = *visits;
     prior_success_query_t q = {.step = step,
                                .graph = g,
                                .visits = visits,
                                .error = SG_OK,
                                .subjects = subjects,
-                               .visit_base = *visits,
-                               .witness = SHELL_FLOW_NO_OWNER};
+                               .witness = SHELL_FLOW_NO_OWNER,
+                               .edge = UINT16_MAX};
+    q.visit_base = *visits;
     if (flow) {
       prior_success_trace_t *trace = prior_trace_for(traces, verifier, flow);
       sg_error_t error = prior_success_replay(&q, trace);
@@ -3228,12 +3232,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (q.error != SG_OK)
       return q.error;
     witness = q.witness;
-    *memo = (prior_success_result_t){target, verifier,
-                                     (uint16_t)(*visits - q.visit_base),
-                                     UINT16_MAX, witness};
+    edge = q.edge;
+    *memo = (prior_success_result_t){
+        target, verifier, (uint16_t)(*visits - before), edge, witness};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+    consider(best, rank, step, FACT_UNKNOWN,
+             edge == UINT16_MAX ? UINT32_MAX : edge, UINT32_MAX, witness,
              UINT32_MAX);
   return SG_OK;
 }
@@ -5258,19 +5263,19 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
+    /* Raw invocation prior-success needs only its cut trace. Setup
+     * targets additionally bind to the shared reached-setup census. */
+    if (queries && queries != SG_FLOW_PRIOR && modeled && !commands_indexed) {
+      shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+      shell_flow_command_index_build(&flow, &reached, &commands);
+      commands_indexed = true;
+    }
     if (queries & SG_FLOW_PRIOR) {
       error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
                                  &best, &rank, &traces, &results, &subjects);
       if (error != SG_OK)
         return error;
       continue;
-    }
-    /* Prior-success walks handle their own traversal. All remaining flow
-     * queries use the reachable command phases. */
-    if (queries && modeled && !commands_indexed) {
-      shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
-      shell_flow_command_index_build(&flow, &reached, &commands);
-      commands_indexed = true;
     }
     if (queries & SG_FLOW_PIPE_FAILURE) {
       uint8_t query = step->pipeline_query;
