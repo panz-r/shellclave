@@ -35247,13 +35247,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool setup_in_pipeline =
         execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
-    /* Keep local setup transactions separate from persistent exec changes.
-     * Outside pipelines admit direct resolved invocations and predicates,
-     * not commandless stages or wrappers. */
-    bool direct_setup_owner =
+    /* Local setup is not a persistent exec change. Reuse the resolved
+     * fixed return to admit bounded wrappers even outside pipelines;
+     * opaque wrappers still have no standalone setup certificate. */
+    bool local_setup_owner =
         compound_command ||
-        (effective_builtin && effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         exec_analysis.kind == DEP_EXEC_NONE);
+        (effective_builtin && exec_analysis.kind == DEP_EXEC_NONE &&
+         (effective_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          (command == 0 &&
+           locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
+           dep_builtin_return_wrapper(effective_wrapper))));
     /* Inline input and ordinary redirects use one lexical proof. The
      * fast ordinary-only case still works directly off the token stream. */
     uint32_t first_inline = si;
@@ -35264,7 +35267,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         first_inline < fast->count && execution->owner[first_inline] == si;
     bool file_redirections = setup_foreground && !has_inline_input;
     const bool local_file_bindings =
-        file_redirections && (setup_in_pipeline || direct_setup_owner);
+        file_redirections && (setup_in_pipeline || local_setup_owner);
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35361,18 +35364,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    /* The pipeline reducer still certifies the run and its literal argv.
-     * Here a resolved search can share the same ordered descriptor setup
-     * as a fixed-return wrapper, without assuming the target will succeed. */
-    bool pipeline_setup_owner =
-        has_inline_input && setup_in_pipeline && effective_builtin &&
-        exec_analysis.kind == DEP_EXEC_NONE &&
-        ((locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
-          dep_builtin_return_wrapper(effective_wrapper)) ||
-         dep_pipeline_search_target(effective_wrapper, effective_builtin));
+    /* The pipeline reducer still certifies a resolved external search and
+     * its literal argv. Do not extend that special case to standalone opens. */
     bool input_setup =
-        setup_foreground && (direct_setup_owner || pipeline_setup_owner) &&
-        (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
+        has_inline_input && setup_foreground &&
+        (compound_command || command == 0) &&
+        argv_presence == DEP_ARGV_PRESENT &&
+        (local_setup_owner ||
+         (setup_in_pipeline && effective_builtin &&
+          exec_analysis.kind == DEP_EXEC_NONE &&
+          dep_pipeline_search_target(effective_wrapper, effective_builtin)));
     for (uint32_t fragment = first_inline;
          has_inline_input && fragment < fast->count &&
          execution->owner[fragment] == si;

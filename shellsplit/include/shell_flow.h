@@ -69,8 +69,9 @@ typedef struct {
  * command starts.
  * A certified static file open may precede a local predicate. Its failure
  * skips the predicate and is not inverted by the enclosing !. Standalone
- * predicates and resolved direct invocations can use the same local copies,
- * closes and moves as pipeline stages, following a compatible static open.
+ * predicates, direct invocations and statically wrapped fixed-return
+ * builtins can use the same local copies, closes and moves as pipeline
+ * stages, following a compatible static open or literal input.
  * A certified redirect-only simple command consists solely of its setup
  * point, with ordinary simple-command inversion and no invocation.
  * Under the fixed executor’s default pipefail setting, a certified

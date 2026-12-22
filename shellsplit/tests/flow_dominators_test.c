@@ -3973,7 +3973,6 @@ static void uncertified_compounds(void) {
       "{ { verify; } 2>&1; } >log && deploy",
       "{ verify; } >log 1>&1- && deploy",
       "exec >receipt 2>&1; deploy",
-      "command true >receipt 2>&1 && deploy",
       ">receipt 2>&1 && deploy",
       "{ verify; } >\"$DEST\" && deploy",
       "{ { verify; } 0<&9; } 9<config && deploy",
@@ -4870,6 +4869,23 @@ static void fixed_return_preserves_setup(void) {
   };
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t)
     expect_standalone_fixed_setup(scripts[t], t % 2 == 0, t >= 2);
+  expect_standalone_fixed_setup("command true >receipt 2>&1", true, false);
+  expect_standalone_fixed_setup("builtin false 2>>trace 1>&2", false, false);
+  expect_standalone_fixed_setup("! command -- true <fixture", true, true);
+  expect_standalone_fixed_setup("! builtin false >receipt 2>&1", false, true);
+  expect_standalone_fixed_setup(
+      "builtin command -p command -- true signed >receipt 2>&1", true, false);
+  expect_standalone_fixed_setup("! command -- builtin false row >>trace 2>&1-",
+                                false, true);
+  expect_standalone_fixed_setup("command -- true 2<fixture 0<&2", true, false);
+  expect_standalone_fixed_setup("! builtin false 9<input 8<&9- 0<&8-", false,
+                                true);
+  expect_standalone_fixed_setup("builtin true 8<input 0<&8 8<&- 8<other", true,
+                                false);
+  expect_standalone_fixed_setup("command -p false >receipt 2>&1- 1>new 2>&-",
+                                false, false);
+  expect_standalone_fixed_setup("command true &>>receipt", true, false);
+  expect_standalone_fixed_setup("! builtin false 2<>payload 0<&2", false, true);
 }
 
 static void many_standalone_descriptor_setups(void) {
