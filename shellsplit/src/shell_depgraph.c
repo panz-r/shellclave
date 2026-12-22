@@ -23545,8 +23545,7 @@ typedef struct {
   dep_redirect_t redirect;
   dep_token_t redirect_token;
   dep_token_t target;
-  const char *content;
-  uint32_t content_len;
+  uint32_t input_edge; /* HERESTRING or HEREDOC: edge carrying the input fd. */
 } dep_group_redirect_event_t;
 
 static bool dep_group_event_append(dep_group_redirect_event_t *events,
@@ -34258,7 +34257,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                 (dep_group_redirect_event_t){
                     (uint32_t)(operator_token->start - cmd), group_node[group],
                     UINT32_MAX, DEP_GROUP_EVENT_DUP_OPERAND, redirect,
-                    *operator_token, tokens->tokens[token + 1], NULL, 0}))
+                    *operator_token, tokens->tokens[token + 1], 0}))
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         token += consumes_word && token + 1 < tokens->count ? 2 : 1;
         continue;
@@ -34331,7 +34330,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               (dep_group_redirect_event_t){
                   (uint32_t)(operator_token->start - cmd), group_node[group],
                   document, DEP_GROUP_EVENT_REDIRECT, redirect, *operator_token,
-                  *target, NULL, 0}))
+                  *target, 0}))
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       if (candidate && !unsupported_status_setup[group]) {
         dep_setup_bindings_t bindings =
@@ -34408,8 +34407,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            DEP_REDIRECT_NONE,
                                            {0},
                                            {item->value, item->value_len},
-                                           item->value,
-                                           item->value_len}))
+                                           out->edge_count - 1}))
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     }
   }
@@ -34475,8 +34473,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                          DEP_REDIRECT_NONE,
                                          {0},
                                          {0},
-                                         content,
-                                         content_length}))
+                                         out->edge_count - 1}))
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
   }
 
@@ -34765,7 +34762,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           expansion_word = &event->target;
           expansion_consumer = event->document;
         } else {
-          expansion_token = (dep_token_t){event->content, event->content_len};
+          const shell_dep_doc_t *doc = &out->nodes[event->document].doc;
+          expansion_token = (dep_token_t){doc->value, doc->value_len};
           expansion_word = &expansion_token;
           expansion_consumer = event->document;
           expansion_heredoc = true;
