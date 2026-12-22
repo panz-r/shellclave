@@ -1682,6 +1682,8 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<one 0<&8- 9<<<two", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<aux 0<&8-", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("! [[ a == a ]] | true 9<<<aux 0<&9 9<&-", true,
@@ -1858,6 +1860,9 @@ static void expect_passive_pipeline_setup(const char *source,
 }
 
 static void passive_pipeline_file_setup(void) {
+  expect_passive_pipeline_setup("! [[ a == a ]] | (( 1 )) 8<<<one 0<&8 9<<<two",
+                                SHELL_COMMAND_ARITHMETIC, false,
+                                SHELL_STATUS_EITHER);
   expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 8<<<aux 0<&8",
                                 SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
@@ -2231,6 +2236,10 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | worker 8<<<one 0<&8 9<<<two 7<&9",
+                             true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker 8<<<one 0<&8- 9<<<two | [[ a == a ]]",
+                             false, false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | worker 9<<<aux 0<&9", true, false,
                              SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker 8<<<aux 0<&8- | [[ a == a ]]", false,
@@ -3231,6 +3240,8 @@ static void compact_document_setup_footprint(void) {
 /* Ordered local operations change bindings, not the number of setup phases. */
 static void compact_document_transfer_footprint(void) {
   static const char *const scripts[] = {
+      "worker 8<<<one 0<&8 9<<<two 7<&9-",
+      "worker 8<<<one 0<&8 9<<<two 7<&9 6<<<three 5<&6",
       "worker 8<<<data 0<&8",
       "worker 8<<<data 0<&8-",
       "worker 8<<<data 0<&8 8<&-",
@@ -4241,6 +4252,13 @@ static void fixed_builtin_list_oracle(void) {
 /* An admitted predicate enters its successor only after setup and truth. */
 static void ordered_document_predicate_routes(void) {
   static const char *const scripts[] = {
+      "[[ -n x ]] 8<<<one 0<&8- 9<<'EOF' 7<&9- && next\ntwo\nEOF\n",
+      "(( 1 )) 8<<'EOF' 0<&8- 9<<<two 7<&9 && next\none\nEOF\n",
+      "[[ -n x ]] 9>trace 2>&9 8<<<word 0<&8 && next",
+      "(( 1 )) 9<trace 8<&9- <<<word && next",
+      "[[ -n x ]] 9<>state 8<&9- 0<<<word 7>&8 && next",
+      "[[ -n x ]] 8<<<data 0<&8 9<<<later && next",
+      "[[ -n x ]] 8<<<data 0<&8 9<<'EOF' && next\nlate\nEOF\n",
       "[[ -n x ]] 8<<<word 9<&8 0<&9 9<&- && next",
       "(( 1 )) 9<<<word 8<&9- 0<&8 && next",
       "[[ -n x ]] <<<word 0<&- && next",
@@ -4358,11 +4376,14 @@ static void predicate_file_setup_points(void) {
 }
 
 static void negated_predicate_file_setup(void) {
-  const char *const scripts[] = {
-      "! [[ -z ready ]] <config",    "! (( 0 )) >receipt",
-      "! ! [[ -n ready ]] 2>>trace", "! [[ -z ready ]] >receipt 2>&1",
-      "! (( 0 )) 2<config 0<&2-",    "! [[ -z ready ]] 8<<<word 0<&8",
-      "! (( 0 )) 8<<<word 0<&8-"};
+  const char *const scripts[] = {"! [[ -z ready ]] 8<<<data 0<&8- 9<<<late",
+                                 "! [[ -z ready ]] <config",
+                                 "! (( 0 )) >receipt",
+                                 "! ! [[ -n ready ]] 2>>trace",
+                                 "! [[ -z ready ]] >receipt 2>&1",
+                                 "! (( 0 )) 2<config 0<&2-",
+                                 "! [[ -z ready ]] 8<<<word 0<&8",
+                                 "! (( 0 )) 8<<<word 0<&8-"};
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
@@ -4513,9 +4534,7 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 8<<<first 8<<<second && next",
       "[[ -n x ]] 9<<<first 9<<'EOF' && next\nsecond\nEOF\n",
       "[[ -n x ]] 8<<<first <<<second 8<>path && next",
-      "[[ -n x ]] 8<<<data 0<&8 9<<<later && next",
       "[[ -n x ]] 8<<<data 0<&8 8<<<replacement && next",
-      "[[ -n x ]] 8<<<data 0<&8 9<<'EOF' && next\nlate\nEOF\n",
       "[[ -n x ]] 8<<<data 9>&8 && next",
       "[[ -n x ]] 8<<<data 8<&8- && next",
       "[[ -n x ]] 8<<<data 10<&8 && next",

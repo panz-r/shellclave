@@ -743,10 +743,9 @@ typedef struct {
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
   /* A supported foreground stage with certified pathname opens and optional
-   * local descriptor operations and literal inputs. With local operations,
-   * distinct literal inputs must precede the first copy, move or close and
-   * not overlap a pathname binding in that prefix. Otherwise literal inputs
-   * must not overlap any pathname binding. Path opens admit input, output,
+   * local descriptor operations and literal inputs. Each distinct literal
+   * input needs a fresh slot in source order. A copy, move or close can use
+   * only a binding established before it. Path opens admit input, output,
    * append or read-write on
    * numbered fd 0 through 9, and combined output or append on fd 1 and 2. A
    * combined or read-write redirect can have two bindings for a single file

@@ -7330,6 +7330,23 @@ static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
   return bindings;
 }
 
+/* Advance a mixed setup's ordinary cursor as far as the next document.
+ * The operands and limit borrow the same immutable source. A NULL limit
+ * means the remaining suffix. Each step uses the ordinary setup transfer. */
+static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
+    const char *cmd, const dep_token_list_t *tokens, uint32_t *next,
+    const char *limit, dep_setup_file_access_t *files) {
+  while (*next < tokens->count &&
+         (!limit || tokens->tokens[*next].start < limit)) {
+    dep_redirect_t kind = classify_redirect(&tokens->tokens[*next]);
+    if (kind != DEP_REDIRECT_NONE &&
+        !dep_status_ordered_binding(cmd, tokens, kind, next, true, files))
+      return false;
+    ++*next;
+  }
+  return true;
+}
+
 /* Only a fresh numbered input slot can take a literal document. The
  * history masks survive moves and closes; a later document cannot reuse
  * a prior open's slot. The descriptor journal still owns resource identity. */
@@ -35318,10 +35335,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Install each inline document once before expanding later redirect
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
-    /* Disjoint documents can be folded into the pathname prefix before
-     * the first local operation. Only the rare mixed suffix needs a second
-     * reduction, using the same transfer as the ordinary token walk. */
+    /* The disjoint pathname prefix commutes with earlier documents. From
+     * the first local operation onward, merge the existing document and
+     * ordinary cursors in source order without a materialized event list. */
     bool ordered_inputs = first_local_dup != UINT32_MAX;
+    uint32_t setup_token = first_local_dup;
     dep_setup_file_access_t *input_files =
         ordered_inputs ? &before_local_dup : &files;
     bool input_setup =
@@ -35339,7 +35357,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       bool input_candidate =
           input_setup &&
           (!ordered_inputs ||
-           cmd + document_range->start < tokens->tokens[first_local_dup].start);
+           dep_status_binding_prefix(cmd, tokens, &setup_token,
+                                     cmd + document_range->start, input_files));
       /* Malformed, missing or rejected input must not let a later
        * literal document revive the setup certificate. */
       input_setup = false;
@@ -35405,17 +35424,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                          fd_name_len);
       }
     }
-    if (saw_input && ordered_inputs && input_setup) {
-      for (uint32_t t = first_local_dup; t < tokens->count; ++t) {
-        dep_redirect_t kind = classify_redirect(&tokens->tokens[t]);
-        if (kind != DEP_REDIRECT_NONE &&
-            !dep_status_ordered_binding(cmd, tokens, kind, &t, true,
-                                        input_files)) {
-          input_setup = false;
-          break;
-        }
-      }
-    }
+    if (saw_input && ordered_inputs && input_setup)
+      input_setup = dep_status_binding_prefix(cmd, tokens, &setup_token, NULL,
+                                              input_files);
     if (saw_input)
       node->cmd.status_file_redirections = input_setup;
     if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
