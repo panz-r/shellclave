@@ -1877,8 +1877,23 @@ static SHELL_NONNULL(3, 4) uint32_t
   return owner == node_count ? EFFECT_OWNER_END : owner;
 }
 
-static bool umask_proved(shell_flow_umask_bits_t bits, uint16_t required) {
-  return (bits.set & required) == required;
+/* Derived only from the reached phase projection. A zero intersection
+ * rules out a proof regardless of path or command selector. The setup
+ * union may include phases without an output open, which only admits
+ * extra candidates to the existing edge census. */
+static SHELL_NONNULL(1, 2, 4) uint16_t
+    umask_clear_union(const shell_flow_graph_t *flow, const uint16_t *points,
+                      uint16_t count, const shell_flow_umask_bits_t *owners) {
+  uint16_t bits = 0;
+  for (uint16_t j = 0; j < count; ++j)
+    bits |= owners[flow->points[points[j]].owner].clear;
+  return bits;
+}
+
+static bool umask_can_contribute(shell_flow_umask_bits_t bits,
+                                 uint16_t required, bool proof_only) {
+  return proof_only ? (bits.clear & required) != 0
+                    : (bits.set & required) != required;
 }
 
 static fact_truth_t umask_violation(shell_flow_umask_bits_t bits,
@@ -1898,6 +1913,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
                         sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
   uint16_t required = clause->required_umask;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   sg_error_t error = SG_OK;
   uint32_t next = 0;
   for (;;) {
@@ -1913,7 +1929,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       continue;
     shell_flow_umask_bits_t bits =
         umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
-    if (umask_proved(bits, required))
+    if (!umask_can_contribute(bits, required, proof_only))
       continue;
     fact_truth_t subject =
         memoized_command_test(subjects, node, clause->owner_policy, &error);
@@ -1975,6 +1991,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
                               uint32_t *visits, sg_effect_result_t *best,
                               int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   sg_error_t error = SG_OK;
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -1994,7 +2011,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
         phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN
             ? umask->setup[edge->from]
             : (shell_flow_umask_bits_t){0};
-    if (umask_proved(bits, clause->required_umask))
+    if (!umask_can_contribute(bits, clause->required_umask, proof_only))
       continue;
     fact_truth_t target = FACT_YES;
     if (clause->path) {
@@ -4774,6 +4791,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
   bool umask_indexed = false;
+  uint8_t umask_clear_indexed = 0;
+  uint16_t umask_clear[2];
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
   setup_open_index_t setup_opens;
@@ -4889,8 +4908,33 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
             &umask, plan->setup_umask ? &setup_umask : NULL);
         umask_indexed = true;
       }
+      bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
+      if (step->rule.action == SG_EFFECT_DENY_IF) {
+        unsigned bit = 1u << setup;
+        if (!(umask_clear_indexed & bit)) {
+          umask_clear[setup] =
+              !modeled ? 0
+              : !setup
+                  ? umask_clear_union(&flow, commands.invocation,
+                                      commands.invocation_count, umask.launch)
+              : graph->output_opens_captured
+                  ? umask_clear_union(&flow, commands.setup,
+                                      commands.setup_count, setup_umask.setup)
+                  : 0;
+          umask_clear_indexed |= bit;
+        }
+        if (!(umask_clear[setup] & step->rule.first.required_umask)) {
+          uint32_t charge = setup ? graph->edge_count : graph->node_count;
+          /* Retain the logical charge of an exhaustive miss, without a
+           * repeated owner/edge walk or command policy lookup. */
+          if (charge > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += charge;
+          continue;
+        }
+      }
       bool decided = false;
-      if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
+      if (setup)
         error = eval_required_setup_umask(
             step, graph, modeled ? &commands : NULL,
             modeled ? &setup_umask : NULL, &setup_opens, &subjects, &visits,
