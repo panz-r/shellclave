@@ -59,8 +59,9 @@ typedef struct {
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
  * checked pure numeric arithmetic from a bounded source alphabet.
- * Supported local descriptor operations also apply to trailing setup on a
- * certified compound group, before any body command starts.
+ * Supported local descriptor operations and static here-strings also
+ * apply to trailing setup on a certified compound group, before any body
+ * command starts.
  * A certified static file open may precede a local predicate. Its failure
  * skips the predicate and is not inverted by the enclosing !. Standalone
  * predicates and resolved direct invocations can use the same local copies,

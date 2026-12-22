@@ -34335,12 +34335,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     uint32_t count = scan_group_herestrings(
         cmd, execution->pipeline.group_tail[group].redirect_end,
         &fast->groups[group], items, SHELL_DEP_MAX_EDGES, &complete);
-    if (count) {
-      dep_record_group_input_setup(&group_exec[group],
-                                   &unsupported_status_setup[group], false);
-    }
     if (!complete)
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+    if (count) {
+      bool certified =
+          count == 1 && !unsupported_status_setup[group] &&
+          !group_exec[group].status_file_setup &&
+          dep_status_group_setup_owner(depth, fast->groups[group].kind) &&
+          dep_status_literal_input(SHELL_DOC_HERESTRING,
+                                   SHELL_DEP_DOC_FLAG_NONE, items[0].value,
+                                   items[0].value_len, items[0].target_fd);
+      dep_record_group_input_setup(&group_exec[group],
+                                   &unsupported_status_setup[group], certified);
+    }
     for (uint32_t index = 0; index < count; index++) {
       const dep_group_herestring_t *item = &items[index];
       uint32_t document = UINT32_MAX;

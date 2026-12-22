@@ -293,6 +293,12 @@ static void test_declared_stdin_classes(void) {
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC)) == SG_OK);
   rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_DOCUMENT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "{ worker --batch; } <<<params", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 9<<<params", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "{ worker --batch; } <<<params; worker --batch",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch <<<params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
@@ -5950,6 +5956,10 @@ static void test_fixed_builtin_prior_success(void) {
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
                         SHELL_FEAT_CONDITIONALS | SHELL_FEAT_CASE)) == SG_OK);
+  check(gate, "{ true signed; } <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "{ true signed; } <<<receipt || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "true signed <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "true signed <<<receipt || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
@@ -6387,6 +6397,8 @@ static void test_setup_umask_policy(void) {
                                           ~(SHELL_FEAT_HERESTRING |
                                             SHELL_FEAT_HEREDOC |
                                             SHELL_FEAT_CONDITIONALS)) == SG_OK);
+  check_with_limits(gate, "umask 000; { emit row; } <<<vault", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<<vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<'EOF'\nvault\nEOF\n",

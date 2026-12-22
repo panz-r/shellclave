@@ -310,3 +310,9 @@ check_pipeline(+o 0 [=[if true <<<literal; then true; else false; fi]=])
 check_pipeline(+o 0 [=[{ false; false; } | true]=])
 check_pipeline(-o 1 [=[{ false; false; } | true]=])
 check_pipeline(+o 1 [=[{ true; true; } | false]=])
+
+# Compound here-string input is installed before the condition or body.
+check_pipeline(+o 0 [=[{ read -r line && [[ "$line" == "one two" ]]; } <<<"one two"]=])
+check_pipeline(+o 0 [=[if read -r line; then [[ "$line" == condition ]]; else false; fi <<<condition]=])
+check_pipeline(+o 0 [=[case build in build) read -r line && [[ "$line" == build ]];; esac <<<build]=])
+check_pipeline(+o 0 [=[! { false; } <<<literal]=])
