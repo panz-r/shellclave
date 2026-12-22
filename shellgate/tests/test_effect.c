@@ -8002,6 +8002,68 @@ static void test_output_open_prior_success(void) {
        ++j)
     check_with_limits(gate, ordering_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4820);
+
+  const char *failed_setup_covered[] = {
+      "verify a <input && emit x >tree/out",
+      "verify a >elsewhere && emit x >tree/out"};
+  for (size_t j = 0;
+       j < sizeof failed_setup_covered / sizeof *failed_setup_covered; ++j)
+    check_with_limits(gate, failed_setup_covered[j], &limits,
+                      SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *failed_setup_unproved[] = {
+      "verify a <input; >tree/out", "verify a >elsewhere || emit x >tree/out"};
+  for (size_t j = 0;
+       j < sizeof failed_setup_unproved / sizeof *failed_setup_unproved; ++j)
+    check_with_limits(gate, failed_setup_unproved[j], &limits,
+                      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+
+  check_with_limits(gate, "verify a && emit x >tree/sub/../out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  const char *dynamic_unproved[] = {"emit x >\"$target\"",
+                                    "verify a && emit x >\"$target\"",
+                                    "emit x >tree/sub/../out"};
+  for (size_t j = 0; j < sizeof dynamic_unproved / sizeof *dynamic_unproved;
+       ++j)
+    check_with_limits(gate, dynamic_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4820);
+
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, "emit x >>tree/log", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit x &>>tree/log", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit x &>tree/log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *selected_owner = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.owner_policy = selected_owner;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(gate, "emit public >tree/out", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "emit private >tree/out", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, "emit \"$mode\" >tree/out", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, "verify a && emit \"$mode\" >tree/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(selected_owner);
+
+  sg_effect_rule_t outside = rule;
+  outside.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &outside, 1) == SG_OK);
+  check_with_limits(gate, "emit x >tree/out", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit x >trees/out", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, "verify a && emit x >trees/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);
