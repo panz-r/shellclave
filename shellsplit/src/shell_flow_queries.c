@@ -927,12 +927,21 @@ void shell_flow_env_index_build_scheduled(
 
 enum { FLOW_ONE_EMPTY = 1u, FLOW_ONE_MIXED = UINT8_MAX };
 
-/* Mixed records different alternatives, not necessarily different labels
- * on one path. Only observing a concrete label can expose a conflict.
- * A NULL worklist means callers already arranged topological order. */
+/* Mixed records alternative histories, not two labels on one path. */
+static inline SHELL_NONNULL(1) bool flow_one_join(uint8_t *at,
+                                                  uint8_t history) {
+  uint8_t old = *at;
+  if (old == history || old == FLOW_ONE_MIXED ||
+      (history <= FLOW_ONE_EMPTY && old))
+    return false;
+  *at = old <= FLOW_ONE_EMPTY ? history : FLOW_ONE_MIXED;
+  return true;
+}
+
+/* A NULL worklist means callers already arranged topological order. */
 static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
     const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
-    uint8_t *incoming, flow_label_work_t *work) {
+    uint8_t *incoming, flow_scheduled_work_t *work) {
   uint8_t history = incoming[id];
   if (labels[id]) {
     uint8_t label = (uint8_t)(labels[id] + 1u);
@@ -943,31 +952,46 @@ static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
-    uint8_t old = incoming[to];
-    if (old == history || old == FLOW_ONE_MIXED ||
-        (history == FLOW_ONE_EMPTY && old))
-      continue;
-    /* Each entry rises at most three times: empty, one label, mixed. */
-    incoming[to] = old <= FLOW_ONE_EMPTY ? history : FLOW_ONE_MIXED;
-    if (work)
-      flow_label_push(work, to);
+    if (flow_one_join(&incoming[to], history) && work)
+      flow_scheduled_queue(work, to);
   }
   return true;
 }
 
-uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
-                                   uint16_t start, const uint8_t *labels) {
+static inline SHELL_NONNULL(1, 4) uint16_t
+    flow_label_conflict_work(const shell_flow_graph_t *graph,
+                             const shell_flow_components_t *index,
+                             uint16_t start, const uint8_t *labels) {
   uint8_t in[SHELL_FLOW_MAX_POINTS];
-  flow_label_work_t work;
+  flow_scheduled_work_t work;
   memset(in, 0, graph->point_count * sizeof(*in));
   in[start] = FLOW_ONE_EMPTY;
-  flow_label_work_start(&work, graph->point_count, start);
-  while (work.count) {
-    uint16_t id = flow_label_pop(&work);
-    if (!flow_label_one_step(graph, id, labels, in, &work))
-      return id;
+  flow_scheduled_work_start(&work, graph->point_count, start, index);
+  uint16_t id;
+  if (!index) {
+    while (work.work.count) {
+      id = flow_label_pop(&work.work);
+      if (!flow_label_one_step(graph, id, labels, in, &work))
+        return id;
+    }
+  } else {
+    while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
+      if (!flow_label_one_step(graph, id, labels, in, &work))
+        return id;
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
+                                   uint16_t start, const uint8_t *labels) {
+  return flow_label_conflict_work(graph, NULL, start, labels);
+}
+
+uint16_t
+shell_flow_label_conflict_components(const shell_flow_graph_t *graph,
+                                     const shell_flow_components_t *index,
+                                     uint16_t start, const uint8_t *labels) {
+  return flow_label_conflict_work(graph, index, start, labels);
 }
 
 uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,

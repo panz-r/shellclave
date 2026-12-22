@@ -277,6 +277,8 @@ static void check_four_point_labels(const shell_flow_graph_t *g,
   shell_flow_order_t order;
   shell_flow_forward_index(g, start, &reached);
   shell_flow_order_build(g, &reached, &order);
+  shell_flow_components_t components;
+  shell_flow_components_build(g, &reached, &components);
   for (unsigned sample = 0; sample < 81; ++sample) {
     unsigned code = sample;
     uint8_t label[4];
@@ -313,6 +315,11 @@ static void check_four_point_labels(const shell_flow_graph_t *g,
       CHECK(!conflict[0] && !conflict[1] && !conflict[2] && !conflict[3]);
     else
       CHECK(got < 4 && conflict[got]);
+    uint16_t scheduled =
+        shell_flow_label_conflict_components(g, &components, start, label);
+    CHECK((scheduled == SHELL_FLOW_NO_POINT) == (got == SHELL_FLOW_NO_POINT));
+    if (scheduled != SHELL_FLOW_NO_POINT)
+      CHECK(scheduled < 4 && conflict[scheduled]);
     if (order.acyclic) {
       uint16_t ordered = shell_flow_label_conflict_ordered(g, &order, label);
       CHECK((ordered == SHELL_FLOW_NO_POINT) == (got == SHELL_FLOW_NO_POINT));

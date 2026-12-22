@@ -657,6 +657,13 @@ uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
                                            const uint8_t *labels)
     SHELL_NONNULL(1, 2, 3);
 
+/* Same query with a component index of a full forward closure containing
+ * start. Only paths from start contribute; any actual second-label witness
+ * may be returned. The index and graph must remain unchanged. */
+uint16_t shell_flow_label_conflict_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    uint16_t start, const uint8_t *labels) SHELL_NONNULL(1, 2, 4);
+
 typedef struct {
   uint16_t immediate[SHELL_FLOW_MAX_POINTS];
   uint16_t preorder[SHELL_FLOW_MAX_POINTS];
