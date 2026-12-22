@@ -9255,7 +9255,52 @@ static void test_pipe_run_grade_boundary(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_run_nonpipeline_boundary(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *peer = command_policy("peer");
+  sg_effect_rule_t rules[] = {
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4800),
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4801),
+      {.id = 4802,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_RESTRICT_ON_MATCH,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = peer}},
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4803),
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 4804),
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5) == SG_OK);
+  check(gate, "false | [[ a == a ]]; peer", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4802);
+  check(gate, "false | [[ a == a ]]; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4800);
+  sg_gate_free(gate);
+  st_policy_free(peer);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_unmodeled_phases(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rules[24];
+  for (size_t j = 0; j < 24; ++j)
+    rules[j] =
+        j < 12 ? pipeline_masking_proof_rule(worker, SG_VERDICT_DENY, 4900 + j,
+                                             true)
+               : pipeline_setup_failure_rule(worker, SG_VERDICT_DENY, 4900 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 24) == SG_OK);
+  check(gate, "worker <fixture | peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4912);
+  check(gate, "worker | peer <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_run_unmodeled_phases();
+  test_pipe_run_nonpipeline_boundary();
   test_pipe_run_grade_boundary();
   test_pipe_run_phase_boundary();
   test_pipe_run_rank_boundary();
