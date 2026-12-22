@@ -7542,7 +7542,39 @@ static void find_target_capacity(void) {
   CHECK(shell_flow_find_reached(&graph, last, &targets) == last);
 }
 
+static void find_target_small_oracle(void) {
+  static const uint8_t masks[] = {0, 1, 2, 4, 8, 3, 5, 9, 6, 10, 12};
+  shell_flow_graph_t graph = {.point_count = 4};
+  for (unsigned sample = 0; sample < 14641; ++sample) {
+    unsigned code = sample;
+    for (uint16_t at = 0; at < 4; ++at) {
+      unsigned mask = masks[code % 11u];
+      code /= 11u;
+      graph.points[at].successor_count = 0;
+      for (uint16_t to = 0; to < 4; ++to)
+        if (mask & (1u << to))
+          graph.points[at].successor[graph.points[at].successor_count++] = to;
+    }
+    bool path[4][4] = {0};
+    four_point_paths(&graph, path);
+    for (uint16_t start = 0; start < 4; ++start) {
+      unsigned reachable = 1u << start;
+      for (uint16_t i = 0; i < 4; ++i)
+        if (path[start][i])
+          reachable |= 1u << i;
+      for (unsigned mask = 0; mask < 16; ++mask) {
+        shell_flow_point_set_t targets = {.bits = {(uint8_t)mask}};
+        uint16_t got = shell_flow_find_reached(&graph, start, &targets);
+        unsigned hits = reachable & mask;
+        CHECK(got == SHELL_FLOW_NO_POINT ? !hits
+                                         : got < 4 && (hits & (1u << got)));
+      }
+    }
+  }
+}
+
 int main(void) {
+  find_target_small_oracle();
   find_target_capacity();
   find_target_beyond_loop();
   find_target_ignores_padding();
