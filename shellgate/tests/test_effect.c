@@ -9298,7 +9298,46 @@ static void test_pipe_run_unmodeled_phases(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_run_two_alternating_scopes(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *scope[] = {command_policy("worker"), command_policy("peer")};
+  sg_effect_rule_t rules[36];
+  for (size_t j = 0; j < 36; ++j)
+    rules[j] = pipeline_failure_rule(scope[j % 2u], SG_VERDICT_DENY, 5000 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 36) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false | [[ a == a ]]; peer | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 5001);
+  check(gate, "worker | [[ a == a ]]; peer | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 5000);
+  sg_gate_free(gate);
+  st_policy_free(scope[0]);
+  st_policy_free(scope[1]);
+  st_policy_free(commands);
+}
+
+static void test_pipe_run_three_selector_eviction(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *scope[] = {command_policy("worker"), command_policy("peer"),
+                          command_policy("false")};
+  sg_effect_rule_t rules[51];
+  for (size_t j = 0; j < 51; ++j)
+    rules[j] = pipeline_failure_rule(scope[j % 3u], SG_VERDICT_DENY, 5100 + j);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 51) == SG_OK);
+  check(gate, "false | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 5102);
+  check(gate, "peer | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 5101);
+  check(gate, "true | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  for (unsigned j = 0; j < 3; ++j)
+    st_policy_free(scope[j]);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_run_three_selector_eviction();
+  test_pipe_run_two_alternating_scopes();
   test_pipe_run_unmodeled_phases();
   test_pipe_run_nonpipeline_boundary();
   test_pipe_run_grade_boundary();

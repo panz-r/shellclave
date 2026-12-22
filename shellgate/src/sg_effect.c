@@ -4683,6 +4683,11 @@ typedef struct {
   uint8_t owner;
 } pipeline_failure_memo_t;
 
+typedef struct {
+  pipeline_failure_memo_t entry[2];
+  uint8_t replace;
+} pipeline_failure_cache_t;
+
 /* Each represented rule touches at most the dependency owner bound.
  * Charging its compiled run multiplies bounded counts, not untrusted
  * lengths or a counter that has already accumulated earlier work. */
@@ -4698,10 +4703,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                        const shell_flow_owner_set_t *owners,
                        command_subject_index_t *subjects, uint32_t *visits,
                        sg_effect_result_t *best, int *rank,
-                       pipeline_failure_memo_t *memo, bool proved) {
+                       pipeline_failure_cache_t *cache, bool proved) {
   const st_policy_t *selector = step->rule.first.owner_policy;
+  pipeline_failure_memo_t *memo = NULL;
+  if (cache->entry[0].selector == selector)
+    memo = &cache->entry[0];
+  else if (cache->entry[1].selector == selector)
+    memo = &cache->entry[1];
   uint8_t witness = SHELL_FLOW_NO_OWNER;
-  if (memo->selector == selector) {
+  if (memo) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += memo->spent;
@@ -4723,6 +4733,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         break;
       }
     }
+    memo = &cache->entry[cache->replace];
+    cache->replace ^= 1u;
     *memo = (pipeline_failure_memo_t){selector, (uint16_t)(*visits - before),
                                       witness};
   }
@@ -4755,7 +4767,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   uint8_t pipe_failures_indexed = 0;
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
-  pipeline_failure_memo_t pipeline_failure_memo[SG_PIPE_QUERY_COUNT] = {0};
+  pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
@@ -4845,7 +4857,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
           proved ? &pipe_failures[phase].proved
                  : &pipe_failures[phase].possible;
       error = eval_pipe_failures(step, graph, owners, &subjects, &visits, &best,
-                                 &rank, &pipeline_failure_memo[query], proved);
+                                 &rank, &pipeline_failure_cache[query], proved);
       if (error != SG_OK)
         return error;
       continue;
