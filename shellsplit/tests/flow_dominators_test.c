@@ -8097,7 +8097,70 @@ static void pipeline_failure_joins_and_setup(void) {
       NULL, NULL);
 }
 
+static void pipeline_setup_masked_fixed_tail(void) {
+  expect_pipeline_failure_projections("[[ a == a ]] | true <fixture", NULL,
+                                      NULL);
+  expect_pipeline_failure_projections("! [[ a == a ]] | true <fixture", NULL,
+                                      "true");
+  expect_pipeline_failure_projections("[[ a == a ]] | false <fixture", NULL,
+                                      NULL);
+  expect_pipeline_failure_projections("! [[ a == a ]] | false <fixture",
+                                      "false", "false");
+}
+
+static void pipeline_setup_masked_variable_tail(void) {
+  expect_pipeline_failure_projections("[[ a == a ]] | worker <fixture", NULL,
+                                      NULL);
+  expect_pipeline_failure_projections("! [[ a == a ]] | worker <fixture",
+                                      "worker", "worker");
+  expect_pipeline_failure_projections(
+      "[[ a == a ]] | command -- worker <fixture", NULL, NULL);
+}
+
+static void pipeline_setup_masked_upstream(void) {
+  expect_pipeline_failure_projections("true <fixture | [[ a == a ]]", NULL,
+                                      "true");
+  expect_pipeline_failure_projections("worker <fixture | [[ a == a ]]",
+                                      "worker", "worker");
+  expect_pipeline_failure_projections("worker <fixture | [[ a != a ]]", NULL,
+                                      NULL);
+  expect_pipeline_failure_projections("! true <fixture | [[ a == a ]]", NULL,
+                                      NULL);
+  expect_pipeline_failure_projections("true <fixture | [[ -e probe ]]", NULL,
+                                      "true");
+}
+
+static void pipeline_setup_skips_noninvocations(void) {
+  expect_pipeline_failure_projections(">receipt | [[ a == a ]]", NULL, NULL);
+  expect_pipeline_failure_projections("[[ a == a ]] <fixture | [[ b == b ]]",
+                                      NULL, NULL);
+  expect_pipeline_failure_projections("{ true; } >receipt; "
+                                      "true | [[ a == a ]]",
+                                      NULL, NULL);
+  expect_pipeline_failure_projections("false <fixture; [[ a == a ]] | "
+                                      "[[ b == b ]]",
+                                      NULL, NULL);
+}
+
+static void pipeline_setup_conditional_owner(void) {
+  expect_pipeline_failure_projections(
+      "if [[ -e flag ]]; then true <fixture | [[ a == a ]]; "
+      "else [[ a == a ]] | true <fixture; fi",
+      NULL, "true");
+  expect_pipeline_failure_projections(
+      "if true <fixture | [[ a != a ]]; then worker; else proceed; fi", NULL,
+      NULL);
+  expect_pipeline_failure_projections(
+      "if true <fixture | [[ a == a ]]; then worker; else proceed; fi", NULL,
+      "true");
+}
+
 int main(void) {
+  pipeline_setup_conditional_owner();
+  pipeline_setup_skips_noninvocations();
+  pipeline_setup_masked_upstream();
+  pipeline_setup_masked_variable_tail();
+  pipeline_setup_masked_fixed_tail();
   pipeline_failure_joins_and_setup();
   pipeline_failure_projected_cases();
   pipeline_failure_owner_iterator();
