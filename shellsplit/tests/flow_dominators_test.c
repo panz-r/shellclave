@@ -5012,6 +5012,73 @@ static void fixed_return_chain_size(void) {
                                SHELL_FLOW_EXIT_SUCCESS_ID));
 }
 
+static void expect_standalone_search(const char *source, bool setup,
+                                     bool inverted) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  if (!shell_flow_graph_build(&dep, &flow)) {
+    fprintf(stderr, "missing standalone command search: %s\n", source);
+    CHECK(false);
+  }
+  CHECK(flow.point_count == (setup ? 7u : 6u));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == 1 && phases.success_count == 1);
+  CHECK(phases.setup_count == (unsigned)setup);
+  const shell_flow_point_t *invoke = &flow.points[phases.invocation[0]];
+  const shell_dep_cmd_t *owner = &dep.nodes[invoke->owner].cmd;
+  CHECK(owner->status_search_return &&
+        owner->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
+        owner->status_builtin_return == SHELL_DEP_RETURN_UNPROVED &&
+        owner->status_pipeline == SHELL_DEP_PIPE_STATUS_NONE);
+  CHECK(invoke->successor_count == 2);
+  uint16_t yes =
+      inverted ? SHELL_FLOW_EXIT_FAILURE_ID : SHELL_FLOW_EXIT_SUCCESS_ID;
+  uint16_t no =
+      inverted ? SHELL_FLOW_EXIT_SUCCESS_ID : SHELL_FLOW_EXIT_FAILURE_ID;
+  const shell_flow_point_t *success = &flow.points[invoke->successor[0]];
+  const shell_flow_point_t *failure = &flow.points[invoke->successor[1]];
+  CHECK(success->owner == invoke->owner && failure->owner == invoke->owner);
+  CHECK(success->kind == SHELL_FLOW_RETURN_SUCCESS &&
+        failure->kind == SHELL_FLOW_RETURN_FAILURE);
+  CHECK(success->successor_count == 1 && success->successor[0] == yes);
+  CHECK(failure->successor_count == 1 && failure->successor[0] == no);
+  if (setup) {
+    const shell_flow_point_t *first = &flow.points[phases.setup[0]];
+    CHECK(first->owner == invoke->owner && first->successor_count == 2 &&
+          first->successor[0] == phases.invocation[0] &&
+          first->successor[1] == no);
+  }
+}
+
+static void standalone_search_routes(void) {
+  expect_standalone_search("command worker", false, false);
+  expect_standalone_search("! command -- ./false", false, true);
+  expect_standalone_search("command -p worker", false, false);
+  expect_standalone_search("command -- ./true", false, false);
+  expect_standalone_search("! builtin command -p command -- worker", false,
+                           true);
+  expect_standalone_search("command -- builtin command ./false", false, false);
+  expect_standalone_search("command -- './helper tool' 'two words' \"\"", false,
+                           false);
+  expect_standalone_search("! command worker '[set]*?' --mode fast", false,
+                           true);
+  expect_standalone_search("command -- worker <fixture >receipt", true, false);
+  expect_standalone_search("! command -p worker row &>>receipt", true, true);
+  expect_standalone_search("command -- worker >receipt 2>&1-", true, false);
+  expect_standalone_search("! builtin command worker 9<input 8<&9- 0<&8-", true,
+                           true);
+  expect_standalone_search("command worker 8<input 0<&8 8<&- 8<other", true,
+                           false);
+  expect_standalone_search("command worker 2<>payload 0<&2 &>receipt", true,
+                           false);
+}
+
 static void unknown_return_controls(void) {
   /* No external argv spelling is promoted into a Bash builtin. Query
    * wrappers and genuine pipelines still lack an invocation recipe here. */
@@ -6532,6 +6599,7 @@ int main(void) {
   unreachable_standalone_descriptor_setup();
   fixed_builtin_compound_routes();
   fixed_return_chain_size();
+  standalone_search_routes();
   unknown_return_controls();
   fixed_builtin_list_oracle();
   schedule_capacity_tail_cycle();
