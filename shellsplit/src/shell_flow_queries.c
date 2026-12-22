@@ -436,13 +436,54 @@ void shell_flow_components_build(const shell_flow_graph_t *graph,
       flow_component_search(graph, v, discovery, out, &serial, &members);
 }
 
+/* Once Kahn's queue empties, only remaining vertices have positive
+ * degree. No edge goes from one of them to an emitted vertex: it would
+ * have prevented that vertex's degree from reaching zero. DFS can use
+ * the original edge lists without consulting a residual bitmap. */
+static SHELL_NONNULL(1, 2, 5) void flow_residual_components(
+    const shell_flow_graph_t *graph, const uint16_t *degree, uint16_t total,
+    uint16_t prefix, shell_flow_schedule_t *schedule) {
+  shell_flow_components_t *out = &schedule->components;
+  uint16_t n = graph->point_count, serial = 0, members = 0;
+  uint16_t discovery[SHELL_FLOW_MAX_POINTS];
+
+  /* Park the emitted prefix above the residual's member output. The
+   * member builder uses exactly total - prefix slots below it. */
+  uint16_t *emitted = out->points + (total - prefix);
+  if (prefix)
+    memcpy(emitted, schedule->order.points, prefix * sizeof(*emitted));
+  flow_component_reset(n, discovery, out);
+  for (uint16_t v = 0; v < n; ++v)
+    if (degree[v] && !discovery[v])
+      flow_component_search(graph, v, discovery, out, &serial, &members);
+
+  /* The reverse of the emitted prefix gives sink-first singleton
+   * components. Reverse in place, then assign the corresponding IDs. */
+  for (uint16_t lo = 0; lo < prefix / 2u; ++lo) {
+    uint16_t hi = prefix - 1u - lo;
+    uint16_t v = emitted[lo];
+    emitted[lo] = emitted[hi];
+    emitted[hi] = v;
+  }
+  for (; members < total; ++members) {
+    out->component[out->points[members]] = out->count;
+    out->offsets[++out->count] = members + 1u;
+  }
+}
+
 void shell_flow_schedule_build(const shell_flow_graph_t *graph,
                                const shell_flow_point_set_t *reached,
                                shell_flow_schedule_t *out) {
-  shell_flow_order_build(graph, reached, &out->order);
-  out->acyclic = out->order.acyclic;
-  if (!out->acyclic)
-    shell_flow_components_build(graph, reached, &out->components);
+  uint16_t degree[SHELL_FLOW_MAX_POINTS], total;
+  uint16_t prefix =
+      flow_kahn_prefix(graph, reached, degree, out->order.points, &total);
+  out->acyclic = prefix == total;
+  if (out->acyclic) {
+    out->order.acyclic = true;
+    out->order.count = total;
+  } else {
+    flow_residual_components(graph, degree, total, prefix, out);
+  }
 }
 
 /* Monotone route transfers may revisit a point, but only one pending

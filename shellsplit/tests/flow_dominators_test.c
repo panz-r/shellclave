@@ -558,6 +558,109 @@ static void component_capacity(void) {
     CHECK(index.component[v] == 0);
 }
 
+static void schedule_capacity_tail_cycle(void) {
+
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  for (uint16_t v = 1; v < graph.point_count; ++v)
+    graph.points[v] =
+        (shell_flow_point_t){.successor = {v - 1u}, .successor_count = 1};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {0}, .successor_count = 1};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, graph.point_count - 1u, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  const shell_flow_components_t *index = &schedule.components;
+  CHECK(index->count == graph.point_count);
+  for (uint16_t c = 0; c < index->count; ++c) {
+    CHECK(index->points[c] == c && index->component[c] == c);
+    CHECK(index->offsets[c] == c);
+    CHECK(shell_flow_component_is_cyclic(index, c) == (c == 0));
+  }
+  CHECK(index->offsets[index->count] == graph.point_count);
+}
+
+static void schedule_capacity_root_cycle(void) {
+
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  for (uint16_t v = 0; v < graph.point_count; ++v)
+    graph.points[v] = (shell_flow_point_t){
+        .successor = {(v + 1u) % graph.point_count}, .successor_count = 1};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  const shell_flow_components_t *index = &schedule.components;
+  CHECK(index->count == 1 && index->offsets[1] == graph.point_count);
+  CHECK(shell_flow_component_is_cyclic(index, 0));
+  for (uint16_t v = 0; v < graph.point_count; ++v)
+    CHECK(index->component[v] == 0);
+}
+
+static void schedule_residual_join(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor = {1, 3}, .successor_count = 2},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {1, 4}, .successor_count = 2},
+                 {.successor = {4}, .successor_count = 1}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  const shell_flow_components_t *index = &schedule.components;
+  CHECK(index->count == 4);
+  CHECK(index->component[1] == index->component[2]);
+  CHECK(index->component[4] < index->component[1]);
+  CHECK(index->component[4] < index->component[3]);
+  CHECK(index->component[1] < index->component[0]);
+  CHECK(index->component[3] < index->component[0]);
+  CHECK(!shell_flow_component_is_cyclic(index, index->component[4]));
+}
+
+static void schedule_unreachable_incoming(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {0, 3}, .successor_count = 2},
+                 {.successor = {1, 3}, .successor_count = 2},
+                 {.successor = {1}, .successor_count = 1}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 2, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  const shell_flow_components_t *index = &schedule.components;
+  CHECK(index->count == 3 && index->component[0] == SHELL_FLOW_NO_POINT);
+  CHECK(index->component[3] < index->component[1]);
+  CHECK(index->component[1] < index->component[2]);
+}
+
+static void schedule_parallel_edges(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1, 1}, .successor_count = 2},
+                 {.successor = {2, 2}, .successor_count = 2},
+                 {.successor = {2, 3}, .successor_count = 2}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  const shell_flow_components_t *index = &schedule.components;
+  CHECK(index->count == 4);
+  const uint16_t expected[] = {3, 2, 1, 0};
+  CHECK(!memcmp(index->points, expected, sizeof expected));
+  CHECK(!shell_flow_component_is_cyclic(index, 0));
+  CHECK(shell_flow_component_is_cyclic(index, 1));
+  CHECK(!shell_flow_component_is_cyclic(index, 2));
+}
+
 static void schedule_storage_reuse(void) {
 
   shell_flow_graph_t graph = {
@@ -5499,6 +5602,11 @@ int main(void) {
   fixed_return_chain_size();
   unknown_return_controls();
   fixed_builtin_list_oracle();
+  schedule_capacity_tail_cycle();
+  schedule_capacity_root_cycle();
+  schedule_residual_join();
+  schedule_unreachable_incoming();
+  schedule_parallel_edges();
   schedule_storage_reuse();
   schedule_wide_acyclic_prefix();
   component_cross_edges();
