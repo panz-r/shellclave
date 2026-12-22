@@ -7627,7 +7627,76 @@ static void budget_sparse_exit_consumer(void) {
   check_sparse_budgets(&graph, 0, 0, labels);
 }
 
+static void budget_sparse_interior_observation(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 1, 1, 0, 0, 0, 2, 3};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* The direct bypass exits before the observation, but another route
+   * can visit it and still traverse that same exit. */
+  graph.points[5].successor_count = 1;
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* Repeating the sole observed identity does not spend the budget. */
+  labels[6] = 1;
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
+static void budget_sparse_common_pair(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 1, 2, 0, 3, 0, 0, 3};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  labels[7] = 1;
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* A common ingress label turns the sole observation into the third
+   * distinct target on either branch. */
+  labels[0] = 4;
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
+static void budget_sparse_dense_fallback(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 1, 0, 0, 2, 0, 3, 4};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* Two observation points with the same label require the exact point
+   * solver too: an arbitrary representative need not be visited first. */
+  labels[6] = 2;
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
+static void budget_sparse_internal_roots(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {4, 1, 2, 0, 0, 3, 0, 4};
+  for (uint16_t start = 1; start < graph.point_count; ++start)
+    check_sparse_budgets(&graph, 0, start, labels);
+  /* A start after the entire component has a valid but narrower closure. */
+  check_sparse_budgets(&graph, 7, 7, labels);
+}
+
+static void budget_sparse_label_oracle(void) {
+  const shell_flow_graph_t graph = sparse_budget_graph();
+  uint32_t random = 0x71b76e41u;
+  for (unsigned sample = 0; sample < 2048; ++sample) {
+    uint8_t labels[8];
+    for (unsigned j = 0; j < sizeof labels; ++j)
+      labels[j] = (uint8_t)(next_random(&random) % 5u);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+      if (mode == 1) {
+        memset(labels + 3, 0, 4);
+        labels[3u + next_random(&random) % 4u] =
+            (uint8_t)(1u + next_random(&random) % 4u);
+      } else if (mode == 2) {
+        memset(labels + 3, 0, 4);
+      }
+      check_sparse_budgets(&graph, 0, (uint16_t)(sample % 8u), labels);
+    }
+  }
+}
+
 int main(void) {
+  budget_sparse_label_oracle();
+  budget_sparse_internal_roots();
+  budget_sparse_dense_fallback();
+  budget_sparse_common_pair();
+  budget_sparse_interior_observation();
   budget_sparse_exit_consumer();
   budget_sparse_empty_bridge();
   find_target_small_oracle();
