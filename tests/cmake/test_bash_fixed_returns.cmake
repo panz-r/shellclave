@@ -180,4 +180,11 @@ check_return(0 FALSE "printf old >prior-group; { false; } >prior-group || :; [[ 
 check_return(0 FALSE "false && : >prior-skipped; [[ ! -e prior-skipped ]]")
 check_return(0 TRUE ": >prior-first >missing-dir/prior-fail || :; [[ -e prior-first ]]")
 check_return(0 FALSE "true && : >prior-guarded; [[ -e prior-guarded ]]")
+
+# A failed later open leaves earlier files behind and skips the body.
+# These fixtures record cleanup timing without using an external utility.
+check_return(0 TRUE "{ : >cleanup-body; } >cleanup-open >missing-dir/cleanup-fail || :; [[ -e cleanup-open && ! -e cleanup-body ]]")
+check_return(0 TRUE "{ : >conditional-clean; } >conditional-open >missing-dir/conditional-fail && : >cleanup-and; [[ -e conditional-open && ! -e conditional-clean && ! -e cleanup-and ]]")
+check_return(0 TRUE "{ :; } >unconditional-open >missing-dir/unconditional-fail; : >cleanup-after; [[ -e unconditional-open && -e cleanup-after ]]")
+check_return(0 FALSE ": >cleanup-scope; ! false; [[ -e cleanup-scope ]]")
 file(REMOVE_RECURSE "${fixture}")
