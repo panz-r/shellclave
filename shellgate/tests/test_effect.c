@@ -8006,6 +8006,23 @@ static void test_scoped_output_open(void) {
                     SG_VERDICT_DENY, 4803);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  }
+  large[RULES - 1u].first.kind = SG_EFFECT_OUTPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate, "emit row >>tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 14999);
+  check_with_limits(gate, "emit row >tree/log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 10000);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }

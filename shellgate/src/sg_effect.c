@@ -2146,7 +2146,12 @@ typedef struct {
   const sg_effect_clause_t *scope;
   uint8_t path_truth[SHELL_DEP_MAX_EDGES];
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
+  /* Zero means no eligible witness of the indicated class can be proved. */
+  uint8_t proved_classes, scope_proved_classes;
+  bool scope_proof_ready;
 } setup_open_index_t;
+
+enum { OPEN_CLASS_ANY = 1u, OPEN_CLASS_NONAPPEND = 2u };
 
 /* Both setup consumers share one census. FACT_YES means an explicit
  * output open belongs to a reached setup, not that the open succeeds.
@@ -2157,6 +2162,7 @@ static SHELL_NONNULL(1, 3) void index_setup_opens(
   if (index->ready)
     return;
   index->count = 0;
+  index->proved_classes = 0;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
     effect_fact_t fact;
@@ -2169,10 +2175,13 @@ static SHELL_NONNULL(1, 3) void index_setup_opens(
       continue;
     uint16_t slot = index->count++;
     index->edges[slot] = (uint16_t)i;
-    index->phase_truth[slot] =
-        phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN
-            ? FACT_YES
-            : FACT_UNKNOWN;
+    bool proved =
+        phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN;
+    index->phase_truth[slot] = proved ? FACT_YES : FACT_UNKNOWN;
+    if (proved)
+      index->proved_classes |=
+          OPEN_CLASS_ANY |
+          (output_edge_appends(edge) ? 0u : OPEN_CLASS_NONAPPEND);
   }
   index->ready = true;
 }
@@ -2186,6 +2195,7 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
       !memcmp(index->scope->path, clause->path, clause->path_length))
     return;
   index->scope = clause;
+  index->scope_proof_ready = false;
   memset(index->path_truth, 0, index->count);
 }
 
@@ -2202,6 +2212,31 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     index->path_truth[slot] = 1u + path_test(graph, doc, clause);
   }
   return (fact_truth_t)(index->path_truth[slot] - 1u);
+}
+
+/* Scope proof is derived from the same cached path and phase facts.
+ * Exclude unknown paths only for the proof grade. Model owner policies
+ * are intentionally not part of this cheap prefilter. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    scope_open_classes(const shell_dep_graph_t *graph,
+                       setup_open_index_t *index,
+                       const sg_effect_clause_t *clause) {
+  if (!index->scope_proof_ready) {
+    uint8_t classes = 0;
+    for (uint16_t j = 0; j < index->count; ++j) {
+      if (index->phase_truth[j] != FACT_YES ||
+          cached_open_scope(graph, index, clause, j) != FACT_YES)
+        continue;
+      classes |= OPEN_CLASS_ANY;
+      if (!output_edge_appends(&graph->edges[index->edges[j]])) {
+        classes |= OPEN_CLASS_NONAPPEND;
+        break;
+      }
+    }
+    index->scope_proved_classes = classes;
+    index->scope_proof_ready = true;
+  }
+  return index->scope_proved_classes;
 }
 
 /* A setup point and an explicit open are joint evidence. The conditional
@@ -2221,13 +2256,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   if (proof_only && (!phases || !graph->output_opens_captured))
     return SG_OK;
   index_setup_opens(graph, phases, opens);
-  if (clause->path)
+  bool nonappend = clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  unsigned classes = nonappend ? OPEN_CLASS_NONAPPEND : OPEN_CLASS_ANY;
+  if (proof_only && !(opens->proved_classes & classes))
+    return SG_OK;
+  if (clause->path) {
     prepare_open_scope(opens, clause);
+    if (proof_only && !(scope_open_classes(graph, opens, clause) & classes))
+      return SG_OK;
+  }
   for (uint16_t j = 0; j < opens->count; ++j) {
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
-    if (clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
-        output_edge_appends(edge))
+    if (nonappend && output_edge_appends(edge))
       continue;
     fact_truth_t truth = cached_open_scope(graph, opens, clause, j);
     if (opens->phase_truth[j] < truth)
