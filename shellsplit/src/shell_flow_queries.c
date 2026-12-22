@@ -1035,14 +1035,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
     flow_scheduled_work_t work;
     memset(state, 0, n * sizeof(*state));
     flow_scheduled_work_reset(&work, n, index, true);
-    for (uint16_t id = 0; id < n; ++id) {
-      if (!shell_flow_point_contains(exits, id) ||
-          (index && index->component[id] == SHELL_FLOW_NO_POINT))
-        continue;
-      uint64_t seed = exits_mask & ~shell_flow_label_bit(stop[id], base);
-      if (seed) {
-        state[id] = seed;
-        flow_scheduled_seed(&work, id);
+    /* Most scripts have very few completions. Visit only the set bits
+     * in their bitmap, retaining the flat walk's ascending seed order. */
+    for (unsigned byte = 0; byte < (n + 7u) / 8u; ++byte) {
+      for (unsigned bits = exits->bits[byte]; bits; bits &= bits - 1u) {
+        unsigned at = byte * 8u + shell_ctz32(bits);
+        if (at >= n)
+          break; /* Bits in the final byte beyond point_count are ignored. */
+        if (index && index->component[at] == SHELL_FLOW_NO_POINT)
+          continue;
+        uint64_t seed = exits_mask & ~shell_flow_label_bit(stop[at], base);
+        if (seed) {
+          state[at] = seed;
+          flow_scheduled_seed(&work, (uint16_t)at);
+        }
       }
     }
     uint16_t id;

@@ -3962,6 +3962,31 @@ static void check_exit_modes(const shell_flow_graph_t *graph,
   CHECK(got == expected);
 }
 
+static void sparse_exit_no_seed(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 3,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 2}, .successor_count = 2}}};
+  shell_flow_point_set_t exits = {0};
+  const uint8_t observe[] = {193, 0, 0}, stop[3] = {0};
+  check_exit_modes(&graph, &exits, observe, stop, 255, SHELL_FLOW_NO_POINT);
+  exits.bits[0] = 0xf8u; /* The initialized padding is not a completion. */
+  check_exit_modes(&graph, &exits, observe, stop, 255, SHELL_FLOW_NO_POINT);
+}
+
+static void sparse_exit_last_byte(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 10,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 9}, .successor_count = 2}}};
+  shell_flow_point_set_t exits = {0};
+  const uint8_t observe[10] = {255}, stop[10] = {0};
+  exits.bits[1] = 0xfeu; /* Point 9 and all trailing padding. */
+  check_exit_modes(&graph, &exits, observe, stop, 255, 0);
+}
+
 static void sparse_exit_same_point(void) {
 
   shell_flow_graph_t graph = {
@@ -4009,6 +4034,22 @@ static void sparse_exit_disjoint_root_lanes(void) {
   stop[3] = 0;
   stop[4] = 193;
   check_exit_modes(&graph, &exits, observe, stop, 255, 1);
+}
+
+static void sparse_exit_flat_seed_order(void) {
+
+  shell_flow_graph_t graph = {.point_count = 11};
+  shell_flow_point_set_t exits = {0};
+  shell_flow_point_insert(&exits, 1);
+  shell_flow_point_insert(&exits, 9);
+  uint8_t observe[11] = {[1] = 193, [9] = 193}, stop[11] = {0};
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&graph, &reverse);
+  CHECK(shell_flow_label_exit_bypass(&graph, &reverse, &exits, observe, stop,
+                                     255) == 9);
+  stop[9] = 193;
+  CHECK(shell_flow_label_exit_bypass(&graph, &reverse, &exits, observe, stop,
+                                     255) == 1);
 }
 
 static void check_forward_modes(const shell_flow_graph_t *graph,
@@ -6050,9 +6091,12 @@ int main(void) {
   compact_routes();
   command_phase_index();
   owner_phase_projection();
+  sparse_exit_no_seed();
+  sparse_exit_last_byte();
   sparse_exit_same_point();
   sparse_exit_nested_bound();
   sparse_exit_disjoint_root_lanes();
+  sparse_exit_flat_seed_order();
   forward_sibling_seeds();
   forward_stretched_bound();
   forward_disconnected_seed();
