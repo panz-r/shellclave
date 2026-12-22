@@ -2174,6 +2174,62 @@ static void test_command_retry_class(void) {
   st_policy_free(commands);
 }
 
+static void test_retry_schedule_promotion(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("task *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const char *const patterns[] = {"task A", "task B", "task C", "task D",
+                                  "task E"};
+  st_policy_t *subjects[5];
+  sg_effect_rule_t rules[5];
+  for (size_t i = 0; i < 5; ++i) {
+    subjects[i] = command_policy(patterns[i]);
+    rules[i] = (sg_effect_rule_t){
+        .id = 740 + i,
+        .outcome = SG_VERDICT_DENY,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = subjects[i]},
+        .action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY,
+    };
+  }
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5) == SG_OK);
+  check(gate, "task A; task B; task C; task D; task E", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate,
+        "task A; task B; task C; task D; "
+        "if probe; then task E; else task E; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "task A; task B; task C; task D; task E; false && task E",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const char *repeated = "task A; task B; task C; task D; task E; task E";
+  sg_effect_result_t witness =
+      check(gate, repeated, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 744);
+  CHECK(graph.nodes[witness.first_owner].cmd.tokens[0] ==
+        strrchr(repeated, ';') + 2);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 744);
+
+  /* Each distinct command-policy identity selects the same invocation.
+   * Interleave another selector to replace the label memo. */
+  st_policy_t *also_a = command_policy("task A");
+  rules[2].first.owner_policy = also_a;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5) == SG_OK);
+  check(gate, "task A; task B; task D; task E", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, repeated, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 744);
+  /* Between script evaluations the same point ID can have another
+   * meaning. No singleton or warm facts belong to the installed policy. */
+  check(gate, "task A; task A; task B; task D; task E", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 740);
+  check(gate, "task A; task B; task D; task E", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  for (size_t i = 0; i < 5; ++i)
+    st_policy_free(subjects[i]);
+  st_policy_free(also_a);
+  st_policy_free(commands);
+}
+
 static void test_keyed_command_retry(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -8347,6 +8403,7 @@ int main(void) {
   test_two_target_order_promotion();
   test_file_retry_routes();
   test_command_retry_class();
+  test_retry_schedule_promotion();
   test_keyed_command_retry();
   test_many_route_selectors();
   test_protected_declared_operand();
