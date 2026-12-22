@@ -7819,6 +7819,53 @@ static void test_retained_file_tree_effects(void) {
   check(gate, "emit row >>tree/log", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  sg_effect_rule_t joined = rule;
+  joined.second = rule.first;
+  joined.second.kind = SG_EFFECT_FILE_OUTPUT;
+  joined.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &joined, 1) == SG_OK);
+  check(gate, "emit row <tree/input >tree/output", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t pair = check(gate, "emit row <tree/item >./tree/item",
+                                  SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  CHECK(pair.first_edge != pair.second_edge);
+  CHECK(pair.first_owner == pair.second_owner);
+  joined.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &joined, 1) == SG_OK);
+  check(gate, "emit row <tree/input >tree/output", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4799);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  check(gate, "cd /project/tree && inspect row <nested/item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4799);
+  check(gate, "cd /outside && inspect row <nested/item", SG_EFFECT_NO_MATCH, 0,
+        0);
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /outside && inspect row <nested/item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4799);
+  check(gate, "cd /outside; inspect row <nested/item", SG_EFFECT_NO_MATCH, 0,
+        0);
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.first.path = NULL;
+  invalid.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.file_path_match = UINT16_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = "/project/tree/../elsewhere";
+  invalid.first.path_length = sizeof("/project/tree/../elsewhere") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "inspect row <tree/item", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4799);
+  invalid.first.file_path_match = SG_EFFECT_PATH_EXACT;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_OK);
+  check(gate, "inspect row <tree/../elsewhere", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4799);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }
