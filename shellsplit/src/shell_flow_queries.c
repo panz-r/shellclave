@@ -7,6 +7,17 @@
 
 #include <string.h>
 
+/* Each query owns only the live range of this bitmap. Ignore padding
+ * in the last byte; callers need not clear out-of-graph bits. */
+static inline SHELL_NONNULL(1) unsigned flow_live_bits(
+    const shell_flow_point_set_t *set, unsigned byte, unsigned length,
+    unsigned tail) {
+  unsigned bits = set->bits[byte];
+  if (tail && byte + 1u == length)
+    bits &= (1u << tail) - 1u;
+  return bits;
+}
+
 static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
                                                            uint16_t *pending,
                                                            uint16_t *count,
@@ -320,27 +331,55 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
   flow_reverse_close(graph, index, roots, root_count, cuts, out);
 }
 
+static inline SHELL_NONNULL(1, 2) void flow_kahn_count_edges(
+    const shell_flow_graph_t *graph, uint16_t *degree, uint16_t id) {
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+  for (uint16_t edge = 0; edge < next.count; ++edge)
+    ++degree[next.points[edge]];
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
     flow_kahn_prefix(const shell_flow_graph_t *graph,
                      const shell_flow_point_set_t *reached, uint16_t *degree,
                      uint16_t *points, uint16_t *reached_count) {
   uint16_t n = graph->point_count, total = 0;
+  unsigned bytes = (n + 7u) / 8u, remainder = n % 8u;
   memset(degree, 0, n * sizeof(*degree));
-  for (uint16_t id = 0; id < n; ++id) {
-    if (!shell_flow_point_contains(reached, id))
-      continue;
-    ++total;
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-    for (uint16_t edge = 0; edge < next.count; ++edge)
-      ++degree[next.points[edge]];
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned bits = flow_live_bits(reached, byte, bytes, remainder);
+    uint16_t first = (uint16_t)(8u * byte);
+    if (bits == UINT8_MAX) {
+      total += 8u;
+      for (uint16_t id = first; id < first + 8u; ++id)
+        flow_kahn_count_edges(graph, degree, id);
+    } else {
+      for (; bits; bits &= bits - 1u) {
+        ++total;
+        flow_kahn_count_edges(graph, degree,
+                              (uint16_t)(first + shell_ctz32(bits)));
+      }
+    }
   }
   uint16_t tail = 0;
   /* Every reached nonroot has a reached predecessor. For a rooted
    * closure, there is at most one point that can seed Kahn's queue. */
-  for (uint16_t id = 0; id < n; ++id) {
-    if (!degree[id] && shell_flow_point_contains(reached, id)) {
-      points[tail++] = id;
-      break;
+  for (unsigned byte = 0; byte < bytes && !tail; ++byte) {
+    unsigned bits = flow_live_bits(reached, byte, bytes, remainder);
+    uint16_t first = (uint16_t)(8u * byte);
+    if (bits == UINT8_MAX) {
+      for (uint16_t id = first; id < first + 8u; ++id)
+        if (!degree[id]) {
+          points[tail++] = id;
+          break;
+        }
+    } else {
+      for (; bits; bits &= bits - 1u) {
+        uint16_t id = (uint16_t)(first + shell_ctz32(bits));
+        if (!degree[id]) {
+          points[tail++] = id;
+          break;
+        }
+      }
     }
   }
   for (uint16_t head = 0; head < tail; ++head) {
