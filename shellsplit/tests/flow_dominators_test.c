@@ -1313,6 +1313,7 @@ static void bounded_pipeline_publication(void) {
     const char *source;
     unsigned certified;
   } cases[] = {
+      {"[[ a == a ]] | worker 8<<<first 8<input 0<&8", 1},
       {"{ true; :; } | true", 0},
       {"[[ a == a ]] | true", 1},
       {"worker | [[ a == a ]]", 1},
@@ -1819,6 +1820,10 @@ static void fixed_pipeline_file_setup(void) {
                               true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 2<fixture 0<& 2-", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<literal 8<input 0<&8",
+                              true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("true 8<<<literal 8<input 0<&8 | [[ a == a ]]",
+                              true, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
@@ -1960,6 +1965,9 @@ static void passive_pipeline_file_setup(void) {
                                 SHELL_STATUS_FAILURE);
   expect_passive_pipeline_setup("(( 1 )) >trace 2>&1- | [[ -f config ]]",
                                 SHELL_COMMAND_ARITHMETIC, true,
+                                SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 8<<<first 8<input 0<&8",
+                                SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
 }
 
@@ -2314,6 +2322,8 @@ static void external_pipeline_file_setup(void) {
                              false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker row 2>>trace 1>&2- | [[ a == a ]]", false,
                              false, SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("[[ a == a ]] | worker 8<<<lit 8<input 0<&8", true,
+                             false, SHELL_STATUS_EITHER);
 }
 
 static void external_predicate_pipelines(void) {
@@ -2507,6 +2517,10 @@ static void launch_stdin_basic(void) {
   CHECK(launch_stdin("worker 3<input 0<&3", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("exit 0; worker <input", true) == 0);
+  CHECK(launch_stdin("worker 8<<<literal 0<&8 8<file", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("worker 8<<<literal 8<file 0<&8", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
 }
 
 static void launch_stdin_pipes(void) {
@@ -2544,6 +2558,10 @@ static void launch_stdin_alternatives(void) {
   CHECK(launch_stdin("{ { worker; }; } <params", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker &", true) == 0);
+  CHECK(launch_stdin("worker <<<first <input", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker <<<first <input 0<&-", true) ==
+        SHELL_DEP_LAUNCH_STDIN_NO_READ);
 }
 
 static void script_flows(void) {
@@ -2551,6 +2569,7 @@ static void script_flows(void) {
     const char *script;
     bool single_guard_dominates;
   } cases[] = {
+      {"verify 8<<<first 8<input 0<&8 && deploy", true},
       {"verify && deploy", true},
       {"verify >log || deploy", false},
       {"! verify || deploy", true},
@@ -3271,6 +3290,11 @@ static void compact_document_setup_footprint(void) {
 /* Ordered local operations change bindings, not the number of setup phases. */
 static void compact_document_transfer_footprint(void) {
   static const char *const scripts[] = {
+      "8<<<before worker 8<input 0<&8",
+      "8<<<before worker 0<&8 8<input",
+      "worker 8<<<value 0<&8 8<fixture 7<&8",
+      "worker 8<<<data 0<&8 8<>fixture 7<&8 2>&8",
+      "worker 8<<<data 0<&8 8>>log 2>&8",
       "worker 8<<<one 0<&8 9<<<two 7<&9-",
       "worker 8<<<one 0<&8 9<<<two 7<&9 6<<<three 5<&6",
       "worker 8<<<one 0<&8- 8<<<two",
@@ -4211,6 +4235,8 @@ static void unknown_return_controls(void) {
     const char *source;
     bool supported;
   } cases[] = {
+      {"command worker 8<<<first 8<input 0<&8", false},
+      {"MODE=set worker 8<<<first 8<input 0<&8", false},
       {"./true && later", true},
       {"command ./false && later", false},
       {"command -v false && later", false},
@@ -4397,6 +4423,12 @@ static void predicate_file_setup_points(void) {
       {"[[ -z ready ]] 2<config 2<&-", false},
       {"[[ -n ready ]] 2<config 0<&2-", true},
       {"(( 0 )) >>trace 2>&1-", false},
+      {"[[ -n x ]] <<<first 0>receipt", true},
+      {"[[ -n x ]] 1<<<literal &>receipt", true},
+      {"[[ -n x ]] 2<<<literal &>>receipt", true},
+      {"[[ -n x ]] 8<<<literal 8<>config", true},
+      {"[[ -n x ]] 8<<<first <<<second 8<>path", true},
+      {"[[ -n x ]] 8<<<word 8<input 0<&8", true},
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -4427,7 +4459,8 @@ static void predicate_file_setup_points(void) {
 }
 
 static void negated_predicate_file_setup(void) {
-  const char *const scripts[] = {"! [[ -z ready ]] 8<<<old 0<&8- 8<<<new",
+  const char *const scripts[] = {"! [[ -z ready ]] 8<<<first 8<input 0<&8",
+                                 "! [[ -z ready ]] 8<<<old 0<&8- 8<<<new",
                                  "! [[ -z ready ]] 8<<<data 0<&8- 9<<<late",
                                  "! [[ -z ready ]] <config",
                                  "! (( 0 )) >receipt",
@@ -4569,29 +4602,24 @@ static void nested_predicate_setup(void) {
 
 static void unsupported_predicate_setup(void) {
   const char *const scripts[] = {
+      "[[ -n x ]] 8<<<lit 8>log 0<&8 && next",
       "[[ -n x ]] 9<>state 9>&- 9<&- && next",
       "[[ -n x ]] 9<input 9>output 0<&9 && next",
       "[[ -n x ]] 9>output 9<input 8>&9 && next",
       "[[ -n x ]] <<<first <<<second && next",
-      "[[ -n x ]] <<<first 0>receipt && next",
       "[[ -n x ]] 10<<<value && next",
       "[[ -n x ]] <<<~user && next",
       "[[ -n x ]] <<<\"${payload:-literal}\" && next",
       "[[ -n x ]] <<EOF && next\n$payload\nEOF\n",
-      "[[ -n x ]] 1<<<literal &>receipt && next",
-      "[[ -n x ]] 2<<<literal &>>receipt && next",
-      "[[ -n x ]] 8<<<literal 8<>config && next",
       "[[ -n x ]] 8<<<\"$dynamic\" <<<valid && next",
       "[[ -n x ]] <<<valid 8<<<\"$dynamic\" 9<<<later && next",
       "[[ -n x ]] 8<<<first 8<<<second && next",
       "[[ -n x ]] 9<<<first 9<<'EOF' && next\nsecond\nEOF\n",
-      "[[ -n x ]] 8<<<first <<<second 8<>path && next",
       "[[ -n x ]] 8<<<data 0<&8 8<<<replacement && next",
       "[[ -n x ]] 8<<<data 9>&8 && next",
       "[[ -n x ]] 8<<<data 8<&8- && next",
       "[[ -n x ]] 8<<<data 10<&8 && next",
       "[[ -n x ]] 8<<<valid 9<<<\"$dynamic\" 0<&8 && next",
-      "[[ -n x ]] 8<<<word 8<input 0<&8 && next",
       "[[ -n x ]] 8<<<word 0<&8 >\"$DEST\" && next",
       "[[ -n x ]] 8<<<one 0<&8 9<<<\"$value\" 7<&9 && next",
       "[[ -n x ]] 8<<<one 0<&8 9<<<two >\"$DEST\" && next",

@@ -746,7 +746,8 @@ typedef struct {
    * inputs and local descriptor operations on descriptors 0 through 9.
    * Pathname opens support input, output, append and read-write access.
    * Combined output and append bind descriptors 1 and 2 to one open file.
-   * A literal input needs an unbound slot. A copy or move requires a
+   * A pathname open can replace a literal input. A literal input still
+   * needs an unbound slot. A copy or move requires a
    * compatible earlier binding. A move closes its source. Closing a slot
    * releases it for reuse and leaves other aliases intact.
    * Setup failure precedes body evaluation. Negation inverts simple command

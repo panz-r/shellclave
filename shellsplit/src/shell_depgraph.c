@@ -35214,7 +35214,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool setup_foreground =
         !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
         !range_backgrounded;
-    bool file_redirections = setup_foreground;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     bool redirects_fd_zero = false;
     dep_setup_file_access_t files = {0};
@@ -35228,16 +35227,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         compound_command ||
         (effective_builtin && effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
          exec_analysis.kind == DEP_EXEC_NONE);
-    bool local_file_bindings =
+    /* Inline input and ordinary redirects use one lexical proof. The
+     * fast ordinary-only case still works directly off the token stream. */
+    bool has_inline_input = false;
+    for (uint32_t fragment = si;
+         fragment < fast->count && execution->owner[fragment] == si;
+         ++fragment) {
+      if (shell_execution_document(&lexical_documents[fragment])) {
+        has_inline_input = true;
+        break;
+      }
+    }
+    bool file_redirections = setup_foreground && !has_inline_input;
+    const bool local_file_bindings =
         file_redirections && (setup_in_pipeline || direct_setup_owner);
-    bool has_ordinary_redirection = false;
-    /* The existing owner map keeps this stage's inline fragments adjacent.
-     * With no continuation we need no prefix snapshot in the ordinary walk. */
-    const bool may_have_inline_input =
-        shell_execution_document(&lexical_documents[si]) ||
-        (si + 1 < fast->count && execution->owner[si + 1] == si);
-    uint32_t first_local_dup = UINT32_MAX;
-    dep_setup_file_access_t before_local_dup = {0};
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35245,14 +35248,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         redirect_only = false;
         continue;
       }
-      has_ordinary_redirection = true;
       node->cmd.has_redirections = true;
       if (file_redirections) {
-        if (kind == DEP_REDIRECT_DUP && local_file_bindings &&
-            may_have_inline_input && first_local_dup == UINT32_MAX) {
-          first_local_dup = t;
-          before_local_dup = files;
-        }
         dep_setup_bindings_t affected = dep_status_ordered_binding(
             cmd, tokens, kind, &t, local_file_bindings, &files);
         file_redirections = affected != 0;
@@ -35260,7 +35257,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
     }
     node->cmd.status_file_redirections =
-        has_ordinary_redirection && file_redirections;
+        node->cmd.has_redirections && file_redirections;
     /* In the pinned Bash a commandless pipeline member that redirects fd 0
      * can fork again after entering the pipeline child. The stage can return
      * success before that separate setup completes. Keep its effects but
@@ -35339,17 +35336,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Install each inline document once before expanding later redirect
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
-    /* The disjoint pathname prefix commutes with earlier documents. From
-     * the first local operation onward, merge the existing document and
-     * ordinary cursors in source order without a materialized event list. */
-    bool ordered_inputs = first_local_dup != UINT32_MAX;
-    uint32_t setup_token = first_local_dup;
-    dep_setup_file_access_t *input_files =
-        ordered_inputs ? &before_local_dup : &files;
-    bool input_setup =
-        setup_foreground && direct_setup_owner &&
-        (!has_ordinary_redirection || file_redirections || ordered_inputs) &&
-        (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
+    uint32_t setup_token = 0;
+    bool input_setup = setup_foreground && direct_setup_owner &&
+                       (compound_command || command == 0) &&
+                       argv_presence == DEP_ARGV_PRESENT;
     bool saw_input = false;
     for (uint32_t fragment = si;
          fragment < fast->count && execution->owner[fragment] == si;
@@ -35360,9 +35350,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       saw_input = true;
       bool input_candidate =
           input_setup &&
-          (!ordered_inputs ||
-           dep_status_binding_prefix(cmd, tokens, &setup_token,
-                                     cmd + document_range->start, input_files));
+          dep_status_binding_prefix(cmd, tokens, &setup_token,
+                                    cmd + document_range->start, &files);
       /* Malformed, missing or rejected input must not let a later
        * literal document revive the setup certificate. */
       input_setup = false;
@@ -35417,8 +35406,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         continue;
       }
       input_setup =
-          input_candidate && dep_status_document_setup(input_files, kind, flags,
-                                                       value, value_len, fd);
+          input_candidate &&
+          dep_status_document_setup(&files, kind, flags, value, value_len, fd);
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;
         uint32_t fd_name_len = 0;
@@ -35428,9 +35417,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                          fd_name_len);
       }
     }
-    if (saw_input && ordered_inputs && input_setup)
-      input_setup = dep_status_binding_prefix(cmd, tokens, &setup_token, NULL,
-                                              input_files);
+    if (saw_input && input_setup)
+      input_setup =
+          dep_status_binding_prefix(cmd, tokens, &setup_token, NULL, &files);
     if (saw_input)
       node->cmd.status_file_redirections = input_setup;
     if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
