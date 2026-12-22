@@ -520,46 +520,79 @@ static inline SHELL_NONNULL(1) void flow_label_work_start(
   flow_label_push(work, start);
 }
 
-/* One forward worklist for monotone point transfers. With a component
- * schedule, queued points outside the current component are marked but
- * not pushed until that component is entered. Outgoing edges to another
- * component always descend, so they cannot reopen a finished component. */
+/* A topology schedule supplies only component order, not transfer
+ * semantics. Future work is marked once and loaded when its component is
+ * entered; pending transfers inside the current component stay LIFO.
+ * Forward edges descend across components, reverse edges ascend. */
 typedef struct {
   flow_label_work_t work;
   const shell_flow_components_t *components;
-  uint16_t component;
-} flow_forward_work_t;
+  uint16_t component, next, farthest;
+  bool reverse;
+} flow_scheduled_work_t;
 
-static inline SHELL_NONNULL(1) void flow_forward_queue(
-    flow_forward_work_t *state, uint16_t at) {
-  if (state->components && state->components->component[at] != state->component)
-    state->work.queued[at] = true;
-  else
-    flow_label_push(&state->work, at);
-}
-
-static inline SHELL_NONNULL(1) void flow_forward_work_start(
-    flow_forward_work_t *state, uint16_t n, uint16_t start,
-    const shell_flow_components_t *components) {
+static inline SHELL_NONNULL(1) void flow_scheduled_work_reset(
+    flow_scheduled_work_t *state, uint16_t n,
+    const shell_flow_components_t *components, bool reverse) {
   flow_label_work_reset(&state->work, n);
   state->components = components;
-  /* No route from start can enter a component with a larger ID.
-   * Begin at the component containing the seed, not at graph entry. */
-  state->component = components ? components->component[start] + 1u : 0;
-  flow_forward_queue(state, start);
+  state->component = state->next = state->farthest = SHELL_FLOW_NO_POINT;
+  state->reverse = reverse;
+}
+
+/* Once traversal has started, transfers never make an earlier
+ * component pending again. A new endpoint updates the far bound only
+ * when it is marked for the first time. */
+static inline SHELL_NONNULL(1) void flow_scheduled_queue(
+    flow_scheduled_work_t *state, uint16_t at) {
+  if (!state->components) {
+    flow_label_push(&state->work, at);
+    return;
+  }
+  uint16_t c = state->components->component[at];
+  if (c == state->component) {
+    flow_label_push(&state->work, at);
+  } else if (!state->work.queued[at]) {
+    state->work.queued[at] = true;
+    if (state->farthest == SHELL_FLOW_NO_POINT ||
+        (state->reverse ? c > state->farthest : c < state->farthest))
+      state->farthest = c;
+  }
+}
+
+/* All seeds are added before the first pop. Order is independent of seed
+ * arrival order with a schedule; member order comes from the index. */
+static inline SHELL_NONNULL(1) void flow_scheduled_seed(
+    flow_scheduled_work_t *state, uint16_t at) {
+  if (state->components) {
+    uint16_t c = state->components->component[at];
+    if (state->next == SHELL_FLOW_NO_POINT ||
+        (state->reverse ? c < state->next : c > state->next))
+      state->next = c;
+  }
+  flow_scheduled_queue(state, at);
+}
+
+static inline SHELL_NONNULL(1) void flow_scheduled_work_start(
+    flow_scheduled_work_t *state, uint16_t n, uint16_t start,
+    const shell_flow_components_t *components) {
+  flow_scheduled_work_reset(state, n, components, false);
+  flow_scheduled_seed(state, start);
 }
 
 static inline SHELL_NONNULL(1) uint16_t
-    flow_forward_next(flow_forward_work_t *state) {
+    flow_scheduled_next(flow_scheduled_work_t *state) {
   while (!state->work.count) {
-    if (!state->component)
+    uint16_t c = state->next;
+    if (c == SHELL_FLOW_NO_POINT ||
+        (state->reverse ? c > state->farthest : c < state->farthest))
       return SHELL_FLOW_NO_POINT;
+    state->component = c;
+    state->next = (uint16_t)(state->reverse ? c + 1u : c - 1u);
     const shell_flow_components_t *components = state->components;
-    uint16_t c = --state->component;
     for (uint16_t j = components->offsets[c]; j < components->offsets[c + 1u];
          ++j) {
       uint16_t at = components->points[j];
-      /* A deferred point already has its queued bit set. */
       if (state->work.queued[at])
         state->work.pending[state->work.count++] = at;
     }
@@ -612,7 +645,7 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
-    uint32_t *incoming, flow_forward_work_t *work) {
+    uint32_t *incoming, flow_scheduled_work_t *work) {
   uint32_t after = flow_umask_after(dep, &graph->points[at], incoming[at]);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
@@ -620,7 +653,7 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     uint32_t prior = incoming[to];
     incoming[to] = prior & after;
     if (work && incoming[to] != prior)
-      flow_forward_queue(work, to);
+      flow_scheduled_queue(work, to);
   }
 }
 
@@ -675,11 +708,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
     for (uint16_t i = 0; i < order->count; ++i)
       flow_umask_step(dep, graph, order->points[i], incoming, NULL);
   } else {
-    flow_forward_work_t work;
-    flow_forward_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
-                            components);
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                              components);
     uint16_t at;
-    while ((at = flow_forward_next(&work)) != SHELL_FLOW_NO_POINT)
+    while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
       flow_umask_step(dep, graph, at, incoming, &work);
   }
   flow_umask_project(graph, commands->invocation, commands->invocation_count,
@@ -727,7 +760,7 @@ static inline uint8_t flow_env_after(const shell_flow_point_t *point,
 
 static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
-    uint8_t *incoming, flow_forward_work_t *work) {
+    uint8_t *incoming, flow_scheduled_work_t *work) {
   uint8_t after = flow_env_after(&graph->points[at], actions, incoming[at]);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t i = 0; i < next.count; ++i) {
@@ -735,7 +768,7 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
     uint8_t prior = incoming[to];
     incoming[to] = prior | after;
     if (work && incoming[to] != prior)
-      flow_forward_queue(work, to);
+      flow_scheduled_queue(work, to);
   }
 }
 
@@ -786,11 +819,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     for (uint16_t i = 0; i < order->count; ++i)
       flow_env_step(graph, order->points[i], actions, incoming, NULL);
   } else {
-    flow_forward_work_t work;
-    flow_forward_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
-                            components);
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                              components);
     uint16_t at;
-    while ((at = flow_forward_next(&work)) != SHELL_FLOW_NO_POINT)
+    while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
       flow_env_step(graph, at, actions, incoming, &work);
   }
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
@@ -946,10 +979,10 @@ uint16_t shell_flow_label_third_distinct_components(
   shell_flow_point_set_t seen;
   memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
   shell_flow_point_insert(&seen, start);
-  flow_forward_work_t work;
-  flow_forward_work_start(&work, graph->point_count, start, index);
+  flow_scheduled_work_t work;
+  flow_scheduled_work_start(&work, graph->point_count, start, index);
   uint16_t at;
-  while ((at = flow_forward_next(&work)) != SHELL_FLOW_NO_POINT) {
+  while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
     shell_budget_two_t history = in[at];
     if (!shell_budget_two_visit(&history, labels[at]))
       return at;
@@ -957,7 +990,7 @@ uint16_t shell_flow_label_third_distinct_components(
     for (uint16_t e = 0; e < next.count; ++e) {
       uint16_t to = next.points[e];
       if (flow_budget_join(in, &seen, to, history))
-        flow_forward_queue(&work, to);
+        flow_scheduled_queue(&work, to);
     }
   }
   return SHELL_FLOW_NO_POINT;
