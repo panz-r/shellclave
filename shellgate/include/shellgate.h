@@ -285,6 +285,14 @@ typedef enum {
   SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
   /* First clause of REQUIRE_PIPE_ENV_PRECEDENCE only. See that action. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+  /* Unary REQUIRE or DENY_IF for a declared file operand. path is a
+   * canonical absolute lexical root without parent components. REQUIRE
+   * needs an identity equal to that root or a component-wise descendant;
+   * DENY_IF matches only a proven outside identity. Identities containing
+   * a parent component or having no absolute proof stay unknown.
+   * This checks the requested lexical operand, not on-disk containment,
+   * filesystem identity, permissions, symlinks or utility behavior. */
+  SG_EFFECT_COMMAND_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

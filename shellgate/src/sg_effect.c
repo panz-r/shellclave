@@ -64,11 +64,15 @@ static bool umask_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_UMASK || kind == SG_EFFECT_FILE_SETUP_UMASK;
 }
 
+static bool file_requirement_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IS ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_TREE;
+}
+
 static bool file_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_REQUEST_BODY_FILE ||
          kind == SG_EFFECT_PERMISSION_TARGET ||
-         kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-         kind == SG_EFFECT_COMMAND_FILE_IS;
+         kind == SG_EFFECT_COMMAND_FILE_OPERAND || file_requirement_kind(kind);
 }
 
 static bool destination_kind(sg_effect_kind_t kind) {
@@ -119,7 +123,7 @@ static bool launch_requirement_kind(sg_effect_kind_t kind) {
 
 static bool total_property(sg_effect_kind_t kind) {
   return launch_requirement_kind(kind) || kind == SG_EFFECT_ASYNC_COMMAND ||
-         destination_kind(kind) || kind == SG_EFFECT_COMMAND_FILE_IS ||
+         destination_kind(kind) || file_requirement_kind(kind) ||
          argv_property_kind(kind);
 }
 
@@ -136,7 +140,7 @@ static bool file_kind(sg_effect_kind_t kind) {
 /* Paths in the plan are lexical keys, not shell words or filesystem paths
  * to resolve at compile time. Keep parent components exactly as Shellsplit
  * does. */
-static bool valid_path(const char *p, size_t n) {
+static bool valid_path_components(const char *p, size_t n, bool tree_root) {
   if (!n || n > SG_EFFECT_MAX_PATH || p[0] != '/' || memchr(p, 0, n))
     return false;
   if (n == 1)
@@ -144,11 +148,16 @@ static bool valid_path(const char *p, size_t n) {
   for (size_t start = 1, i = 1; i <= n; ++i) {
     if (i != n && p[i] != '/')
       continue;
-    if (i == start || (i == start + 1 && p[start] == '.'))
+    if (i == start || (i == start + 1 && p[start] == '.') ||
+        (tree_root && i == start + 2 && p[start] == '.' && p[start + 1] == '.'))
       return false;
     start = i + 1;
   }
   return true;
+}
+
+static bool valid_path(const char *p, size_t n) {
+  return valid_path_components(p, n, false);
 }
 
 static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
@@ -282,12 +291,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->operand_model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IS && !c->path)
+  if (file_requirement_kind(c->kind) && !c->path)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-      c->kind == SG_EFFECT_COMMAND_FILE_IS)
+      file_requirement_kind(c->kind))
     return c->owner_policy && !c->operand_model->no_file.length &&
-           (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
+           (c->path ? valid_path_components(c->path, c->path_length,
+                                            c->kind ==
+                                                SG_EFFECT_COMMAND_FILE_IN_TREE)
+                    : !c->path_length);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -349,11 +361,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   }
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
-      r->second.kind == SG_EFFECT_COMMAND_FILE_IS ||
+      file_requirement_kind(r->second.kind) ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
       r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
       (r->first.kind == SG_EFFECT_COMMAND_KEY &&
@@ -531,6 +546,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
+  if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+    return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     return rule->first.kind == SG_EFFECT_COMMAND_KEY ? SG_FLOW_KEYED_PAIR
@@ -557,7 +574,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE:
     if (destination_kind(rule->first.kind) ||
-        rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
+        file_requirement_kind(rule->first.kind) ||
         launch_requirement_kind(rule->first.kind) ||
         argv_property_kind(rule->first.kind))
       return SG_FLOW_UNARY_COMMAND;
@@ -916,6 +933,15 @@ static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
   resolve_file_key(g, doc, key);
   if (key->length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_TREE) {
+    if (key->has_parent_component)
+      return FACT_UNKNOWN;
+    size_t root = c->path_length;
+    return key->length >= root && !memcmp(key->bytes, c->path, root) &&
+                   (key->length == root || root == 1 || key->bytes[root] == '/')
+               ? FACT_YES
+               : FACT_NO;
+  }
   return key->length == c->path_length &&
                  memcmp(key->bytes, c->path, key->length) == 0
              ? FACT_YES
@@ -1413,8 +1439,7 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
         (effect_fact_t){.owner = e->to, .document = doc, .certainty = FACT_YES};
     return true;
   }
-  if (file_operand_kind(clause->kind) &&
-      clause->kind != SG_EFFECT_COMMAND_FILE_IS)
+  if (file_operand_kind(clause->kind) && !file_requirement_kind(clause->kind))
     return project_operand(g, i, clause->operand_model,
                            clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND, out,
                            storage, error, subjects);
