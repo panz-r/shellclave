@@ -3966,6 +3966,11 @@ static void uncertified_compounds(void) {
       "{ verify; } & deploy",
       "time { verify; } && deploy",
       "(verify) && deploy",
+      "command true 8<<<\"$value\" 8<<<known 0<&8 && deploy",
+      "builtin true <<EOF && deploy\n$variable\nEOF\n",
+      "command true 10<<<data && deploy",
+      "command true 8<input 0<&8- 8<\"$path\" && deploy",
+      "command -v true 8<<<data 0<&8 && deploy",
       "{ verify; } 2>&1 && deploy",
       "{ verify; } 2>&1 >log && deploy",
       "{ verify; } >log 1<input 2>&1 && deploy",
@@ -4886,13 +4891,36 @@ static void fixed_return_preserves_setup(void) {
                                 false, false);
   expect_standalone_fixed_setup("command true &>>receipt", true, false);
   expect_standalone_fixed_setup("! builtin false 2<>payload 0<&2", false, true);
+  expect_standalone_fixed_setup("command -- true <<<literal", true, false);
+  expect_standalone_fixed_setup("builtin false <<<literal", false, false);
+  expect_standalone_fixed_setup("! builtin command -- true 9<<<auxiliary 0<&9-",
+                                true, true);
+  expect_standalone_fixed_setup("command -p true <<'DOC'\n$literal\nDOC\n",
+                                true, false);
+  expect_standalone_fixed_setup("! builtin false <<-'DOC'\n\tvalue\nDOC\n",
+                                false, true);
+  expect_standalone_fixed_setup("command -- : <<'DOC'\nDOC\n", true, false);
+  expect_standalone_fixed_setup("command -- true 8<<<one 9<<<two 0<&8 7<&9",
+                                true, false);
+  expect_standalone_fixed_setup("! builtin false 8<<<one 0<&8- 8<<<two", false,
+                                true);
+  expect_standalone_fixed_setup("command -- true 8<input 8<<<literal 0<&8",
+                                true, false);
+  expect_standalone_fixed_setup("! builtin false 8<<<literal 8<input 0<&8",
+                                false, true);
+  expect_standalone_fixed_setup("command -- true <<<literal &>receipt", true,
+                                false);
+  expect_standalone_fixed_setup("command 8<input -- true 0<&8", true, false);
+  expect_standalone_fixed_setup("! builtin 8<<<literal false 0<&8-", false,
+                                true);
 }
 
 static void many_standalone_descriptor_setups(void) {
   enum { STAGES = 8 };
   static shell_dep_graph_t dep;
   static const char *const scripts[] = {": >receipt; ",
-                                        ": >receipt 2>&1- 2>&-; "};
+                                        ": >receipt 2>&1- 2>&-; ",
+                                        "command -- : 8<<<one 0<&8-; "};
   uint16_t points = 0;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     char source[STAGES * 32];
@@ -4991,6 +5019,11 @@ static void unknown_return_controls(void) {
     const char *source;
     bool supported;
   } cases[] = {
+      {"MODE=set command true <<<data && later", false},
+      {"time command true <<<data && later", false},
+      {"command true <<<data & later", false},
+      {"(builtin true <<<data) && later", false},
+      {"builtin umask 077 8<<<data 0<&8 && later", false},
       {"command worker 8<<<first 8<input 0<&8", false},
       {"MODE=set worker 8<<<first 8<input 0<&8", false},
       {"8<input worker 0<&8 8<<<last", false},
