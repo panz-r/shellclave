@@ -15024,6 +15024,20 @@ static bool dep_status_group_supported(uint8_t kind) {
   return kind == SHELL_GROUP_IF || kind == SHELL_GROUP_BRACE;
 }
 
+static bool dep_status_group_setup_owner(int depth, uint8_t kind) {
+  return !depth &&
+         (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE);
+}
+
+/* This certificate admits one standalone document, not a document mixed
+ * with existing pathname/local descriptor setup or a second document. */
+static SHELL_NONNULL(1, 2) void dep_record_group_input_setup(
+    dep_group_exec_t *group, bool *unsupported, bool certified) {
+  group->setup_can_fail = true;
+  *unsupported |= group->status_file_setup || !certified;
+  group->status_file_setup = !*unsupported;
+}
+
 static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     shell_dep_graph_t *graph, const dep_parse_context_t *context) {
   const shell_parse_result_t *fast = context->fast;
@@ -34163,8 +34177,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
 
     prebuilt_group_tail[si] = true;
     uint8_t group_kind = fast->groups[group].kind;
-    bool candidate = !depth && (dep_status_group_supported(group_kind) ||
-                                group_kind == SHELL_GROUP_CASE);
+    bool candidate = dep_status_group_setup_owner(depth, group_kind);
     /* Ranges and their operators are in source order. Collect admissibility
      * during this existing setup walk; linked event indexing later need not
      * infer which file binding an earlier operator established. */
@@ -34323,8 +34336,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         cmd, execution->pipeline.group_tail[group].redirect_end,
         &fast->groups[group], items, SHELL_DEP_MAX_EDGES, &complete);
     if (count) {
-      group_exec[group].setup_can_fail = true;
-      unsupported_status_setup[group] = true;
+      dep_record_group_input_setup(&group_exec[group],
+                                   &unsupported_status_setup[group], false);
     }
     if (!complete)
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
@@ -34374,8 +34387,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     if (group < 0 || group_node[group] == UINT32_MAX)
       continue;
     uint32_t content_length = hd->content_end_pos - hd->content_start_pos;
-    group_exec[group].setup_can_fail = true;
-    unsupported_status_setup[group] = true;
+    dep_record_group_input_setup(&group_exec[group],
+                                 &unsupported_status_setup[group], false);
     const char *content = content_length ? cmd + hd->content_start_pos : NULL;
     uint32_t document = UINT32_MAX;
     uint32_t marker_start = marker->start;
