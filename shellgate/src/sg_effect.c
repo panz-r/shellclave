@@ -35,7 +35,11 @@ enum { ENV_PREFIX_WIDTH = 4 };
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
-  uint8_t flow_queries, route_query;
+  uint8_t flow_queries;
+  union {
+    uint8_t route_query;
+    uint8_t pipeline_query;
+  };
   uint8_t env_profile_count;
   union {
     uint16_t env_name_length;
@@ -45,7 +49,7 @@ typedef struct {
 
 struct sg_effect_plan {
   size_t count;
-  uint8_t launch_captures;
+  uint8_t launch_captures, pipeline_proof_phases;
   bool setup_umask;
   sg_effect_step_t steps[];
 };
@@ -550,6 +554,30 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   }
 }
 
+/* Pipeline steps use the same byte as route variants. Bit zero selects
+ * the failure phase; bit one selects proof rather than possibility. */
+enum {
+  SG_PIPE_SETUP = 1u,
+  SG_PIPE_PROVED = 2u,
+  SG_PIPE_QUERY_COUNT = (SG_PIPE_SETUP | SG_PIPE_PROVED) + 1u,
+};
+_Static_assert(SHELL_FLOW_PIPELINE_RAW_FAILURE == 0 &&
+                   (unsigned)SHELL_FLOW_PIPELINE_SETUP_FAILURE == SG_PIPE_SETUP,
+               "pipeline phase plan encoding");
+
+static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
+  switch (action) {
+  case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
+    return SG_PIPE_SETUP;
+  case SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED:
+    return SG_PIPE_PROVED;
+  case SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED:
+    return SG_PIPE_SETUP | SG_PIPE_PROVED;
+  default:
+    return 0;
+  }
+}
+
 /* Only a step with SG_FLOW_ROUTE uses this selector. */
 static route_query_t compiled_route_query(sg_effect_action_t action) {
   switch (action) {
@@ -645,6 +673,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     return SG_ERR_MEMORY;
   plan->count = count;
   plan->launch_captures = 0;
+  plan->pipeline_proof_phases = 0;
   plan->setup_umask = false;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
@@ -666,7 +695,14 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
-    step->route_query = (uint8_t)compiled_route_query(step->rule.action);
+    if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
+      step->pipeline_query = compiled_pipeline_query(step->rule.action);
+      if (step->pipeline_query & SG_PIPE_PROVED)
+        plan->pipeline_proof_phases |=
+            1u << (step->pipeline_query & SG_PIPE_SETUP);
+    } else {
+      step->route_query = (uint8_t)compiled_route_query(step->rule.action);
+    }
     step->env_profile_count = 0;
     if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
@@ -4670,8 +4706,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   uint8_t pipe_failures_indexed = 0;
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
-  pipeline_failure_memo_t
-      pipeline_failure_memo[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT][2] = {0};
+  pipeline_failure_memo_t pipeline_failure_memo[SG_PIPE_QUERY_COUNT] = {0};
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
   shell_flow_umask_setup_index_t setup_umask;
@@ -4733,21 +4768,23 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       commands_indexed = true;
     }
     if (queries & SG_FLOW_PIPE_FAILURE) {
-      sg_effect_action_t action = step->rule.action;
-      bool proved = action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
-                    action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+      uint8_t query = step->pipeline_query;
+      bool proved = query & SG_PIPE_PROVED;
       if (!modeled && proved)
         continue;
-      shell_flow_pipeline_failure_phase_t phase =
-          action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
-                  action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED
-              ? SHELL_FLOW_PIPELINE_SETUP_FAILURE
-              : SHELL_FLOW_PIPELINE_RAW_FAILURE;
+      shell_flow_pipeline_failure_phase_t phase = query & SG_PIPE_SETUP;
       uint8_t bit = (uint8_t)(1u << phase);
       if (!(pipe_failures_indexed & bit)) {
         if (modeled) {
-          shell_flow_pipeline_masking_build(graph, &flow, &commands, phase,
-                                            &pipe_failures[phase]);
+          if (plan->pipeline_proof_phases & bit)
+            shell_flow_pipeline_masking_build(graph, &flow, &commands, phase,
+                                              &pipe_failures[phase]);
+          else if (phase == SHELL_FLOW_PIPELINE_SETUP_FAILURE)
+            shell_flow_pipeline_masked_setup_failures(
+                graph, &flow, &commands, &pipe_failures[phase].possible);
+          else
+            shell_flow_pipeline_masked_failures(graph, &flow, &commands,
+                                                &pipe_failures[phase].possible);
         } else {
           pipeline_unproved_owners(graph, pipe_failures);
           pipe_failures_indexed =
@@ -4759,8 +4796,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
           proved ? &pipe_failures[phase].proved
                  : &pipe_failures[phase].possible;
       error = eval_pipe_failures(step, graph, owners, &subjects, &visits, &best,
-                                 &rank, &pipeline_failure_memo[phase][proved],
-                                 proved);
+                                 &rank, &pipeline_failure_memo[query], proved);
       if (error != SG_OK)
         return error;
       continue;
