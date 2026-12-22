@@ -8155,7 +8155,78 @@ static void pipeline_setup_conditional_owner(void) {
       "true");
 }
 
+static void expect_pipeline_grade(const char *source,
+                                  shell_flow_pipeline_failure_phase_t phase,
+                                  const char *possible, const char *proved) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t index;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &index);
+  shell_flow_pipeline_masking_t grade;
+  shell_flow_owner_set_t legacy;
+  memset(&grade, 0xff, sizeof grade);
+  shell_flow_pipeline_masking_build(&dep, &flow, &index, phase, &grade);
+  expect_projected_pipeline_owner(&dep, &grade.possible, possible);
+  expect_projected_pipeline_owner(&dep, &grade.proved, proved);
+  if (phase == SHELL_FLOW_PIPELINE_SETUP_FAILURE)
+    shell_flow_pipeline_masked_setup_failures(&dep, &flow, &index, &legacy);
+  else
+    shell_flow_pipeline_masked_failures(&dep, &flow, &index, &legacy);
+  CHECK(!memcmp(legacy.bits, grade.possible.bits, sizeof legacy.bits));
+  for (size_t j = 0; j < sizeof grade.proved.bits; ++j)
+    CHECK(!(grade.proved.bits[j] & ~grade.possible.bits[j]));
+}
+
+static void pipeline_masking_grade_raw(void) {
+  expect_pipeline_grade("false | [[ a == a ]]", SHELL_FLOW_PIPELINE_RAW_FAILURE,
+                        "false", "false");
+  expect_pipeline_grade("false | [[ -e probe ]]",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, "false", NULL);
+  expect_pipeline_grade("false | [[ a != a ]]", SHELL_FLOW_PIPELINE_RAW_FAILURE,
+                        NULL, NULL);
+}
+
+static void pipeline_masking_grade_setup(void) {
+  expect_pipeline_grade("true <fixture | [[ a == a ]]",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, "true", "true");
+  expect_pipeline_grade("true <fixture | [[ -e fixture ]]",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, "true", NULL);
+  expect_pipeline_grade("[[ a == a ]] | true <fixture",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, NULL, NULL);
+}
+
+static void pipeline_masking_grade_negation(void) {
+  expect_pipeline_grade("! [[ a == a ]] | worker",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, "worker", "worker");
+  expect_pipeline_grade("! [[ a == a ]] | true <fixture",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, "true", "true");
+  expect_pipeline_grade("! false | [[ -e probe ]]",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, "false", NULL);
+  expect_pipeline_grade("! false | [[ a == a ]]",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, NULL, NULL);
+}
+
+static void pipeline_masking_grade_not_completion(void) {
+  expect_pipeline_grade("false | [[ a != a ]] || true",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, NULL, NULL);
+  expect_pipeline_grade("false; [[ a == a ]] | [[ a == a ]]",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, NULL, NULL);
+  expect_pipeline_grade(">receipt | [[ a == a ]]",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, NULL, NULL);
+  expect_pipeline_grade("{ true; } >receipt; true | [[ a == a ]]",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, NULL, NULL);
+}
+
 int main(void) {
+  pipeline_masking_grade_not_completion();
+  pipeline_masking_grade_negation();
+  pipeline_masking_grade_setup();
+  pipeline_masking_grade_raw();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();
   pipeline_setup_masked_upstream();
