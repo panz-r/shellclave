@@ -417,4 +417,7 @@ $new
 EOF
 ]=])
 
+# Reopening a released slot can fail before the simple or compound body.
+check_pipeline(+o 0 [=[{ ! true 8<<<old 0<&8- 8</dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ ! { false; } 8<<<old 0<&8- 8</dev/null/missing; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | read -r value 8<<<old 0<&8- 8<<<new]=])

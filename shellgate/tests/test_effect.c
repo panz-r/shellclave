@@ -341,6 +341,10 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch 8<params 0<&8- 8<<<other", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "{ worker --batch; } 8<<<params 0<&8- 8<other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ worker --batch; } 8<params 0<&8- 8<<<other",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   check_with_limits(gate, "worker --batch <<<params", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
@@ -6517,6 +6521,14 @@ static void test_setup_umask_policy(void) {
       &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(
       gate, "umask 077; { umask 000; emit row; } >vault 8<<<data 0<&8 9<<<aux",
+      &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row 8<<<data 0<&8- 8<<<vault",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "umask 000; { umask 077; emit row; } 8<<<data 0<&8- 8>vault",
+      &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(
+      gate, "umask 077; { umask 000; emit row; } 8<<<data 0<&8- 8>vault",
       &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row <<<vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);

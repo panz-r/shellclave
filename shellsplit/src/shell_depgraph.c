@@ -7290,6 +7290,7 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
       return 0;
     files->read &= (dep_setup_bindings_t)~dest;
     files->write &= (dep_setup_bindings_t)~dest;
+    files->documents &= (dep_setup_bindings_t)~dest;
     return dest;
   }
   if (!dep_fd_op_copies(op.kind) || !shell_dep_setup_fd(op.target_fd) ||
@@ -7301,8 +7302,10 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
       op.access == DEP_FD_ACCESS_READ ? files->read : files->write;
   if (!(bound & source))
     return 0;
-  dep_setup_bindings_t affected =
-      dest | (op.kind == DEP_FD_OP_MOVE ? source : 0);
+  bool move = op.kind == DEP_FD_OP_MOVE;
+  dep_setup_bindings_t affected = dest | (move ? source : 0);
+  if (move)
+    files->documents &= (dep_setup_bindings_t)~source;
   files->read = (dep_setup_bindings_t)((files->read & ~affected) |
                                        ((files->read & source) ? dest : 0));
   files->write = (dep_setup_bindings_t)((files->write & ~affected) |
@@ -23567,8 +23570,9 @@ static bool dep_group_event_append(dep_group_redirect_event_t *events,
 
 /* Reduce the same ordered events that drive operand expansion. The
  * document edge owns the destination descriptor; its node owns the bytes.
- * Distinct document destinations cannot overlap pathname opens. A local
- * operation can draw only from the bindings already established here. */
+ * A pathname opening still cannot replace an occupied literal slot.
+ * Explicit closes and successful moves release that slot for later opens.
+ * Each operation uses only bindings already established here. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
     const char *cmd, const shell_dep_graph_t *graph,
     const dep_group_redirect_event_t *event, dep_token_list_t *tokens,
