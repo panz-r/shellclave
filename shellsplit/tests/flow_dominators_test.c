@@ -1531,6 +1531,8 @@ static void bounded_pipeline_publication(void) {
       {"[[ a == a ]] | worker <<<\"$input\"", 0},
       {"command true | [[ a == a ]]", 1},
       {"[[ a == a ]] | builtin false <fixture", 1},
+      {"[[ a == a ]] | builtin true 8<<<first 8<input 0<&8", 1},
+      {"[[ a == a ]] | command -- true <<'EOF'\ntext\nEOF\n", 1},
       {"command -v true | [[ a == a ]]", 0},
       {"inspect \"$( [[ a == a ]] | worker )\"; [[ a == a ]] | true", 1},
       {"{ echo one; echo two; } 2>&1 | cat <input", 0},
@@ -1635,9 +1637,18 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] <fixture | true row",
       "false row | true row",
       "[[ a == a ]] | true row | worker",
-      "[[ a == a ]] | builtin true <<<literal",
-      "[[ a == a ]] | builtin true <<'EOF'\nliteral\nEOF\n",
       "command -v true | [[ a == a ]]",
+      "MODE=skip command -- true <<<data | [[ a == a ]]",
+      "time builtin true <<<data | [[ a == a ]]",
+      "[[ a == a ]] <fixture | command true <<<data",
+      "command true <<<left | [[ a == a ]] | builtin false <<<right",
+      "[[ a == a ]] | command worker <<<data",
+      "[[ a == a ]] | builtin umask 077 <<<data",
+      "[[ a == a ]] | builtin true 10<<<data",
+      "[[ a == a ]] | command true 8<<<\"$WORD\" 8<<<known 0<&8",
+      "[[ a == a ]] | command true 8<\"$PATHNAME\" 8<<<known 0<&8",
+      "[[ a == a ]] | builtin true <<<\"$WORD\"",
+      "[[ a == a ]] | command true <<EOF\n$WORD\nEOF\n",
       "MODE=skip command true | [[ a == a ]]",
       "time command -- true | [[ a == a ]]",
       "command -- true | [[ a == a ]] & proceed",
@@ -1945,6 +1956,39 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
 }
 
 static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | command -- true <<<literal &>receipt", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | command -- true <<'EOF'\nEOF\n",
+                              true, SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("[[ a == a ]] | builtin command -- true "
+                              "<<-'EOF'\n\t$UNSET $(printf literal)\n\tEOF\n",
+                              true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | builtin true 8<<<auxiliary 1<&8- 0<&1-", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "! [[ a == a ]] | command -p true 8<<<first 8<input 0<&8", true,
+      SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | command -p true 8<input 8<<<later 0<&8", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | builtin true 8<<<first 0<&8- 8<<<last", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | command -p false <<<data | (( 1 ))", false,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup(
+      "! [[ a == a ]] | builtin command -p true <<<data", true,
+      SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("command -- true <<<data | [[ a == a ]]", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("[[ a == a ]] | builtin true <<<literal", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(
+      "[[ a == a ]] | builtin true <<'EOF'\nliteral\nEOF\n", true,
+      SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | command -p true 8<input 0<&8-",
                               true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | builtin true >>receipt 2>&1",

@@ -53,6 +53,20 @@ check_pipeline(+o 1 [=[{ [[ a == a ]] | command -- true signed </dev/null/missin
 check_pipeline(+o 0 [=[{ command -- true signed </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ ! [[ a == a ]] | command -- true signed </dev/null/missing; } 2>/dev/null]=])
 
+# Literal documents share the wrapper's setup. A later binding cannot
+# erase an earlier open failure, and only the tail controls default status.
+check_pipeline(+o 0 [=[[[ a == a ]] | command -- true <<<literal]=])
+check_pipeline(+o 1 [=[! [[ a == a ]] | builtin command -p true <<<literal]=])
+check_pipeline(+o 0 [=[command -- false <<<literal | (( 1 ))]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | builtin true <<-'EOF'
+	$literal
+EOF
+]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | command -p true 8<<<one 0<&8- 8<<<two]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | command -p true 8</dev/null/missing 8<<<later 0<&8; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | command -p true 8<<<first 8</dev/null/missing 0<&8; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ command -p true 8</dev/null/missing 8<<<later 0<&8 | [[ a == a ]]; } 2>/dev/null]=])
+
 # A child Bash executable supplies a controllable opaque command result
 # without relying on third-party programs or running a submitted script.
 check_pipeline(+o 0 [=[[[ a == a ]] | "$BASH" -p -c 'exit 0']=])

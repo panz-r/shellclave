@@ -6110,6 +6110,20 @@ static void test_fixed_builtin_prior_success(void) {
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
                         SHELL_FEAT_CONDITIONALS | SHELL_FEAT_CASE)) == SG_OK);
+  check(gate, "[[ a == a ]] | command -- true signed <<<receipt && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | command -- true signed <<<receipt || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "! [[ a == a ]] | command -- true signed <<<receipt || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "command -- true signed 8<input 8<<<later 0<&8 | "
+        "[[ a == a ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate,
+        "[[ a == a ]] | command -- true signed <<'EOF' && deploy\n"
+        "literal\nEOF\n",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ true signed; } <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "{ true signed; } <<<receipt || deploy", SG_EFFECT_UNKNOWN,

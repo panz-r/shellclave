@@ -35343,9 +35343,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    bool input_setup = setup_foreground && direct_setup_owner &&
-                       (compound_command || command == 0) &&
-                       argv_presence == DEP_ARGV_PRESENT;
+    /* The later pipeline reducer still decides whether the whole run can
+     * use this setup. Here only admit a known fixed-return wrapper, not
+     * arbitrary external wrappers or current-shell replacement. */
+    bool pipeline_setup_owner =
+        has_inline_input && setup_in_pipeline && effective_builtin &&
+        locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
+        dep_builtin_return_wrapper(effective_wrapper) &&
+        exec_analysis.kind == DEP_EXEC_NONE;
+    bool input_setup =
+        setup_foreground && (direct_setup_owner || pipeline_setup_owner) &&
+        (compound_command || command == 0) && argv_presence == DEP_ARGV_PRESENT;
     for (uint32_t fragment = first_inline;
          has_inline_input && fragment < fast->count &&
          execution->owner[fragment] == si;
