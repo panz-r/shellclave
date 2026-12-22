@@ -1165,8 +1165,10 @@ static SHELL_NONNULL(1, 4, 5, 6) uint16_t
   flow_scheduled_work_t work;
   flow_scheduled_work_reset(&work, n, index, false);
   for (uint16_t id = 0; id < n; ++id)
-    if (seeds[id] && (index ? index->component[id] != SHELL_FLOW_NO_POINT
-                            : shell_flow_point_contains(reached, id)))
+    if (seeds[id] &&
+        flow_label_transfer(0, seeds[id], barrier[id], first_label) &&
+        (index ? index->component[id] != SHELL_FLOW_NO_POINT
+               : shell_flow_point_contains(reached, id)))
       flow_scheduled_seed(&work, id);
 
   uint16_t id;

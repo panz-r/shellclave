@@ -4126,6 +4126,20 @@ static void check_forward_modes(const shell_flow_graph_t *graph,
   CHECK(got == expected);
 }
 
+static void forward_dormant_seed(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 3,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 2}, .successor_count = 2}}};
+  uint64_t seeds[3] = {UINT64_C(1) << 62};
+  const uint8_t observe[] = {0, 0, 193}, barrier[] = {255, 0, 0};
+  check_forward_modes(&graph, seeds, observe, barrier, 193,
+                      SHELL_FLOW_NO_POINT);
+  seeds[0] |= 1u;
+  check_forward_modes(&graph, seeds, observe, barrier, 193, 2);
+}
+
 static void forward_sibling_seeds(void) {
 
   shell_flow_graph_t graph = {
@@ -6155,6 +6169,7 @@ int main(void) {
   sparse_exit_high_predecessor_census();
   sparse_exit_disjoint_root_lanes();
   sparse_exit_flat_seed_order();
+  forward_dormant_seed();
   forward_sibling_seeds();
   forward_stretched_bound();
   forward_disconnected_seed();
