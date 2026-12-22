@@ -13970,11 +13970,17 @@ static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
   return true;
 }
 
-/* A fixed return does not imply its arguments can be evaluated.
- * Reuse the same literal-only proof as for the opaque external form. */
+/* A wrapped fixed return still needs literal arguments and admitted
+ * physical setup. Reuse the effective lookup certificate and the same
+ * argument check as the direct external shape. */
 static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
     const shell_dep_cmd_t *cmd) {
-  return dep_pipeline_direct_argv(cmd) && dep_pipeline_supported_setup(cmd) &&
+  return (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT
+              ? dep_pipeline_direct_argv(cmd)
+              : dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+                    cmd->effective_command_token < cmd->token_count &&
+                    cmd->token_count <= SHELL_DEP_MAX_TOKENS) &&
+         dep_pipeline_supported_setup(cmd) &&
          dep_pipeline_literal_arguments(cmd);
 }
 

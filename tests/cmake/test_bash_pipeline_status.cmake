@@ -41,6 +41,18 @@ check_pipeline(+o 1 "[[ a == a ]] | true | [[ b != b ]]")
 check_pipeline(+o 0 ": |& (( 1 ))")
 check_pipeline(+o 0 "if false | [[ a == a ]]; then true; else false; fi")
 
+# The fixed builtin still runs after static wrappers; lookup-only commands
+# are not evidence of a raw invocation. ENOTDIR exercises setup, not return.
+check_pipeline(+o 1 "command -- true | [[ a != a ]]")
+check_pipeline(+o 0 "builtin false | [[ a == a ]]")
+check_pipeline(+o 0 "[[ a != a ]] | command -p true")
+check_pipeline(+o 0 "! [[ a == a ]] | builtin false")
+check_pipeline(+o 0 "[[ a == a ]] | builtin command -p command -- false | [[ z == z ]]")
+check_pipeline(+o 0 [=[[[ a == a ]] | command -- true signed </dev/null]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | command -- true signed </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ command -- true signed </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | command -- true signed </dev/null/missing; } 2>/dev/null]=])
+
 # A child Bash executable supplies a controllable opaque command result
 # without relying on third-party programs or running a submitted script.
 check_pipeline(+o 0 [=[[[ a == a ]] | "$BASH" -p -c 'exit 0']=])

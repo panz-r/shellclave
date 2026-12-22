@@ -77,13 +77,16 @@ typedef struct {
  * synchronous pipeline of local status predicates is one continuation
  * step. Co-running predicates remain dependency owners, without invocation
  * points. At most one direct external command or fixed-return builtin
- * may participate. Its invocation and raw return precede the head's
- * composite status. A direct external command can return either status.
+ * may participate. A fixed-return builtin can use a resolved command or
+ * builtin wrapper; the external invocation remains direct. The invocation
+ * and raw return precede the head's composite status. A direct external
+ * command can return either status.
  * If its return determines the tail result, distinct composite points retain
  * that correlation. Both invocation kinds may have literal arguments and
  * certified pathname opens on numbered descriptors 0 through 9, including
  * combined output and read-write setup. Literal inputs, pathname opens and
- * local copies, moves and closes share one setup point. A copy or move
+ * local copies, moves and closes share one setup point. Inline document
+ * setup still requires the direct invocation shape. A copy or move
  * requires a compatible earlier binding. Descriptor numbers do not imply
  * access direction. Failed setup follows the same aggregate route as a
  * failed stage without reaching invocation or raw return. An argument

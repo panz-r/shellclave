@@ -5975,6 +5975,7 @@ static void test_fixed_builtin_prior_success(void) {
   st_policy_t *commands = command_policy("true");
   add_command_pattern(commands, "true signed");
   add_command_pattern(commands, "true unsigned");
+  add_command_pattern(commands, "command -- true signed");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "verify a");
   add_command_pattern(commands, "deploy");
@@ -6028,8 +6029,17 @@ static void test_fixed_builtin_prior_success(void) {
   check(gate, "true; >receipt | [[ b == b ]] && deploy", SG_EFFECT_NO_MATCH, 0,
         0);
   st_policy_t *signed_verifier = command_policy("true signed");
+  add_command_pattern(signed_verifier, "command -- true signed");
   rule.second.owner_policy = signed_verifier;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | command -- true signed <fixture && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | command -- true signed <fixture || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "command -- true signed <fixture | [[ a == a ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "! [[ a == a ]] | command -- true signed <fixture || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | true 'signed' <fixture && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | true 'unsigned' <fixture && deploy",
