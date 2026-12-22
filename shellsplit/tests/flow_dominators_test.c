@@ -7812,7 +7812,47 @@ static void budget_pair_exceeded_in_component(void) {
   check_sparse_budgets(&graph, 0, 0, labels);
 }
 
+static void budget_pair_warmed_oracle(void) {
+  const shell_flow_graph_t graph = sparse_budget_graph();
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  for (unsigned local = 0; local < 16; ++local) {
+    for (unsigned ingress = 0; ingress < 64; ++ingress) {
+      uint8_t labels[8] = {ingress & 3u,
+                           (ingress >> 2u) & 3u,
+                           ingress >> 4u,
+                           0,
+                           0,
+                           0,
+                           0,
+                           (local + ingress) % 5u};
+      for (unsigned j = 0; j < 4; ++j)
+        labels[3u + j] = (local & (1u << j)) ? 1 : 2;
+      for (uint16_t start = 0; start < graph.point_count; ++start)
+        check_component_budgets(&graph, &schedule.components, start, labels);
+    }
+  }
+}
+
+static void budget_pair_full_width(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  const uint8_t labels[] = {0, 254, 255, 254, 255, 254, 255, 253};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 0, labels) ==
+        7);
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 7, labels) ==
+        SHELL_FLOW_NO_POINT);
+}
+
 int main(void) {
+  budget_pair_full_width();
+  budget_pair_warmed_oracle();
   budget_pair_exceeded_in_component();
   budget_pair_no_representative_witness();
   budget_pair_foreign_pair();
