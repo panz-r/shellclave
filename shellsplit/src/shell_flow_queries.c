@@ -966,6 +966,22 @@ static inline SHELL_NONNULL(1) bool flow_one_visit(uint8_t *history,
   return true;
 }
 
+/* A supplied exit index selects only edges leaving the active SCC.
+ * Otherwise propagate to all successors, including local edges. */
+static inline SHELL_NONNULL(1, 4) void flow_budget_one_successors(
+    const shell_flow_graph_t *graph, uint16_t id, uint8_t history,
+    uint8_t *incoming, flow_scheduled_work_t *work,
+    const shell_flow_components_t *exit_index) {
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    if (exit_index && exit_index->component[to] == work->component)
+      continue;
+    if (flow_one_join(&incoming[to], history) && work)
+      flow_scheduled_queue(work, to);
+  }
+}
+
 /* A NULL worklist means callers already arranged topological order. */
 static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
     const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
@@ -975,12 +991,7 @@ static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
     return false;
   if (!history)
     return true;
-  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-  for (uint16_t e = 0; e < next.count; ++e) {
-    uint16_t to = next.points[e];
-    if (flow_one_join(&incoming[to], history) && work)
-      flow_scheduled_queue(work, to);
-  }
+  flow_budget_one_successors(graph, id, history, incoming, work, NULL);
   return true;
 }
 
@@ -1001,9 +1012,13 @@ static inline SHELL_NONNULL(1, 4) uint16_t
         return id;
     }
   } else {
-    while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      if (!flow_label_one_step(graph, id, labels, in, &work))
-        return id;
+    while (flow_scheduled_ready(&work)) {
+      do {
+        id = flow_label_pop(&work.work);
+        if (!flow_label_one_step(graph, id, labels, in, &work))
+          return id;
+      } while (work.work.count);
+    }
   }
   return SHELL_FLOW_NO_POINT;
 }
@@ -1047,6 +1062,20 @@ static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
   return true;
 }
 
+static inline SHELL_NONNULL(1, 4, 5, 6) void flow_budget_two_successors(
+    const shell_flow_graph_t *graph, uint16_t id, shell_budget_two_t history,
+    shell_budget_two_t *in, shell_flow_point_set_t *seen,
+    flow_scheduled_work_t *work, const shell_flow_components_t *exit_index) {
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    if (exit_index && exit_index->component[to] == work->component)
+      continue;
+    if (flow_budget_join(in, seen, to, history))
+      flow_scheduled_queue(work, to);
+  }
+}
+
 static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool flow_label_two_step(
     const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
     shell_budget_two_t *in, shell_flow_point_set_t *seen,
@@ -1054,12 +1083,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool flow_label_two_step(
   shell_budget_two_t history = in[id];
   if (!shell_budget_two_visit(&history, labels[id]))
     return false;
-  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-  for (uint16_t e = 0; e < next.count; ++e) {
-    uint16_t to = next.points[e];
-    if (flow_budget_join(in, seen, to, history))
-      flow_scheduled_queue(work, to);
-  }
+  flow_budget_two_successors(graph, id, history, in, seen, work, NULL);
   return true;
 }
 
@@ -1113,10 +1137,13 @@ uint16_t shell_flow_label_third_distinct_components(
   shell_flow_point_insert(&seen, start);
   flow_scheduled_work_t work;
   flow_scheduled_work_start(&work, graph->point_count, start, index);
-  uint16_t at;
-  while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-    if (!flow_label_two_step(graph, at, labels, in, &seen, &work))
-      return at;
+  while (flow_scheduled_ready(&work)) {
+    do {
+      uint16_t at = flow_label_pop(&work.work);
+      if (!flow_label_two_step(graph, at, labels, in, &seen, &work))
+        return at;
+    } while (work.work.count);
+  }
   return SHELL_FLOW_NO_POINT;
 }
 
