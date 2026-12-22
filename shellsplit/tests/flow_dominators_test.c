@@ -1656,9 +1656,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "command true | [[ a == a ]] | builtin false",
       "[[ a == a ]] <fixture | command true",
       "command true >first | [[ a == a ]] | command false",
-      "[[ a == a ]] | command -p ./true",
-      "command -p worker | [[ a == a ]]",
-      "builtin command worker | [[ a == a ]]",
       "command -- true \"$operand\" | [[ a == a ]]",
       "[[ a == a ]] | builtin false a*",
       "[[ a == a ]] | command -p true {one,two}",
@@ -1666,6 +1663,18 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "true | [[ a == a ]] & proceed",
       "true | false | [[ a == a ]]",
       "[[ a == a ]] | true | [[ b == b ]] | false",
+      "command -v worker | [[ a == a ]]",
+      "[[ a == a ]] | command -V worker",
+      "[[ a == a ]] | command printf literal",
+      "command -- worker \"$operand\" | [[ a == a ]]",
+      "[[ a == a ]] | command \"$target\"",
+      "[[ a == a ]] | command worker a*",
+      "KEY=override command worker | [[ a == a ]]",
+      "time command worker | [[ a == a ]]",
+      "command worker | [[ a == a ]] & proceed",
+      "[[ a == a ]] <fixture | command worker",
+      "command worker | [[ a == a ]] | command reader",
+      "command worker | [[ a == a ]] | builtin true",
       "worker | reader",
       "worker | [[ a == a ]] | reader",
       "true | [[ a == a ]] | worker",
@@ -1714,7 +1723,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | true >&receipt",
       "[[ a == a ]] &>first | &>>second",
       "[[ a == a ]] | worker <<<\"$payload\"",
-      "[[ a == a ]] | command worker",
       "time worker | [[ a == a ]]",
       "worker | [[ a == a ]] & proceed",
   };
@@ -2575,6 +2583,19 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
 }
 
 static void external_pipeline_file_setup(void) {
+  expect_pipeline_file_setup("[[ a == a ]] | command <fixture -- worker row",
+                             true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("[[ a == a ]] | command -- worker >receipt 2>&1",
+                             true, false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup(
+      "command worker 9<input 8<&9- 0<&8- | [[ a != a ]]", false, false,
+      SHELL_STATUS_FAILURE);
+  expect_pipeline_file_setup("[[ a == a ]] | command worker <fixture", true,
+                             false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("command -p worker row >receipt | [[ a == a ]]",
+                             false, false, SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("[[ a == a ]] | command worker &>>receipt", true,
+                             false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("[[ a == a ]] | worker 8<<<one 0<&8- 8<<<two",
                              true, false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker 8<<<one 0<&8 8<&- 8<<<two | [[ a == a ]]",
@@ -2657,6 +2678,37 @@ static void external_pipeline_file_setup(void) {
 }
 
 static void external_predicate_pipelines(void) {
+  expect_external_pipeline("! [[ a == a ]] | command worker", true, true,
+                           SHELL_STATUS_EITHER);
+  expect_external_pipeline("! command worker | [[ a == a ]]", false, true,
+                           SHELL_STATUS_FAILURE);
+  expect_external_pipeline("command worker | [[ -f config ]]", false, false,
+                           SHELL_STATUS_EITHER);
+  expect_external_pipeline("[[ a != a ]] | command worker | [[ z == z ]]",
+                           false, false, SHELL_STATUS_SUCCESS);
+  expect_external_pipeline("command worker |& (( 0 ))", false, false,
+                           SHELL_STATUS_FAILURE);
+  expect_external_pipeline("(( 0 )) |& command worker", true, false,
+                           SHELL_STATUS_EITHER);
+  expect_external_pipeline("[[ a == a ]] | command -- worker 'two words' \"\"",
+                           true, false, SHELL_STATUS_EITHER);
+  expect_external_pipeline(
+      "command worker '[abc]*?' --mode fast | [[ a == a ]]", false, false,
+      SHELL_STATUS_SUCCESS);
+  expect_external_pipeline("builtin command worker | [[ a == a ]]", false,
+                           false, SHELL_STATUS_SUCCESS);
+  expect_external_pipeline("[[ a == a ]] | command -p command -- worker", true,
+                           false, SHELL_STATUS_EITHER);
+  expect_external_pipeline("[[ a == a ]] | command -p ./true", true, false,
+                           SHELL_STATUS_EITHER);
+  expect_external_pipeline("command -p worker | [[ a == a ]]", false, false,
+                           SHELL_STATUS_SUCCESS);
+  expect_external_pipeline("[[ a != a ]] | command -- './helper tool' row",
+                           true, false, SHELL_STATUS_EITHER);
+  expect_external_pipeline("[[ a == a ]] | command worker", true, false,
+                           SHELL_STATUS_EITHER);
+  expect_external_pipeline("command -- worker | [[ a == a ]]", false, false,
+                           SHELL_STATUS_SUCCESS);
   expect_external_pipeline("[[ a == a ]] | worker row", true, false,
                            SHELL_STATUS_EITHER);
   expect_external_pipeline("worker --mode fast row | [[ a == a ]]", false,

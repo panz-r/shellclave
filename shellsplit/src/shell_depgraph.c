@@ -13984,10 +13984,28 @@ static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
          dep_pipeline_literal_arguments(cmd);
 }
 
+/* A resolved command search can reach an external target; builtin-only
+ * wrappers, lookup queries, and replacement do not share that contract.
+ * Both callers already have the effective target from the shared decoder. */
+static SHELL_NONNULL(2) bool dep_pipeline_search_target(
+    shell_dep_command_wrapper_t wrapper, const dep_token_t *target) {
+  return wrapper == SHELL_DEP_COMMAND_SEARCH && target->start && target->len &&
+         !shell_source_word_is_builtin(target->start, target->len);
+}
+
 static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
     const shell_dep_cmd_t *cmd) {
-  return dep_pipeline_direct_argv(cmd) && dep_pipeline_supported_setup(cmd) &&
-         dep_direct_external(cmd) && dep_pipeline_literal_arguments(cmd);
+  if (!dep_pipeline_supported_setup(cmd))
+    return false;
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
+    return dep_pipeline_direct_argv(cmd) && dep_direct_external(cmd) &&
+           dep_pipeline_literal_arguments(cmd);
+  uint32_t head = cmd->effective_command_token;
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count)
+    return false;
+  const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  return dep_pipeline_search_target(cmd->effective_command_wrapper, &target) &&
+         dep_pipeline_literal_arguments(cmd);
 }
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior

@@ -6198,9 +6198,11 @@ static void test_external_pipeline_prior_success(void) {
   add_command_pattern(commands, "other");
   add_command_pattern(commands, "verify signed");
   add_command_pattern(commands, "verify unsigned");
+  add_command_pattern(commands, "command -- verify");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *target = command_policy("deploy");
   st_policy_t *verify = command_policy("verify");
+  add_command_pattern(verify, "command -- verify");
   sg_effect_rule_t rule = {
       .id = 518,
       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = target},
@@ -6236,6 +6238,16 @@ static void test_external_pipeline_prior_success(void) {
   check(gate, "verify <fixture | [[ a == a ]] && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 518);
   check(gate, "! verify <fixture | [[ a != a ]] && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 518);
+  check(gate, "[[ a == a ]] | command -- verify && deploy", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "[[ a == a ]] | command -- verify || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 518);
+  check(gate, "! [[ a == a ]] | command -- verify || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | command -- verify && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 518);
+  check(gate, "command -- verify | [[ a == a ]] && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 518);
   st_policy_t *signed_verifier = command_policy("verify signed");
   rule.second.owner_policy = signed_verifier;
