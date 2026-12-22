@@ -7870,6 +7870,83 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_output_open_cleanup(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("clear_token *");
+  add_command_pattern(commands, "clear_token --early *");
+  add_command_pattern(commands, "clear_token --late *");
+  add_command_pattern(commands, "emit *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "exec /app/worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *clean = command_policy("clear_token *");
+  const sg_effect_operand_model_t cleanup = {.shape_policy = clean,
+                                             .command =
+                                                 OPERAND_TEXT("clear_token"),
+                                             .argument = 1};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4821,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/scratch",
+                .path_length = sizeof("/project/scratch") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .path = "/project/scratch",
+                 .path_length = sizeof("/project/scratch") - 1u,
+                 .owner_policy = clean,
+                 .operand_model = &cleanup},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >scratch; clear_token scratch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "clear_token scratch; : >scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  sg_effect_result_t hit = check_with_limits(
+      gate, ">scratch", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  CHECK(hit.first_edge < graph.edge_count);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4821);
+
+  const char *path_covered[] = {
+      "emit row >./scratch; clear_token /project/scratch", ": >scratchpad",
+      ": <scratch", "clear_token scratch"};
+  for (size_t j = 0; j < sizeof path_covered / sizeof *path_covered; ++j)
+    check_with_limits(gate, path_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *path_unproved[] = {": >scratch; clear_token scratchpad",
+                                 ": >scratch; clear_token /other/scratch"};
+  for (size_t j = 0; j < sizeof path_unproved / sizeof *path_unproved; ++j)
+    check_with_limits(gate, path_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+
+  const char *setup_covered[] = {": >scratch >receipt; clear_token scratch",
+                                 "if : >scratch >receipt; then clear_token "
+                                 "scratch; else clear_token scratch; fi"};
+  for (size_t j = 0; j < sizeof setup_covered / sizeof *setup_covered; ++j)
+    check_with_limits(gate, setup_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *setup_unproved[] = {": >scratch >receipt && clear_token scratch",
+                                  ": >scratch >receipt || clear_token scratch"};
+  for (size_t j = 0; j < sizeof setup_unproved / sizeof *setup_unproved; ++j)
+    check_with_limits(gate, setup_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4821);
+  sg_gate_free(gate);
+  st_policy_free(clean);
+  st_policy_free(commands);
+}
+
 static void test_output_open_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -11164,6 +11241,7 @@ int main(void) {
   test_retained_file_tree_effects();
   test_scoped_output_open();
   test_output_open_prior_success();
+  test_output_open_cleanup();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
