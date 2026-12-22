@@ -5118,6 +5118,83 @@ static void search_return_publication_boundary(void) {
   CHECK(commands == 2);
 }
 
+static const shell_dep_cmd_t *searched_worker(const shell_dep_graph_t *dep) {
+  for (uint32_t i = 0; i < dep->node_count; ++i) {
+    const shell_dep_node_t *node = &dep->nodes[i];
+    if (node->type != SHELL_NODE_CMD || !node->cmd.effective_command_known)
+      continue;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    unsigned head = cmd->effective_command_token;
+    if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
+        cmd->token_lens[head] == 6 && !memcmp(cmd->tokens[head], "worker", 6))
+      return cmd;
+  }
+  CHECK(false);
+  return NULL;
+}
+
+static void expect_search_launch(const char *source, uint8_t stdin_routes,
+                                 unsigned fd, const char *path) {
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = limits.capture_launch_fds = true;
+  if (shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                      &limits, &dep) != SHELL_DEP_OK) {
+    fprintf(stderr, "search launch parse: %s\n", source);
+    CHECK(false);
+  }
+  shell_dep_graph_validation_t validation = shell_dep_graph_validate(&dep);
+  if (!validation.valid) {
+    fprintf(stderr, "search launch graph: %s: %s\n", source,
+            validation.errors[0].msg);
+    CHECK(false);
+  }
+  const shell_dep_cmd_t *cmd = searched_worker(&dep);
+  if (cmd->launch_stdin_routes != stdin_routes)
+    fprintf(stderr, "search stdin: %s: actual=%u expected=%u\n", source,
+            cmd->launch_stdin_routes, stdin_routes);
+  CHECK(cmd->launch_stdin_routes == stdin_routes);
+  if (!fd)
+    return;
+  uint16_t file = cmd->launch_files[fd - SHELL_DEP_LAUNCH_FD_FIRST];
+  if (!path) {
+    CHECK(file == SHELL_DEP_LAUNCH_FILE_NONE);
+    return;
+  }
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE ||
+      file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+    fprintf(stderr, "missing search launch file: %s: fd %u, %u\n", source, fd,
+            file);
+  CHECK(file > 0 && file <= dep.node_count);
+  const shell_dep_node_t *node = &dep.nodes[file - 1u];
+  CHECK(node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE);
+  CHECK(node->doc.path_len == strlen(path) &&
+        !memcmp(node->doc.path, path, node->doc.path_len));
+}
+
+static void searched_launch_bindings(void) {
+  expect_search_launch("command -- worker <params 9<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
+  expect_search_launch("command worker", SHELL_DEP_LAUNCH_STDIN_INHERITED, 0,
+                       NULL);
+  expect_search_launch("command -p worker <params 5<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 5, "input");
+  expect_search_launch("builtin command -- worker <params 9<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
+  expect_search_launch("command worker </dev/null", SHELL_DEP_LAUNCH_STDIN_FILE,
+                       0, NULL);
+  expect_search_launch("command worker 0>receipt",
+                       SHELL_DEP_LAUNCH_STDIN_NO_READ, 0, NULL);
+  expect_search_launch("command worker <<<literal",
+                       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 0, NULL);
+  expect_search_launch("builtin command worker <<'EOF'\n$literal\nEOF\n",
+                       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 0, NULL);
+  expect_search_launch("command -- worker 8<input 0<&8 8<&-",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 8, NULL);
+  expect_search_launch("command -- worker 8<<<data 0<&8- 8<other",
+                       SHELL_DEP_LAUNCH_STDIN_DOCUMENT, 8, "other");
+}
+
 static void unknown_return_controls(void) {
   /* No external argv spelling is promoted into a Bash builtin. Query
    * wrappers and genuine pipelines still lack an invocation recipe here. */
@@ -6673,6 +6750,7 @@ int main(void) {
   fixed_return_chain_size();
   standalone_search_routes();
   search_return_publication_boundary();
+  searched_launch_bindings();
   unknown_return_controls();
   fixed_builtin_list_oracle();
   schedule_capacity_tail_cycle();
