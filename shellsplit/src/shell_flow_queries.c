@@ -612,7 +612,7 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
-    uint32_t *incoming, flow_label_work_t *work) {
+    uint32_t *incoming, flow_forward_work_t *work) {
   uint32_t after = flow_umask_after(dep, &graph->points[at], incoming[at]);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
@@ -620,7 +620,7 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     uint32_t prior = incoming[to];
     incoming[to] = prior & after;
     if (work && incoming[to] != prior)
-      flow_label_push(work, to);
+      flow_forward_queue(work, to);
   }
 }
 
@@ -637,12 +637,11 @@ static SHELL_NONNULL(1, 2, 5) void flow_umask_project(
   }
 }
 
-void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
-                                  const shell_flow_graph_t *graph,
-                                  const shell_flow_command_index_t *commands,
-                                  const shell_flow_order_t *order,
-                                  shell_flow_umask_index_t *out,
-                                  shell_flow_umask_setup_index_t *setup) {
+static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
+    const shell_flow_components_t *components, shell_flow_umask_index_t *out,
+    shell_flow_umask_setup_index_t *setup) {
   /* Unknown entry cannot gain bits through an unchanged or opaque
    * transition, a certified identity, or a copy without any constants. */
   uint16_t j = 0;
@@ -676,16 +675,39 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
     for (uint16_t i = 0; i < order->count; ++i)
       flow_umask_step(dep, graph, order->points[i], incoming, NULL);
   } else {
-    flow_label_work_t work;
-    flow_label_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID);
-    while (work.count)
-      flow_umask_step(dep, graph, flow_label_pop(&work), incoming, &work);
+    flow_forward_work_t work;
+    flow_forward_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                            components);
+    uint16_t at;
+    while ((at = flow_forward_next(&work)) != SHELL_FLOW_NO_POINT)
+      flow_umask_step(dep, graph, at, incoming, &work);
   }
   flow_umask_project(graph, commands->invocation, commands->invocation_count,
                      incoming, out->launch);
   if (setup)
     flow_umask_project(graph, commands->setup, commands->setup_count, incoming,
                        setup->setup);
+}
+
+void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
+                                  const shell_flow_graph_t *graph,
+                                  const shell_flow_command_index_t *commands,
+                                  const shell_flow_order_t *order,
+                                  shell_flow_umask_index_t *out,
+                                  shell_flow_umask_setup_index_t *setup) {
+  flow_umask_index_build(dep, graph, commands, order, NULL, out, setup);
+}
+
+void shell_flow_umask_index_build_scheduled(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, shell_flow_umask_index_t *out,
+    shell_flow_umask_setup_index_t *setup) {
+  flow_umask_index_build(
+      dep, graph, commands,
+      schedule && schedule->acyclic ? &schedule->order : NULL,
+      schedule && !schedule->acyclic ? &schedule->components : NULL, out,
+      setup);
 }
 
 /* Zero is the unreached meet identity, not proof of absence. Invocation

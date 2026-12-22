@@ -5042,6 +5042,16 @@ static shell_flow_umask_bits_t last_umask(const char *source) {
     CHECK(umask.launch[other].set == ordered.launch[other].set &&
           umask.launch[other].clear == ordered.launch[other].clear);
   }
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_umask_index_t scheduled;
+  shell_flow_umask_index_build_scheduled(&graph, &flow, &commands, &schedule,
+                                         &scheduled, NULL);
+  for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+    uint8_t other = flow.points[commands.invocation[j]].owner;
+    CHECK(umask.launch[other].set == scheduled.launch[other].set);
+    CHECK(umask.launch[other].clear == scheduled.launch[other].clear);
+  }
   return umask.launch[owner];
 }
 
@@ -5408,6 +5418,129 @@ static shell_flow_env_presence_t last_export(const char *source,
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
 
+/* Only the back edge is synthetic. Reuse actual parsed command metadata
+ * and setup/return phases. This tests the flow tier, not loop admission. */
+static void launch_back_edge(const shell_dep_graph_t *dep,
+                             shell_flow_graph_t *flow, const char *reenter) {
+  uint16_t at = SHELL_FLOW_NO_POINT;
+  size_t len = strlen(reenter);
+  for (uint16_t p = 0; p < flow->point_count; ++p) {
+    const shell_flow_point_t *point = &flow->points[p];
+    if (point->kind != SHELL_FLOW_INVOKE &&
+        point->kind != SHELL_FLOW_FILE_SETUP)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    if (cmd->token_count && cmd->token_lens[0] == len &&
+        !memcmp(cmd->tokens[0], reenter, len)) {
+      at = p;
+      break;
+    }
+  }
+  CHECK(at != SHELL_FLOW_NO_POINT && flow->point_count < SHELL_FLOW_MAX_POINTS);
+  uint16_t branch = flow->point_count++;
+  bool patched = false;
+  for (uint16_t p = 0; p < branch; ++p)
+    for (uint8_t e = 0; e < flow->points[p].successor_count; ++e)
+      if (flow->points[p].successor[e] == SHELL_FLOW_EXIT_SUCCESS_ID) {
+        flow->points[p].successor[e] = branch;
+        patched = true;
+      }
+  CHECK(patched);
+  flow->points[branch] =
+      (shell_flow_point_t){.kind = SHELL_FLOW_ROUTE,
+                           .owner = SHELL_FLOW_NO_OWNER,
+                           .successor_count = 2,
+                           .successor = {SHELL_FLOW_EXIT_SUCCESS_ID, at}};
+}
+
+static uint8_t launch_named(const shell_dep_graph_t *dep,
+                            const shell_flow_graph_t *flow,
+                            const shell_flow_command_index_t *phases,
+                            const char *name) {
+  size_t n = strlen(name);
+  for (uint16_t j = 0; j < phases->invocation_count; ++j) {
+    uint8_t owner = flow->points[phases->invocation[j]].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (cmd->token_lens[0] == n && !memcmp(cmd->tokens[0], name, n))
+      return owner;
+  }
+  CHECK(false);
+  return SHELL_FLOW_NO_OWNER;
+}
+
+static void cyclic_mask(const char *source, const char *reenter,
+                        shell_flow_umask_bits_t launch_expected,
+                        const shell_flow_umask_bits_t *setup_expected) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_schedule_t schedule;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  launch_back_edge(&dep, &flow, reenter);
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_umask_index_t plain, scheduled;
+  shell_flow_umask_setup_index_t plain_setup, scheduled_setup;
+  shell_flow_umask_index_build(&dep, &flow, &phases, NULL, &plain,
+                               &plain_setup);
+  shell_flow_umask_index_build_scheduled(&dep, &flow, &phases, &schedule,
+                                         &scheduled, &scheduled_setup);
+  for (uint16_t j = 0; j < phases.invocation_count; ++j) {
+    uint8_t owner = flow.points[phases.invocation[j]].owner;
+    CHECK(plain.launch[owner].set == scheduled.launch[owner].set);
+    CHECK(plain.launch[owner].clear == scheduled.launch[owner].clear);
+  }
+  for (uint16_t j = 0; j < phases.setup_count; ++j) {
+    uint8_t owner = flow.points[phases.setup[j]].owner;
+    CHECK(plain_setup.setup[owner].set == scheduled_setup.setup[owner].set);
+    CHECK(plain_setup.setup[owner].clear == scheduled_setup.setup[owner].clear);
+  }
+  uint8_t target = launch_named(&dep, &flow, &phases, "create");
+  CHECK(plain.launch[target].set == launch_expected.set);
+  CHECK(plain.launch[target].clear == launch_expected.clear);
+  if (setup_expected) {
+    CHECK(phases.setup_status[target] == SHELL_FLOW_SETUP_REACHED);
+    CHECK(plain_setup.setup[target].set == setup_expected->set);
+    CHECK(plain_setup.setup[target].clear == setup_expected->clear);
+  }
+}
+
+static void mask_cycle_join(void) {
+  cyclic_mask("umask 077 && { create; umask 022; }", "create",
+              (shell_flow_umask_bits_t){022, 0700}, NULL);
+}
+
+static void mask_cycle_reset(void) {
+
+  cyclic_mask("umask 077 && { create; umask 022; }", "umask",
+              (shell_flow_umask_bits_t){077, 0700}, NULL);
+}
+
+static void mask_cycle_copy(void) {
+
+  cyclic_mask("umask 007 && { create; umask g=o; }", "create",
+              (shell_flow_umask_bits_t){007, 0700}, NULL);
+}
+
+static void mask_cycle_open(void) {
+
+  const shell_flow_umask_bits_t expected = {022, 0700};
+  cyclic_mask("umask 077 && { create >receipt; umask 022; }", "create",
+              expected, &expected);
+}
+
+static void mask_cycle_opaque(void) {
+
+  cyclic_mask("umask 077 && { create; umask -S 022; }", "create",
+              (shell_flow_umask_bits_t){0, 0}, NULL);
+}
+
 static void budget_from_inner_component(void) {
 
   shell_flow_graph_t graph = {
@@ -5428,6 +5561,12 @@ static void budget_from_inner_component(void) {
   labels[4] = 5;
   CHECK(shell_flow_label_third_distinct_components(&graph, &schedule.components,
                                                    2, labels) == 5);
+}
+
+static void mask_cycle_copy_class(void) {
+
+  cyclic_mask("umask 022 && { create; umask u=g; }", "create",
+              (shell_flow_umask_bits_t){022, 0555}, NULL);
 }
 
 static void env_join_and_key_isolation(void) {
@@ -5591,7 +5730,13 @@ int main(void) {
   rebound_input_preserves_open_attempt();
   rebound_input_alias_keeps_bytes();
   env_setter_routes();
+  mask_cycle_join();
+  mask_cycle_reset();
+  mask_cycle_copy();
+  mask_cycle_open();
+  mask_cycle_opaque();
   budget_from_inner_component();
+  mask_cycle_copy_class();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
   env_opaque_state_boundaries();
