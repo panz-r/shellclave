@@ -7146,6 +7146,81 @@ static void test_proved_launch_umask(void) {
   st_policy_free(commands);
 }
 
+static void test_proved_setup_umask(void) {
+  sg_gate_t *gate = sg_gate_new();
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("umask *");
+  add_command_pattern(commands, "emit *");
+  add_command_pattern(commands, "inspect *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4795,
+      .first = {.kind = SG_EFFECT_FILE_SETUP_UMASK,
+                .path = "/project/vault",
+                .path_length = sizeof("/project/vault") - 1u,
+                .required_umask = 0077},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit row >vault", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077; emit row >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "umask 000; emit row >vault", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4795);
+
+  const char source[] = "umask 000; emit row >vault";
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t legacy;
+  CHECK(!graph.output_opens_captured);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &legacy) == SG_OK);
+  CHECK(legacy.status == SG_EFFECT_NO_MATCH);
+  sg_effect_rule_t strict = rule;
+  strict.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &legacy) == SG_OK);
+  CHECK(legacy.status == SG_EFFECT_UNKNOWN && legacy.rule_id == 4795);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  check_with_limits(gate, "umask 000; emit row >>./vault", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; emit row >vault >elsewhere", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; inspect row <vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >elsewhere 2>&1", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >vault 2>&1", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; >vault", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4795);
+
+  check_with_limits(gate, "umask 000; umask 077 >vault", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 077; umask 000 >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; { umask 077; emit row; } >vault", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 077; { umask 000; emit row; } >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; true || emit row >vault", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_setup_umask_policy(void) {
   sg_gate_t *gate = sg_gate_new();
   shell_dep_limits_t open_limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -9771,6 +9846,7 @@ int main(void) {
   test_umask_policy();
   test_proved_launch_umask();
   test_setup_umask_policy();
+  test_proved_setup_umask();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
