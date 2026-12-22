@@ -312,7 +312,13 @@ static SHELL_NONNULL(1,
          !memcmp(a->path, b->path, a->path_length);
 }
 
+_Static_assert(SG_EFFECT_MAX_ATTEMPTS == SHELL_FLOW_MAX_ATTEMPT_LIMIT,
+               "effect and flow attempt bounds");
+
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+      (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
+    return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
     bool file = r->action == SG_EFFECT_REQUIRE_FRESH_FILE &&
@@ -406,7 +412,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
     return (first_operand || r->first.kind == SG_EFFECT_COMMAND_KEY) &&
            !r->first.path && unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS)
+  if (r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS ||
+      r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS)
     return (first_operand ||
             (r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy) ||
             r->first.kind == SG_EFFECT_COMMAND_KEY) &&
@@ -528,6 +535,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
   case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
+  case SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS:
     return SG_FLOW_ROUTE;
   case SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS:
   case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
@@ -613,14 +621,17 @@ static SHELL_NONNULL(1) void prepare_pipeline_runs(sg_effect_plan_t *plan) {
 }
 
 /* Only a step with SG_FLOW_ROUTE uses this selector. */
-static route_query_t compiled_route_query(sg_effect_action_t action) {
-  switch (action) {
+static SHELL_NONNULL(1) route_query_t
+    compiled_route_query(const sg_effect_rule_t *rule) {
+  switch (rule->action) {
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
     return ROUTE_LABEL_DISTINCT;
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
     return ROUTE_LABEL_DISTINCT_TWO;
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
     return ROUTE_LABEL_REPEAT_TWO;
+  case SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS:
+    return (route_query_t)(ROUTE_LABEL_REPEAT + rule->max_attempts - 1u);
   default:
     return ROUTE_LABEL_REPEAT;
   }
@@ -735,7 +746,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->pipeline_proof_phases |=
             1u << (step->pipeline_query & SG_PIPE_SETUP);
     } else {
-      step->route_query = (uint8_t)compiled_route_query(step->rule.action);
+      step->route_query = (uint8_t)compiled_route_query(&step->rule);
     }
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {

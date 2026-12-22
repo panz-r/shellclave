@@ -5959,6 +5959,45 @@ static void test_declared_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_configurable_attempt_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("submit_job *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "exit 0");
+  st_policy_t *selector = command_policy("submit_job *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = selector,
+      .command = OPERAND_TEXT("submit_job"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 985,
+      .action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+      .max_attempts = 3,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = selector,
+                .operand_model = &model},
+  };
+  const char four[] = "submit_job A; submit_job A; submit_job A; submit_job A";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_effect_result_t got =
+      check(gate, four, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  CHECK(graph.nodes[got.first_owner].cmd.tokens[0] ==
+        four + 3u * (sizeof("submit_job A; ") - 1u));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 985);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+  st_policy_free(commands);
+}
+
 static void test_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -9502,6 +9541,7 @@ int main(void) {
   test_declared_fresh_key();
   test_declared_key_budget();
   test_declared_attempt_limit();
+  test_configurable_attempt_limit();
   test_keyed_verification_reset();
   test_prior_success();
   test_umask_policy();

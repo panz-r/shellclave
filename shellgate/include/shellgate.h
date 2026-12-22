@@ -572,6 +572,11 @@ typedef enum {
   SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED,
   SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED,
 
+  /* Same selectors, modeled attempts and UNKNOWN handling as
+   * AT_MOST_TWO_ATTEMPTS, with the rule's explicit max_attempts per
+   * identity on each modeled route. */
+  SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -619,8 +624,12 @@ typedef struct {
     const sg_effect_clause_t *invalidating_write;
     const sg_effect_clause_t *invalidator;
   };
+  /* Required for BOUNDED_ATTEMPTS: inclusive bound from 1 through
+   * SG_EFFECT_MAX_ATTEMPTS. Ignored for other actions. */
+  unsigned max_attempts;
 } sg_effect_rule_t;
 
+#define SG_EFFECT_MAX_ATTEMPTS 8u
 #define SG_EFFECT_MAX_RULES 8192u
 #define SG_EFFECT_MAX_PATH 4096u
 
