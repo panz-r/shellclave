@@ -1744,6 +1744,8 @@ static void status_only_pipelines(void) {
         ++pipelines;
         CHECK(dep.nodes[graph.points[i].owner].cmd.status_pipeline ==
               SHELL_DEP_PIPE_STATUS_HEAD);
+        CHECK(graph.points[i].returning_status ==
+              cases[t].expected_tail - SHELL_DEP_PIPE_STATUS_MIDDLE);
       }
     }
     CHECK(pipelines == 1);
@@ -2228,6 +2230,11 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
                                                : SHELL_FLOW_RETURN_FAILURE));
   CHECK(dep.nodes[invoke->owner].cmd.status_file_redirections);
   CHECK(graph.points[failed_setup].kind == SHELL_FLOW_PIPELINE_STATUS);
+  CHECK(graph.points[failed_setup].returning_status == on_failure);
+  CHECK(graph.points[graph.points[raw].successor[0]].returning_status ==
+        on_open);
+  CHECK(!open->returning_status && !invoke->returning_status &&
+        !graph.points[raw].returning_status);
   CHECK(graph.point_count == (on_open != on_failure ? 8u : 7u));
   shell_flow_forward_index(&graph, failed_setup, &reached);
   CHECK(!shell_flow_point_contains(&reached, invocation) &&
@@ -2471,6 +2478,7 @@ static void expect_passive_pipeline_setup(const char *source,
         dep.nodes[aggregate->owner].cmd.status_pipeline ==
             SHELL_DEP_PIPE_STATUS_HEAD &&
         (aggregate->owner == point->owner) == owner_is_head);
+  CHECK(aggregate->returning_status == expected && !point->returning_status);
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
         !!(expected & SHELL_STATUS_SUCCESS));
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
@@ -2811,6 +2819,8 @@ static void expect_external_pipeline(const char *source, bool tail,
     uint8_t mask = tail ? ((raw != (unsigned)inverted) ? SHELL_STATUS_FAILURE
                                                        : SHELL_STATUS_SUCCESS)
                         : expected;
+    CHECK(graph.points[aggregate[raw]].returning_status == mask);
+    CHECK(!graph.points[id].returning_status);
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
           !!(mask & SHELL_STATUS_SUCCESS));
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
@@ -2849,6 +2859,8 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
         !shell_flow_point_contains(&reached, phases.success[0]));
   uint8_t mask = tail ? (inverted ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE)
                       : expected;
+  CHECK(graph.points[failed_setup].returning_status == mask);
+  CHECK(!point->returning_status);
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
         !!(mask & SHELL_STATUS_SUCCESS));
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
@@ -7910,7 +7922,28 @@ static void budget_pair_large_sink(void) {
                                                    0, labels) == last - 1u);
 }
 
+static void status_outcome_shared_continuation(void) {
+  const char *const scripts[] = {"[[ a == a ]] | [[ -e resource ]]; proceed",
+                                 "! [[ a == a ]] | [[ -e resource ]]; proceed"};
+  static shell_dep_graph_t dep;
+  for (size_t j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[j], strlen(scripts[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    const shell_flow_point_t *status =
+        &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(status->kind == SHELL_FLOW_PIPELINE_STATUS);
+    CHECK(status->returning_status == SHELL_STATUS_EITHER);
+    CHECK(status->successor_count == 1);
+    const shell_flow_point_t *next = &flow.points[status->successor[0]];
+    CHECK(next->kind == SHELL_FLOW_INVOKE && !next->returning_status);
+  }
+}
+
 int main(void) {
+  status_outcome_shared_continuation();
   budget_pair_large_sink();
   budget_pair_cascade();
   budget_pair_full_width();

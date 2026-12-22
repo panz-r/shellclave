@@ -32,22 +32,37 @@ typedef struct {
   uint8_t head;
 } control_list_job_t;
 
-/* A returning status recipe consumes the status possibilities as supplied
- * by its producer, regardless of which observation precedes this point. */
+/* Status bits describe the completed observation, not the edge order.
+ * The layout and the linker share the same normalized status vocabulary. */
 static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
                                                    uint16_t stage,
-                                                   uint8_t flags,
+                                                   uint8_t status,
                                                    uint16_t success,
                                                    uint16_t failure) {
-  uint8_t status = shell_flow_returning_mask(flags);
   if (status & SHELL_STATUS_SUCCESS)
     control_link(out, stage, success);
-  if (status & SHELL_STATUS_FAILURE)
+  if ((status & SHELL_STATUS_FAILURE) &&
+      (!(status & SHELL_STATUS_SUCCESS) || failure != success))
     control_link(out, stage, failure);
 }
 
 static bool control_pipeline_variable_return(control_stage_t recipe) {
   return recipe.pipeline_kind >= CONTROL_PIPE_INDEPENDENT_RETURN;
+}
+
+static bool control_pipeline_status_split(control_stage_t recipe) {
+  return recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN ||
+         (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP);
+}
+
+/* In a split, the first point follows raw success and the second
+ * follows raw or setup failure. Each retains whole-pipeline inversion. */
+static uint8_t control_pipeline_first_status(control_stage_t recipe) {
+  if (!control_pipeline_status_split(recipe))
+    return shell_flow_returning_mask(recipe.flags);
+  bool inverted = recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED ||
+                  (recipe.flags & CONTROL_PIPE_INVERTED_FIXED_SETUP);
+  return inverted ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS;
 }
 
 /* Points in one synchronous recipe begin at its invocation if present,
@@ -74,18 +89,21 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
       control_link(out, raw_failure, status);
       if (setup)
         control_link(out, setup_point, status);
-      control_return_status(out, status, recipe.flags, success, failure);
+      control_return_status(out, status, out->points[status].returning_status,
+                            success, failure);
     } else {
       /* A tail's raw success and raw failure cannot be merged before
        * routing. Use separate observations to preserve their correlation
        * with completion, including after whole-pipeline inversion. */
-      bool inverted = recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED;
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status + 1u);
       if (setup)
         control_link(out, setup_point, status + 1u);
-      control_link(out, status, inverted ? failure : success);
-      control_link(out, status + 1u, inverted ? success : failure);
+      control_return_status(out, status, out->points[status].returning_status,
+                            success, failure);
+      control_return_status(out, status + 1u,
+                            out->points[status + 1u].returning_status, success,
+                            failure);
     }
     return;
   }
@@ -95,17 +113,20 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     stage += 2u;
   }
   if (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP) {
-    bool inverted = recipe.flags & CONTROL_PIPE_INVERTED_FIXED_SETUP;
     control_link(out, setup_point, stage + 1u);
-    control_link(out, stage, inverted ? failure : success);
-    control_link(out, stage + 1u, inverted ? success : failure);
+    control_return_status(out, stage, out->points[stage].returning_status,
+                          success, failure);
+    control_return_status(out, stage + 1u,
+                          out->points[stage + 1u].returning_status, success,
+                          failure);
     return;
   }
   /* A passive setup's two physical outcomes reach the same aggregate
    * observation. Its certified mask already includes possible failure. */
   if (setup && recipe.pipeline_kind != CONTROL_PIPE_PASSIVE)
     control_link(out, setup_point, stage);
-  control_return_status(out, stage, recipe.flags, success, failure);
+  control_return_status(out, stage, out->points[stage].returning_status,
+                        success, failure);
 }
 
 static SHELL_NONNULL(1) uint16_t
@@ -127,12 +148,15 @@ static SHELL_NONNULL(1) uint16_t
       out->points[used++] = (shell_flow_point_t){
           .owner = owner, .kind = SHELL_FLOW_RETURN_FAILURE};
   }
-  out->points[used++] =
-      (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
-  if (recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN ||
-      (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP))
-    out->points[used++] =
-        (shell_flow_point_t){.owner = head, .kind = SHELL_FLOW_PIPELINE_STATUS};
+  uint8_t first_status = control_pipeline_first_status(recipe);
+  out->points[used++] = (shell_flow_point_t){.owner = head,
+                                             .kind = SHELL_FLOW_PIPELINE_STATUS,
+                                             .returning_status = first_status};
+  if (control_pipeline_status_split(recipe))
+    out->points[used++] = (shell_flow_point_t){
+        .owner = head,
+        .kind = SHELL_FLOW_PIPELINE_STATUS,
+        .returning_status = shell_status_invert(first_status)};
   return used;
 }
 
@@ -196,7 +220,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage, setup_failure);
           ++stage;
         }
-        control_return_status(out, stage, recipe.flags, success, failure);
+        control_return_status(out, stage,
+                              shell_flow_returning_mask(recipe.flags), success,
+                              failure);
         continue;
       }
       if (recipe.kind <= CONTROL_MUST_EXIT) {

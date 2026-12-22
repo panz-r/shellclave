@@ -2,6 +2,7 @@
 #define SHELL_FLOW_H
 
 #include "shell_depgraph.h"
+#include "shell_status.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,10 @@ typedef struct {
   uint8_t successor_count;
   uint8_t kind;  /* shell_flow_point_kind_t */
   uint8_t owner; /* Source depgraph node, or SHELL_FLOW_NO_OWNER. */
+  /* A SHELL_STATUS_* mask on PIPELINE_STATUS points, zero elsewhere.
+   * Both outcomes may share an edge to a common continuation.
+   * Raw invocation returns keep their dedicated point kinds. */
+  uint8_t returning_status;
 } shell_flow_point_t;
 
 typedef struct {
