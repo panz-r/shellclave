@@ -341,7 +341,9 @@ typedef struct {
  * Graph, reached and out do not overlap. On a DAG the order is identical
  * to shell_flow_order_build. Otherwise component IDs and member order may
  * differ from shell_flow_components_build, with the same partition and
- * sink-first guarantees. O(points + edges) time, no heap or recursion. */
+ * sink-first guarantees. The existing reachability bitmap filters candidate
+ * points; padding beyond point_count is ignored. Dense bitmap bytes use
+ * consecutive points. O(points + edges) time, no heap or recursion. */
 void shell_flow_schedule_build(const shell_flow_graph_t *graph,
                                const shell_flow_point_set_t *reached,
                                shell_flow_schedule_t *out)
