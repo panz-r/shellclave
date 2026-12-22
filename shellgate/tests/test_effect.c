@@ -8675,7 +8675,60 @@ static void test_pipe_failure_opaque_returns(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_failure_list_and_reachability(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("false");
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1902);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false | [[ a != a ]] || proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false; [[ a == a ]] | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  /* The current producer does not certify these unreachable run
+   * shapes. An uncertified member remains unproved at the gate. */
+  check(gate, "exit 0; false | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1902);
+  check(gate, "if [[ a != a ]]; then false | [[ a == a ]]; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 1902);
+  check(gate, "if false | [[ a == a ]]; then proceed; fi", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1902);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_failure_unknown_model(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("worker");
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1903);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 1903);
+  check(gate, "worker; peer | proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "peer | proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
+static void test_pipe_failure_setup_not_return(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule =
+      pipeline_failure_rule(commands, SG_VERDICT_DENY, 1904);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true <fixture | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | true <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false <fixture | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1904);
+  check(gate, ">receipt | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 int main(void) {
+  test_pipe_failure_setup_not_return();
+  test_pipe_failure_unknown_model();
+  test_pipe_failure_list_and_reachability();
   test_pipe_failure_opaque_returns();
   test_pipe_failure_different_tail_status();
   sg_gate_t *gate = sg_gate_new();
