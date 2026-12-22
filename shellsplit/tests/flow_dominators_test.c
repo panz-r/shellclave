@@ -7850,7 +7850,69 @@ static void budget_pair_full_width(void) {
         SHELL_FLOW_NO_POINT);
 }
 
+static void budget_pair_cascade(void) {
+  const shell_flow_graph_t graph = {
+      .point_count = 10,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {4, 5}, .successor_count = 2},
+                 {.successor = {1}, .successor_count = 1},
+                 {.successor = {6, 9}, .successor_count = 2},
+                 {.successor = {7}, .successor_count = 1},
+                 {.successor = {8}, .successor_count = 1},
+                 {.successor = {5}, .successor_count = 1}}};
+  uint8_t labels[] = {0, 1, 0, 0, 2, 0, 1, 0, 2, 0};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 0, labels) ==
+        SHELL_FLOW_NO_POINT);
+  labels[8] = 3;
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 0, labels) ==
+        8);
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 5, labels) ==
+        SHELL_FLOW_NO_POINT);
+  labels[8] = 2;
+  labels[9] = 3;
+  CHECK(shell_flow_label_third_distinct_components(&graph, &index, 0, labels) ==
+        9);
+}
+
+static void budget_pair_large_sink(void) {
+  shell_flow_graph_t graph = {.point_count = SHELL_FLOW_MAX_POINTS};
+  const uint16_t last = graph.point_count - 1u;
+  graph.points[0] =
+      (shell_flow_point_t){.successor_count = 1, .successor = {1}};
+  for (uint16_t p = 1; p < last; ++p)
+    graph.points[p] =
+        (shell_flow_point_t){.successor_count = 1, .successor = {p + 1u}};
+  graph.points[last] =
+      (shell_flow_point_t){.successor_count = 1, .successor = {1}};
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  labels[1] = 1;
+  labels[last - 1u] = 2;
+  labels[last] = 1;
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic && schedule.components.component[last] == 0);
+  CHECK(shell_flow_label_third_distinct_components(
+            &graph, &schedule.components, 0, labels) == SHELL_FLOW_NO_POINT);
+  labels[last] = 3;
+  CHECK(shell_flow_label_third_distinct_components(&graph, &schedule.components,
+                                                   0, labels) == last);
+  labels[last] = 1;
+  labels[0] = 3;
+  CHECK(shell_flow_label_third_distinct_components(&graph, &schedule.components,
+                                                   0, labels) == last - 1u);
+}
+
 int main(void) {
+  budget_pair_large_sink();
+  budget_pair_cascade();
   budget_pair_full_width();
   budget_pair_warmed_oracle();
   budget_pair_exceeded_in_component();
