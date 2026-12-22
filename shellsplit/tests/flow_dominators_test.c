@@ -7769,7 +7769,54 @@ static void budget_pair_two_ingress_pairs(void) {
   check_sparse_budgets(&graph, 0, 1, labels);
 }
 
+static void budget_pair_foreign_ingress(void) {
+  const shell_flow_graph_t graph = sparse_budget_graph();
+  const uint8_t labels[] = {0, 3, 2, 1, 0, 2, 0, 0};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  /* Cutting off the branch that supplies the foreign label changes
+   * the proof without changing the reused SCC index. */
+  check_sparse_budgets(&graph, 0, 2, labels);
+}
+
+static void budget_pair_foreign_pair(void) {
+  shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {3, 1, 0, 1, 0, 0, 2, 0};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  labels[1] = 2;
+  check_sparse_budgets(&graph, 0, 0, labels);
+  labels[2] = 4;
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
+static void budget_pair_no_representative_witness(void) {
+  const shell_flow_graph_t graph = {
+      .point_count = 7,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {4}, .successor_count = 1},
+                 {.successor = {5}, .successor_count = 1},
+                 {.successor = {2, 6}, .successor_count = 2}}};
+  const uint8_t labels[] = {3, 0, 1, 2, 1, 2, 0};
+  const uint8_t witnesses = distinct_budget_oracle(&graph, 0, labels, 2);
+  CHECK(witnesses == 1u << 3);
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
+static void budget_pair_exceeded_in_component(void) {
+  const shell_flow_graph_t graph = sparse_budget_graph();
+  uint8_t labels[] = {0, 0, 0, 1, 2, 3, 4, 0};
+  check_sparse_budgets(&graph, 0, 0, labels);
+  check_sparse_budgets(&graph, 0, 4, labels);
+  labels[6] = 1;
+  check_sparse_budgets(&graph, 0, 0, labels);
+}
+
 int main(void) {
+  budget_pair_exceeded_in_component();
+  budget_pair_no_representative_witness();
+  budget_pair_foreign_pair();
+  budget_pair_foreign_ingress();
   budget_pair_two_ingress_pairs();
   budget_pair_two_ingress_names();
   budget_pair_local_only();
