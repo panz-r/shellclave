@@ -472,6 +472,17 @@ void shell_flow_pipeline_masked_failures(
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Replace out with direct invocation owners whose modeled descriptor
+ * setup failure can complete their pipeline successfully. Use the same
+ * unchanged dep/graph/entry-reached commands as the raw failure projection.
+ * A setup failure skips invocation; no raw return or commandless pipeline
+ * stage contributes. The test is about status, not individual opens.
+ * O(reached setup phases), with no allocation or second control-flow walk. */
+void shell_flow_pipeline_masked_setup_failures(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
  * Only owners in the supplied command-phase index have initialized facts. */

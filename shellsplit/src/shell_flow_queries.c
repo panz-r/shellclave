@@ -295,23 +295,40 @@ uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
   return flow_owner_next(index->invoked, start);
 }
 
-void shell_flow_pipeline_masked_failures(
+/* For raw returns the only edge reaches this member's pipeline
+ * completion. For invoked setup the designated failure edge skips
+ * invocation. Neither lookup follows later script continuations. */
+static inline SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phases(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
-    const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
+    const uint16_t *points, uint16_t count, bool setup,
+    shell_flow_owner_set_t *out) {
   memset(out->bits, 0, sizeof out->bits);
-  for (uint16_t j = 0; j < commands->failure_count; ++j) {
-    const shell_flow_point_t *failure = &graph->points[commands->failure[j]];
-    uint8_t owner = failure->owner;
-    if (!shell_dep_pipeline_invocation(&dep->nodes[owner].cmd))
+  for (uint16_t j = 0; j < count; ++j) {
+    const shell_flow_point_t *phase = &graph->points[points[j]];
+    uint8_t owner = phase->owner;
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if ((setup && node->type != SHELL_NODE_CMD) ||
+        !shell_dep_pipeline_invocation(&node->cmd))
       continue;
-    /* The emitter connects a certified member's raw return directly to
-     * its aggregate status. This is not a reachability query to any
-     * later pipeline (an ordinary command can precede one in a list). */
     const shell_flow_point_t *completion =
-        &graph->points[failure->successor[0]];
+        &graph->points[phase->successor
+                           [setup ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE : 0u]];
     if (completion->returning_status & SHELL_STATUS_SUCCESS)
       shell_flow_owner_insert(out, owner);
   }
+}
+void shell_flow_pipeline_masked_failures(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
+  flow_pipeline_masked_phases(dep, graph, commands->failure,
+                              commands->failure_count, false, out);
+}
+
+void shell_flow_pipeline_masked_setup_failures(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
+  flow_pipeline_masked_phases(dep, graph, commands->setup,
+                              commands->setup_count, true, out);
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
