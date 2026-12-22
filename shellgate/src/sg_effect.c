@@ -1773,6 +1773,11 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
 }
 
 typedef struct {
+  sg_effect_operand_bytes_t name;
+  shell_flow_env_index_t flow;
+} env_inherited_entry_t;
+
+typedef struct {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count;
   const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
@@ -1781,8 +1786,11 @@ typedef struct {
   /* Zero means untested; otherwise stores fact_truth_t plus one. */
   uint8_t agreement[SHELL_DEP_MAX_EDGES];
   bool agreement_ready;
-  shell_flow_env_index_t inherited;
+  /* Names borrow installed clause bytes. These exact graph facts only
+   * live for one evaluation and are independent of prefix profile order. */
+  env_inherited_entry_t inherited[2];
   bool inherited_ready;
+  uint8_t last_inherited;
 } env_prefix_index_t;
 
 /* A single graph census collects the rightmost explicit assignment per
@@ -2269,6 +2277,44 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   }
 }
 
+/* Allow a reused schedule but keep the historical logical charge at each
+ * active name change. The same charge bounds a cold worklist, where two
+ * bits may reach a point and each visit sees at most two successors. */
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    charge_env_flow(const shell_flow_graph_t *flow,
+                    const shell_flow_command_index_t *reachable,
+                    uint32_t *visits) {
+  uint32_t max_work = 6u * flow->point_count + reachable->invocation_count +
+                      reachable->success_count;
+  if (max_work > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += max_work;
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 7) const shell_flow_env_index_t *memo_env_flow(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *reachable,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    env_prefix_index_t *index) {
+  unsigned slot = index->last_inherited;
+  for (unsigned j = 0; j < 2; ++j, slot ^= 1u) {
+    env_inherited_entry_t *entry = &index->inherited[slot];
+    if (entry->name.length == length &&
+        !memcmp(entry->name.data, name, length)) {
+      index->last_inherited = (uint8_t)slot;
+      return &entry->flow;
+    }
+  }
+  slot ^= 1u;
+  env_inherited_entry_t *entry = &index->inherited[slot];
+  entry->name = (sg_effect_operand_bytes_t){name, length};
+  shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
+                                       length, &entry->flow);
+  index->last_inherited = (uint8_t)slot;
+  return &entry->flow;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -2289,17 +2335,18 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       index_env_prefixes(graph, name, name_length, index, visits);
   if (error != SG_OK)
     return error;
-  if (need_absence && flow && !index->inherited_ready) {
-    /* At most two new state bits per point, hence at most two
-     * processed visits and two outgoing arcs per visit. */
-    uint32_t max_work = 6u * flow->point_count + reachable->invocation_count +
-                        reachable->success_count;
-    if (max_work > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += max_work;
-    shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
-                                         name_length, &index->inherited);
-    index->inherited_ready = true;
+  const shell_flow_env_index_t *inherited = NULL;
+  if (need_absence && flow) {
+    if (!index->inherited_ready) {
+      error = charge_env_flow(flow, reachable, visits);
+      if (error != SG_OK)
+        return error;
+      inherited = memo_env_flow(graph, flow, reachable, schedule, name,
+                                name_length, index);
+      index->inherited_ready = true;
+    } else {
+      inherited = &index->inherited[index->last_inherited].flow;
+    }
   }
   uint32_t next = 0;
   for (;;) {
@@ -2314,9 +2361,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       continue;
     fact_truth_t predicate;
     if (need_absence) {
-      uint8_t state = index->latest[0][i]      ? SHELL_FLOW_ENV_PRESENT
-                      : index->inherited_ready ? index->inherited.launch[i]
-                                               : SHELL_FLOW_ENV_UNKNOWN;
+      uint8_t state = index->latest[0][i] ? SHELL_FLOW_ENV_PRESENT
+                      : inherited         ? inherited->launch[i]
+                                          : SHELL_FLOW_ENV_UNKNOWN;
       predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
@@ -4806,6 +4853,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
   env_prefix.count = 0;
+  env_prefix.inherited[0].name.length = 0;
+  env_prefix.inherited[1].name.length = 0;
+  env_prefix.last_inherited = 1;
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   argv_property_memo_t data_form = {0};
   pipe_endpoint_index_t pipes;
