@@ -397,13 +397,27 @@ static void check_four_point_components(uint16_t start, bool path[4][4],
   }
 }
 
-static void check_four_point_index(const shell_flow_graph_t *g, uint16_t start,
-                                   bool path[4][4]) {
+static void check_four_point_schedules(const shell_flow_graph_t *g,
+                                       uint16_t start, bool path[4][4]) {
   shell_flow_point_set_t reached;
   shell_flow_forward_index(g, start, &reached);
   shell_flow_components_t index;
   shell_flow_components_build(g, &reached, &index);
   check_four_point_components(start, path, &index);
+  shell_flow_order_t order;
+  shell_flow_order_build(g, &reached, &order);
+  shell_flow_schedule_t schedule;
+  memset(&schedule, 0xa5, sizeof schedule);
+  shell_flow_schedule_build(g, &reached, &schedule);
+  CHECK(schedule.acyclic == order.acyclic);
+  if (!schedule.acyclic) {
+    check_four_point_components(start, path, &schedule.components);
+  } else {
+    CHECK(schedule.order.acyclic);
+    CHECK(schedule.order.count == order.count);
+    CHECK(!memcmp(schedule.order.points, order.points,
+                  order.count * sizeof(order.points[0])));
+  }
 }
 
 /* An independent all-pairs oracle for same-label, positive-length
@@ -418,6 +432,8 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
   shell_flow_order_build(g, &reached, &order);
   shell_flow_components_t index;
   shell_flow_components_build(g, &reached, &index);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(g, &reached, &schedule);
   for (unsigned sample = 0; sample < 81; ++sample) {
     unsigned code = sample;
     uint8_t label[4], witness = 0, third = 0;
@@ -447,11 +463,23 @@ static void check_four_point_repeats(const shell_flow_graph_t *g,
       CHECK(!witness);
     else
       CHECK(got < 4 && (witness & (1u << got)));
+    got = schedule.acyclic
+              ? shell_flow_label_repeat_ordered(g, &schedule.order, label)
+              : shell_flow_label_repeat_components(g, &schedule.components,
+                                                   label);
+    CHECK(got == SHELL_FLOW_NO_POINT ? !witness
+                                     : got < 4 && (witness & (1u << got)));
     got = shell_flow_label_third_occurrence_components(g, &index, label);
     if (got == SHELL_FLOW_NO_POINT)
       CHECK(!third);
     else
       CHECK(got < 4 && (third & (1u << got)));
+    got = schedule.acyclic ? shell_flow_label_third_occurrence_ordered(
+                                 g, &schedule.order, label)
+                           : shell_flow_label_third_occurrence_components(
+                                 g, &schedule.components, label);
+    CHECK(got == SHELL_FLOW_NO_POINT ? !third
+                                     : got < 4 && (third & (1u << got)));
     if (order.acyclic) {
       got = shell_flow_label_third_occurrence_ordered(g, &order, label);
       if (got == SHELL_FLOW_NO_POINT)
@@ -528,6 +556,57 @@ static void component_capacity(void) {
   CHECK(shell_flow_component_is_cyclic(&index, 0));
   for (uint16_t v = 0; v < graph.point_count; ++v)
     CHECK(index.component[v] == 0);
+}
+
+static void schedule_storage_reuse(void) {
+
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {0, 1}, .successor_count = 2},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {2, 3}, .successor_count = 2}}};
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic && schedule.components.count == 4);
+  shell_flow_forward_index(&graph, 3, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic && schedule.order.count == 1);
+  CHECK(schedule.order.points[0] == 3);
+  shell_flow_forward_index(&graph, 1, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic && schedule.components.count == 3);
+  CHECK(schedule.components.component[0] == SHELL_FLOW_NO_POINT);
+  CHECK(schedule.components.component[3] == 0);
+  CHECK(!shell_flow_component_is_cyclic(&schedule.components, 0));
+  CHECK(shell_flow_component_is_cyclic(&schedule.components, 1));
+  CHECK(!shell_flow_component_is_cyclic(&schedule.components, 2));
+}
+
+static void schedule_wide_acyclic_prefix(void) {
+
+  enum { FORKS = 90, LAST = 3u * FORKS };
+  shell_flow_graph_t graph = {.point_count = LAST + 2u};
+  for (uint16_t p = 0; p < LAST; p += 3u) {
+    graph.points[p] = (shell_flow_point_t){.successor = {p + 2u, p + 1u},
+                                           .successor_count = 2};
+    graph.points[p + 1u] = graph.points[p + 2u] =
+        (shell_flow_point_t){.successor = {p + 3u}, .successor_count = 1};
+  }
+  graph.points[LAST + 1u] = (shell_flow_point_t){.successor = {LAST + 1u, LAST},
+                                                 .successor_count = 2};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic && schedule.order.count == LAST + 1u);
+  for (uint16_t p = 0; p < LAST; p += 3u) {
+    CHECK(schedule.order.points[p] == p);
+    CHECK(schedule.order.points[p + 1u] == p + 2u);
+    CHECK(schedule.order.points[p + 2u] == p + 1u);
+  }
+  CHECK(schedule.order.points[LAST] == LAST);
 }
 
 static void component_cross_edges(void) {
@@ -682,12 +761,21 @@ static void check_third_distinct(const shell_flow_graph_t *graph,
   shell_flow_order_build(graph, &reached, &order);
   shell_flow_components_t index;
   shell_flow_components_build(graph, &reached, &index);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(graph, &reached, &schedule);
   got =
       shell_flow_label_third_distinct_components(graph, &index, start, labels);
   if (got == SHELL_FLOW_NO_POINT)
     CHECK(!witness);
   else
     CHECK(got < graph->point_count && (witness & (1u << got)));
+  got = schedule.acyclic ? shell_flow_label_third_distinct_ordered(
+                               graph, &schedule.order, labels)
+                         : shell_flow_label_third_distinct_components(
+                               graph, &schedule.components, start, labels);
+  CHECK(got == SHELL_FLOW_NO_POINT
+            ? !witness
+            : got < graph->point_count && (witness & (1u << got)));
   if (order.acyclic) {
     got = shell_flow_label_third_distinct_ordered(graph, &order, labels);
     if (got == SHELL_FLOW_NO_POINT)
@@ -737,7 +825,7 @@ static void all_four_point_graphs(void) {
     for (uint16_t start = 0; start < g.point_count; ++start) {
       check_index(&g, start);
       check_four_point_order(&g, start, path);
-      check_four_point_index(&g, start, path);
+      check_four_point_schedules(&g, start, path);
     }
     for (unsigned offset = 0; offset < 16; ++offset) {
       unsigned code = (sample * 37u + offset * 17u) & 255u;
@@ -3769,6 +3857,8 @@ static void all_small_exit_obligations(void) {
     shell_flow_order_build(&graph, &reached, &order);
     shell_flow_components_t index;
     shell_flow_components_build(&graph, &reached, &index);
+    shell_flow_schedule_t schedule;
+    shell_flow_schedule_build(&graph, &reached, &schedule);
     uint8_t observe[3] = {1, 2, 1};
     for (uint16_t p = 0; p < 3; ++p)
       if (!shell_flow_point_contains(&reached, p))
@@ -3790,6 +3880,14 @@ static void all_small_exit_obligations(void) {
                                          : got < 3 && (expected & (1u << got)));
         got = shell_flow_label_exit_bypass_components(&graph, &reverse, &index,
                                                       &exits, observe, stop, 2);
+        CHECK(got == SHELL_FLOW_NO_POINT ? !expected
+                                         : got < 3 && (expected & (1u << got)));
+        got = schedule.acyclic
+                  ? shell_flow_label_exit_bypass_ordered(
+                        &graph, &schedule.order, &exits, observe, stop, 2)
+                  : shell_flow_label_exit_bypass_components(
+                        &graph, &reverse, &schedule.components, &exits, observe,
+                        stop, 2);
         CHECK(got == SHELL_FLOW_NO_POINT ? !expected
                                          : got < 3 && (expected & (1u << got)));
         if (order.acyclic) {
@@ -3920,6 +4018,8 @@ static void all_small_forward_planes(void) {
     shell_flow_order_build(&graph, &reached, &order);
     shell_flow_components_t index;
     shell_flow_components_build(&graph, &reached, &index);
+    shell_flow_schedule_t schedule;
+    shell_flow_schedule_build(&graph, &reached, &schedule);
     const uint8_t observe[3] = {1, 2, 1};
     for (unsigned m = 0; m < 64; ++m) {
       const uint64_t seeds[3] = {m & 3u, m >> 2u & 3u, m >> 4u};
@@ -3934,6 +4034,15 @@ static void all_small_forward_planes(void) {
                   : found < 3 && (expected & (1u << found)));
         found = shell_flow_label_barrier_components(&graph, &index, seeds,
                                                     observe, barrier, 1);
+        CHECK(found == SHELL_FLOW_NO_POINT
+                  ? !expected
+                  : found < 3 && (expected & (1u << found)));
+        found =
+            schedule.acyclic
+                ? shell_flow_label_barrier_ordered(&graph, &schedule.order,
+                                                   seeds, observe, barrier, 1)
+                : shell_flow_label_barrier_components(
+                      &graph, &schedule.components, seeds, observe, barrier, 1);
         CHECK(found == SHELL_FLOW_NO_POINT
                   ? !expected
                   : found < 3 && (expected & (1u << found)));
@@ -5390,6 +5499,8 @@ int main(void) {
   fixed_return_chain_size();
   unknown_return_controls();
   fixed_builtin_list_oracle();
+  schedule_storage_reuse();
+  schedule_wide_acyclic_prefix();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();

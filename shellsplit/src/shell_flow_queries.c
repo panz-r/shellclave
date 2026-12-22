@@ -436,6 +436,15 @@ void shell_flow_components_build(const shell_flow_graph_t *graph,
       flow_component_search(graph, v, discovery, out, &serial, &members);
 }
 
+void shell_flow_schedule_build(const shell_flow_graph_t *graph,
+                               const shell_flow_point_set_t *reached,
+                               shell_flow_schedule_t *out) {
+  shell_flow_order_build(graph, reached, &out->order);
+  out->acyclic = out->order.acyclic;
+  if (!out->acyclic)
+    shell_flow_components_build(graph, reached, &out->components);
+}
+
 /* Monotone route transfers may revisit a point, but only one pending
  * occurrence of it is allowed. Keep the existing LIFO witness order. */
 typedef struct {

@@ -313,6 +313,27 @@ static inline SHELL_NONNULL(1) bool shell_flow_component_is_cyclic(
   return shell_flow_point_contains(&index->cyclic, component);
 }
 
+/* One forward analysis schedule for a rooted reachable subgraph. Read
+ * order when acyclic is true, otherwise read components. The two forms
+ * share storage; the graph is not copied. */
+typedef struct {
+  bool acyclic;
+  union {
+    shell_flow_order_t order;
+    shell_flow_components_t components;
+  };
+} shell_flow_schedule_t;
+
+/* Build from the full forward closure of one valid root in graph.
+ * Graph, reached and out do not overlap. On a DAG the order is identical
+ * to shell_flow_order_build. Otherwise component IDs and member order may
+ * differ from shell_flow_components_build, with the same partition and
+ * sink-first guarantees. O(points + edges) time, no heap or recursion. */
+void shell_flow_schedule_build(const shell_flow_graph_t *graph,
+                               const shell_flow_point_set_t *reached,
+                               shell_flow_schedule_t *out)
+    SHELL_NONNULL(1, 2, 3);
+
 /* A subset of dependency owners in one unchanged flow graph. Zero before
  * inserting. Owners are valid dependency IDs, not control point IDs. */
 typedef struct {
