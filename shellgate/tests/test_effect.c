@@ -6242,6 +6242,13 @@ static void test_external_pipeline_prior_success(void) {
       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command -- verify && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- verify || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        518);
+  check(gate, "! command -- verify || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! command -- verify && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 518);
+
   check(gate, "[[ a == a ]] | verify && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | verify || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 518);
@@ -6293,6 +6300,12 @@ static void test_external_pipeline_prior_success(void) {
   check(gate, "[[ a == a ]] | verify 'signed' <fixture && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ a == a ]] | verify unsigned <fixture && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
+  check(gate, "command -- verify 'signed' 8<input 8<<<later 0<&8 && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- verify unsigned 8<input 8<<<later 0<&8 && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
+  check(gate, "command -- verify 'signed' 8<input 8<<<later 0<&8 || deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 518);
   check(gate, "[[ a == a ]] | command -- verify 'signed' <<<receipt && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);

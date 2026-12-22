@@ -95,6 +95,13 @@ check_return(0 FALSE "unset -v SC_WRAPPED; command export SC_WRAPPED=demo | true
 check_return(0 FALSE "export SC_WRAPPED=original; SC_WRAPPED=temporary command export -n SC_WRAPPED; [[ $(export -p) == *'declare -x SC_WRAPPED='* && $SC_WRAPPED == original ]]")
 check_return(0 FALSE "umask 077; command -p umask -S 022; [[ $(umask) == 0022 ]]")
 check_return(0 TRUE "umask 077; builtin umask 022 <missing; [[ $(umask) == 0077 ]]")
+# Only the fixed reference Bash subprocess is invoked as an opaque command.
+check_return(0 FALSE [=[command -- "$BASH" -p -c 'exit 0' <<<literal]=])
+check_return(1 FALSE [=[builtin command -p "$BASH" -p -c 'exit 1']=])
+check_return(0 FALSE [=[! command -- "$BASH" -p -c 'exit 1']=])
+check_return(0 TRUE [=[! command -- "$BASH" -p -c 'exit 0' 8<missing 8<<<later 0<&8]=])
+check_return(0 FALSE [=[command -- "$BASH" -p -c 'read -r word && [[ $word == one ]]' 8<<<one 0<&8- 8<<<two]=])
+
 # Literal symbolic edits refer to allowed permissions, not blocked bits.
 check_return(0 FALSE "umask 000; umask go-rwx; [[ $(umask) == 0077 ]]")
 check_return(0 FALSE "umask 777; umask u+x; [[ $(umask) == 0677 ]]")
