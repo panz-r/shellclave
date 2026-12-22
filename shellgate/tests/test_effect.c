@@ -3695,6 +3695,68 @@ static void test_proved_launch_environment_presence(void) {
                     SG_VERDICT_DENY, 624);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  enum { RULES = 5000 };
+  sg_effect_rule_t *many = malloc(RULES * sizeof(*many));
+  CHECK(many);
+  for (unsigned j = 0; j < RULES; ++j) {
+    many[j] = rule;
+    many[j].id = 10000u + j;
+    many[j].first.environment_name = j % 2 ? "TRACK" : "OTHER";
+  }
+  many[RULES - 1u].first.environment_name = "THIRD";
+  CHECK(sg_gate_set_effect_rules(gate, many, RULES) == SG_OK);
+  free(many);
+  check_with_limits(
+      gate, "unset -v TRACK && unset -v OTHER && export THIRD=yes && build",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 14999);
+  check_with_limits(gate, "unset -v TRACK && unset -v OTHER && build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  /* Physical cache hits do not grant more effect-plan work budget.
+   * Alternating names still owe the same logical DFA walk charge. */
+  char long_source[512] = "unset -v TRACK && unset -v OTHER && { ";
+  for (unsigned j = 0; j < 48u; ++j)
+    strcat(long_source, "build; ");
+  strcat(long_source, "}");
+  CHECK(shell_dep_graph_parse(long_source, strlen(long_source), "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  sg_effect_rule_t *capacity = malloc(SG_EFFECT_MAX_RULES * sizeof(*capacity));
+  CHECK(capacity);
+  for (unsigned j = 0; j < SG_EFFECT_MAX_RULES; ++j) {
+    capacity[j] = rule;
+    capacity[j].id = 20000u + j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, capacity, SG_EFFECT_MAX_RULES) == SG_OK);
+  sg_effect_result_t charged;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &charged) ==
+        SG_OK);
+  CHECK(charged.status == SG_EFFECT_NO_MATCH);
+  for (unsigned j = 1; j < SG_EFFECT_MAX_RULES; j += 2)
+    capacity[j].first.environment_name = "OTHER";
+  CHECK(sg_gate_set_effect_rules(gate, capacity, SG_EFFECT_MAX_RULES) == SG_OK);
+  free(capacity);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &charged) ==
+        SG_ERR_TRUNC);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.first.environment_name = "TRACK=value";
+  invalid.first.environment_name_length = sizeof("TRACK=value") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "TRACK=local build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 613);
+
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

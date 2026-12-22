@@ -150,6 +150,14 @@ if(NOT "${partial_first}" STREQUAL "" OR
    NOT EXISTS "${fixture}/reverse-next")
   message(FATAL_ERROR "Earlier successful opens must survive failed setup")
 endif()
+# Empty exported values still establish presence. A command-local
+# assignment reaches only its child and does not change the next launch.
+check_return(0 FALSE "unset -v TRACK; if true; then export TRACK=; else export TRACK=nonempty; fi; \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ -v TRACK && -z $TRACK ]]'")
+check_return(0 FALSE "unset -v TRACK; TRACK=local \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ -v TRACK ]]' && \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ ! -v TRACK ]]'")
+check_return(0 FALSE "export TRACK=visible; export -n TRACK; \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ ! -v TRACK ]]'")
+# The shell applies the rightmost explicit assignment in a command prefix.
+check_return(0 FALSE "TRACK=first TRACK=second \"${SHELLCLAVE_BASH}\" --noprofile --norc -p -c '[[ $TRACK == second ]]'")
+
 # Check exported-name presence without depending on an installed utility.
 # The same pinned Bash in a new process observes only the child's environment.
 # Pass the absolute path as fixed fixture data, not through executable search.
