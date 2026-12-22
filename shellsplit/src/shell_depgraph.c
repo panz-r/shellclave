@@ -7345,16 +7345,12 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
   return true;
 }
 
-/* Only a locally unbound numbered slot can take a literal document.
- * An explicit close or successful move can release that slot. The
- * descriptor journal still owns resource identity and existing aliases. */
+/* A literal document installs a fresh read-only binding, like a pathname
+ * input open. The journal retains the old identity for existing aliases. */
 static SHELL_NONNULL(1) bool dep_status_document_setup(
     dep_setup_file_access_t *files, shell_dep_doc_kind_t kind, uint8_t flags,
     const char *value, uint32_t length, uint32_t fd) {
   if (!shell_dep_setup_fd(fd))
-    return false;
-  dep_setup_bindings_t slot = dep_status_file_binding(fd);
-  if ((files->read | files->write) & slot)
     return false;
   /* A quoted delimiter certifies even an empty body, represented by a
    * NULL value. Here-strings retain their original word spelling. */
@@ -7364,7 +7360,8 @@ static SHELL_NONNULL(1) bool dep_status_document_setup(
                   !shell_source_word_has_dynamic_syntax_in_context(
                       value, length, SHELL_SOURCE_WORD_HERESTRING));
   if (literal)
-    files->read |= slot;
+    dep_status_record_file_bindings(files, DEP_REDIRECT_IN,
+                                    dep_status_file_binding(fd));
   return literal;
 }
 
@@ -23563,7 +23560,7 @@ static bool dep_group_event_append(dep_group_redirect_event_t *events,
 
 /* Reduce the same ordered events that drive operand expansion. The
  * document edge owns the destination descriptor; its node owns the bytes.
- * A pathname open can replace a document on the same descriptor.
+ * Documents and pathname opens replace the destination binding.
  * Each operation uses only bindings already established here. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
     const char *cmd, const shell_dep_graph_t *graph,

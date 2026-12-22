@@ -746,10 +746,9 @@ typedef struct {
    * inputs and local descriptor operations on descriptors 0 through 9.
    * Pathname opens support input, output, append and read-write access.
    * Combined output and append bind descriptors 1 and 2 to one open file.
-   * A pathname open can replace a literal input. A literal input still
-   * needs an unbound slot. A copy or move requires a
-   * compatible earlier binding. A move closes its source. Closing a slot
-   * releases it for reuse and leaves other aliases intact.
+   * Literal inputs and pathname opens replace prior bindings in source
+   * order. A copy or move requires a compatible earlier binding. A move
+   * closes its source. Closing a slot leaves other aliases intact.
    * Setup failure precedes body evaluation. Negation inverts simple command
    * failure but leaves a local compound predicate's setup failure intact.
    * This bit covers only setup. Imported and lowered commands lack it. */
@@ -879,8 +878,8 @@ typedef struct {
   uint8_t status_stage_count;
   /* A certified foreground compound may set up static pathname opens,
    * literal inputs and compatible local descriptor operations.
-   * Pathname opens may replace literal inputs without changing aliases.
-   * A literal input still needs an unbound slot.
+   * Documents and pathname opens may rebind a descriptor without changing
+   * existing aliases.
    * Failed setup skips condition and body without undoing earlier opens. */
   bool status_file_redirections;
   /* A certified case can return success without executing any body

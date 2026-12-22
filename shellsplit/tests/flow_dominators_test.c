@@ -1314,6 +1314,9 @@ static void bounded_pipeline_publication(void) {
     unsigned certified;
   } cases[] = {
       {"[[ a == a ]] | worker 8<<<first 8<input 0<&8", 1},
+      {"[[ a == a ]] | true 8<input 8<<<last; "
+       "[[ a == a ]] | worker 8<<<first 8<input 0<&8",
+       2},
       {"{ true; :; } | true", 0},
       {"[[ a == a ]] | true", 1},
       {"worker | [[ a == a ]]", 1},
@@ -1394,6 +1397,9 @@ static void bounded_pipeline_publication(void) {
 
 static void uncertified_pipelines_are_not_ordinary_steps(void) {
   static const char *const source[] = {
+      "[[ a == a ]] | 0<<<first 0<<<last",
+      "[[ a == a ]] | true 8<<<\"$dynamic\" 8<<<last",
+      "[[ a == a ]] | true 8<input 8<<<literal 9>&8",
       "[[ a == a ]] <\"$input\" | [[ b == b ]] && proceed",
       "time [[ a == a ]] | [[ b == b ]] && proceed",
       "[[ a == a ]] | [[ b == b ]] & proceed",
@@ -1822,8 +1828,14 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 8<<<literal 8<input 0<&8",
                               true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | false 8<input 8<<<literal 0<&8",
+                              false, SHELL_STATUS_SUCCESS,
+                              SHELL_STATUS_SUCCESS);
   expect_fixed_pipeline_setup("true 8<<<literal 8<input 0<&8 | [[ a == a ]]",
                               true, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("! false 8<input 8<<<literal 0<&8 | [[ a == a ]]",
+                              false, SHELL_STATUS_FAILURE,
+                              SHELL_STATUS_FAILURE);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
@@ -1969,6 +1981,9 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) 8<<<first 8<input 0<&8",
                                 SHELL_COMMAND_ARITHMETIC, false,
                                 SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("(( 1 )) 8<input 8<<<first 0<&8 | [[ a != a ]]",
+                                SHELL_COMMAND_ARITHMETIC, true,
+                                SHELL_STATUS_FAILURE);
 }
 
 static void redirect_only_pipeline_opens(void) {
@@ -2324,6 +2339,10 @@ static void external_pipeline_file_setup(void) {
                              false, SHELL_STATUS_SUCCESS);
   expect_pipeline_file_setup("[[ a == a ]] | worker 8<<<lit 8<input 0<&8", true,
                              false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker 8<input 8<<<lit 0<&8 | [[ a == a ]]",
+                             false, false, SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("! [[ a == a ]] | worker 8<input 8<<<lit 0<&8",
+                             true, true, SHELL_STATUS_EITHER);
 }
 
 static void external_predicate_pipelines(void) {
@@ -2521,6 +2540,10 @@ static void launch_stdin_basic(void) {
         SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
   CHECK(launch_stdin("worker 8<<<literal 8<file 0<&8", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker 8<file 0<&8 8<<<literal", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker 8<file 8<<<literal 0<&8", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
 }
 
 static void launch_stdin_pipes(void) {
@@ -2558,16 +2581,28 @@ static void launch_stdin_alternatives(void) {
   CHECK(launch_stdin("{ { worker; }; } <params", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker &", true) == 0);
+  CHECK(launch_stdin("worker <input <<<last", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
   CHECK(launch_stdin("worker <<<first <input", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker <<<first <input <<<last", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
   CHECK(launch_stdin("worker <<<first <input 0<&-", true) ==
         SHELL_DEP_LAUNCH_STDIN_NO_READ);
   CHECK(launch_stdin("{ worker; } 8<<<literal 0<&8 8<file", true) ==
         SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
   CHECK(launch_stdin("{ worker; } 8<<<literal 8<file 0<&8", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("{ worker; } 8<file 0<&8 8<<<literal", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("{ worker; } 8<file 8<<<literal 0<&8", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("{ { worker; } <local; } <<<first <<<second", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("{ { worker; } <<<local; } <<<first <outer", true) ==
         SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("{ { worker; } 0<&-; } <outer <<<last", true) ==
+        SHELL_DEP_LAUNCH_STDIN_NO_READ);
 }
 
 static void script_flows(void) {
@@ -2576,7 +2611,9 @@ static void script_flows(void) {
     bool single_guard_dominates;
   } cases[] = {
       {"verify 8<<<first 8<input 0<&8 && deploy", true},
+      {"verify 8<input 8<<<last 0<&8 || deploy", false},
       {"{ verify; } <<<first <input && deploy", true},
+      {"{ verify; } <input <<<last || deploy", false},
       {"verify && deploy", true},
       {"verify >log || deploy", false},
       {"! verify || deploy", true},
@@ -2632,12 +2669,21 @@ static void script_flows(void) {
       {"case build in other) ;; bu*) verify;; esac && deploy", true},
       {"case build in build) verify; inspect;; esac && deploy", false},
       {"if probe; then case build in build) verify;; esac && deploy; fi", true},
+      {"{ verify; } 0>log <<<data && deploy", true},
       {"{ verify; } <<<data 0>log && deploy", true},
+      {"{ verify; } <<<one <<<two && deploy", true},
+      {"{ verify; } <<<one <<'EOF' && deploy\ntext\nEOF\n", true},
+      {"{ verify; } <<'ONE' <<'TWO' && deploy\nfirst\nONE\nsecond\nTWO\n",
+       true},
       {"{ verify; } <<<literal <config && deploy", true},
       {"{ verify; } 1<<<literal &>log && deploy", true},
+      {"{ verify; } <<<literal >log <<<again && deploy", true},
+      {"{ verify; } 9<<<first 9<<'EOF' && deploy\nsecond\nEOF\n", true},
       {"{ verify; } 9<<<first <<<second 9>path && deploy", true},
+      {"{ verify; } 8<<<data 0<&8 8<<<replacement && deploy", true},
       {"{ verify; } 8<<<data 0<&8 8<>path && deploy", true},
       {"{ verify; } 8<<<one 0<&8 9<<<two 9<>path && deploy", true},
+      {"{ verify; } 8<<<one 0<&8 8<<<two && deploy", true},
       {"{ verify; } 8<<<one 0<&8 8>log && deploy", true},
   };
   static shell_dep_graph_t dep;
@@ -3118,6 +3164,10 @@ static void negated_file_setup(void) {
     bool trailing_empty;
   } cases[] = {
       {"! { verify; } 8<<<first 8<input 0<&8", true, false},
+      {"! if probe; then verify; else inspect; fi 8<input 8<<<last 0<&8", true,
+       false},
+      {"! case a in a) inspect;& b) verify;& c) ;; esac <<<first <<<last", true,
+       true},
       {"{ verify; } 8<<<data 0<&8 9>trace 2>&9", false, false},
       {"! { verify; } 9>trace 8<<<data 0<&8- 2>&9", true, false},
       {"{ verify; } 8<<<data 9<input 0<&8 6<&9-", false, false},
@@ -3307,9 +3357,17 @@ static void compact_document_transfer_footprint(void) {
   static const char *const scripts[] = {
       "8<<<before worker 8<input 0<&8",
       "8<<<before worker 0<&8 8<input",
+      "8<<'FIRST' worker 0<&8 8<<<after\nbefore\nFIRST\n",
+      "worker 8<fixture 0<&8 8<<<value 7<&8",
       "worker 8<<<value 0<&8 8<fixture 7<&8",
+      "worker 8<<<first 0<&8 8<<<second 7<&8",
+      "worker 8<<<first 8<<<second 8<<<third 0<&8",
+      "worker 8<>fixture 7>&8 8<<<data 0<&8 2>&7",
       "worker 8<<<data 0<&8 8<>fixture 7<&8 2>&8",
       "worker 8<<<data 0<&8 8>>log 2>&8",
+      "worker 8<<'A' 0<&8 8<<-'B' 7<&8\nfirst\nA\n\tsecond\n\tB\n",
+      "worker 8<<<first 0<&8 8<<'SECOND' 7<&8\nSECOND\n",
+      "worker 8<<'FIRST' 0<&8 8<<<last 7<&8\nfirst\nFIRST\n",
       "worker 8<<<one 0<&8 9<<<two 7<&9-",
       "worker 8<<<one 0<&8 9<<<two 7<&9 6<<<three 5<&6",
       "worker 8<<<one 0<&8- 8<<<two",
@@ -3535,22 +3593,15 @@ static void uncertified_compounds(void) {
       "{ verify; } <<EOF && deploy\ntext\nEOF\n",
       "{ verify <<<\"$payload\"; } && deploy",
       "{ verify <<<data 0>receipt; } && deploy",
-      "{ verify; } 0>log <<<data && deploy",
       "{ verify; } 9<&0 <<<data && deploy",
-      "{ verify; } <<<one <<<two && deploy",
-      "{ verify; } <<<one <<'EOF' && deploy\ntext\nEOF\n",
-      "{ verify; } <<'ONE' <<'TWO' && deploy\nfirst\nONE\nsecond\nTWO\n",
       "{ verify; } 10<<<data && deploy",
       "{ verify; } {input}<<<data && deploy",
       "{ verify; } <<<data | inspect && deploy",
       "{ verify; } <<<data & deploy",
       "{ verify; } 8<<<\"$input\" >log && deploy",
       "{ verify; } <<<literal >\"$path\" && deploy",
-      "{ verify; } <<<literal >log <<<again && deploy",
       "{ verify; } 8<<<\"$dynamic\" <<<valid && deploy",
       "{ verify; } 8<<<valid <<OPEN && deploy\n$dynamic\nOPEN\n",
-      "{ verify; } 9<<<first 9<<'EOF' && deploy\nsecond\nEOF\n",
-      "{ verify; } 8<<<data 0<&8 8<<<replacement && deploy",
       "{ verify; } 8<<<data 9>&8 && deploy",
       "{ verify; } 8<<<data 8<&8- && deploy",
       "{ verify; } 8<<<data 10<&8 && deploy",
@@ -3558,7 +3609,6 @@ static void uncertified_compounds(void) {
       "{ verify; } 8<<<data 0<&8 >\"$DEST\" && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<\"$value\" 7<&9 && deploy",
       "{ verify; } 8<<<one 0<&8 9<<<two >\"$DEST\" && deploy",
-      "{ verify; } 8<<<one 0<&8 8<<<two && deploy",
       "{ verify; } 8<<<one 8<&- 8<<<\"$new\" && deploy",
       "{ verify; } 8<<<one 0<&8- 8>\"$dest\" && deploy",
       "{ verify; } 10>log && deploy",
@@ -4245,6 +4295,7 @@ static void unknown_return_controls(void) {
   } cases[] = {
       {"command worker 8<<<first 8<input 0<&8", false},
       {"MODE=set worker 8<<<first 8<input 0<&8", false},
+      {"8<input worker 0<&8 8<<<last", false},
       {"./true && later", true},
       {"command ./false && later", false},
       {"command -v false && later", false},
@@ -4431,12 +4482,17 @@ static void predicate_file_setup_points(void) {
       {"[[ -z ready ]] 2<config 2<&-", false},
       {"[[ -n ready ]] 2<config 0<&2-", true},
       {"(( 0 )) >>trace 2>&1-", false},
+      {"[[ -n x ]] <<<first <<<second", true},
       {"[[ -n x ]] <<<first 0>receipt", true},
       {"[[ -n x ]] 1<<<literal &>receipt", true},
       {"[[ -n x ]] 2<<<literal &>>receipt", true},
       {"[[ -n x ]] 8<<<literal 8<>config", true},
+      {"[[ -n x ]] 8<<<first 8<<<second", true},
+      {"[[ -n x ]] 9<<<first 9<<'EOF'\nsecond\nEOF\n", true},
       {"[[ -n x ]] 8<<<first <<<second 8<>path", true},
+      {"[[ -n x ]] 8<<<data 0<&8 8<<<replacement", true},
       {"[[ -n x ]] 8<<<word 8<input 0<&8", true},
+      {"[[ -n x ]] 8<<<one 0<&8 8<<<two", true},
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -4468,6 +4524,7 @@ static void predicate_file_setup_points(void) {
 
 static void negated_predicate_file_setup(void) {
   const char *const scripts[] = {"! [[ -z ready ]] 8<<<first 8<input 0<&8",
+                                 "! (( 0 )) 8<input 8<<<last 0<&8",
                                  "! [[ -z ready ]] 8<<<old 0<&8- 8<<<new",
                                  "! [[ -z ready ]] 8<<<data 0<&8- 9<<<late",
                                  "! [[ -z ready ]] <config",
@@ -4610,20 +4667,19 @@ static void nested_predicate_setup(void) {
 
 static void unsupported_predicate_setup(void) {
   const char *const scripts[] = {
+      "[[ -n x ]] 8<<<\"$dynamic\" 8<<<known 0<&8 && next",
+      "[[ -n x ]] 8<<<known 8<\"$unknown\" 8<<<last && next",
+      "[[ -n x ]] 8<>state 8<<<read_only 9>&8 && next",
       "[[ -n x ]] 8<<<lit 8>log 0<&8 && next",
       "[[ -n x ]] 9<>state 9>&- 9<&- && next",
       "[[ -n x ]] 9<input 9>output 0<&9 && next",
       "[[ -n x ]] 9>output 9<input 8>&9 && next",
-      "[[ -n x ]] <<<first <<<second && next",
       "[[ -n x ]] 10<<<value && next",
       "[[ -n x ]] <<<~user && next",
       "[[ -n x ]] <<<\"${payload:-literal}\" && next",
       "[[ -n x ]] <<EOF && next\n$payload\nEOF\n",
       "[[ -n x ]] 8<<<\"$dynamic\" <<<valid && next",
       "[[ -n x ]] <<<valid 8<<<\"$dynamic\" 9<<<later && next",
-      "[[ -n x ]] 8<<<first 8<<<second && next",
-      "[[ -n x ]] 9<<<first 9<<'EOF' && next\nsecond\nEOF\n",
-      "[[ -n x ]] 8<<<data 0<&8 8<<<replacement && next",
       "[[ -n x ]] 8<<<data 9>&8 && next",
       "[[ -n x ]] 8<<<data 8<&8- && next",
       "[[ -n x ]] 8<<<data 10<&8 && next",
@@ -4631,7 +4687,6 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] 8<<<word 0<&8 >\"$DEST\" && next",
       "[[ -n x ]] 8<<<one 0<&8 9<<<\"$value\" 7<&9 && next",
       "[[ -n x ]] 8<<<one 0<&8 9<<<two >\"$DEST\" && next",
-      "[[ -n x ]] 8<<<one 0<&8 8<<<two && next",
       "[[ -n x ]] 8<<<one 8<&- 8<<<\"$new\" && next",
       "[[ -n x ]] 10>receipt && next",
       "[[ -n x ]] 2>&1 >receipt && next",
@@ -5216,7 +5271,86 @@ static void env_setter_routes(void) {
         SHELL_FLOW_ENV_UNKNOWN);
 }
 
+/* A copy refers to the old resource, not to the slot that held it.
+ * Check both owner kinds and both orders of the resource replacement. */
+static void rebound_input_alias_keeps_bytes(void) {
+  static const char *const scripts[] = {
+      "worker 8<<<old 0<&8 8<input",
+      "worker 8<input 0<&8 8<<<old",
+      "{ worker; } 8<<<old 0<&8 8<input",
+      "{ worker; } 8<input 0<&8 8<<<old",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned matched = 0;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      const shell_dep_node_t *from = &graph.nodes[edge->from];
+      if (edge->type != SHELL_EDGE_READ || from->type != SHELL_NODE_DOC ||
+          (edge->target_fd != 0 && edge->target_fd != 8))
+        continue;
+      const bool from_document = (t % 2 == 0) == (edge->target_fd == 0);
+      if (from_document) {
+        CHECK(from->doc.kind == SHELL_DOC_HERESTRING);
+        CHECK(from->doc.value_len == 3 && !memcmp(from->doc.value, "old", 3));
+      } else {
+        CHECK(from->doc.kind == SHELL_DOC_FILE);
+        CHECK(from->doc.path_len == 5 && !memcmp(from->doc.path, "input", 5));
+      }
+      CHECK(graph.nodes[edge->to].type ==
+            (t < 2 ? SHELL_NODE_CMD : SHELL_NODE_GROUP));
+      ++matched;
+    }
+    CHECK(matched == 2);
+  }
+}
+
+/* An overwritten input no longer supplies bytes, but its earlier open
+ * can fail and must remain visible to callers of the effect graph. */
+static void rebound_input_preserves_open_attempt(void) {
+  static const char *const scripts[] = {
+      "worker <input <<<last",
+      "{ worker; } <input <<<last",
+      "worker <<<last <input",
+      "{ worker; } <<<last <input",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned kept = 0, replaced = 0;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      const shell_dep_node_t *from = &graph.nodes[edge->from];
+      if (edge->target_fd != 0 || from->type != SHELL_NODE_DOC)
+        continue;
+      CHECK(from->doc.kind == SHELL_DOC_FILE ||
+            from->doc.kind == SHELL_DOC_HERESTRING);
+      const bool is_latest =
+          (t < 2) == (from->doc.kind == SHELL_DOC_HERESTRING);
+      if (is_latest) {
+        CHECK(edge->type == SHELL_EDGE_READ);
+        CHECK(!(from->doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT));
+        ++kept;
+      } else {
+        CHECK(edge->type == SHELL_EDGE_FD_OPEN);
+        CHECK(from->doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT);
+        ++replaced;
+      }
+    }
+    CHECK(kept == 1 && replaced == 1);
+  }
+}
+
 int main(void) {
+  rebound_input_preserves_open_attempt();
+  rebound_input_alias_keeps_bytes();
   env_setter_routes();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
