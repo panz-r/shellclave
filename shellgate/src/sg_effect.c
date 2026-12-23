@@ -2892,27 +2892,58 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return all;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    framed_argv_requirement(const shell_dep_node_t *node,
-                            const sg_effect_clause_t *clause,
-                            operand_storage_t *storage, sg_error_t *error,
-                            command_subject_index_t *subjects) {
-  const sg_effect_operand_model_t *model = clause->operand_model;
+typedef enum {
+  EFFECT_ARGV_OUTSIDE,
+  EFFECT_ARGV_UNPROVED_SCOPE,
+  EFFECT_ARGV_INEXACT,
+  EFFECT_ARGV_EXACT,
+} effect_argv_scope_t;
+
+/* Share direct invocation admission and exact framing for tail consumers.
+ * An INEXACT frame is not suitable for any command-policy query. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) effect_argv_scope_t frame_modeled_argv(
+    const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    unsigned char argv[EFFECT_ARGV_CAPACITY], effect_argv_cursor_t *cursor) {
   const shell_dep_word_value_t *head;
   size_t length;
   fact_truth_t scope =
       modeled_operand_scope(node, model, subjects->arguments, storage->data,
                             sizeof(storage->data), &length, &head);
   if (scope == FACT_NO)
-    return FACT_NO;
+    return EFFECT_ARGV_OUTSIDE;
   if (scope == FACT_UNKNOWN)
-    return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
-                                         FACT_UNKNOWN, error, subjects);
+    return EFFECT_ARGV_UNPROVED_SCOPE;
+  return append_effect_word(argv, cursor, head, storage->data, length) &&
+                 append_effect_argv(node, subjects->arguments, 1, argv, cursor)
+             ? EFFECT_ARGV_EXACT
+             : EFFECT_ARGV_INEXACT;
+}
 
+static SHELL_NONNULL(1, 2, 3, 4) bool framed_modeled_tail(
+    const sg_effect_operand_model_t *model, const unsigned char *argv,
+    const effect_argv_cursor_t *cursor, shell_netstring_view_t *first) {
+  size_t index = operand_slot_for_width(model, cursor->fields);
+  return index && framed_operand_view((const char *)argv, cursor->used, index,
+                                      first, NULL);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    framed_argv_requirement(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause,
+                            operand_storage_t *storage, sg_error_t *error,
+                            command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
-  if (!append_effect_word(argv, &cursor, head, storage->data, length) ||
-      !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope == EFFECT_ARGV_OUTSIDE)
+    return FACT_NO;
+  if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
+    return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
+                                         FACT_UNKNOWN, error, subjects);
+  if (scope == EFFECT_ARGV_INEXACT)
     return FACT_UNKNOWN;
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
                                            cursor.used, subjects, error);
@@ -2920,10 +2951,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
   if (shape == FACT_YES) {
-    size_t index = operand_slot_for_width(model, cursor.fields);
     shell_netstring_view_t field;
-    if (index && framed_operand_view((const char *)argv, cursor.used, index,
-                                     &field, NULL)) {
+    if (framed_modeled_tail(model, argv, &cursor, &field)) {
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
         proof = explicit_setting_test(clause, field.record, tail);
