@@ -138,8 +138,13 @@ static SHELL_NONNULL(1) control_stage_t
 /* An ordinary test invocation retains its already classified metadata edge.
  * It remains an invocation; unlike a local [[ predicate ]], the raw return
  * comes from its command certificate, not conditional_truth. */
-static inline bool control_literal_test_owner(uint8_t kind) {
-  return kind == CONTROL_RETURN;
+static SHELL_NONNULL(2) bool control_literal_test_owner(
+    uint8_t kind, const shell_dep_cmd_t *cmd) {
+  /* The pipeline reducer already certified the invocation and its raw
+   * result. Metadata adds no member, setup point or status dependency. */
+  return kind == CONTROL_RETURN ||
+         (shell_flow_is_status_recipe(kind) && cmd->status_builtin_return &&
+          shell_dep_pipeline_invocation(cmd));
 }
 
 /* Source-level literal pathname observations are the admitted ordinary
@@ -327,12 +332,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
              shell_dep_conditional_file_test(from->cmd.conditional_predicate)))
       continue;
     if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
-        control_literal_test_owner(model->stages[e->from].kind) &&
+        control_literal_test_owner(model->stages[e->from].kind, &from->cmd) &&
         control_literal_test_document(to))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
       const control_stage_t *owner = &model->stages[e->from];
-      bool literal_owner = control_literal_test_owner(owner->kind);
+      bool literal_owner = from->type == SHELL_NODE_CMD &&
+                           control_literal_test_owner(owner->kind, &from->cmd);
       if (from->type != SHELL_NODE_CMD ||
           (!literal_owner && !shell_flow_is_status_recipe(owner->kind)) ||
           to->type != SHELL_NODE_FILE_COMPARISON ||

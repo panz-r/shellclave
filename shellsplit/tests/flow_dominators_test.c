@@ -6067,6 +6067,42 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_UNPROVED, 3, 0, true, true);
   literal_builtin_route("test", "{ test -e present -o -n fallback; } && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("test", "test -e present -o -n fallback | [[ x == x ]]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test -e present -a -z fallback | [[ x == x ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("test", "[[ x == x ]] | test -e present -o -n fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "[[ x == x ]] | test -e present -a -z fallback",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route(
+      "test", "[[ x == x && y == y ]] | test -e present -o -n fallback",
+      SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route(
+      "test", "command -- test -e present -o -n fallback | [[ x == x ]]",
+      SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route(
+      "[", "[[ x == x ]] | builtin [ -e present -o -n fallback ] <input",
+      SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
+  literal_builtin_route("test",
+                        "! [[ x == x ]] | test -e present -o -n fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
+  literal_builtin_route("test", "test present -ef '' | [[ x == x ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("test",
+                        "[[ x == x ]] | test present -ot absent -o -n fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("[", "[[ x == x ]] | [ '' -nt present ]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test",
+                        "test -e present -o -n fallback |& [[ x == x ]]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test",
+                        "test -e present -o -n fallback | [[ -e probe ]]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, true);
+  literal_builtin_route("[",
+                        "[[ x == x ]] | [ -e present -o -n fallback ] >output",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
 }
 
 static void literal_return_preserves_file_observation(void) {
@@ -6104,6 +6140,10 @@ static void literal_return_preserves_file_observation(void) {
 
 static void literal_metadata_unmodeled(void) {
   static const char *const scripts[] = {
+      "C=stage test -e present -o -n fallback | [[ x == x ]]",
+      "test -e \"$name\" -o -n fallback | [[ x == x ]]",
+      "test -e present | [[ x == x ]]",
+      "test -e present -o -n fallback | test label",
       "command -- test a -ef b",
       "test \"$a\" -ef \"$b\"",
       "test -f \"$name\"",

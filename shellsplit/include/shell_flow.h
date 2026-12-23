@@ -96,6 +96,8 @@ typedef struct {
  * participate. The external command may be direct or reached through a
  * resolved command search; this does not establish executable identity.
  * A fixed-return builtin can use a resolved command or builtin wrapper.
+ * A certified ordinary test may retain literal metadata and comparison
+ * observations in the run without adding another invocation or byte route.
  * The invocation and raw return precede the head's composite status. An
  * external command can return either status.
  * If its return determines the tail result, distinct composite points retain
