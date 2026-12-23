@@ -713,6 +713,8 @@ if(BUILD_TESTING)
   shellclave_add_test(shellsplit_depgraph_test shellsplit/tests/test_depgraph.c shellsplit_test)
   shellclave_add_test(shellsplit_flow_dominators_test
     shellsplit/tests/flow_dominators_test.c shellsplit_test)
+  target_include_directories(shellsplit_flow_dominators_test PRIVATE shellsplit/tests)
+  target_compile_definitions(shellsplit_flow_dominators_test PRIVATE SHELLSPLIT_TEST_SOURCE_SCANS)
   set_property(TEST shellsplit_flow_dominators_test APPEND PROPERTY LABELS shellsplit)
   shellclave_add_production_test(shellsplit_flow_dominators_production_test
     shellsplit/tests/flow_dominators_test.c shellsplit)

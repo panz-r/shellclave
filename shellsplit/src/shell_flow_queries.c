@@ -9,6 +9,13 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+#include "../tests/test_source_scans.h"
+#define ORIGIN_WORK(kind) shellsplit_test_metadata_charge(kind)
+#else
+#define ORIGIN_WORK(kind) ((void)0)
+#endif
+
 /* Each query owns only the live range of this bitmap. Ignore padding
  * in the last byte; callers need not clear out-of-graph bits. */
 static inline SHELL_NONNULL(1) unsigned flow_live_bits(
@@ -2525,6 +2532,7 @@ _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX + 1u &&
 void shell_flow_scalar_origin_open(
     const shell_flow_scalar_origin_index_t *index, uint32_t owner,
     shell_flow_scalar_origin_view_t *view) {
+  ORIGIN_WORK(SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN);
   const shell_dep_graph_t *dep = index->dep;
   uint16_t end = scalar_origin_command_operation(
       dep, owner, dep->nodes[owner].execution_ordinal);
@@ -2548,6 +2556,7 @@ bool shell_flow_scalar_origin_view_argument(
   if (view->last_token && token >= view->last_token)
     start = view->cursor + (token > view->last_token);
   for (uint32_t j = start; j < view->end; ++j) {
+    ORIGIN_WORK(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN);
     const shell_sair_operation_t *op = &dep->sair_operations[j];
     if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
         op->value_kind != SHELL_SAIR_VALUE_EXACT ||

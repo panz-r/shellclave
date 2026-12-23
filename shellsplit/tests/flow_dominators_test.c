@@ -1,6 +1,9 @@
 #include "../src/shell_status_internal.h"
 #include "depgraph_test_workspace.h"
 #include "shell_flow.h"
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+#include "test_source_scans.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -4014,6 +4017,54 @@ static void scalar_origin_view_order(void) {
   CHECK(mask == last);
   CHECK(shell_flow_scalar_origin_view_argument(&index, &view, 3, &mask));
   CHECK(mask == last);
+}
+
+static void scalar_origin_view_scan_budget(void) {
+  static const char source[] = "for run in once; do KEY=same; observe "
+                               "\"$KEY\" \"$KEY\" \"$KEY\" \"$KEY\" "
+                               "\"$KEY\" \"$KEY\" \"$KEY\" \"$KEY\"; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  uint32_t owner = 0;
+  while (owner < graph.node_count && graph.nodes[owner].type != SHELL_NODE_CMD)
+    ++owner;
+  CHECK(owner < graph.node_count && graph.nodes[owner].cmd.token_count == 9u);
+  shell_flow_scalar_origin_event_t events[2];
+  CHECK(graph.scalar_assignment_count == 2u);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t expected = shell_flow_scalar_origin_bit(&index, "KEY", 3u);
+  CHECK(expected);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  for (uint32_t t = 1u; t <= 8u; ++t) {
+    uint64_t actual;
+    CHECK(shell_flow_scalar_origin_argument(&index, owner, t, &actual));
+    CHECK(actual == expected);
+  }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN) == 8u);
+  size_t repeated =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN);
+  shellsplit_test_source_scan_reset();
+#endif
+  shell_flow_scalar_origin_view_t view;
+  shell_flow_scalar_origin_open(&index, owner, &view);
+  for (uint32_t t = 1u; t <= 8u; ++t) {
+    uint64_t actual;
+    CHECK(shell_flow_scalar_origin_view_argument(&index, &view, t, &actual));
+    CHECK(actual == expected);
+  }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN) == 1u);
+  size_t borrowed =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN);
+  CHECK(repeated == 72u && borrowed == 16u);
+#endif
 }
 
 static void command_phase_index(void) {
@@ -9444,6 +9495,7 @@ int main(void) {
   lowered_default_entry_origins();
   lowered_required_entry_only_origin();
   scalar_origin_view_order();
+  scalar_origin_view_scan_budget();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
