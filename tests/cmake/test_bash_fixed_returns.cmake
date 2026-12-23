@@ -246,4 +246,9 @@ check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; emit >copied-d
 # of two simple fields may take the code-bearing argument position.
 check_return(0 FALSE [=[same() { [[ $# == 3 && $1 == label && $2 == --code && $3 == 'say hi' ]]; }; same label --code 'say hi' && { text='say hi'; same label --code "$text"; }]=])
 check_return(0 FALSE [=[same() { [[ $# == 3 && $1 == label && $2 == --code && $3 == 'say hi' ]]; }; fields='label --code'; same $fields 'say hi' && { unset missing; same label --code $missing 'say hi'; }]=])
+# Soft CPU seconds are a caller-shell property, not an elapsed timer.
+# A child scope and a failed setup leave the caller's soft bound alone.
+check_return(0 FALSE "ulimit -S -t 7 && [[ $(ulimit -S -t) == 7 ]]")
+check_return(0 FALSE "ulimit -S -t 7 && { (ulimit -S -t 3) && [[ $(ulimit -S -t) == 7 ]]; }")
+check_return(0 TRUE "ulimit -S -t 7 && { ulimit -S -t 3 <missing-dir/no-input || [[ $(ulimit -S -t) == 7 ]]; }")
 file(REMOVE_RECURSE "${fixture}")

@@ -7630,6 +7630,89 @@ static void test_umask_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_inherited_cpu_soft_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "ulimit *");
+  add_command_pattern(commands, "command ulimit * * *");
+  add_command_pattern(commands, "builtin ulimit * * *");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 4847,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_cpu_seconds = 7,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *covered[] = {
+      "ulimit -S -t 7 && worker",
+      "ulimit -t 7 && worker",
+      "! ulimit -S -t 7 || worker",
+      "ulimit -S -t 7 <config && worker",
+      "command ulimit -S -t 7 && worker",
+      "builtin ulimit -S -t 7 && worker",
+      "ulimit -S -t 7 && { ulimit -S -t; worker; }",
+      "if probe; then ulimit -S -t 4; else ulimit -S -t 7; fi && worker",
+      "ulimit -S -t 12 && ulimit -S -t 7 && worker",
+      "ulimit -S -t 7 && { ulimit -S -t 12 || worker; }",
+  };
+  for (size_t j = 0; j < sizeof covered / sizeof *covered; ++j) {
+    check(gate, covered[j], SG_EFFECT_NO_MATCH, 0, 0);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+  }
+
+  const char *unproved[] = {
+      "worker",
+      "ulimit -S -t 7; worker",
+      "ulimit -S -t 7 || worker",
+      "ulimit -S -t 7 <config || worker",
+      "! ulimit -S -t 7 && worker",
+      "(ulimit -S -t 7); worker",
+      "ulimit -S -t 7 | :; worker",
+      "ulimit -S -t 7 && { ulimit -S -t unlimited; worker; }",
+      "if probe; then ulimit -S -t 4; else ulimit -S -t 8; fi && worker",
+      "ulimit -S -t 429496729600 && worker",
+  };
+  for (size_t j = 0; j < sizeof unproved / sizeof *unproved; ++j)
+    check(gate, unproved[j], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
+  check(gate, "ulimit -S -t 12 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate,
+        "if probe; then ulimit -S -t 8; else ulimit -S -t 12; fi && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4847);
+  check(gate, "probe", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t limits[] = {rule, rule};
+  limits[0].id = 4848;
+  limits[0].first.maximum_cpu_seconds = 12;
+  limits[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "ulimit -S -t 8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -S -t 13 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY_ESCALATE, 4848);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.first.maximum_cpu_seconds = UINT32_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_proved_launch_umask(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -13854,6 +13937,7 @@ int main(void) {
   test_prior_success();
   test_umask_policy();
   test_proved_launch_umask();
+  test_inherited_cpu_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
   test_retained_file_tree_effects();
