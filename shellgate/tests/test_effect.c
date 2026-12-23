@@ -10076,6 +10076,38 @@ static void test_exact_open_verification(void) {
   check_with_limits(gate, "verify_path a && : >a >/elsewhere/a", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4836);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t bounded = rule;
+  bounded.id = 4838;
+  bounded.second = (sg_effect_clause_t){0};
+  bounded.join = 0;
+  bounded.invalidator = NULL;
+  bounded.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  bounded.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded, 1) == SG_OK);
+  const char source[] = ": &>a >./a 1>&-";
+  sg_effect_result_t crossing = check_with_limits(
+      gate, source, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4838);
+  const shell_dep_doc_t *second =
+      &graph.nodes[graph.edges[crossing.first_edge].to].doc;
+  CHECK(second->path_len == 3u && !memcmp(second->path, "./a", 3u));
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t options[] = {rule, rule};
+  options[1].id = 4839;
+  options[1].second = (sg_effect_clause_t){0};
+  options[1].join = 0;
+  options[1].invalidator = NULL;
+  options[1].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  options[1].max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, options, 2) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path a && if probe; then : >a; else : &>./a; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path a && { : >a; if probe; then : >./a; fi; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4839);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);

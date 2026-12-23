@@ -4399,10 +4399,15 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                              flow_schedule_cache_t *schedule,
                              const open_route_stream_t *stream, uint8_t limit) {
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
-    uint8_t attempts[SHELL_DEP_MAX_NODES + 1u] = {0};
-    for (uint16_t i = 0; i < stream->count; ++i)
-      if (++attempts[stream->labels[i]] > limit)
-        return stream->edges[i];
+    if (stream->keys.count == 1) {
+      if (stream->count > limit)
+        return stream->edges[limit];
+    } else {
+      uint8_t attempts[SHELL_DEP_MAX_NODES + 1u] = {0};
+      for (uint16_t i = 0; i < stream->count; ++i)
+        if (++attempts[stream->labels[i]] > limit)
+          return stream->edges[i];
+    }
     return route_point_can_repeat(flow, reached, schedule, stream->only_setup)
                ? stream->edges[0]
                : UINT16_MAX;
