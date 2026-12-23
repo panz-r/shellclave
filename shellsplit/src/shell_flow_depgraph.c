@@ -135,6 +135,24 @@ static SHELL_NONNULL(1) control_stage_t
       .case_bodies = node->group.status_case_body_count};
 }
 
+/* An ordinary test invocation retains its already classified metadata edge.
+ * It remains an invocation; unlike a local [[ predicate ]], the raw return
+ * comes from its command certificate, not conditional_truth. */
+static inline bool control_literal_test_owner(uint8_t kind) {
+  return kind == CONTROL_RETURN;
+}
+
+/* Source-level literal pathname observations are the admitted ordinary
+ * slice. Dynamic and callback-resolved paths do not certify new control
+ * topology, even when the particular captured pathname is known. */
+static SHELL_NONNULL(1) bool control_literal_test_document(
+    const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
+         !(node->doc.flags &
+           (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+            SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
+}
+
 enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED, CONTROL_PIPE_MEMBER };
 
 enum {
@@ -305,6 +323,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         ((model->stages[e->from].flags & CONTROL_AGGREGATE) ||
          e->flags ==
              shell_dep_conditional_file_test(from->cmd.conditional_predicate)))
+      continue;
+    if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
+        control_literal_test_owner(model->stages[e->from].kind) &&
+        control_literal_test_document(to))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
       if (from->type != SHELL_NODE_CMD ||

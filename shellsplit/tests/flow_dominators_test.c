@@ -6052,7 +6052,26 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("test", "test -e ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
-  literal_builtin_raw_without_flow("[ -e present ]", SHELL_DEP_RETURN_UNPROVED);
+  literal_builtin_route("[", "[ -e present ]", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+                        true, true);
+  literal_builtin_route("[", "[ -e present ] && next",
+                        SHELL_DEP_RETURN_UNPROVED, 2, 0, true, true);
+  literal_builtin_route("[", "[ -f present ] || next",
+                        SHELL_DEP_RETURN_UNPROVED, 2, 0, true, true);
+  literal_builtin_route("test", "test -e 'two words'",
+                        SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
+  literal_builtin_route("test", "test -e ./present", SHELL_DEP_RETURN_UNPROVED,
+                        1, 0, true, true);
+  literal_builtin_route("test", "test -L dangling && next",
+                        SHELL_DEP_RETURN_UNPROVED, 2, 0, true, true);
+  literal_builtin_route("test",
+                        "command -- test -e present -a -z nonempty && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("[",
+                        "builtin [ -e present -o -n fallback ] <input || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("test", "! test -e present -o -n fallback && next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
 }
 
 static void literal_return_preserves_file_observation(void) {
