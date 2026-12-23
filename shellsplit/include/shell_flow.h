@@ -415,6 +415,7 @@ typedef struct {
   uint16_t setup[SHELL_DEP_MAX_NODES];
   uint8_t anchored[(SHELL_DEP_MAX_NODES + 7u) / 8u];
   uint8_t invoked[(SHELL_DEP_MAX_NODES + 7u) / 8u];
+  uint8_t invocation_anchors[(SHELL_DEP_MAX_NODES + 7u) / 8u];
   /* One setup coverage state per dependency owner. No point is not
    * evidence that a retained open cannot execute. */
   uint8_t setup_status[SHELL_DEP_MAX_NODES];
@@ -451,6 +452,25 @@ static inline SHELL_NONNULL(1) bool shell_flow_command_has_anchor(
 static inline SHELL_NONNULL(1) bool shell_flow_command_is_invoked(
     const shell_flow_command_index_t *index, uint8_t owner) {
   return (index->invoked[owner / 8u] & (1u << (owner % 8u))) != 0;
+}
+
+typedef enum {
+  SHELL_FLOW_INVOCATION_UNMODELED,
+  SHELL_FLOW_INVOCATION_UNREACHED,
+  SHELL_FLOW_INVOCATION_REACHED,
+} shell_flow_invocation_status_t;
+
+/* Relative to the point set used by this index. Missing invocation
+ * coverage is not evidence that an invocation is impossible. A setup
+ * anchor alone supplies no invocation coverage. */
+static inline SHELL_NONNULL(1) shell_flow_invocation_status_t
+    shell_flow_command_invocation_status(
+        const shell_flow_command_index_t *index, uint8_t owner) {
+  if (shell_flow_command_is_invoked(index, owner))
+    return SHELL_FLOW_INVOCATION_REACHED;
+  return (index->invocation_anchors[owner / 8u] & (1u << (owner % 8u)))
+             ? SHELL_FLOW_INVOCATION_UNREACHED
+             : SHELL_FLOW_INVOCATION_UNMODELED;
 }
 
 /* Return the first reached invocation owner at or after start, or NO_OWNER.

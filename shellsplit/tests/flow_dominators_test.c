@@ -3604,11 +3604,14 @@ static void command_phase_index(void) {
       shell_flow_command_index_build(&flow, &reached, &result);
       uint16_t invocations = 0, successes = 0, setups = 0;
       bool anchored[SHELL_DEP_MAX_NODES] = {0};
+      bool invocation_anchor[SHELL_DEP_MAX_NODES] = {0};
       bool invoked[SHELL_DEP_MAX_NODES] = {0};
       for (uint16_t i = 0; i < flow.point_count; ++i) {
         if (flow.points[i].kind == SHELL_FLOW_INVOKE ||
             flow.points[i].kind == SHELL_FLOW_FILE_SETUP)
           anchored[flow.points[i].owner] = true;
+        if (flow.points[i].kind == SHELL_FLOW_INVOKE)
+          invocation_anchor[flow.points[i].owner] = true;
         if (!reachable[i])
           continue;
         if (flow.points[i].kind == SHELL_FLOW_INVOKE) {
@@ -3630,6 +3633,10 @@ static void command_phase_index(void) {
         CHECK(shell_flow_command_has_anchor(&result, (uint8_t)i) ==
               anchored[i]);
         CHECK(shell_flow_command_is_invoked(&result, (uint8_t)i) == invoked[i]);
+        CHECK(shell_flow_command_invocation_status(&result, (uint8_t)i) ==
+              (invoked[i]             ? SHELL_FLOW_INVOCATION_REACHED
+               : invocation_anchor[i] ? SHELL_FLOW_INVOCATION_UNREACHED
+                                      : SHELL_FLOW_INVOCATION_UNMODELED));
       }
       uint8_t next = SHELL_FLOW_NO_OWNER;
       for (uint16_t limit = dep.node_count; limit <= SHELL_DEP_MAX_NODES;
