@@ -54,7 +54,7 @@ typedef struct {
 
 struct sg_effect_plan {
   size_t count;
-  uint8_t launch_captures, pipeline_proof_phases;
+  uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
   bool setup_umask, file_projection_reuse, exact_environment;
   sg_effect_step_t steps[];
 };
@@ -1010,6 +1010,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->setup_umask = false;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
+  plan->env_cache_width = 2;
   bool saw_file_requirement = false;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
@@ -2347,11 +2348,11 @@ typedef struct {
   bool agreement_ready;
   /* Names borrow installed clause bytes. These exact graph facts only
    * live for one evaluation and are independent of prefix profile order. */
-  env_inherited_entry_t inherited[2];
+  env_inherited_entry_t inherited[ENV_PREFIX_WIDTH];
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
   bool presence_ready;
-  uint8_t last_inherited;
+  uint8_t cache_width, inherited_lru[ENV_PREFIX_WIDTH];
   shell_flow_owner_set_t presence;
 } env_prefix_index_t;
 
@@ -3378,17 +3379,23 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) const env_inherited_entry_t *memo_env_flow(
     const shell_flow_command_index_t *reachable,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     env_prefix_index_t *index) {
-  unsigned slot = index->last_inherited;
-  for (unsigned j = 0; j < 2; ++j, slot ^= 1u) {
-    env_inherited_entry_t *entry = &index->inherited[slot];
-    if (entry->name.length == length &&
-        !memcmp(entry->name.data, name, length)) {
-      index->last_inherited = (uint8_t)slot;
-      return entry;
-    }
+  size_t age = 0;
+  for (; age < index->cache_width; ++age) {
+    unsigned slot = index->inherited_lru[age];
+    const env_inherited_entry_t *entry = &index->inherited[slot];
+    if (entry->name.length == length && !memcmp(entry->name.data, name, length))
+      break;
   }
-  slot ^= 1u;
+  bool hit = age < index->cache_width;
+  if (!hit)
+    age = index->cache_width - 1u;
+  uint8_t slot = index->inherited_lru[age];
+  for (; age; --age)
+    index->inherited_lru[age] = index->inherited_lru[age - 1u];
+  index->inherited_lru[0] = slot;
   env_inherited_entry_t *entry = &index->inherited[slot];
+  if (hit)
+    return entry;
   entry->name = (sg_effect_operand_bytes_t){name, length};
   if (index->exact_environment)
     shell_flow_env_value_index_build(graph, flow, reachable, schedule, name,
@@ -3396,7 +3403,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) const env_inherited_entry_t *memo_env_flow(
   else
     shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
                                          length, &entry->presence);
-  index->last_inherited = (uint8_t)slot;
   return entry;
 }
 
@@ -7063,9 +7069,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   env_prefix_index_t env_prefix;
   env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
-  env_prefix.inherited[0].name.length = 0;
-  env_prefix.inherited[1].name.length = 0;
-  env_prefix.last_inherited = 1;
+  env_prefix.cache_width = plan->env_cache_width;
+  for (unsigned j = 0; j < env_prefix.cache_width; ++j) {
+    env_prefix.inherited[j].name.length = 0;
+    env_prefix.inherited_lru[j] = (uint8_t)j;
+  }
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   background_output_memo_t background_outputs = {0};
   argv_property_memo_t data_form = {0};
