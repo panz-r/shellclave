@@ -28,6 +28,9 @@ enum {
   SHELL_FILE_PREDICATES(FILE_OPERATION)
 #undef FILE_OPERATION
   TEST_TERMINAL,
+  TEST_OPTION_QUERY,
+  TEST_OPTION_FALSE,
+  TEST_OPTION_TRUE,
   TEST_OPAQUE,
   TEST_OPAQUE_ERROR,
   TEST_ERROR,
@@ -145,6 +148,29 @@ static SHELL_NONNULL(1) bool binary(const shell_test_program_t *p, size_t i) {
   return shell_test_lookahead(roles, !v->known) == SHELL_TEST_LOOKAHEAD_BINARY;
 }
 
+/* Fold only the options actually selected by test's argument-count grammar.
+ * Unresolved bytes and callback values containing NUL are not shell argv. */
+static SHELL_NONNULL(1) unsigned test_option_operation(
+    const shell_test_value_t *value, bool clean) {
+  if (!value->known ||
+      (value->value_length && memchr(value->value, 0, value->value_length)))
+    return TEST_OPTION_QUERY;
+  if (!value->value_length)
+    return TEST_OPTION_FALSE;
+  shell_bash_option_state_t state =
+      shell_bash_option_state(value->value, value->value_length, true,
+                              clean ? SHELL_BASH_OPTION_CLEAN_DEPENDENCY
+                                    : SHELL_BASH_OPTION_UNSPECIFIED);
+  switch (state) {
+  case SHELL_BASH_OPTION_ON:
+    return TEST_OPTION_TRUE;
+  case SHELL_BASH_OPTION_UNKNOWN:
+    return TEST_OPTION_QUERY;
+  default:
+    return TEST_OPTION_FALSE;
+  }
+}
+
 static SHELL_NONNULL(1) uint16_t primary(shell_test_program_t *p, size_t op,
                                          size_t left, size_t right, bool two) {
   unsigned kind = TEST_OPAQUE;
@@ -164,6 +190,9 @@ static SHELL_NONNULL(1) uint16_t primary(shell_test_program_t *p, size_t op,
     kind = TEST_NUMERIC_##suffix;
     SHELL_NUMERIC_COMPARISONS(NUMERIC_PRIMARY)
 #undef NUMERIC_PRIMARY
+  } else if (is_word(p, op, "-o")) {
+    p->has_option_queries = true;
+    kind = test_option_operation(&p->words[left], p->clean_options);
   } else if (is_word(p, op, "-v")) {
     kind = TEST_PRESENT;
   }
@@ -420,6 +449,7 @@ bool shell_test_refresh(shell_test_program_t *program) {
   program->count = 0;
   program->proven_error = program->admission_error;
   program->uncertain = false;
+  program->has_option_queries = false;
   if (count)
     memset(program->operand_roles, 0, count * sizeof(*program->operand_roles));
   if (count)
@@ -2358,9 +2388,11 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
             ? &p->words[n.left]
             : NULL;
     switch (n.operation) {
+    case TEST_OPTION_TRUE:
     case TEST_TRUE:
       result = SHELL_TEST_TRUE;
       break;
+    case TEST_OPTION_FALSE:
     case TEST_FALSE:
       result = SHELL_TEST_FALSE;
       break;
@@ -2473,6 +2505,7 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                : a->integer < 0 || a->integer > INT_MAX ? SHELL_TEST_FALSE
                                                         : 3u;
       break;
+    case TEST_OPTION_QUERY:
     case TEST_OPAQUE:
       result = 3u;
       break;
@@ -3076,6 +3109,45 @@ unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
   return evaluate(program, lookup, context, results, 0, NULL, NULL);
+}
+
+static unsigned static_option_lookup(const char *name, size_t length,
+                                     void *context) {
+  (void)name;
+  (void)length;
+  (void)context;
+  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
+unsigned shell_test_static_option_result(const shell_test_program_t *program) {
+  if (!program->has_option_queries || program->uncertain ||
+      program->proven_error ||
+      program->word_count > SHELL_TEST_STATIC_OPTION_WORDS)
+    return 0;
+  size_t remaining = SHELL_TEST_STATIC_OPTION_BYTES;
+  for (uint16_t i = 0; i < program->word_count; ++i) {
+    const shell_test_value_t *word = &program->words[i];
+    if (!word->known || word->length > remaining)
+      return 0;
+    remaining -= word->length;
+  }
+  for (uint16_t i = 0; i < program->count; ++i) {
+    switch (program->nodes[i].operation) {
+    case TEST_OPTION_FALSE:
+    case TEST_OPTION_TRUE:
+    case TEST_NOT:
+    case TEST_AND:
+    case TEST_OR:
+      break;
+    default:
+      return 0;
+    }
+  }
+  unsigned unused = 0;
+  unsigned outcome =
+      shell_test_evaluate(program, static_option_lookup, &unused);
+  return outcome == SHELL_TEST_FALSE || outcome == SHELL_TEST_TRUE ? outcome
+                                                                   : 0;
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,
