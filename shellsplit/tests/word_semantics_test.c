@@ -60,6 +60,40 @@ static bool semantics_capture_decoded_byte(unsigned char byte, size_t offset,
     }                                                                          \
   } while (0)
 
+static void semantics_test_quoted_scalar_provenance(void) {
+  static const struct {
+    const char *word;
+    bool uses;
+  } cases[] = {
+      {"\"$SECRET\"", true},
+      {"\"id=${SECRET}:$OTHER\"", true},
+      {"\"$OTHER-${SECRET}x\"", true},
+      {"\"\\\"p=${SECRET}\"", true},
+      {"\"tag=\\\\$SECRET\"", true},
+      {"\"tag=\\$SECRET\"", false},
+      {"\"$SECRET_SUFFIX\"", false},
+      {"\"$OTHER\"", false},
+      {"'${SECRET}'", false},
+      {"$SECRET", false},
+      {"\"${SECRET:+placeholder}\"", false},
+      {"\"${!SECRET}\"", false},
+      {"\"${SECRET:1}\"", false},
+      {"\"${SECRET}:${OTHER:-fallback}\"", false},
+      {"\"${SECRET}:$@\"", false},
+      {"\"$(printf %s \"$SECRET\")\"", false},
+      {"\"$SECRET\"'literal'\"\"", false},
+      {"\"$SECRET\\\"", false},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
+    CHECK(shell_word_quoted_scalar_uses(cases[i].word, strlen(cases[i].word),
+                                        "SECRET", 6) == cases[i].uses);
+  const char *name;
+  size_t len;
+  CHECK(shell_word_quoted_named_parameter("\"${SECRET}\"", 11, &name, &len));
+  CHECK(len == 6 && !memcmp(name, "SECRET", len));
+  CHECK(!shell_word_quoted_named_parameter("\"id=$SECRET\"", 12, &name, &len));
+}
+
 /* A scan that already framed an executable event does not guarantee that a
  * subsequent physical-opener replay has enough work left. In particular its
  * end-of-span stop sentinel is not an opening parenthesis. */
@@ -6933,6 +6967,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_raw_token_classification();
   semantics_test_abstraction_expansion();
   semantics_test_word_fragments();
+  semantics_test_quoted_scalar_provenance();
   semantics_test_composite_path_classification();
   semantics_test_composite_escaped_quote_value();
   semantics_test_mixed_quote_fragment_expansion();

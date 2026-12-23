@@ -208,18 +208,46 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                            true);
 }
 
-bool shell_word_quoted_named_parameter(const char *text, size_t length,
-                                       const char **name, size_t *name_length) {
+/* A fragment may be a positional parameter in the common source decoder.
+ * Both scalar-origin consumers require an ordinary named scalar. */
+static SHELL_NONNULL(1, 3, 4) bool named_parameter_fragment(
+    const char *text, size_t length, const char **name, size_t *name_length) {
   const char *matched;
   size_t size;
-  if (length < 4 || text[0] != '"' || text[length - 1] != '"' ||
-      !shell_source_word_parameter_name(text + 1, length - 2, &matched,
-                                        &size) ||
+  if (!shell_source_word_parameter_name(text, length, &matched, &size) ||
       shell_ascii_digit((unsigned char)matched[0]))
     return false;
   *name = matched;
   *name_length = size;
   return true;
+}
+
+bool shell_word_quoted_named_parameter(const char *text, size_t length,
+                                       const char **name, size_t *name_length) {
+  return length >= 4 && text[0] == '"' && text[length - 1] == '"' &&
+         named_parameter_fragment(text + 1, length - 2, name, name_length);
+}
+
+bool shell_word_quoted_scalar_uses(const char *text, size_t length,
+                                   const char *name, size_t name_length) {
+  if (length < 4 || text[0] != '"' || text[length - 1] != '"')
+    return false;
+  shell_word_fragment_scan_t scan = {
+      .position = 1u, .quote = '"', .stop_at_double_quote_end = true};
+  shell_word_fragment_view_t fragment;
+  bool matched = false;
+  while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
+    const char *ref;
+    size_t ref_length;
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !named_parameter_fragment(text + fragment.start,
+                                  fragment.after - fragment.start, &ref,
+                                  &ref_length))
+      return false;
+    matched |= name_length == ref_length && !memcmp(name, ref, ref_length);
+  }
+  return matched && scan.position == length && !scan.quote &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 typedef struct {

@@ -5321,6 +5321,9 @@ typedef struct {
   /* Lexical variable queries may inspect the suffix of a complete opaque
    * parameter without publishing that parameter as a supported fragment. */
   bool skip_unsupported_parameter;
+  /* Start inside an opening double quote and stop at its closing byte,
+   * with position just past that byte and quote cleared. */
+  bool stop_at_double_quote_end;
 } shell_word_fragment_scan_t;
 
 static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
@@ -5353,8 +5356,11 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
       continue;
     }
     if ((!scan->quote && c == '\'') || c == '"') {
+      bool stop = scan->stop_at_double_quote_end && scan->quote == '"';
       scan->quote = scan->quote ? 0 : c;
       scan->position++;
+      if (stop)
+        return false;
       continue;
     }
     size_t after = 0;
