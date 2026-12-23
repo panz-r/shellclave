@@ -15062,6 +15062,74 @@ static void test_lowered_scalar_copy_origin(void) {
   st_policy_free(shape);
 }
 
+static void test_default_origin_history_demand(void) {
+  static const char source[] =
+      "for run in one; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "origin_demand \"$PRIVATE_LABEL\" \"${COPY:-same}\"; done";
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("origin_demand * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof source);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  for (unsigned j = 0; j < 2; ++j) {
+    sg_test_alloc_reset();
+    CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                           &result) == SG_OK);
+    CHECK(result.effect.status == SG_EFFECT_NOT_EVALUATED);
+  }
+  size_t base = sg_test_alloc_count();
+
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("origin_demand"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 6270,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_test_alloc_reset();
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(sg_test_alloc_count() == base);
+
+  model.argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_test_alloc_reset();
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(sg_test_alloc_count() == base + 1u);
+
+  enum { count = 32 };
+  sg_effect_rule_t rules[count];
+  char names[count - 1u][12];
+  for (unsigned j = 0; j < count - 1u; ++j) {
+    int length = snprintf(names[j], sizeof names[j], "IGNORE_%u", j);
+    CHECK(length > 0 && (size_t)length < sizeof names[j]);
+    rules[j] = rule;
+    rules[j].id += j + 1u;
+    rules[j].first.protected_parameter = names[j];
+    rules[j].first.protected_parameter_length = (size_t)length;
+  }
+  rules[count - 1u] = rule;
+  CHECK(sg_gate_set_effect_rules(gate, rules, count) == SG_OK);
+  sg_test_alloc_reset();
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(sg_test_alloc_count() == base + 1u);
+  sg_test_alloc_reset();
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_dynamic_for_list_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -17031,6 +17099,7 @@ int main(void) {
   test_protected_diagnostic_origin();
   test_declared_argument_origin_tail();
   test_lowered_scalar_copy_origin();
+  test_default_origin_history_demand();
   test_dynamic_for_list_origin();
   test_approved_executable_request();
   test_declared_traversal_roots();
