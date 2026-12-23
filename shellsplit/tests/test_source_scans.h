@@ -201,6 +201,7 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER,
   SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN,
   SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN,
+  SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

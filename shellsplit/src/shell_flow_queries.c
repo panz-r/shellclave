@@ -2448,9 +2448,10 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
 
 /* Find the reached assignment at this occurrence in the existing per-name
  * history. The caller can inspect its value facts and ancestry together. */
-static SHELL_NONNULL(1) const shell_flow_scalar_origin_event_t
-    *scalar_origin_latest(const shell_flow_scalar_origin_index_t *index,
-                          unsigned v, uint32_t ordinal) {
+static SHELL_NONNULL(1) uint16_t
+    scalar_origin_latest_slot(const shell_flow_scalar_origin_index_t *index,
+                              unsigned v, uint32_t ordinal) {
+  ORIGIN_WORK(SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH);
   unsigned start = index->offsets[v];
   unsigned lo = start, hi = index->offsets[v + 1u];
   while (lo < hi) {
@@ -2461,7 +2462,24 @@ static SHELL_NONNULL(1) const shell_flow_scalar_origin_event_t
     else
       hi = mid;
   }
-  return lo == start ? NULL : &index->events[lo - 1u];
+  return lo == start ? UINT16_MAX : (uint16_t)(lo - 1u);
+}
+
+static SHELL_NONNULL(1, 2) const shell_flow_scalar_origin_event_t
+    *scalar_origin_view_latest(const shell_flow_scalar_origin_index_t *index,
+                               shell_flow_scalar_origin_view_t *view,
+                               unsigned v, uint32_t ordinal) {
+  /* Variable IDs are dense. A small direct-mapped cache bounds both storage
+   * and work even when argument words jointly reference every variable.
+   * Cache a missing assignment too: entry facts are fixed at this owner. */
+  unsigned cell = v % SHELL_FLOW_SCALAR_ORIGIN_HISTORY_CELLS;
+  uint8_t key = (uint8_t)(v + 1u);
+  if (view->history_key[cell] != key) {
+    view->history_slot[cell] = scalar_origin_latest_slot(index, v, ordinal);
+    view->history_key[cell] = key;
+  }
+  uint16_t slot = view->history_slot[cell];
+  return slot == UINT16_MAX ? NULL : &index->events[slot];
 }
 
 uint64_t
@@ -2470,16 +2488,17 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
   /* A name with no copied version requires no binary search. */
   if (!(index->copied_variables & variable))
     return 0;
-  const shell_flow_scalar_origin_event_t *event =
-      scalar_origin_latest(index, shell_ctz64(variable), ordinal);
-  return event ? event->inherited : 0;
+  uint16_t slot =
+      scalar_origin_latest_slot(index, shell_ctz64(variable), ordinal);
+  return slot == UINT16_MAX ? 0 : index->events[slot].inherited;
 }
 
 /* Resolve every distinct name at most once, using the same latest event
  * for its value state and its transitive ancestry. An unconditional name
  * without any copied version still avoids the history search. */
-static SHELL_NONNULL(1) uint64_t
+static SHELL_NONNULL(1, 2) uint64_t
     scalar_origin_argument_reads(const shell_flow_scalar_origin_index_t *index,
+                                 shell_flow_scalar_origin_view_t *view,
                                  uint32_t composition, uint32_t ordinal) {
   scalar_origin_reads_t reads =
       scalar_origin_composition_reads(index, composition);
@@ -2490,7 +2509,7 @@ static SHELL_NONNULL(1) uint64_t
     unsigned v = shell_ctz64(pending);
     uint64_t bit = UINT64_C(1) << v;
     const shell_flow_scalar_origin_event_t *event =
-        scalar_origin_latest(index, v, ordinal);
+        scalar_origin_view_latest(index, view, v, ordinal);
     if (guarded & bit) {
       unsigned state =
           event
@@ -2574,7 +2593,8 @@ bool shell_flow_scalar_origin_view_argument(
       continue;
     view->cursor = (uint16_t)j;
     view->last_token = (uint8_t)token;
-    *origins = scalar_origin_argument_reads(index, j, node->execution_ordinal);
+    *origins =
+        scalar_origin_argument_reads(index, view, j, node->execution_ordinal);
     return true;
   }
   return false;

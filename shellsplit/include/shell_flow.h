@@ -746,11 +746,16 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
     SHELL_NONNULL(1);
 
 /* Borrow one command's observation range without allocating an owner
- * directory. owner is a command node in the graph borrowed by index. The
- * initialized view must be used with that same immutable index and graph. */
+ * directory. Reopening resets both the word cursor and history memo. owner is a
+ * command node in the graph borrowed by index. The initialized view must be
+ * used with that same immutable index and graph. */
+enum { SHELL_FLOW_SCALAR_ORIGIN_HISTORY_CELLS = 4 };
 typedef struct {
   uint16_t first, end, cursor;
   uint8_t owner, last_token;
+  /* Small ordinal-local memo. Zero key is empty; a hit may have no event. */
+  uint16_t history_slot[SHELL_FLOW_SCALAR_ORIGIN_HISTORY_CELLS];
+  uint8_t history_key[SHELL_FLOW_SCALAR_ORIGIN_HISTORY_CELLS];
 } shell_flow_scalar_origin_view_t;
 
 void shell_flow_scalar_origin_open(

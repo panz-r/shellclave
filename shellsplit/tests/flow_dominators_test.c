@@ -4085,9 +4085,11 @@ static void scalar_origin_view_order(void) {
 }
 
 static void scalar_origin_view_scan_budget(void) {
-  static const char source[] = "for run in once; do KEY=same; observe "
-                               "\"$KEY\" \"$KEY\" \"$KEY\" \"$KEY\" "
-                               "\"$KEY\" \"$KEY\" \"$KEY\" \"$KEY\"; done";
+  static const char source[] =
+      "for run in once; do KEY=same; observe "
+      "\"${KEY:-same}\" \"${KEY:-same}\" \"${KEY:-same}\" \"${KEY:-same}\" "
+      "\"${KEY:-same}\" \"${KEY:-same}\" \"${KEY:-same}\" \"${KEY:-same}\"; "
+      "done";
   static shell_dep_graph_t graph;
   CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
                                         NULL, &graph) == SHELL_DEP_OK);
@@ -4112,6 +4114,8 @@ static void scalar_origin_view_scan_budget(void) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN) == 8u);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH) == 8u);
   size_t repeated =
       shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN);
   shellsplit_test_source_scan_reset();
@@ -4126,9 +4130,41 @@ static void scalar_origin_view_scan_budget(void) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN) == 1u);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH) == 1u);
   size_t borrowed =
       shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN);
   CHECK(repeated == 72u && borrowed == 16u);
+#endif
+}
+
+static void origin_view_no_history_for_direct_name(void) {
+  static const char source[] =
+      "for run in once; do KEY=same; observe \"$KEY\" \"$KEY\"; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  uint32_t owner = 0;
+  while (owner < graph.node_count && graph.nodes[owner].type != SHELL_NODE_CMD)
+    ++owner;
+  CHECK(owner < graph.node_count);
+  shell_flow_scalar_origin_event_t events[2];
+  CHECK(graph.scalar_assignment_count == 2u);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  shell_flow_scalar_origin_view_t view;
+  shell_flow_scalar_origin_open(&index, owner, &view);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  for (uint32_t t = 1u; t <= 2u; ++t) {
+    uint64_t bits;
+    CHECK(shell_flow_scalar_origin_view_argument(&index, &view, t, &bits));
+    CHECK(bits == shell_flow_scalar_origin_bit(&index, "KEY", 3u));
+  }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH) == 0u);
 #endif
 }
 
@@ -9561,6 +9597,7 @@ int main(void) {
   lowered_required_entry_only_origin();
   scalar_origin_view_order();
   scalar_origin_view_scan_budget();
+  origin_view_no_history_for_direct_name();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
