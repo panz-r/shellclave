@@ -14852,6 +14852,8 @@ static void test_lowered_scalar_copy_origin(void) {
                       ~(SHELL_FEAT_IF | SHELL_FEAT_CONDITIONALS)) == SG_OK);
   st_policy_t *shape = command_policy("origin_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *sink = command_policy("observe_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, sink, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
       .command = OPERAND_TEXT("origin_fixture"),
@@ -14939,8 +14941,56 @@ static void test_lowered_scalar_copy_origin(void) {
                       "A=a; B=b; C=c; D=d; E=e; F=f; G=g; H=h; "
                       "origin_fixture \"$A:$B:$C:$D:$E:$F:$G:$H:$COPY\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t diagnostic = rule;
+  diagnostic.id = 4916;
+  diagnostic.action = SG_EFFECT_REQUIRE;
+  diagnostic.join = SG_EFFECT_JOIN_OWNER;
+  diagnostic.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
+  diagnostic.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PIPE_STDERR_TO_STDIN, .peer_policy = sink};
+  CHECK(sg_gate_set_effect_rules(gate, &diagnostic, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"$PRIVATE_LABEL\"; "
+                      "origin_fixture \"$COPY\" |& observe_fixture; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"$PRIVATE_LABEL\"; "
+                      "origin_fixture \"$COPY\" | observe_fixture; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  /* Borrowing only the graph cannot turn a literal value in the journal
+   * into the field contribution expected by the argument policy. */
+  static const char lowered[] =
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=\"$PRIVATE_LABEL\"; "
+      "origin_fixture \"$COPY\"; done";
+  CHECK(shell_dep_graph_parse(lowered, sizeof lowered - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(graph.sair_source);
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  sg_effect_result_t retained;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN && retained.rule_id == 4915);
+  static const char repeated[] =
+      "for run in first second; do PRIVATE_LABEL=fixture; COPY=fixture; "
+      "if [[ \"$run\" == second ]]; then COPY=\"$PRIVATE_LABEL\"; fi; "
+      "origin_fixture \"$COPY\"; done";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, repeated, buffer, bytes, SG_EFFECT_MATCH, 4915);
+  CHECK(shell_dep_graph_parse(repeated, sizeof repeated - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(result.effect.first_owner < graph.node_count);
+  const shell_dep_node_t *owner = &graph.nodes[result.effect.first_owner];
+  CHECK(owner->type == SHELL_NODE_CMD && owner->cmd.token_lens[0] == 14u);
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    if (graph.nodes[j].type == SHELL_NODE_CMD &&
+        graph.nodes[j].cmd.token_lens[0] == 14u)
+      CHECK(graph.nodes[j].execution_ordinal <= owner->execution_ordinal);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(sink);
   st_policy_free(shape);
 }
 
