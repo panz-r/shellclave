@@ -205,4 +205,9 @@ check_return(0 TRUE ": >budget-partial >missing-dir/budget-fail || :; [[ -e budg
 # Separate pathname occurrences remain observable even after replacement.
 check_return(0 FALSE "printf old >scope-first; printf final >scope-first >scope-second; [[ -e scope-first && ! -s scope-first && $(<scope-second) == final ]]")
 check_return(0 FALSE "if false; then : >scope-skipped; else : >scope-reached >scope-other; fi; [[ ! -e scope-skipped && -e scope-reached && -e scope-other ]]")
+
+# Distinct requests to two paths within one setup can both affect files;
+# in an exclusive branch only the chosen pair is observable.
+check_return(0 FALSE "if true; then : >budget-distinct-a >budget-distinct-b; else : >budget-distinct-c >budget-distinct-d; fi; [[ -e budget-distinct-a && -e budget-distinct-b && ! -e budget-distinct-c && ! -e budget-distinct-d ]]")
+check_return(0 FALSE "printf old >budget-distinct-shared; : >budget-distinct-shared >./budget-distinct-shared; [[ -e budget-distinct-shared && ! -s budget-distinct-shared ]]")
 file(REMOVE_RECURSE "${fixture}")

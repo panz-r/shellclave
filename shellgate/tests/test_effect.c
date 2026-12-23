@@ -7870,6 +7870,80 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_distinct_output_path_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4825,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+      .action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >a >a", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, ": >a >b", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
+  CHECK(hit.first_edge < graph.edge_count);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4825);
+
+  const char *aliases_covered[] = {": >a >./a; : >/project/a", ": <a >b"};
+  for (size_t j = 0; j < sizeof aliases_covered / sizeof *aliases_covered; ++j)
+    check_with_limits(gate, aliases_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *aliases_unproved[] = {": >a >/elsewhere/a", ": >a >aa"};
+  for (size_t j = 0; j < sizeof aliases_unproved / sizeof *aliases_unproved;
+       ++j)
+    check_with_limits(gate, aliases_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4825);
+
+  const char *branch_covered[] = {"if probe; then : >a >a; else : >b >b; fi",
+                                  "false && : >a; : >b"};
+  for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
+    check_with_limits(gate, branch_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *branch_unproved[] = {"if probe; then : >a; else : >b; fi; : >b",
+                                   ": >a; : >b"};
+  for (size_t j = 0; j < sizeof branch_unproved / sizeof *branch_unproved; ++j)
+    check_with_limits(gate, branch_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4825);
+
+  const char *setup_covered[] = {"{ :; } >a <input", ": >a 1>&- 2>/project/a"};
+  for (size_t j = 0; j < sizeof setup_covered / sizeof *setup_covered; ++j)
+    check_with_limits(gate, setup_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *setup_unproved[] = {"{ : >a; } >b", ": >a <input || : >b",
+                                  ": >a >b 1>&-"};
+  for (size_t j = 0; j < sizeof setup_unproved / sizeof *setup_unproved; ++j)
+    check_with_limits(gate, setup_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4825);
+
+  const char *dups_covered[] = {": &>a", ": 3>a 1>&3-", "emit x &>a >a"};
+  for (size_t j = 0; j < sizeof dups_covered / sizeof *dups_covered; ++j)
+    check_with_limits(gate, dups_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *dups_unproved[] = {": &>a >b", ": 3>a 1>&3-; : >b"};
+  for (size_t j = 0; j < sizeof dups_unproved / sizeof *dups_unproved; ++j)
+    check_with_limits(gate, dups_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4825);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_scoped_output_attempt_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -12242,6 +12316,7 @@ int main(void) {
   test_captured_file_freshness();
   test_output_open_attempt_limit();
   test_scoped_output_attempt_limit();
+  test_distinct_output_path_budget();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
