@@ -15053,6 +15053,32 @@ static void test_dynamic_for_list_origin(void) {
       "for ITEM in first \"$COPY\"; do COPY=\"$PRIVATE_LABEL\"; "
       "origin_fixture \"$ITEM\"; done; done",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CASE) == SG_OK);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=same; "
+      "case one in one) COPY=\"$PRIVATE_LABEL\";; esac; "
+      "for ITEM in \"$COPY\"; do origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4917);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=same; "
+      "case two in one) COPY=\"$PRIVATE_LABEL\";; esac; "
+      "for ITEM in \"$COPY\"; do origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "case one in one) COPY=\"$PRIVATE_LABEL\";& two) COPY=same;; esac; "
+      "for ITEM in \"$COPY\"; do origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=same; "
+      "case one in one) COPY=same;& two) COPY=\"$PRIVATE_LABEL\";; esac; "
+      "for ITEM in \"$COPY\"; do origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4917);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);

@@ -8141,8 +8141,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_command_arguments_t *arguments) {
   /* No argument expansion view means the effect evaluator cannot prove an
    * exact dynamic field, even when the retained graph owns a scalar journal. */
+  /* CASE marks retained exact dispatch observations, not missing coverage. */
   if (!plan->scalar_origins || !arguments || !graph->sair_source ||
-      !graph->scalar_assignment_count || graph->status != SHELL_DEP_STATUS_OK)
+      !graph->scalar_assignment_count ||
+      (graph->status & ~SHELL_DEP_STATUS_SAIR_CASE))
     return effect_eval(plan, graph, out, arguments, NULL);
   scalar_origin_context_t context;
   context.events = NULL;
