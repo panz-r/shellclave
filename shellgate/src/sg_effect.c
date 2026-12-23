@@ -526,6 +526,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS)
+    return first_operand && !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
       r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
     return (first_operand || r->first.kind == SG_EFFECT_COMMAND_KEY) &&
@@ -4287,6 +4289,76 @@ static SHELL_NONNULL(1,
           equal_operand_model(a->operand_model, b->operand_model));
 }
 
+typedef struct {
+  const sg_effect_clause_t *selector;
+  fact_truth_t conflict;
+  uint32_t first, second;
+} background_output_memo_t;
+
+/* This is deliberately a represented-scope check. The foreground CFG
+ * cannot certify async admission or ordering. Reuse its lexical identity
+ * interner without building a conflicting model of background lifetimes. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+    background_output_conflict(const shell_dep_graph_t *graph,
+                               const sg_effect_clause_t *selector,
+                               command_subject_index_t *subjects,
+                               uint32_t *visits,
+                               background_output_memo_t *memo) {
+  if (memo->selector && equal_route_selector(memo->selector, selector))
+    return SG_OK;
+  route_keys_t keys;
+  route_keys_init(&keys);
+  uint8_t owner_for_label[SHELL_DEP_MAX_NODES];
+  uint32_t first_owner = UINT32_MAX;
+  uint32_t first_unknown = UINT32_MAX;
+  *memo = (background_output_memo_t){.selector = selector};
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD || !node->cmd.backgrounded)
+      continue;
+    const shell_dep_doc_t *doc;
+    fact_truth_t selection = selected_file_operand(
+        graph, (uint8_t)owner, selector, &storage, &doc, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (selection == FACT_NO)
+      continue;
+    uint8_t label = 0;
+    if (selection == FACT_YES) {
+      char path[SG_EFFECT_MAX_PATH + 1u];
+      shell_dep_file_identity_t identity;
+      if (resolved_effect_path(graph, doc, path, &identity) &&
+          !identity.has_parent_component) {
+        uint8_t before = keys.count;
+        label = route_key_label(&keys, path, (uint16_t)identity.length);
+        if (label && label <= before) {
+          memo->first = owner_for_label[label - 1u];
+          memo->second = owner;
+          memo->conflict = FACT_YES;
+          return SG_OK;
+        }
+        if (label)
+          owner_for_label[label - 1u] = (uint8_t)owner;
+      }
+    }
+    if (!memo->conflict && first_owner != UINT32_MAX &&
+        (!label || first_unknown != UINT32_MAX)) {
+      memo->first = label ? first_unknown : first_owner;
+      memo->second = owner;
+      memo->conflict = FACT_UNKNOWN;
+    }
+    if (first_owner == UINT32_MAX)
+      first_owner = owner;
+    if (!label && first_unknown == UINT32_MAX)
+      first_unknown = owner;
+  }
+  return SG_OK;
+}
+
 /* NULL means the query has no optional role; compare the contents of
  * copied clauses when both queries declare one. */
 static bool equal_optional_route_selector(const sg_effect_clause_t *a,
@@ -6159,6 +6231,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   env_prefix.inherited[1].name.length = 0;
   env_prefix.last_inherited = 1;
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
+  background_output_memo_t background_outputs = {0};
   argv_property_memo_t data_form = {0};
   file_projection_cache_t file_cache;
   file_cache.model = NULL;
@@ -6429,6 +6502,17 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       if (error != SG_OK)
         return error;
       if (decided)
+        break;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS) {
+      error = background_output_conflict(graph, &step->rule.first, &subjects,
+                                         &visits, &background_outputs);
+      if (error != SG_OK)
+        return error;
+      consider(&best, &rank, step, background_outputs.conflict, UINT32_MAX,
+               UINT32_MAX, background_outputs.first, background_outputs.second);
+      if (background_outputs.conflict == FACT_YES)
         break;
       continue;
     }

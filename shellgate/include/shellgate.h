@@ -716,6 +716,17 @@ typedef enum {
    * establish actual file contents, open success or filesystem identity. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
+  /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand
+   * per selected background-marked simple command. Require distinct
+   * absolute lexical identities across distinct represented owners.
+   * At most one possible owner is vacuously disjoint. With two or more,
+   * unresolved paths (including parent components) cannot prove
+   * disjointness. A known duplicate matches even if another pair is
+   * unresolved. Includes represented commands in alternative branches;
+   * does not establish simultaneous execution, complete write sets,
+   * process lifetime, or runtime file identity. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
