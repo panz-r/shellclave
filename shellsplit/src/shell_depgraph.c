@@ -21592,6 +21592,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_output_relation = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_background_path_opens = 0;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
@@ -35519,9 +35520,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       ++first_inline;
     const bool has_inline_input =
         first_inline < fast->count && execution->owner[first_inline] == si;
-    bool file_redirections = setup_foreground && !has_inline_input;
-    const bool local_file_bindings =
-        file_redirections && (setup_in_pipeline || local_setup_owner);
+    bool setup_background = limits->capture_output_opens && !depth &&
+                            range_backgrounded &&
+                            range->kind == SHELL_COMMAND_SIMPLE &&
+                            !setup_in_pipeline && !range->group_depth;
+    bool file_redirections =
+        (setup_foreground || setup_background) && !has_inline_input;
+    const bool local_file_bindings = file_redirections && setup_foreground &&
+                                     (setup_in_pipeline || local_setup_owner);
+    uint32_t background_output_bindings = 0;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35535,10 +35542,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             cmd, tokens, kind, &t, local_file_bindings, &files);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
+        if (setup_background && kind != DEP_REDIRECT_IN)
+          background_output_bindings += shell_popcount64(affected);
       }
     }
     node->cmd.status_file_redirections =
-        node->cmd.has_redirections && file_redirections;
+        setup_foreground && node->cmd.has_redirections && file_redirections;
+    node->cmd.status_background_path_opens =
+        setup_background && node->cmd.has_redirections && file_redirections &&
+                background_output_bindings < UINT16_MAX
+            ? (uint16_t)(background_output_bindings + 1u)
+            : 0;
     /* In the pinned Bash a commandless pipeline member that redirects fd 0
      * can fork again after entering the pipeline child. The stage can return
      * success before that separate setup completes. Keep its effects but
@@ -35639,6 +35653,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       input_setup = false;
       node->cmd.has_redirections = true;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_background_path_opens = 0;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
       const char *value = NULL, *name = NULL;
@@ -37797,6 +37812,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_search_return = false;
+      node->cmd.status_background_path_opens = 0;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -53149,6 +53165,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             unsupported_wrapped_launch)))
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
+                             i);
+      if (n->cmd.status_background_path_opens &&
+          (!g->output_opens_captured || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+           !n->cmd.backgrounded || !n->cmd.has_redirections ||
+           n->cmd.status_file_redirections || n->cmd.group_depth ||
+           n->execution_ordinal))
+        dep_validation_error(&r, "CMD node %u: inconsistent background setup",
                              i);
       if (n->cmd.status_redirect_only &&
           (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||

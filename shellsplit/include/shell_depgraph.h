@@ -796,6 +796,12 @@ typedef struct {
    * failure but leaves a local compound predicate's setup failure intact.
    * This bit covers only setup. Imported and lowered commands lack it. */
   bool status_file_redirections;
+  /* Opt-in output capture certificate for a standalone background simple
+   * command with only bounded literal pathname setup: output bindings plus
+   * one (combined output counts twice); zero means unproved. Compare this
+   * to the retained open census before proving completeness. This is not a
+   * foreground phase or a fact about inherited or group descriptors. */
+  uint16_t status_background_path_opens;
   /* Raw outcomes of a certified direct exit or exec replacement, after
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.
    * Setup failure and inversion are separate. NONE is not proof of return. */
