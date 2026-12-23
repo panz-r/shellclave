@@ -166,3 +166,34 @@ check_fields("<xbx><xxx><tag:xbx><tag:xxx>" [=[
   OTHER=aaa
   printf '<%s>' "${OTHER//a/x}" "tag:${SAMPLE//a/x}" "tag:${OTHER//a/x}"
 ]=])
+
+check_fields("<x:value><x:value>" [=[
+  KEY=prefix:value
+  unset U
+  printf '<%s>' "${U+x}${U-x}:${KEY#prefix:}"
+  U=
+  printf '<%s>' "${U+x}${U-x}:${KEY#prefix:}"
+]=])
+
+check_fields("<xy:value><xy:value><xy:value><xy:value>" [=[
+  KEY=prefix:value
+  unset U V
+  printf '<%s>' "${U+x}${U-x}${V+y}${V-y}:${KEY#prefix:}"
+  U=
+  printf '<%s>' "${U+x}${U-x}${V+y}${V-y}:${KEY#prefix:}"
+  unset U
+  V=
+  printf '<%s>' "${U+x}${U-x}${V+y}${V-y}:${KEY#prefix:}"
+  U=
+  printf '<%s>' "${U+x}${U-x}${V+y}${V-y}:${KEY#prefix:}"
+]=])
+
+check_fields("<first><x:value>" [=[
+  KEY=prefix:value
+  unset U
+  for ITEM in first "${U+x}${U-x}:${KEY#prefix:}"; do
+    KEY=
+    U=
+    printf '<%s>' "$ITEM"
+  done
+]=])
