@@ -19,10 +19,18 @@ shell_dep_scalar_fact_category(shell_dep_scalar_fact_kind_t kind) {
 /* Ordinary scalar selection opcodes are normalized once by the lowerer.
  * Both the value evaluator and the history consumer use this relation. */
 static inline uint32_t shell_sair_scalar_copy_condition(char op) {
-  return !op         ? SHELL_SAIR_READ_COPY
-         : op == '-' ? SHELL_SAIR_READ_COPY_IF_SET
-         : op == 'D' ? SHELL_SAIR_READ_COPY_IF_NONEMPTY
-                     : 0;
+  switch (op) {
+  case 0:
+    return SHELL_SAIR_READ_COPY;
+  case '-':
+  case '?':
+    return SHELL_SAIR_READ_COPY_IF_SET;
+  case 'D':
+  case 'E':
+    return SHELL_SAIR_READ_COPY_IF_NONEMPTY;
+  default:
+    return 0;
+  }
 }
 
 static inline bool shell_sair_scalar_read_copies(uint32_t condition, bool set,

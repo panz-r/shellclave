@@ -28582,6 +28582,26 @@ TEST(sair_constant_arithmetic_parameter_operands) {
     }
     ASSERT(composed);
   }
+  static const struct {
+    const char *source, *input;
+  } required_failures[] = {
+      {"case one in one) consume \"${x?required}\";; esac", NULL},
+      {"case one in one) consume \"${x:?required}\";; esac", ""},
+      {"case \"${x:?required}\" in '') unreachable;; esac", ""},
+  };
+  for (size_t j = 0; j < sizeof required_failures / sizeof *required_failures;
+       ++j) {
+    const char *source = required_failures[j].source;
+    shell_dep_entry_scalar_t unset_or_empty = {
+        .name = "x",
+        .name_len = 1u,
+        .value = required_failures[j].input,
+    };
+    shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+        source, strlen(source), "/tmp", &limits, &unset_or_empty, 1, &graph);
+    ASSERT(status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE);
+    ASSERT(!graph.node_count && !graph.sair_operation_count);
+  }
   pass_count++;
 }
 

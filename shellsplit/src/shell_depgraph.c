@@ -27763,6 +27763,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
   if (condition >= SHELL_SAIR_READ_COPY_IF_SET) {
     if (!shell_sair_scalar_read_copies(condition, *value != NULL,
                                        *length != 0)) {
+      /* A failed required check is not a literal fallback or an empty
+       * argument. Keep the existing unmodeled/error path on failure. */
+      if (op == '?' || op == 'E')
+        return false;
       *value = parameter->operand;
       *length = parameter->operand_length;
     }
@@ -27777,10 +27781,6 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
     *length = 0;
     return true;
   }
-  /* Error operators are identity only when the error branch is impossible.
-   * Never evaluate a diagnostic or model an abort as an empty value. */
-  if (op == 'E' && !*length)
-    return false;
   if (op == '+' || (op == 'A' && *length)) {
     *value = parameter->operand;
     *length = parameter->operand_length;
@@ -30649,8 +30649,8 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
  * not establish expansion totality; each reached fragment must prove that
  * independently before a repeated-contribution proof is used. */
 static bool dep_partial_input_identity(const dep_loop_parameter_t *p) {
-  return !p->op || p->op == '-' || p->op == 'D' || p->op == '?' ||
-         p->op == 'E' || dep_partial_identity_transform(p);
+  return shell_sair_scalar_copy_condition(p->op) ||
+         dep_partial_identity_transform(p);
 }
 
 /* Shared bounded pattern automaton. The ordinary case path operates on
@@ -31821,9 +31821,9 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
   unsigned maybe = SHELL_TEST_SCALAR_NONEMPTY, surely = 0;
   bool unchanged =
       present &&
-      (!parameter.op || parameter.op == '-' || parameter.op == '?' ||
-       (parameter.op == 'E' && nonempty) ||
-       (parameter.op == 'D' && (nonempty || !parameter.operand_length)) ||
+      (shell_sair_scalar_read_copies(
+           shell_sair_scalar_copy_condition(parameter.op), present, nonempty) ||
+       (parameter.op == 'D' && !parameter.operand_length) ||
        dep_partial_identity_transform(&parameter));
   /* An uncertain alternate has exactly two possible middle strings: empty
    * or the literal operand. Nullish non-colon defaults and whole-nonempty
