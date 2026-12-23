@@ -187,4 +187,11 @@ check_return(0 TRUE "{ : >cleanup-body; } >cleanup-open >missing-dir/cleanup-fai
 check_return(0 TRUE "{ : >conditional-clean; } >conditional-open >missing-dir/conditional-fail && : >cleanup-and; [[ -e conditional-open && ! -e conditional-clean && ! -e cleanup-and ]]")
 check_return(0 TRUE "{ :; } >unconditional-open >missing-dir/unconditional-fail; : >cleanup-after; [[ -e unconditional-open && -e cleanup-after ]]")
 check_return(0 FALSE ": >cleanup-scope; ! false; [[ -e cleanup-scope ]]")
+
+# A temporary absence of byte output does not preserve prior contents.
+# Use only the fixture directory and Bash builtins.
+check_return(0 FALSE "printf version >fresh-overwritten; : >fresh-overwritten >fresh-receipt; [[ -e fresh-overwritten && ! -s fresh-overwritten ]]")
+check_return(0 FALSE "printf version >fresh-closed; : >fresh-closed 1>&-; [[ -e fresh-closed && ! -s fresh-closed ]]")
+check_return(0 TRUE "printf version >fresh-partial; : >fresh-partial >missing-dir/fresh-fail || :; [[ -e fresh-partial && ! -s fresh-partial ]]")
+check_return(0 FALSE "printf version >fresh-skipped; false && : >fresh-skipped 1>&-; [[ $(<fresh-skipped) == version ]]")
 file(REMOVE_RECURSE "${fixture}")

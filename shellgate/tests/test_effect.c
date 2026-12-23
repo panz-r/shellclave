@@ -7918,6 +7918,62 @@ static void test_captured_file_freshness(void) {
   CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 6u &&
         !memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "submit", 6u));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4822);
+
+  const char *closed_covered[] = {
+      "assemble artifact && { : >receipt 1>&-; submit artifact; }"};
+  for (size_t j = 0; j < sizeof closed_covered / sizeof *closed_covered; ++j)
+    check_with_limits(gate, closed_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *closed_unproved[] = {
+      "assemble artifact && { : >artifact 1>&-; submit artifact; }",
+      "assemble artifact && { : >artifact 2>&1 >receipt 2>&-; submit artifact; "
+      "}"};
+  for (size_t j = 0; j < sizeof closed_unproved / sizeof *closed_unproved; ++j)
+    check_with_limits(gate, closed_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char *repair_covered[] = {
+      "assemble artifact && { : >artifact 1>&-; assemble artifact && submit "
+      "artifact; }",
+      ": >artifact >receipt; assemble artifact && submit artifact"};
+  for (size_t j = 0; j < sizeof repair_covered / sizeof *repair_covered; ++j)
+    check_with_limits(gate, repair_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *repair_unproved[] = {"assemble artifact && { : >artifact 1>&-; "
+                                   "assemble artifact || submit artifact; }"};
+  for (size_t j = 0; j < sizeof repair_unproved / sizeof *repair_unproved; ++j)
+    check_with_limits(gate, repair_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char *append_covered[] = {
+      "assemble artifact && { : &>>receipt; submit artifact; }"};
+  for (size_t j = 0; j < sizeof append_covered / sizeof *append_covered; ++j)
+    check_with_limits(gate, append_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *append_unproved[] = {
+      "assemble artifact && { : >>artifact 1>&-; submit artifact; }",
+      "assemble artifact && { : &>>artifact; submit artifact; }"};
+  for (size_t j = 0; j < sizeof append_unproved / sizeof *append_unproved; ++j)
+    check_with_limits(gate, append_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char *failed_setup_covered[] = {
+      "assemble artifact && { false >elsewhere <input || submit artifact; }"};
+  for (size_t j = 0;
+       j < sizeof failed_setup_covered / sizeof *failed_setup_covered; ++j)
+    check_with_limits(gate, failed_setup_covered[j], &limits,
+                      SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *failed_setup_unproved[] = {
+      "assemble artifact && { false >artifact <input || submit artifact; }",
+      "assemble artifact && { : >artifact <input; submit artifact; }"};
+  for (size_t j = 0;
+       j < sizeof failed_setup_unproved / sizeof *failed_setup_unproved; ++j)
+    check_with_limits(gate, failed_setup_unproved[j], &limits,
+                      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);
