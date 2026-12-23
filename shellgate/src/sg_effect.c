@@ -64,6 +64,10 @@ static bool env_literal_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
 }
 
+static bool env_profile_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+}
+
 static bool unary_env_kind(sg_effect_kind_t kind) {
   return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT;
 }
@@ -1050,7 +1054,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_repeat = 0;
-    } else if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
+    } else if (env_profile_kind(step->rule.first.kind)) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
       size_t n = split_env_profile(
           step->rule.first.environment_precedence,
@@ -2350,6 +2354,21 @@ typedef struct {
   uint8_t last_inherited;
   shell_flow_owner_set_t presence;
 } env_prefix_index_t;
+
+/* Reconstruct the compiled name spans without inspecting their bytes.
+ * Return the end of the last name, not a trailing delimiter. */
+static SHELL_NONNULL(1, 2, 3) const char *compiled_env_profile(
+    const sg_effect_step_t *step, const char *part,
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH]) {
+  for (size_t j = 0; j < step->env_profile_count; ++j) {
+    size_t length = step->env_profile_lengths[j];
+    names[j] = (sg_effect_operand_bytes_t){part, length};
+    part += length;
+    if (j + 1u < step->env_profile_count)
+      ++part;
+  }
+  return part;
+}
 
 /* A single graph census collects the rightmost explicit assignment per
  * requested name and owner. Preserve the logical cost on a warm cache. */
@@ -3661,13 +3680,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   sg_error_t error;
   if (precedence) {
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-    const char *part = step->rule.first.environment_precedence;
-    for (size_t j = 0; j < step->env_profile_count; ++j) {
-      size_t length = step->env_profile_lengths[j];
-      names[j] = (sg_effect_operand_bytes_t){part, length};
-      if (j + 1u < step->env_profile_count)
-        part += length + 1u;
-    }
+    compiled_env_profile(step, step->rule.first.environment_precedence, names);
     error =
         index_env_profile(graph, names, step->env_profile_count, index, visits);
   } else {
