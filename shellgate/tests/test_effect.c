@@ -9809,6 +9809,76 @@ static void test_scoped_open_invalidation(void) {
   const shell_dep_doc_t *bad =
       &graph.nodes[graph.edges[wrong.first_edge].to].doc;
   CHECK(bad->path_len == 1u && bad->path[0] == 'b');
+
+  sg_effect_rule_t tree = rule;
+  tree.first.path = "/project/tmp";
+  tree.first.path_length = sizeof("/project/tmp") - 1u;
+  tree.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &tree, 1) == SG_OK);
+  check_with_limits(
+      gate, "verify_path tmp/a && { change_path tmp2/a; : >tmp/a >tmp2/a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_path tmp/a && { change_path tmp/a; : >tmp/a >tmp2/a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  tree.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &tree, 1) == SG_OK);
+  check_with_limits(
+      gate, "verify_path tmp2/a && { change_path tmp/a; : >tmp/a >tmp2/a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_path tmp2/a && { change_path tmp2/a; : >tmp/a >tmp2/a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *emit = command_policy("emit receipt");
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  nonappend.first.owner_policy = emit;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path a && { change_path a; emit receipt >>a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path a && { change_path a; emit scratch >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path a && { change_path a; emit receipt >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(emit);
+
+  const char retained[] = "verify_path a && { change_path b; : >a; }";
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t omitted;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &omitted) ==
+        SG_OK);
+  CHECK(omitted.status == SG_EFFECT_UNKNOWN && omitted.rule_id == 4829 &&
+        omitted.first_edge == UINT32_MAX);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  sg_effect_clause_t fixed_path = invalidator;
+  fixed_path.path = "/project/a";
+  fixed_path.path_length = sizeof("/project/a") - 1u;
+  invalid.invalidator = &fixed_path;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = "/project/a";
+  invalid.first.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = 0;
+  invalid.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = verify};
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "verify_path a && { change_path a; : >a; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
