@@ -21,7 +21,7 @@ enum {
   SG_FLOW_UMASK = 1u << 6,
   SG_FLOW_PIPE_FAILURE = 1u << 7,
   SG_FLOW_OUTPUT_OPEN = 1u << 8,
-  SG_FLOW_OPEN_ATTEMPTS = 1u << 9,
+  SG_FLOW_OPEN_BUDGET = 1u << 9,
 };
 
 typedef enum {
@@ -399,7 +399,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (output_open_kind(r->first.kind)) {
-    if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS)
+    if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+        r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
+        r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
       return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
@@ -590,8 +592,10 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (output_open_kind(rule->first.kind)) {
-    if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS)
-      return SG_FLOW_OPEN_ATTEMPTS;
+    if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+        rule->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
+        rule->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
+      return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
@@ -4248,6 +4252,7 @@ typedef struct {
   uint16_t edges[SHELL_DEP_MAX_NODES];
   uint8_t labels[SHELL_DEP_MAX_NODES];
   uint16_t count, unproved, only_setup;
+  uint8_t key_count;
 } open_attempt_stream_t;
 
 /* A FILE node identifies an open occurrence and its one setup owner.
@@ -4304,6 +4309,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
     source_labels[slot] = label;
     ++counts[edge->from];
   }
+  stream->key_count = keys.count;
   if (!stream->count)
     return SG_OK;
   /* Shellsplit's setup census is in point order. Lay out one compact
@@ -4340,8 +4346,8 @@ typedef struct {
   setup_open_targets_t targets;
   uint8_t weights[SHELL_DEP_MAX_NODES];
   open_attempt_stream_t stream;
-  uint8_t tightest_proved, known;
-  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
+  uint8_t tightest_proved, known, distinct_known;
+  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
 } open_attempt_index_t;
 
 /* Keep the singleton and weighted fast paths for fixed identities. */
@@ -4409,15 +4415,15 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
 /* Return the selected captured open that crosses the modeled bound.
  * Cache the result by selector and cap, not by the outcome or rule ID. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
-    eval_open_attempts(const sg_effect_step_t *step,
-                       const shell_dep_graph_t *graph,
-                       const shell_flow_graph_t *flow,
-                       const shell_flow_command_index_t *commands,
-                       const shell_flow_point_set_t *reached,
-                       setup_open_index_t *opens, open_attempt_index_t *memo,
-                       flow_schedule_cache_t *schedule, uint32_t *visits,
-                       sg_effect_result_t *best, int *rank,
-                       command_subject_index_t *subjects) {
+    eval_open_budget(const sg_effect_step_t *step,
+                     const shell_dep_graph_t *graph,
+                     const shell_flow_graph_t *flow,
+                     const shell_flow_command_index_t *commands,
+                     const shell_flow_point_set_t *reached,
+                     setup_open_index_t *opens, open_attempt_index_t *memo,
+                     flow_schedule_cache_t *schedule, uint32_t *visits,
+                     sg_effect_result_t *best, int *rank,
+                     command_subject_index_t *subjects) {
   if (!graph->output_opens_captured) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
@@ -4439,11 +4445,28 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     memo->selector = clause;
-    memo->known = memo->tightest_proved = 0;
+    memo->known = memo->tightest_proved = memo->distinct_known = 0;
   }
   uint16_t edge = exact ? memo->targets.unmodeled : memo->stream.unproved;
   bool any = exact ? memo->targets.any : memo->stream.count != 0;
-  if (edge == UINT16_MAX && any) {
+  if (edge == UINT16_MAX && any &&
+      step->rule.action != SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) {
+    uint8_t cap =
+        step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ? 1u : 2u;
+    if (!exact && memo->stream.key_count > cap) {
+      unsigned slot = cap - 1u, bit = 1u << slot;
+      if (!(memo->distinct_known & bit)) {
+        ensure_flow_schedule(flow, reached, schedule);
+        uint16_t at = shell_flow_sparse_distinct_limit(
+            flow, &schedule->value, SHELL_FLOW_ENTRY_ID, memo->stream.offsets,
+            memo->stream.labels, cap);
+        memo->distinct_conflicts[slot] =
+            at == SHELL_FLOW_NO_POINT ? UINT16_MAX : memo->stream.edges[at];
+        memo->distinct_known |= (uint8_t)bit;
+      }
+      edge = memo->distinct_conflicts[slot];
+    }
+  } else if (edge == UINT16_MAX && any) {
     uint8_t limit = step->rule.max_attempts;
     if (memo->tightest_proved && limit >= memo->tightest_proved)
       return SG_OK;
@@ -5822,11 +5845,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
 
-    if (queries & SG_FLOW_OPEN_ATTEMPTS) {
-      error = eval_open_attempts(step, graph, modeled ? &flow : NULL,
-                                 modeled ? &commands : NULL, &reached,
-                                 &setup_opens, &open_attempts, &schedule,
-                                 &visits, &best, &rank, &subjects);
+    if (queries & SG_FLOW_OPEN_BUDGET) {
+      error = eval_open_budget(step, graph, modeled ? &flow : NULL,
+                               modeled ? &commands : NULL, &reached,
+                               &setup_opens, &open_attempts, &schedule, &visits,
+                               &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;

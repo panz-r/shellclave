@@ -294,8 +294,8 @@ typedef enum {
    * filesystem identity, permissions, symlinks or utility behavior. */
   SG_EFFECT_COMMAND_FILE_IN_TREE,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a REQUIRE_PRIOR_SUCCESS
-   * target, the first clause of REQUIRE_CLEANUP_ATTEMPT, or a bounded
-   * attempt subject. A retained output pathname open
+   * target, the first clause of REQUIRE_CLEANUP_ATTEMPT, or an output
+   * attempt or distinct-target budget subject. A retained output pathname open
    * at a reached descriptor-setup phase, not a byte route or proof that
    * the open actually runs or succeeds. The NONAPPEND form excludes
    * append opens. Source evaluation requests output-open capture; retained
@@ -502,7 +502,15 @@ typedef enum {
    * combined into one route. An abstract conflict, unresolved operand or
    * unsupported flow with a possible subject yields UNKNOWN and the
    * configured outcome. This neither proves deletion nor resolves aliases.
-   * A bounded lexical identity workspace can also leave the result unknown. */
+   * A bounded lexical identity workspace can also leave the result unknown.
+   * For OUTPUT_OPEN[_NONAPPEND], use a unary lexical scope instead:
+   * count distinct captured pathname identities at their setup points.
+   * Repeated opens of one path count once and alternative routes do not
+   * spend each other's budget. This includes possible opens before a later
+   * setup failure without proving the opens occurred. Source evaluation
+   * requests capture; missing retained capture, uncertified setup, or
+   * unresolved selected identity contributes UNKNOWN. A fixed exact
+   * selector names at most one possible identity within that scope. */
   SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
   /* first consumes the declared file, second produces it on raw successful
    * return. Both are COMMAND_FILE_OPERAND and join is JOIN_FILE. Configure
