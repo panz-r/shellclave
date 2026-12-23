@@ -46726,32 +46726,27 @@ static void dep_index_test_comparison(const shell_test_value_t *left,
   inventory->right[left->token] = right->token;
 }
 
-static void
-dep_prepare_test_observations(const shell_dep_graph_t *graph,
-                              const shell_dep_cmd_t *owner,
-                              dep_test_observation_inventory_t *inventory) {
-  *inventory = (dep_test_observation_inventory_t){.owner = owner};
-  if (owner->kind != SHELL_COMMAND_SIMPLE ||
-      (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
-      !owner->effective_command_known ||
-      owner->token_count > SHELL_DEP_MAX_TOKENS ||
-      owner->effective_command_token >= owner->token_count)
-    return;
-  uint32_t target = owner->effective_command_token;
-  if (!owner->tokens[target] || !owner->token_lens[target])
-    return;
+/* owner and target describe validated retained argv. File observations and
+ * the raw status certificate use the same word preparation and grammar.
+ * Either output may be omitted; at least one must be requested. */
+static SHELL_NONNULL(1) bool dep_prepare_retained_test(
+    const shell_dep_cmd_t *owner, uint32_t target,
+    dep_test_observation_inventory_t *inventory, unsigned *option_result) {
   bool bracket = shell_source_static_builtin_kind(owner->tokens[target],
                                                   owner->token_lens[target]) ==
                  SHELL_SOURCE_BUILTIN_BRACKET;
-  char source[4096];
+  char source[SHELL_TEST_STATIC_OPTION_BYTES + SHELL_TEST_STATIC_OPTION_WORDS];
+  size_t capacity = inventory ? SHELL_TEST_STATIC_OPTION_BYTES : sizeof(source);
   size_t offsets[SHELL_DEP_MAX_TOKENS], length = 0;
   uint32_t first = target + 1, count = owner->token_count - first;
+  if (!inventory && count > SHELL_TEST_STATIC_OPTION_WORDS)
+    return false;
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t token = first + i;
     size_t size = owner->token_lens[token];
-    if (!owner->tokens[token] || !size || size >= sizeof(source) - length ||
+    if (!owner->tokens[token] || !size || size >= capacity - length ||
         shell_source_argument_has_dynamic_syntax(owner->tokens[token], size))
-      return;
+      return false;
     offsets[i] = length;
     memcpy(source + length, owner->tokens[token], size);
     length += size;
@@ -46778,17 +46773,40 @@ dep_prepare_test_observations(const shell_dep_graph_t *graph,
   shell_test_program_t program;
   if (prepared && shell_test_compile(words, count, bracket, &program,
                                      SHELL_BASH_OPTION_CLEAN_DEPENDENCY)) {
-    shell_test_observe_comparisons(&program, dep_index_test_comparison,
-                                   inventory);
-    shell_test_observe_files(&program, dep_index_test_file, inventory);
+    if (inventory) {
+      shell_test_observe_comparisons(&program, dep_index_test_comparison,
+                                     inventory);
+      shell_test_observe_files(&program, dep_index_test_file, inventory);
+    }
+    if (option_result)
+      *option_result = shell_test_static_option_result(&program);
   } else {
     prepared = false;
   }
-  inventory->prepared = prepared && !shell_source_scratch_exhausted() &&
-                        !shell_source_work_exhausted();
+  prepared = prepared && !shell_source_scratch_exhausted() &&
+             !shell_source_work_exhausted();
   shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
+  return prepared;
+}
+
+static void
+dep_prepare_test_observations(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *owner,
+                              dep_test_observation_inventory_t *inventory) {
+  *inventory = (dep_test_observation_inventory_t){.owner = owner};
+  if (owner->kind != SHELL_COMMAND_SIMPLE ||
+      (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      !owner->effective_command_known ||
+      owner->token_count > SHELL_DEP_MAX_TOKENS ||
+      owner->effective_command_token >= owner->token_count)
+    return;
+  uint32_t target = owner->effective_command_token;
+  if (!owner->tokens[target] || !owner->token_lens[target])
+    return;
+  inventory->prepared =
+      dep_prepare_retained_test(owner, target, inventory, NULL);
 }
 
 static bool dep_static_test_observation_valid(
