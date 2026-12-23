@@ -2668,6 +2668,90 @@ static void test_same_command_operand_pair(void) {
   st_policy_free(move);
 }
 
+static void test_staged_manifest_publication(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_manifest *");
+  add_command_pattern(commands, "replace_manifest * *");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *assemble = command_policy("assemble_manifest *");
+  st_policy_t *replace = command_policy("replace_manifest * *");
+  sg_effect_operand_model_t producer = {.shape_policy = assemble,
+                                        .command =
+                                            OPERAND_TEXT("assemble_manifest"),
+                                        .argument = 1};
+  sg_effect_operand_model_t src = {.shape_policy = replace,
+                                   .command = OPERAND_TEXT("replace_manifest"),
+                                   .argument = 1};
+  sg_effect_operand_model_t dst = {.shape_policy = replace,
+                                   .command = OPERAND_TEXT("replace_manifest"),
+                                   .from_end = true};
+  sg_effect_clause_t source = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                               .owner_policy = replace,
+                               .operand_model = &src};
+  sg_effect_clause_t dest = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                             .owner_policy = replace,
+                             .operand_model = &dst};
+  sg_effect_rule_t rows[] = {
+      {.id = 4853,
+       .action = SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS,
+       .outcome = SG_VERDICT_DENY,
+       .first = source,
+       .second = dest,
+       .join = SG_EFFECT_JOIN_OPERANDS},
+      {.id = 4854,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_IN_TREE,
+                 .path = "/project/stage",
+                 .path_length = sizeof("/project/stage") - 1u,
+                 .owner_policy = replace,
+                 .operand_model = &src}},
+      {.id = 4855,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_IS,
+                 .path = "/project/live",
+                 .path_length = sizeof("/project/live") - 1u,
+                 .owner_policy = replace,
+                 .operand_model = &dst}},
+      {.id = 4856,
+       .action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+       .outcome = SG_VERDICT_DENY,
+       .first = source,
+       .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                  .owner_policy = assemble,
+                  .operand_model = &producer},
+       .join = SG_EFFECT_JOIN_FILE},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 4) == SG_OK);
+  check_with_limits(
+      gate,
+      "assemble_manifest stage/next && replace_manifest ./stage/next live",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "replace_manifest stage/next live", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4856);
+  check_with_limits(
+      gate, "assemble_manifest stage/other && replace_manifest stage/next live",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4856);
+  check_with_limits(
+      gate, "assemble_manifest stage/next; replace_manifest stage/next live",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4856);
+  check_with_limits(gate,
+                    "assemble_manifest stage/next && { : >stage/next >log; "
+                    "replace_manifest stage/next live; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4856);
+  sg_gate_free(gate);
+  st_policy_free(replace);
+  st_policy_free(assemble);
+  st_policy_free(commands);
+}
+
 static void test_pipe_descriptor_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14088,6 +14172,7 @@ int main(void) {
   test_many_route_selectors();
   test_protected_declared_operand();
   test_same_command_operand_pair();
+  test_staged_manifest_publication();
   test_pipe_descriptor_routes();
   test_pipe_stream_index();
   test_stdout_only_pipe();
