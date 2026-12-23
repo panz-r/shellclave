@@ -21,6 +21,7 @@ enum {
   SG_FLOW_UMASK = 1u << 6,
   SG_FLOW_PIPE_FAILURE = 1u << 7,
   SG_FLOW_OUTPUT_OPEN = 1u << 8,
+  SG_FLOW_OPEN_ATTEMPTS = 1u << 9,
 };
 
 typedef enum {
@@ -398,6 +399,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (output_open_kind(r->first.kind)) {
+    if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS)
+      return r->first.path &&
+             scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
+             unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
              r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
@@ -587,6 +592,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (output_open_kind(rule->first.kind)) {
+    if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS)
+      return SG_FLOW_OPEN_ATTEMPTS;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
@@ -4218,6 +4225,79 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return memo->witness[query];
 }
 
+typedef struct {
+  const sg_effect_clause_t *selector;
+  setup_open_targets_t targets;
+  uint8_t weights[SHELL_DEP_MAX_NODES];
+  uint8_t tightest_proved, known;
+  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
+} open_attempt_index_t;
+
+/* Each setup point has one exact lexical identity under the selector, but
+ * can represent more than one open. Retain the query's outcome separately
+ * from the shared topology and return the owning phase's edge witness. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+    eval_open_attempts(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       const shell_flow_graph_t *flow,
+                       const shell_flow_command_index_t *commands,
+                       const shell_flow_point_set_t *reached,
+                       setup_open_index_t *opens, open_attempt_index_t *memo,
+                       flow_schedule_cache_t *schedule, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank,
+                       command_subject_index_t *subjects) {
+  if (!graph->output_opens_captured) {
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+             UINT32_MAX);
+    return SG_OK;
+  }
+  unsigned charge = graph->edge_count + (flow ? flow->point_count : 0u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  const sg_effect_clause_t *clause = &step->rule.first;
+  if (!memo->selector || !same_phase_selector(memo->selector, clause)) {
+    sg_error_t error =
+        project_setup_open_targets(graph, clause, commands, opens, subjects,
+                                   &memo->targets, memo->weights);
+    if (error != SG_OK)
+      return error;
+    memo->selector = clause;
+    memo->known = memo->tightest_proved = 0;
+  }
+  uint16_t edge = memo->targets.unmodeled;
+  if (edge == UINT16_MAX && memo->targets.any) {
+    uint8_t limit = step->rule.max_attempts;
+    if (memo->tightest_proved && limit >= memo->tightest_proved)
+      return SG_OK;
+    unsigned slot = limit - 1u, bit = 1u << slot;
+    if (!(memo->known & bit)) {
+      uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
+      memset(weights, 0, flow->point_count);
+      memset(labels, 0, flow->point_count);
+      for (uint16_t j = 0; j < commands->setup_count; ++j) {
+        uint16_t at = commands->setup[j];
+        uint8_t owner = flow->points[at].owner;
+        weights[at] = memo->weights[owner];
+        labels[at] = (uint8_t)(weights[at] != 0);
+      }
+      ensure_flow_schedule(flow, reached, schedule);
+      memo->conflicts[slot] = shell_flow_weighted_label_attempt_limit(
+          flow, &schedule->value, labels, weights, limit);
+      memo->known |= (uint8_t)bit;
+    }
+    uint16_t at = memo->conflicts[slot];
+    if (at == SHELL_FLOW_NO_POINT)
+      memo->tightest_proved = limit;
+    else
+      edge = memo->targets.by_owner[flow->points[at].owner];
+  }
+  if (edge != UINT16_MAX)
+    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
+             graph->edges[edge].from, UINT32_MAX);
+  return SG_OK;
+}
+
 /* A command-only rule assigns a common label to its selected forms. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     retry_command_subject(command_subject_index_t *subjects,
@@ -5477,6 +5557,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipes.direct_stdin_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
+  open_attempt_index_t open_attempts;
+  open_attempts.selector = NULL;
   flow_schedule_cache_t schedule;
   schedule.ready = false;
   schedule.cold_route_misses = 0;
@@ -5571,6 +5653,15 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
 
+    if (queries & SG_FLOW_OPEN_ATTEMPTS) {
+      error = eval_open_attempts(step, graph, modeled ? &flow : NULL,
+                                 modeled ? &commands : NULL, &reached,
+                                 &setup_opens, &open_attempts, &schedule,
+                                 &visits, &best, &rank, &subjects);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
     if (queries & SG_FLOW_OUTPUT_OPEN) {
       bool decided = false;
       error = eval_output_open(step, graph, modeled ? &commands : NULL,

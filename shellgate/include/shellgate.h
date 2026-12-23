@@ -294,8 +294,8 @@ typedef enum {
    * filesystem identity, permissions, symlinks or utility behavior. */
   SG_EFFECT_COMMAND_FILE_IN_TREE,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a REQUIRE_PRIOR_SUCCESS
-   * target, or the first clause of REQUIRE_CLEANUP_ATTEMPT.
-   * A retained output pathname open
+   * target, the first clause of REQUIRE_CLEANUP_ATTEMPT, or a bounded
+   * attempt subject. A retained output pathname open
    * at a reached descriptor-setup phase, not a byte route or proof that
    * the open actually runs or succeeds. The NONAPPEND form excludes
    * append opens. Source evaluation requests output-open capture; retained
@@ -623,7 +623,15 @@ typedef enum {
 
   /* Same selectors, modeled attempts and UNKNOWN handling as
    * AT_MOST_TWO_ATTEMPTS, with the rule's explicit max_attempts per
-   * identity on each modeled route. */
+   * identity on each modeled route. Also accepts a unary OUTPUT_OPEN
+   * or OUTPUT_OPEN_NONAPPEND with one explicit exact lexical path.
+   * Each applicable captured pathname open counts at setup, even when
+   * another binding replaces it or a later redirect fails. A single
+   * setup can count more than once. Possible matching opens are counted
+   * conservatively; copies/closes do not add opens. Missing retained
+   * output capture or a possible open without modeled setup is UNKNOWN.
+   * Source evaluation requests capture. This bounds modeled attempts,
+   * not runtime open success or actual file identity. */
   SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
 
   /* Same operand roles, joins and optional invalidator as REQUIRE_FRESH_FILE.
