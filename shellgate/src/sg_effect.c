@@ -85,6 +85,7 @@ static bool destination_kind(sg_effect_kind_t kind) {
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
+         kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
 }
 
@@ -299,13 +300,18 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !model->no_file.length &&
            (!model->literal_fallback.length || model->source_spelling.length);
   }
-  if (c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL) {
+  if (c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
+      c->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER) {
     const sg_effect_operand_model_t *model = c->operand_model;
-    return c->owner_policy && !c->path && !c->path_length &&
-           !c->argument_marker && !c->argument_marker_length &&
-           !model->file_prefix.length && !model->operand_prefix.length &&
-           !model->no_file.length && !model->unresolved_prefix.length &&
-           !model->source_spelling.length && !model->literal_fallback.length;
+    bool valid_selector =
+        c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL
+            ? !c->path && !c->path_length
+            : valid_environment_name(c->protected_parameter,
+                                     c->protected_parameter_length);
+    return c->owner_policy && valid_selector && !model->file_prefix.length &&
+           !model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length && !model->source_spelling.length &&
+           !model->literal_fallback.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -468,6 +474,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
     return false;
   if (umask_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
+  if (r->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
@@ -648,7 +657,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+  if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
+      rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -2596,12 +2606,15 @@ static SHELL_NONNULL(3) bool source_literal_byte(unsigned char byte,
 /* The selected logical field, not the declared raw token position, owns
  * the proof. Only the canonical static-argument decoder can certify its
  * source. In the presence of a supplied expansion record, its exact bytes
- * must still agree with the literal; policy membership alone is not origin. */
+ * must still agree with the literal; policy membership alone is not origin.
+ * A named-parameter prohibition also recognizes a definite reference to the
+ * selected name. Unknown bindings/other dynamic origins are not certified
+ * clear, and evaluating the name never requires comparing its value. */
 static fact_truth_t
-source_literal_requirement(const shell_dep_node_t *node,
-                           const sg_effect_clause_t *clause,
-                           operand_storage_t *storage, sg_error_t *error,
-                           command_subject_index_t *subjects) {
+source_origin_requirement(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
   operand_selection_t selection;
   if (!read_modeled_operand(
           node, clause->operand_model, storage->data, sizeof(storage->data),
@@ -2620,11 +2633,22 @@ source_literal_requirement(const shell_dep_node_t *node,
                node->cmd.token_lens[token] <= EFFECT_ARGV_CAPACITY) {
       source_literal_comparison_t comparison = {value, true};
       size_t decoded;
-      if (shell_word_visit_static_argument(
-              node->cmd.tokens[token], node->cmd.token_lens[token],
-              source_literal_byte, &comparison, &decoded) &&
-          comparison.same && decoded == value->first_length)
+      const char *word = node->cmd.tokens[token];
+      size_t word_length = node->cmd.token_lens[token];
+      const char *name;
+      size_t name_length;
+      if (clause->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
+          shell_word_quoted_named_parameter(word, word_length, &name,
+                                            &name_length)) {
+        if (name_length == clause->protected_parameter_length &&
+            !memcmp(name, clause->protected_parameter, name_length))
+          proof = FACT_NO;
+      } else if (shell_word_visit_static_argument(word, word_length,
+                                                  source_literal_byte,
+                                                  &comparison, &decoded) &&
+                 comparison.same && decoded == value->first_length) {
         proof = FACT_YES;
+      }
     }
   }
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
@@ -2648,6 +2672,12 @@ static SHELL_NONNULL(1,
     return false;
   if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
     return true;
+  if (a->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
+    return equal_operand_bytes(
+        (sg_effect_operand_bytes_t){a->protected_parameter,
+                                    a->protected_parameter_length},
+        (sg_effect_operand_bytes_t){b->protected_parameter,
+                                    b->protected_parameter_length});
   if (a->kind == SG_EFFECT_COMMAND_WORD_FIELDS)
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields;
@@ -2675,8 +2705,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       value = source_fields_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL:
-      value =
-          source_literal_requirement(node, clause, storage, error, subjects);
+    case SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER:
+      value = source_origin_requirement(node, clause, storage, error, subjects);
       break;
     default:
       value = data_argument_requirement(node, clause, storage, error, subjects);

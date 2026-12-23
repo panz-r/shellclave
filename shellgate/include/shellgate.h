@@ -337,6 +337,13 @@ typedef enum {
    * discharge the obligation. This is not an elapsed-time deadline,
    * process-tree CPU accounting, or an observed OS limit. */
   SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+  /* Unary DENY_IF matches a selected exact argv field from the whole
+   * double-quoted scalar reference named by protected_parameter. REQUIRE
+   * additionally refuses unproved origins; a proved source literal passes.
+   * Another scalar name does not prove independence from the protected
+   * parameter. This matches direct source references, not credential
+   * contents, assignments, aliases or transitive value flow. */
+  SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -425,6 +432,9 @@ typedef struct {
     /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX
      * and COMMAND_ENV_ABSENT. */
     const char *environment_name;
+    /* Exact Bash identifier, copied at install for ARG_NO_PROTECTED_PARAMETER.
+     */
+    const char *protected_parameter;
     /* Colon-separated distinct Bash identifiers, highest priority first.
      * Each name is bounded by SG_EFFECT_MAX_OPERAND_TEXT. Copied on install. */
     const char *environment_precedence;
@@ -443,6 +453,7 @@ typedef struct {
   union {
     size_t path_length;
     size_t environment_name_length;
+    size_t protected_parameter_length;
     size_t environment_precedence_length;
     size_t destination_length;
     size_t argument_marker_length;
