@@ -1064,17 +1064,20 @@ flow_observation_range(const uint16_t *offsets, uint16_t point) {
              : (flow_observation_range_t){point, (uint16_t)(point + 1u)};
 }
 
-/* A NULL worklist means callers already arranged topological order. */
-static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
-    const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
-    uint8_t *incoming, flow_scheduled_work_t *work) {
+/* A NULL worklist means callers already arranged topological order.
+ * Return the crossing observation, which is the point for dense callers. */
+static inline SHELL_NONNULL(1, 3, 5) uint16_t
+    flow_label_one_step(const shell_flow_graph_t *graph, uint16_t id,
+                        const uint8_t *labels, const uint16_t *offsets,
+                        uint8_t *incoming, flow_scheduled_work_t *work) {
   uint8_t history = incoming[id];
-  if (!flow_one_visit(&history, labels[id]))
-    return false;
-  if (!history)
-    return true;
-  flow_budget_one_successors(graph, id, history, incoming, work, NULL);
-  return true;
+  flow_observation_range_t span = flow_observation_range(offsets, id);
+  for (uint16_t k = span.first; k < span.end; ++k)
+    if (!flow_one_visit(&history, labels[k]))
+      return k;
+  if (history)
+    flow_budget_one_successors(graph, id, history, incoming, work, NULL);
+  return SHELL_FLOW_NO_POINT;
 }
 
 /* A representative is usable as a witness only when the first label has
@@ -1107,6 +1110,7 @@ static inline SHELL_NONNULL(1, 2) shell_budget_two_t
 static inline SHELL_NONNULL(1, 2) flow_budget_component_t
     flow_budget_project_component(const flow_scheduled_work_t *work,
                                   const uint8_t *labels,
+                                  const uint16_t *offsets,
                                   const shell_budget_two_t *incoming,
                                   shell_budget_two_t *pair_exit) {
   const shell_flow_components_t *index = work->components;
@@ -1117,31 +1121,28 @@ static inline SHELL_NONNULL(1, 2) flow_budget_component_t
   uint16_t observation = SHELL_FLOW_NO_POINT;
   uint8_t label = 0, second = 0;
   for (uint16_t j = begin; j < end; ++j) {
-    uint16_t at = index->points[j];
-    uint8_t at_label = labels[at];
-    if (!at_label)
-      continue;
-    if (!label) {
-      label = at_label;
-      observation = at;
-    } else if (at_label == label) {
-      observation = SHELL_FLOW_NO_POINT;
-    } else {
-      if (!incoming)
+    flow_observation_range_t span =
+        flow_observation_range(offsets, index->points[j]);
+    for (uint16_t k = span.first; k < span.end; ++k) {
+      uint8_t current = labels[k];
+      if (!current)
+        continue;
+      if (!label) {
+        label = current;
+        observation = k;
+      } else if (current == label) {
+        observation = SHELL_FLOW_NO_POINT;
+      } else if (!incoming || (second && current != second)) {
         return (flow_budget_component_t){0};
-      /* If these two labels can already exceed a possible ingress
-       * history, no additional labels can restore the batch proof. */
-      *pair_exit = flow_budget_two_ingress(work, incoming);
-      if (!shell_budget_two_visit(pair_exit, label) ||
-          !shell_budget_two_visit(pair_exit, at_label))
-        return (flow_budget_component_t){0};
-      second = at_label;
-      while (++j < end) {
-        uint8_t rest = labels[index->points[j]];
-        if (rest && rest != label && rest != second)
+      } else if (!second) {
+        /* If these two labels can exceed a possible ingress, use the
+         * exact walk to identify where that crossing actually occurs. */
+        *pair_exit = flow_budget_two_ingress(work, incoming);
+        if (!shell_budget_two_visit(pair_exit, label) ||
+            !shell_budget_two_visit(pair_exit, current))
           return (flow_budget_component_t){0};
+        second = current;
       }
-      break;
     }
   }
   return (flow_budget_component_t){.members = index->points + begin,
@@ -1187,7 +1188,8 @@ static inline SHELL_NONNULL(1, 2, 4, 5) bool flow_budget_one_sparse(
 static inline SHELL_NONNULL(1, 4) uint16_t
     flow_label_conflict_work(const shell_flow_graph_t *graph,
                              const shell_flow_components_t *index,
-                             uint16_t start, const uint8_t *labels) {
+                             uint16_t start, const uint8_t *labels,
+                             const uint16_t *offsets) {
   uint8_t in[SHELL_FLOW_MAX_POINTS];
   flow_scheduled_work_t work;
   memset(in, 0, graph->point_count * sizeof(*in));
@@ -1197,13 +1199,15 @@ static inline SHELL_NONNULL(1, 4) uint16_t
   if (!index) {
     while (work.work.count) {
       id = flow_label_pop(&work.work);
-      if (!flow_label_one_step(graph, id, labels, in, &work))
-        return id;
+      uint16_t witness =
+          flow_label_one_step(graph, id, labels, offsets, in, &work);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
     }
   } else {
     while (flow_scheduled_ready(&work)) {
       flow_budget_component_t component =
-          flow_budget_project_component(&work, labels, NULL, NULL);
+          flow_budget_project_component(&work, labels, offsets, NULL, NULL);
       if (component.count &&
           flow_budget_one_sparse(graph, &work, component, in, &id)) {
         if (id != SHELL_FLOW_NO_POINT)
@@ -1212,8 +1216,10 @@ static inline SHELL_NONNULL(1, 4) uint16_t
       }
       do {
         id = flow_label_pop(&work.work);
-        if (!flow_label_one_step(graph, id, labels, in, &work))
-          return id;
+        uint16_t witness =
+            flow_label_one_step(graph, id, labels, offsets, in, &work);
+        if (witness != SHELL_FLOW_NO_POINT)
+          return witness;
       } while (work.work.count);
     }
   }
@@ -1222,29 +1228,39 @@ static inline SHELL_NONNULL(1, 4) uint16_t
 
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
                                    uint16_t start, const uint8_t *labels) {
-  return flow_label_conflict_work(graph, NULL, start, labels);
+  return flow_label_conflict_work(graph, NULL, start, labels, NULL);
 }
 
 uint16_t
 shell_flow_label_conflict_components(const shell_flow_graph_t *graph,
                                      const shell_flow_components_t *index,
                                      uint16_t start, const uint8_t *labels) {
-  return flow_label_conflict_work(graph, index, start, labels);
+  return flow_label_conflict_work(graph, index, start, labels, NULL);
 }
 
-uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
-                                           const shell_flow_order_t *order,
-                                           const uint8_t *labels) {
+static inline SHELL_NONNULL(1, 2, 3) uint16_t
+    flow_label_conflict_ordered(const shell_flow_graph_t *graph,
+                                const shell_flow_order_t *order,
+                                const uint8_t *labels,
+                                const uint16_t *offsets) {
   uint8_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
   /* The order already excludes unreachable points. Propagate only
    * nonempty histories rather than carrying reachability a second time. */
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t id = order->points[j];
-    if (!flow_label_one_step(graph, id, labels, in, NULL))
-      return id;
+    uint16_t witness =
+        flow_label_one_step(graph, id, labels, offsets, in, NULL);
+    if (witness != SHELL_FLOW_NO_POINT)
+      return witness;
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
+                                           const shell_flow_order_t *order,
+                                           const uint8_t *labels) {
+  return flow_label_conflict_ordered(graph, order, labels, NULL);
 }
 
 static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
@@ -1365,7 +1381,7 @@ uint16_t shell_flow_label_third_distinct_components(
   while (flow_scheduled_ready(&work)) {
     shell_budget_two_t pair_exit;
     flow_budget_component_t component =
-        flow_budget_project_component(&work, labels, in, &pair_exit);
+        flow_budget_project_component(&work, labels, NULL, in, &pair_exit);
     uint16_t witness;
     if (component.count &&
         flow_budget_two_sparse(graph, &work, component, in, &seen, &witness,
