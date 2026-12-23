@@ -12853,6 +12853,62 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 }
 
 typedef struct {
+  char head[DEP_WORD_HEAD];
+  size_t length;
+} dep_option_query_word_t;
+
+static SHELL_NONNULL(2) bool dep_option_query_byte(unsigned char byte,
+                                                   void *context) {
+  dep_option_query_word_t *word = context;
+  if (word->length < DEP_WORD_HEAD)
+    word->head[word->length] = (char)byte;
+  ++word->length;
+  return true;
+}
+
+/* Query only, never an option transfer. Recognize only operand-free calls.
+ * All options precede the first operand; after -- a dash starts a name. */
+static SHELL_NONNULL(1, 2) uint8_t
+    dep_static_builtin_argv_status(const dep_token_t *target,
+                                   const dep_token_list_t *tokens,
+                                   uint32_t command) {
+  uint8_t status = dep_static_command_status(target);
+  if (status != DEP_STATUS_EITHER || !dep_token_static_equals(target, "shopt"))
+    return status;
+  bool options = true, quiet = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *operand = &tokens->tokens[i];
+    dep_option_query_word_t word = {0};
+    /* Static scalar decoding is not enough: an active glob or brace
+     * expression is not an exact argument, even without parameter reads. */
+    if (!shell_source_visit_static_argument(operand->start, operand->len,
+                                            dep_option_query_byte, &word))
+      return DEP_STATUS_EITHER;
+    if (options && word.length > 1u && word.head[0] == '-') {
+      if (word.length == 2u && word.head[1] == '-') {
+        options = false;
+        continue;
+      }
+      if (word.length > DEP_WORD_HEAD)
+        return DEP_STATUS_EITHER;
+      for (size_t j = 1; j < word.length; ++j) {
+        char flag = word.head[j];
+        if (flag == 'q')
+          quiet = true;
+        else if (flag != 'o' && flag != 'p')
+          return DEP_STATUS_EITHER;
+      }
+      continue;
+    }
+    return DEP_STATUS_EITHER;
+  }
+  /* A quiet query with no names has no output and no failing operand. */
+  return quiet ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_EITHER;
+}
+
+typedef struct {
   bool percent, other, invalid_conversion, precision, length_modifier;
   bool literal_escape;
 } dep_printf_bare_percent_t;
@@ -35477,7 +35533,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &effective_wrapper,
                                            &current_redirects, NULL);
     locals->command_resume.builtin_status =
-        effective_builtin ? dep_static_command_status(effective_builtin)
+        effective_builtin ? dep_static_builtin_argv_status(
+                                effective_builtin, tokens, effective_command)
                           : DEP_STATUS_EITHER;
     locals->command_resume.search_external =
         effective_builtin &&
@@ -46207,9 +46264,18 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
     return false;
   unsigned i = cmd->effective_command_token;
   dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
-  return target.start && target.len &&
-         cmd->status_builtin_return ==
-             dep_exact_builtin_return(dep_static_command_status(&target));
+  if (!target.start || !target.len)
+    return false;
+  uint8_t status;
+  if (dep_token_static_equals(&target, "shopt")) {
+    dep_token_list_t argv;
+    if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
+      return false;
+    status = dep_static_builtin_argv_status(&target, &argv, i);
+  } else {
+    status = dep_static_command_status(&target);
+  }
+  return cmd->status_builtin_return == dep_exact_builtin_return(status);
 }
 
 static SHELL_NONNULL(1) bool dep_validation_umask(

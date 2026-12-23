@@ -5847,6 +5847,48 @@ static void fixed_builtin_points(void) {
   }
 }
 
+static void literal_builtin_route(const char *builtin, const char *source,
+                                  uint8_t raw, unsigned invoked,
+                                  unsigned setups, bool success, bool failure) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == invoked);
+  CHECK(phases.setup_count == setups);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        success);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        failure);
+  unsigned matches = 0;
+  for (uint16_t i = 0; i < phases.invocation_count; ++i) {
+    uint8_t owner = flow.points[phases.invocation[i]].owner;
+    const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+    uint32_t t = cmd->effective_command_token;
+    size_t width = strlen(builtin);
+    if (cmd->token_lens[t] != width || memcmp(cmd->tokens[t], builtin, width))
+      continue;
+    CHECK(cmd->status_builtin_return == raw);
+    ++matches;
+  }
+  CHECK(matches == 1u);
+}
+
+static void quiet_option_routes(void) {
+  literal_builtin_route("shopt", "shopt -q", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("shopt", "shopt -qo --", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("shopt", "shopt '-q' -p -o --",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+}
+
 static void fixed_builtin_skips(void) {
   static const struct {
     const char *source;
@@ -9663,6 +9705,7 @@ int main(void) {
   component_capacity();
   occurrence_planes();
   fixed_builtin_points();
+  quiet_option_routes();
   numeric_umask_facts();
   joined_umask_facts();
   umask_setup_outcomes();
