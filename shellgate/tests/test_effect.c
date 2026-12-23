@@ -14910,7 +14910,7 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in one; do PRIVATE_LABEL=fixture; "
                       "COPY=\"${PRIVATE_LABEL:-fallback}\"; "
                       "origin_fixture \"$COPY\"; done",
-                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
   check_source_fields(
       gate,
       "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
@@ -14924,12 +14924,22 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in one; do PRIVATE_LABEL=fixture; "
                       "origin_fixture $PRIVATE_LABEL; done",
                       buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=; "
+                      "COPY=\"${PRIVATE_LABEL:-fixture}\"; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
   check_source_fields(gate,
                       "for run in one; do PRIVATE_LABEL=fixture; "
                       "COPY=\"${PRIVATE_LABEL:-fallback}\"; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=; "
+                      "COPY=\"${PRIVATE_LABEL:-fixture}\"; "
                       "origin_fixture \"$COPY\"; done",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4915);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -15118,7 +15128,7 @@ static void test_dynamic_for_list_origin(void) {
       "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
       "for ITEM in \"${COPY:-fallback}\"; do origin_fixture \"$ITEM\"; done; "
       "done",
-      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+      buffer, bytes, SG_EFFECT_MATCH, 4917);
   check_source_fields(
       gate,
       "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "

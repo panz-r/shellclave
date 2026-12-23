@@ -2307,6 +2307,31 @@ static SHELL_NONNULL(2) uint64_t
   return inherited;
 }
 
+enum { SCALAR_ORIGIN_SET = 1u, SCALAR_ORIGIN_NONEMPTY = 2u };
+
+/* These are lower bounds on the retained entry fact, not guesses about
+ * unspecified variables. An excluded literal is not a value length. */
+static SHELL_NONNULL(1) unsigned scalar_origin_entry_state(
+    const shell_dep_graph_t *dep, unsigned variable) {
+  if (variable >= dep->entry_scalar_count)
+    return 0;
+  const shell_dep_entry_scalar_t *entry = &dep->entry_scalars[variable];
+  switch (entry->kind) {
+  case SHELL_DEP_SCALAR_EXACT:
+    return entry->value ? SCALAR_ORIGIN_SET |
+                              (entry->value_len ? SCALAR_ORIGIN_NONEMPTY : 0u)
+                        : 0;
+  case SHELL_DEP_SCALAR_PRESENT:
+  case SHELL_DEP_SCALAR_EXCLUDES:
+    return SCALAR_ORIGIN_SET;
+  case SHELL_DEP_SCALAR_NONEMPTY:
+  case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES:
+    return SCALAR_ORIGIN_SET | SCALAR_ORIGIN_NONEMPTY;
+  default:
+    return 0;
+  }
+}
+
 void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                     shell_flow_scalar_origin_event_t *events,
                                     shell_flow_scalar_origin_index_t *out) {
@@ -2316,9 +2341,16 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
   out->name_count = 0;
   memset(out->names, 0, sizeof out->names);
   memset(out->offsets, 0, sizeof out->offsets);
+  uint64_t set = 0, nonempty = 0;
   for (uint32_t i = 0; i < dep->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *entry = &dep->entry_scalars[i];
     scalar_origin_name(out, i, entry->name, entry->name_len);
+    unsigned state = scalar_origin_entry_state(dep, i);
+    uint64_t bit = UINT64_C(1) << i;
+    if (state & SCALAR_ORIGIN_SET)
+      set |= bit;
+    if (state & SCALAR_ORIGIN_NONEMPTY)
+      nonempty |= bit;
   }
   for (uint32_t i = 0; i < dep->scalar_assignment_count; ++i) {
     const shell_dep_scalar_assignment_t *event = &dep->scalar_assignments[i];
@@ -2345,7 +2377,9 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
   for (uint32_t i = 0; remaining; ++i) {
     const shell_sair_operation_t *op = &dep->sair_operations[i];
     if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->detail) {
-      uint64_t direct = scalar_origin_composition_reads(out, i).copies;
+      scalar_origin_reads_t reads = scalar_origin_composition_reads(out, i);
+      uint64_t direct =
+          reads.copies | (reads.if_set & set) | (reads.if_nonempty & nonempty);
       events[op->detail - 1u].inherited = scalar_origin_expand(direct, current);
       continue;
     }
@@ -2362,14 +2396,24 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
       if (rhs->kind == SHELL_SAIR_VALUE_COMPOSITION && !rhs->detail &&
           rhs->value_kind == SHELL_SAIR_VALUE_EXACT &&
           rhs->source_offset == op->source_offset + event->name_len + 1u &&
-          rhs->source_length + event->name_len + 1u == op->source_length)
-        direct = scalar_origin_composition_reads(out, i - 1u).copies;
+          rhs->source_length + event->name_len + 1u == op->source_length) {
+        scalar_origin_reads_t reads =
+            scalar_origin_composition_reads(out, i - 1u);
+        direct = reads.copies | (reads.if_set & set) |
+                 (reads.if_nonempty & nonempty);
+      }
     }
     uint64_t inherited =
         events[op->index].inherited | scalar_origin_expand(direct, current);
     current[v] = inherited;
+    uint64_t bit = UINT64_C(1) << v;
+    set |= bit;
+    if (event->value_len)
+      nonempty |= bit;
+    else
+      nonempty &= ~bit;
     if (inherited)
-      out->copied_variables |= UINT64_C(1) << v;
+      out->copied_variables |= bit;
     --remaining;
     events[op->index].inherited = inherited;
   }
