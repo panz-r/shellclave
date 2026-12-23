@@ -4585,6 +4585,25 @@ static void test_effective_environment_precedence(void) {
         uncaptured_result.rule_id == 60110);
   check_with_limits(gate, "PRIMARY=on publish_fixture", &uncaptured,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  static const char wide[] = "PRIMARY:FALLBACK:THIRD:LAST=on";
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[0].first.environment_precedence = wide;
+  pair[0].first.environment_precedence_length = sizeof(wide) - 1u;
+  pair[1] = pair[0];
+  pair[1].id = 60111;
+  static const char reversed[] = "LAST:THIRD:FALLBACK:PRIMARY=on";
+  pair[1].first.environment_precedence = reversed;
+  pair[1].first.environment_precedence_length = sizeof(reversed) - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check_with_limits(
+      gate,
+      "unset -v PRIMARY FALLBACK THIRD && export LAST=on && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export PRIMARY='' FALLBACK='' THIRD=on LAST=off && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60111);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

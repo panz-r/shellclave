@@ -2385,7 +2385,7 @@ typedef struct {
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
   bool presence_ready;
-  uint8_t cache_width, inherited_lru[ENV_PREFIX_WIDTH];
+  uint8_t cache_width, cold_profile_names, inherited_lru[ENV_PREFIX_WIDTH];
   shell_flow_owner_set_t presence;
 } env_prefix_index_t;
 
@@ -3437,9 +3437,9 @@ typedef struct {
   flow_schedule_cache_t *schedule;
 } env_flow_context_t;
 
-static SHELL_NONNULL(1, 3) const env_inherited_entry_t *memo_env_flow(
+static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
     const env_flow_context_t *ctx, sg_effect_operand_bytes_t name,
-    env_prefix_index_t *index) {
+    env_prefix_index_t *index, uint32_t *visits, sg_error_t *error) {
   size_t age = 0;
   for (; age < index->cache_width; ++age) {
     unsigned slot = index->inherited_lru[age];
@@ -3457,6 +3457,19 @@ static SHELL_NONNULL(1, 3) const env_inherited_entry_t *memo_env_flow(
   env_inherited_entry_t *entry = &index->inherited[slot];
   if (hit)
     return entry;
+  /* A lone query uses the worklist; several uncached names can share the
+   * same schedule. Reuse an existing schedule regardless of which analysis
+   * built it. No schedule is needed when local or warm values settle all rows.
+   */
+  if (!ctx->schedule->ready && index->count > 1u &&
+      ++index->cold_profile_names == 3u) {
+    if (ctx->flow->point_count > SG_EFFECT_MAX_VISITS - *visits) {
+      *error = SG_ERR_TRUNC;
+      return NULL;
+    }
+    *visits += ctx->flow->point_count;
+    ensure_flow_schedule(ctx->flow, ctx->reached, ctx->schedule);
+  }
   entry->name = name;
   const shell_flow_schedule_t *schedule =
       ctx->schedule->ready ? &ctx->schedule->value : NULL;
@@ -3482,8 +3495,9 @@ static SHELL_NONNULL(1, 2, 4) sg_error_t
   if (error != SG_OK)
     return error;
   sg_effect_operand_bytes_t name = index->names[row];
-  index->active_inherited[row] = memo_env_flow(ctx, name, index);
-  return SG_OK;
+  index->active_inherited[row] =
+      memo_env_flow(ctx, name, index, visits, &error);
+  return error;
 }
 
 static inline SHELL_NONNULL(1) uint8_t
@@ -7205,6 +7219,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
   env_prefix.cache_width = plan->env_cache_width;
+  env_prefix.cold_profile_names = 0;
   for (unsigned j = 0; j < env_prefix.cache_width; ++j) {
     env_prefix.inherited[j].name = (sg_effect_operand_bytes_t){0};
     env_prefix.inherited_lru[j] = (uint8_t)j;
