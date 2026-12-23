@@ -2518,27 +2518,46 @@ static SHELL_NONNULL(1) uint16_t
   return UINT16_MAX;
 }
 
+_Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX + 1u &&
+                   SHELL_DEP_MAX_TOKENS <= UINT8_MAX + 1u,
+               "origin view owners and tokens fit a byte");
+
+void shell_flow_scalar_origin_open(
+    const shell_flow_scalar_origin_index_t *index, uint32_t owner,
+    shell_flow_scalar_origin_view_t *view) {
+  const shell_dep_graph_t *dep = index->dep;
+  uint16_t end = scalar_origin_command_operation(
+      dep, owner, dep->nodes[owner].execution_ordinal);
+  uint16_t first = end == UINT16_MAX
+                       ? UINT16_MAX
+                       : (uint16_t)shell_sair_observation_begin(dep, end);
+  *view = (shell_flow_scalar_origin_view_t){
+      .first = first, .end = end, .owner = (uint8_t)owner};
+}
+
+bool shell_flow_scalar_origin_view_argument(
+    const shell_flow_scalar_origin_index_t *index,
+    shell_flow_scalar_origin_view_t *view, uint32_t token, uint64_t *origins) {
+  const shell_dep_graph_t *dep = index->dep;
+  const shell_dep_node_t *node = &dep->nodes[view->owner];
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  for (uint32_t j = view->first; j < view->end; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+        op->value_kind != SHELL_SAIR_VALUE_EXACT ||
+        op->source_length != cmd->token_lens[token] ||
+        dep->sair_source + op->source_offset != cmd->tokens[token])
+      continue;
+    *origins = scalar_origin_argument_reads(index, j, node->execution_ordinal);
+    return true;
+  }
+  return false;
+}
+
 bool shell_flow_scalar_origin_argument(
     const shell_flow_scalar_origin_index_t *index, uint32_t owner,
     uint32_t token, uint64_t *origins) {
-  const shell_dep_graph_t *dep = index->dep;
-  const shell_dep_node_t *node = &dep->nodes[owner];
-  const shell_sair_operation_t *ops = dep->sair_operations;
-  const uint32_t ordinal = node->execution_ordinal;
-  uint16_t end = scalar_origin_command_operation(dep, owner, ordinal);
-  if (end != UINT16_MAX) {
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    uint32_t first = shell_sair_observation_begin(dep, end);
-    for (uint32_t j = first; j < end; ++j) {
-      const shell_sair_operation_t *op = &ops[j];
-      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
-          op->value_kind != SHELL_SAIR_VALUE_EXACT ||
-          op->source_length != cmd->token_lens[token] ||
-          dep->sair_source + op->source_offset != cmd->tokens[token])
-        continue;
-      *origins = scalar_origin_argument_reads(index, j, ordinal);
-      return true;
-    }
-  }
-  return false;
+  shell_flow_scalar_origin_view_t view;
+  shell_flow_scalar_origin_open(index, owner, &view);
+  return shell_flow_scalar_origin_view_argument(index, &view, token, origins);
 }

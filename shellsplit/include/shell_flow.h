@@ -742,6 +742,26 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
                                 uint64_t variable, uint32_t ordinal)
     SHELL_NONNULL(1);
 
+/* Borrow one command's observation range without allocating an owner
+ * directory. owner is a command node in the graph borrowed by index. The
+ * initialized view must be used with that same immutable index and graph. */
+typedef struct {
+  uint16_t first, end;
+  uint8_t owner;
+} shell_flow_scalar_origin_view_t;
+
+void shell_flow_scalar_origin_open(
+    const shell_flow_scalar_origin_index_t *index, uint32_t owner,
+    shell_flow_scalar_origin_view_t *view) SHELL_NONNULL(1, 3);
+
+/* Query a lexical non-command token in the view's command. The caller has
+ * verified that it contributes one field. False leaves origins untouched
+ * (no exact observation); true replaces origins, which may be zero. */
+bool shell_flow_scalar_origin_view_argument(
+    const shell_flow_scalar_origin_index_t *index,
+    shell_flow_scalar_origin_view_t *view, uint32_t token, uint64_t *origins)
+    SHELL_NONNULL(1, 2, 4);
+
 /* Positive origins of a single exact argument word in the same journal.
  * owner is a command node in the index graph; token names a valid non-command
  * word. The caller has verified the word contributes exactly one field.

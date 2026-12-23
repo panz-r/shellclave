@@ -3981,6 +3981,31 @@ static void lowered_required_entry_only_origin(void) {
   CHECK(count == 1u);
 }
 
+static void scalar_origin_view_order(void) {
+  static const char source[] = "for run in once; do FIRST=one; LAST=two; "
+                               "observe \"$FIRST\" literal \"$LAST\"; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  uint32_t owner = 0;
+  while (owner < graph.node_count && graph.nodes[owner].type != SHELL_NODE_CMD)
+    ++owner;
+  CHECK(owner < graph.node_count && graph.nodes[owner].cmd.token_count == 4u);
+  shell_flow_scalar_origin_event_t events[3];
+  CHECK(graph.scalar_assignment_count == 3u);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t first = shell_flow_scalar_origin_bit(&index, "FIRST", 5u);
+  uint64_t last = shell_flow_scalar_origin_bit(&index, "LAST", 4u);
+  CHECK(first && last && first != last);
+  shell_flow_scalar_origin_view_t view;
+  shell_flow_scalar_origin_open(&index, owner, &view);
+  uint64_t mask = UINT64_MAX;
+  CHECK(shell_flow_scalar_origin_view_argument(&index, &view, 3, &mask));
+  CHECK(mask == last);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9408,6 +9433,7 @@ int main(void) {
   lowered_scalar_argument_origin();
   lowered_default_entry_origins();
   lowered_required_entry_only_origin();
+  scalar_origin_view_order();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
