@@ -8006,6 +8006,77 @@ static void test_output_open_attempt_limit(void) {
                     "if probe; then : >log >log; else : >log; fi; : >log >log",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4823);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  check_with_limits(gate, "emit row >>log; emit row &>>log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4823);
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, "emit row >>log; emit row &>log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit row &>log >log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+  check_with_limits(gate, "emit row &>log &>log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+  check_with_limits(gate, "emit row 1>log 2>log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+  check_with_limits(gate, "emit row &>log 2>&-", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *private_emit = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.owner_policy = private_emit;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(gate, "emit public >log >log; emit private >log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit private >receipt >log >log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4823);
+  check_with_limits(gate, "emit \"$mode\" >log >log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4823);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(private_emit);
+
+  const char async_open[] = ": >log & : >log";
+  CHECK(shell_dep_graph_parse(async_open, sizeof async_open - 1u, "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check_with_limits(gate, async_open, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+  check_with_limits(gate, ": >\"$target\"", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+
+  const char uncaptured[] = ": >log >log 1>&-";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof uncaptured - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t missing;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 4823 &&
+        missing.first_owner == UINT32_MAX && missing.first_edge == UINT32_MAX);
+  check_with_limits(gate, uncaptured, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid.max_attempts = SG_EFFECT_MAX_ATTEMPTS + 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = NULL;
+  invalid.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, ": >log >log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
