@@ -10311,6 +10311,53 @@ static void test_declared_input_truncation(void) {
   for (size_t j = 0; j < sizeof nonmatches / sizeof *nonmatches; ++j)
     check_with_limits(gate, nonmatches[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
 
+  const char no_capture[] = "inspect_path f >f 1>&-";
+  CHECK(shell_dep_graph_parse(no_capture, sizeof no_capture - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t retained;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_NO_MATCH);
+
+  sg_effect_rule_t possible = rule;
+  possible.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &possible, 1) == SG_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN &&
+        retained.verdict == SG_VERDICT_REVIEW &&
+        retained.first_edge == UINT32_MAX);
+  check_with_limits(gate, "inspect_path \"$file\" >f", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4844);
+  check_with_limits(gate, "inspect_path f >\"$file\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4844);
+  check_with_limits(gate, "inspect_path \"$file\" <>f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t scoped = rule;
+  scoped.first.path = "/project/tmp";
+  scoped.first.path_length = sizeof("/project/tmp") - 1u;
+  scoped.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "inspect_path tmp/f >tmp/./f", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4844);
+  check_with_limits(gate, "inspect_path tmp2/f >tmp2/f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = (sg_effect_clause_t){0};
+  invalid.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_OK);
+  check_with_limits(gate, ": <>f", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >f", &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    4844);
   sg_gate_free(gate);
   st_policy_free(reader);
   st_policy_free(commands);
