@@ -3408,16 +3408,16 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 5, 7) const env_inherited_entry_t *memo_env_flow(
+static SHELL_NONNULL(1, 2, 3, 6) const env_inherited_entry_t *memo_env_flow(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *reachable,
-    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    const shell_flow_schedule_t *schedule, sg_effect_operand_bytes_t name,
     env_prefix_index_t *index) {
   size_t age = 0;
   for (; age < index->cache_width; ++age) {
     unsigned slot = index->inherited_lru[age];
     const env_inherited_entry_t *entry = &index->inherited[slot];
-    if (entry->name.length == length && !memcmp(entry->name.data, name, length))
+    if (equal_operand_bytes(entry->name, name))
       break;
   }
   bool hit = age < index->cache_width;
@@ -3430,13 +3430,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) const env_inherited_entry_t *memo_env_flow(
   env_inherited_entry_t *entry = &index->inherited[slot];
   if (hit)
     return entry;
-  entry->name = (sg_effect_operand_bytes_t){name, length};
+  entry->name = name;
   if (index->exact_environment)
-    shell_flow_env_value_index_build(graph, flow, reachable, schedule, name,
-                                     length, &entry->values);
+    shell_flow_env_value_index_build(graph, flow, reachable, schedule,
+                                     name.data, name.length, &entry->values);
   else
-    shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
-                                         length, &entry->presence);
+    shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule,
+                                         name.data, name.length,
+                                         &entry->presence);
   return entry;
 }
 
@@ -3454,8 +3455,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) sg_error_t
   if (error != SG_OK)
     return error;
   sg_effect_operand_bytes_t name = index->names[row];
-  index->active_inherited[row] = memo_env_flow(graph, flow, reachable, schedule,
-                                               name.data, name.length, index);
+  index->active_inherited[row] =
+      memo_env_flow(graph, flow, reachable, schedule, name, index);
   return SG_OK;
 }
 
@@ -7202,7 +7203,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   env_prefix.count = 0;
   env_prefix.cache_width = plan->env_cache_width;
   for (unsigned j = 0; j < env_prefix.cache_width; ++j) {
-    env_prefix.inherited[j].name.length = 0;
+    env_prefix.inherited[j].name = (sg_effect_operand_bytes_t){0};
     env_prefix.inherited_lru[j] = (uint8_t)j;
   }
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
