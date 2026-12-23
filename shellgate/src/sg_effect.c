@@ -55,13 +55,17 @@ typedef struct {
 struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures, pipeline_proof_phases;
-  bool setup_umask, file_projection_reuse;
+  bool setup_umask, file_projection_reuse, exact_environment;
   sg_effect_step_t steps[];
 };
 
-static bool unary_env_kind(sg_effect_kind_t kind) {
+static bool env_literal_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
-         kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
+}
+
+static bool unary_env_kind(sg_effect_kind_t kind) {
+  return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT;
 }
 
 static bool umask_kind(sg_effect_kind_t kind) {
@@ -348,7 +352,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
                              c->environment_precedence_length);
-  if (c->kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+  if (env_literal_kind(c->kind))
     return c->owner_policy &&
            valid_env_assignment(c->environment_assignment,
                                 c->environment_assignment_length);
@@ -912,7 +916,7 @@ _Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
                "compiled environment name length");
 static SHELL_NONNULL(1) uint16_t
     compiled_environment_name_length(const sg_effect_clause_t *clause) {
-  if (clause->kind == SG_EFFECT_COMMAND_ENV_LITERAL) {
+  if (env_literal_kind(clause->kind)) {
     const char *name = clause->environment_assignment;
     const char *equals =
         memchr(name, '=', clause->environment_assignment_length);
@@ -1001,6 +1005,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = false;
   plan->file_projection_reuse = false;
+  plan->exact_environment = false;
   bool saw_file_requirement = false;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
@@ -1027,7 +1032,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL)
+      plan->exact_environment = true;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
@@ -2318,7 +2326,10 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
 
 typedef struct {
   sg_effect_operand_bytes_t name;
-  shell_flow_env_index_t flow;
+  union {
+    shell_flow_env_index_t presence;
+    shell_flow_env_value_index_t values;
+  };
 } env_inherited_entry_t;
 
 typedef struct {
@@ -2334,6 +2345,7 @@ typedef struct {
    * live for one evaluation and are independent of prefix profile order. */
   env_inherited_entry_t inherited[2];
   bool inherited_ready;
+  bool exact_environment;
   bool presence_ready;
   uint8_t last_inherited;
   shell_flow_owner_set_t presence;
@@ -3342,7 +3354,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 5, 7) const shell_flow_env_index_t *memo_env_flow(
+static SHELL_NONNULL(1, 2, 3, 5, 7) const env_inherited_entry_t *memo_env_flow(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *reachable,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
@@ -3353,24 +3365,32 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) const shell_flow_env_index_t *memo_env_flow(
     if (entry->name.length == length &&
         !memcmp(entry->name.data, name, length)) {
       index->last_inherited = (uint8_t)slot;
-      return &entry->flow;
+      return entry;
     }
   }
   slot ^= 1u;
   env_inherited_entry_t *entry = &index->inherited[slot];
   entry->name = (sg_effect_operand_bytes_t){name, length};
-  shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
-                                       length, &entry->flow);
+  if (index->exact_environment)
+    shell_flow_env_value_index_build(graph, flow, reachable, schedule, name,
+                                     length, &entry->values);
+  else
+    shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule, name,
+                                         length, &entry->presence);
   index->last_inherited = (uint8_t)slot;
-  return &entry->flow;
+  return entry;
 }
 
 static inline SHELL_NONNULL(1) uint8_t
     launch_env_state(const env_prefix_index_t *index,
-                     const shell_flow_env_index_t *inherited, uint32_t owner) {
-  return index->latest[0][owner] ? SHELL_FLOW_ENV_PRESENT
-         : inherited             ? inherited->launch[owner]
-                                 : SHELL_FLOW_ENV_UNKNOWN;
+                     const env_inherited_entry_t *inherited, uint32_t owner) {
+  if (index->latest[0][owner])
+    return SHELL_FLOW_ENV_PRESENT;
+  if (!inherited)
+    return SHELL_FLOW_ENV_UNKNOWN;
+  return index->exact_environment
+             ? shell_flow_env_value_presence(&inherited->values, (uint8_t)owner)
+             : inherited->presence.launch[owner];
 }
 
 /* Presence uses the same predicate as REQUIRE, projected once for the
@@ -3378,7 +3398,7 @@ static inline SHELL_NONNULL(1) uint8_t
  * only; a modeled graph also supplies inherited state and reachability. */
 static SHELL_NONNULL(3) void prepare_env_presence(
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *reachable,
-    env_prefix_index_t *index, const shell_flow_env_index_t *inherited,
+    env_prefix_index_t *index, const env_inherited_entry_t *inherited,
     uint32_t node_count) {
   if (index->presence_ready)
     return;
@@ -3413,8 +3433,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       index_env_prefixes(graph, name, name_length, index, visits);
   if (error != SG_OK)
     return error;
-  const shell_flow_env_index_t *inherited = NULL;
-  if (need_absence && flow) {
+  const env_inherited_entry_t *inherited = NULL;
+  bool effective = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
+  if ((need_absence || effective) && flow) {
     if (!index->inherited_ready) {
       error = charge_env_flow(flow, reachable, visits);
       if (error != SG_OK)
@@ -3423,7 +3444,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
                                 name_length, index);
       index->inherited_ready = true;
     } else {
-      inherited = &index->inherited[index->last_inherited].flow;
+      inherited = &index->inherited[index->last_inherited];
     }
   }
   bool presence_only = need_absence && proof_only;
@@ -3454,7 +3475,24 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
     } else {
-      predicate = literal_prefix_test(index->latest[0][i], value, value_length);
+      const shell_dep_doc_t *local = index->latest[0][i];
+      if (local || !inherited) {
+        predicate = literal_prefix_test(local, value, value_length);
+      } else {
+        const char *actual;
+        size_t length;
+        if (shell_flow_env_known_value(&inherited->values, (uint8_t)i, &actual,
+                                       &length))
+          predicate = length == value_length && !memcmp(actual, value, length)
+                          ? FACT_YES
+                          : FACT_NO;
+        else
+          predicate =
+              shell_flow_env_value_presence(&inherited->values, (uint8_t)i) ==
+                      SHELL_FLOW_ENV_ABSENT
+                  ? FACT_NO
+                  : FACT_UNKNOWN;
+      }
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
@@ -6997,6 +7035,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
+  env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
   env_prefix.inherited[0].name.length = 0;
   env_prefix.inherited[1].name.length = 0;

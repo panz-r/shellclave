@@ -421,6 +421,12 @@ typedef enum {
    * bound no greater than maximum_file_size_kib on all modeled routes.
    * Units are KiB under the fixed Bash contract. */
   SG_EFFECT_COMMAND_FSIZE_SOFT_LIMIT,
+  /* Unary REQUIRE or DENY_IF: compare NAME=value against the modeled
+   * launch environment. A command-local assignment overrides inherited
+   * state even when its value is unknown. A proved absent name does not
+   * meet this requirement; only certified external launches inherit facts.
+   * Like ENV_LITERAL, the policy value may be empty. */
+  SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
 } sg_effect_kind_t;
 
 typedef struct {
