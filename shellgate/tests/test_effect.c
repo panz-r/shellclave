@@ -13838,6 +13838,68 @@ static void test_declared_lock_update_key(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_deadline_operand(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("deadline_fixture * *");
+  add_command_pattern(owner, "deadline_fixture *");
+  add_command_pattern(owner, "deadline_fixture * * *");
+  st_policy_t *shape = command_policy("deadline_fixture --seconds * build");
+  add_command_pattern(shape, "deadline_fixture * build");
+  st_policy_t *commands = command_policy("other_fixture *");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("deadline_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 4892,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_IN_RANGE,
+                 .minimum_decimal = 1,
+                 .maximum_decimal = 30,
+                 .owner_policy = owner,
+                 .operand_model = &model}},
+      {0},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds 1 build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds 00030 build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "deadline_fixture --seconds 0 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 31 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 9999999999999999999999 build",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4892);
+  const char *unproved[] = {
+      "deadline_fixture --seconds 9999999999999999999999x build",
+      "deadline_fixture --seconds +1 build",
+      "deadline_fixture --seconds -1 build",
+      "deadline_fixture --seconds 1.5 build",
+      "deadline_fixture --seconds 2s build",
+      "deadline_fixture --seconds '' build",
+      "deadline_fixture --seconds \"$operand\" build",
+      "deadline_fixture --seconds",
+      "deadline_fixture --other 1 build",
+  };
+  for (size_t i = 0; i < sizeof(unproved) / sizeof(*unproved); ++i)
+    check(gate, unproved[i], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  check(gate, "other_fixture 100", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && deadline_fixture --seconds 31 build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_declared_last_verification_setting(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -15584,6 +15646,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
+  test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
