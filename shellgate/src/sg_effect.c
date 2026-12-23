@@ -122,7 +122,8 @@ static bool stdin_requirement_kind(sg_effect_kind_t kind) {
  * by Shellsplit's dependency projection. */
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE || cwd_kind(kind);
+         kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+         kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -335,6 +336,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
+    return c->owner_policy && !c->path && !c->path_length &&
+           c->maximum_cpu_seconds <= SHELL_DEP_CPU_LIMIT_MAX_SECONDS;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_ROUTES)
     return c->owner_policy && !c->path && !c->path_length &&
            c->allowed_stdin_routes &&
@@ -460,6 +464,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+      r->second.kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT ||
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
     return false;
   if (umask_kind(r->first.kind))
@@ -467,6 +472,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+      r->first.kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -2746,6 +2752,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) fact_truth_t
   return requirement_violation(subject, proof);
 }
 
+static fact_truth_t
+launch_cpu_limit_test(const shell_flow_cpu_limit_index_t *index, uint32_t owner,
+                      uint32_t maximum) {
+  if (!index)
+    return FACT_UNKNOWN;
+  shell_flow_cpu_limit_range_t range = index->launch[owner];
+  uint32_t threshold = maximum + 1u;
+  if (!range.upper)
+    return FACT_UNKNOWN;
+  if (range.upper <= threshold)
+    return FACT_YES;
+  if (range.lower > threshold)
+    return FACT_NO;
+  return FACT_UNKNOWN;
+}
+
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -2756,7 +2778,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           bool *decided, command_subject_index_t *subjects,
                           argv_property_memo_t *form_memo,
                           pipe_endpoint_index_t *pipes,
-                          file_projection_cache_t *file_cache) {
+                          file_projection_cache_t *file_cache,
+                          const shell_flow_cpu_limit_index_t *cpu) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
   bool argv_property = argv_property_kind(clause->kind);
@@ -2780,6 +2803,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         clause->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
             ? pipe_from_violation(graph, clause, owner, pipes, visits, &error,
                                   subjects, &edge)
+        : clause->kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT
+            ? launch_requirement_violation(
+                  graph, clause, owner,
+                  launch_cpu_limit_test(cpu, owner,
+                                        clause->maximum_cpu_seconds),
+                  &error, subjects)
         : launch_property
             ? requirement_test(graph, clause, owner, &error, subjects)
         : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
@@ -6086,6 +6115,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   uint8_t umask_clear_indexed = 0;
   uint16_t umask_clear[2];
   shell_flow_umask_index_t umask;
+  shell_flow_cpu_limit_index_t cpu;
+  bool cpu_indexed = false;
   shell_flow_umask_setup_index_t setup_umask;
   setup_open_index_t setup_opens;
   setup_opens.ready = false;
@@ -6337,11 +6368,22 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (queries & SG_FLOW_UNARY_COMMAND) {
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT &&
+          modeled && !cpu_indexed) {
+        if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += flow.point_count;
+        ensure_flow_schedule(&flow, &reached, &schedule);
+        shell_flow_cpu_limit_index_build(graph, &flow, &commands,
+                                         &schedule.value, &cpu);
+        cpu_indexed = true;
+      }
       bool decided = false;
       error = eval_required_command(
           step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
           &decided, &subjects, &data_form, &pipes,
-          plan->file_projection_reuse ? &file_cache : NULL);
+          plan->file_projection_reuse ? &file_cache : NULL,
+          cpu_indexed ? &cpu : NULL);
       if (error != SG_OK)
         return error;
       if (decided)

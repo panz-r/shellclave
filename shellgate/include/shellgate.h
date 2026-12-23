@@ -331,6 +331,12 @@ typedef enum {
    * origin is unproved. Use the command policy to restrict the literal's
    * content separately; this does not establish that its contents are safe. */
   SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+  /* Unary REQUIRE with a declared invocation owner. Prove an inherited
+   * soft CPU limit no greater than maximum_cpu_seconds on all modeled
+   * routes to that invocation. Unknown entry or opaque changes do not
+   * discharge the obligation. This is not an elapsed-time deadline,
+   * process-tree CPU accounting, or an observed OS limit. */
+  SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -399,6 +405,8 @@ typedef struct {
   union {
     /* Nonzero bit mask in 0001..0777 for umask requirements. */
     uint16_t required_umask;
+    /* Inclusive seconds for COMMAND_CPU_SOFT_LIMIT, zero is a bound. */
+    uint32_t maximum_cpu_seconds;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
