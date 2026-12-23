@@ -23,6 +23,7 @@ enum {
   SG_FLOW_OUTPUT_OPEN = 1u << 8,
   SG_FLOW_OPEN_BUDGET = 1u << 9,
   SG_FLOW_OPEN_KEY_PRIOR = 1u << 10,
+  SG_FLOW_DECLARED_SETTING = 1u << 11,
   SG_FLOW_DIAGNOSTIC_ORIGIN = 1u << 12,
 };
 
@@ -822,6 +823,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
+  if (rule->first.kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
+    return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action))
     return SG_FLOW_UNARY_COMMAND;
   if (diagnostic_origin_rule(rule))
@@ -3258,10 +3261,6 @@ static SHELL_NONNULL(1,
     return equal_operand_bytes(
         (sg_effect_operand_bytes_t){a->path, a->path_length},
         (sg_effect_operand_bytes_t){b->path, b->path_length});
-  if (a->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
-    return equal_operand_bytes(
-        (sg_effect_operand_bytes_t){a->setting_value, a->setting_value_length},
-        (sg_effect_operand_bytes_t){b->setting_value, b->setting_value_length});
   if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
     return true;
   if (a->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
@@ -3296,13 +3295,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t value;
     switch (clause->kind) {
-    case SG_EFFECT_COMMAND_LAST_SETTING_IS: {
-      setting_projection_t projection =
-          observe_declared_setting(node, clause, storage, error, subjects);
-      value = requirement_violation(projection.subject,
-                                    setting_satisfies(projection.evidence));
-      break;
-    }
     case SG_EFFECT_COMMAND_ARGV_TAIL:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
@@ -3326,6 +3318,37 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     memo->truth[owner] = (uint8_t)value;
   }
   return (fact_truth_t)memo->truth[owner];
+}
+
+typedef struct {
+  const sg_effect_clause_t *clause;
+  setting_projection_t owner[SHELL_DEP_MAX_NODES];
+} setting_projection_memo_t;
+
+/* The memo key is only the explicit declaration, not any fallback whose
+ * policy happens to consume it. Results borrow no frame bytes. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
+    memoized_declared_setting(setting_projection_memo_t *memo,
+                              const sg_effect_clause_t *clause,
+                              const shell_dep_node_t *node, uint32_t owner,
+                              operand_storage_t *storage, sg_error_t *error,
+                              command_subject_index_t *subjects) {
+  const sg_effect_clause_t *old = memo->clause;
+  if (old != clause &&
+      (!old || old->owner_policy != clause->owner_policy ||
+       !equal_operand_model(old->operand_model, clause->operand_model) ||
+       !equal_operand_bytes(
+           (sg_effect_operand_bytes_t){old->setting_value,
+                                       old->setting_value_length},
+           (sg_effect_operand_bytes_t){clause->setting_value,
+                                       clause->setting_value_length}))) {
+    memo->clause = clause;
+    memset(memo->owner, 0, subjects->graph->node_count * sizeof(*memo->owner));
+  }
+  if (memo->owner[owner].evidence == SETTING_UNTESTED)
+    memo->owner[owner] =
+        observe_declared_setting(node, clause, storage, error, subjects);
+  return memo->owner[owner];
 }
 
 typedef struct {
@@ -3793,6 +3816,44 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
   }
   return SG_OK;
+}
+
+/* All declared-setting policies observe the same ordered reachable-owner
+ * census and the same exact argv/shape proof. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_declared_setting(const sg_effect_step_t *step,
+                          const env_flow_context_t *ctx,
+                          command_subject_index_t *subjects,
+                          setting_projection_memo_t *memo, uint32_t *visits,
+                          sg_effect_result_t *best, int *rank, bool *decided) {
+  operand_storage_t storage;
+  const shell_dep_graph_t *graph = ctx->graph;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(ctx->reachable, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    setting_projection_t projection = memoized_declared_setting(
+        memo, &step->rule.first, node, owner, &storage, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    fact_truth_t violation = requirement_violation(
+        projection.subject, setting_satisfies(projection.evidence));
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
 }
 
 /* Return the selected literal document, or NULL when an opaque or absent
@@ -7301,6 +7362,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   background_output_memo_t background_outputs = {0};
   argv_property_memo_t data_form = {0};
+  setting_projection_memo_t declared_setting;
+  declared_setting.clause = NULL;
   file_projection_cache_t file_cache;
   file_cache.model = NULL;
   pipe_endpoint_index_t pipes;
@@ -7604,13 +7667,18 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
-    if (queries & SG_FLOW_UNARY_ENV) {
+    if (queries & (SG_FLOW_UNARY_ENV | SG_FLOW_DECLARED_SETTING)) {
       bool decided = false;
       env_flow_context_t context = {graph, modeled ? &flow : NULL,
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
-      error = eval_required_env(step, &context, &env_prefix, &subjects, &visits,
-                                &best, &rank, &decided);
+      if (queries & SG_FLOW_DECLARED_SETTING)
+        error =
+            eval_declared_setting(step, &context, &subjects, &declared_setting,
+                                  &visits, &best, &rank, &decided);
+      else
+        error = eval_required_env(step, &context, &env_prefix, &subjects,
+                                  &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
