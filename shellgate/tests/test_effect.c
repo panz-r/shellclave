@@ -4604,6 +4604,24 @@ static void test_effective_environment_precedence(void) {
       "export PRIMARY='' FALLBACK='' THIRD=on LAST=off && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60111);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  enum { many_count = 5000 };
+  sg_effect_rule_t *many = malloc(many_count * sizeof(*many));
+  CHECK(many);
+  static const char changed[] = "PRIMARY:FALLBACK:THIRD:LAST=off";
+  for (size_t j = 0; j < many_count; ++j) {
+    many[j] = pair[0];
+    many[j].id = 61000u + j;
+  }
+  many[many_count - 1].first.environment_precedence = changed;
+  many[many_count - 1].first.environment_precedence_length =
+      sizeof(changed) - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, many_count) == SG_OK);
+  free(many);
+  check_with_limits(
+      gate,
+      "unset -v PRIMARY FALLBACK THIRD && export LAST=on && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 61000u + many_count - 1u);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
