@@ -38399,6 +38399,15 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   return dep_arithmetic_operand(word->start + start, length, parameter);
 }
 
+static SHELL_NONNULL(1, 2) uint32_t
+    dep_sair_read_detail(const shell_word_fragment_view_t *fragment,
+                         const dep_loop_parameter_t *parameter) {
+  return fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER && !parameter->op &&
+                 dep_loop_parameter_name_allowed(parameter)
+             ? SHELL_SAIR_READ_COPY
+             : 0;
+}
+
 static shell_dep_error_t dep_sair_word_reads(const char *source,
                                              const dep_token_t *word,
                                              uint32_t ordinal,
@@ -38423,6 +38432,7 @@ static shell_dep_error_t dep_sair_word_reads(const char *source,
             .before_ordinal = ordinal,
             .source_offset = (uint32_t)(word->start - source + fragment.start),
             .source_length = (uint32_t)(fragment.after - fragment.start),
+            .detail = dep_sair_read_detail(&fragment, &parameter),
             .value = name,
             .value_len = (uint32_t)parameter.name_logical_length});
     if (status != SHELL_DEP_OK)
@@ -50505,7 +50515,7 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
   } read_name_t;
   struct {
     read_name_t parameter;
-    uint32_t source_offset, source_length;
+    uint32_t source_offset, source_length, detail;
   } expected[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t count = 0;
   shell_word_fragment_scan_t scan = {0};
@@ -50525,6 +50535,7 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
     expected[count].source_offset =
         value->source_offset + (uint32_t)fragment.start;
     expected[count].source_length = (uint32_t)(fragment.after - fragment.start);
+    expected[count].detail = dep_sair_read_detail(&fragment, &parameter);
     ++count;
   }
   if (composition < count)
@@ -50538,7 +50549,8 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
     if (op->kind != SHELL_SAIR_SCALAR_READ ||
         op->before_ordinal != value->before_ordinal ||
         op->source_offset != expected[j].source_offset ||
-        op->source_length != expected[j].source_length || !op->value ||
+        op->source_length != expected[j].source_length ||
+        op->detail != expected[j].detail || !op->value ||
         op->value_len != parameter->name_logical_length ||
         !shell_source_work_charge(parameter->name_length))
       return false;
@@ -50642,7 +50654,7 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
         return false;
       const shell_dep_doc_t *doc = &g->nodes[edge->from].doc;
       const shell_sair_operation_t *read = &g->sair_operations[cursor++];
-      if (read->kind != SHELL_SAIR_SCALAR_READ ||
+      if (read->kind != SHELL_SAIR_SCALAR_READ || read->detail ||
           read->before_ordinal != command->before_ordinal ||
           read->source_offset != command->source_offset ||
           read->source_length != command->source_length ||
@@ -51779,7 +51791,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok = false;
     switch (op->kind) {
     case SHELL_SAIR_SCALAR_READ:
-      ok &= !op->index && !op->detail;
+      ok &= !op->index && op->detail <= SHELL_SAIR_READ_COPY;
       break;
     case SHELL_SAIR_VALUE_COMPOSITION: {
       dep_sair_selector_t selector;

@@ -1324,6 +1324,10 @@ typedef enum {
   SHELL_SAIR_TRANSFER_CONTINUE,
 } shell_sair_transfer_kind_t;
 
+/* SCALAR_READ detail: the modeled expansion contributes the ordinary scalar
+ * unchanged. Zero records a read but does not attribute bytes to it. */
+enum { SHELL_SAIR_READ_COPY = 1u };
+
 typedef struct {
   shell_sair_operation_kind_t kind;
   uint32_t before_ordinal;
@@ -1336,8 +1340,10 @@ typedef struct {
    * BRANCH_SELECTION: selected list start; LOOP_TRANSFER: owning loop
    * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
-   * are zero. SCALAR_READ uses value/value_len for the logical name (not
-   * its contents); reads of predicates mirror their graph ENV_READ inventory.
+   * are zero except SCALAR_READ detail (SHELL_SAIR_READ_COPY on a plain
+   * ordinary parameter expansion). SCALAR_READ uses value/value_len for the
+   * logical name, not contents; predicate reads mirror graph ENV_READ and
+   * never carry copy evidence.
    * VALUE_COMPOSITION records the derived value or its precision. Its
    * detail is one plus the assignment index for a consumed dynamic for-list
    * snapshot, otherwise zero. The observation precedes the binding;

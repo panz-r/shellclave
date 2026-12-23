@@ -30777,6 +30777,14 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(original[read].detail == SHELL_SAIR_READ_COPY);
+  operations[read] = original[read];
+  operations[read].detail = 0;
+  graph.sair_operations = operations;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  operations[read].detail = SHELL_SAIR_READ_COPY + 1u;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
   /* A snapshot names a binding occurrence, not merely equal bytes or the
    * same lexical list word in a different visit. */
   uint32_t first = UINT32_MAX, last = UINT32_MAX, links = 0;
@@ -39900,6 +39908,7 @@ TEST(loop_predicate_read_publication_scaling) {
       const shell_sair_operation_t *op = &graph.sair_operations[i];
       if (op->kind == SHELL_SAIR_SCALAR_READ) {
         ASSERT(op->before_ordinal == 1);
+        ASSERT(!op->detail);
         ASSERT(op->value_len == 1 && op->value[0] == (reads % 2 ? 'y' : 'x'));
         ++reads;
       } else if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
@@ -39909,6 +39918,23 @@ TEST(loop_predicate_read_publication_scaling) {
     }
     ASSERT(reads == 2 * count && commands == count);
     ASSERT(shell_dep_graph_validate(&graph).valid);
+    if (count == 8u) {
+      shell_sair_operation_t *forged =
+          malloc(graph.sair_operation_count * sizeof(*forged));
+      ASSERT(forged);
+      const shell_sair_operation_t *original = graph.sair_operations;
+      memcpy(forged, original, graph.sair_operation_count * sizeof(*forged));
+      uint32_t first = 0;
+      while (first < graph.sair_operation_count &&
+             original[first].kind != SHELL_SAIR_SCALAR_READ)
+        ++first;
+      ASSERT(first < graph.sair_operation_count);
+      forged[first].detail = SHELL_SAIR_READ_COPY;
+      graph.sair_operations = forged;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.sair_operations = original;
+      free(forged);
+    }
   }
   pass_count++;
 }
