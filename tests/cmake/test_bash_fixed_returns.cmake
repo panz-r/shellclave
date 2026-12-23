@@ -201,4 +201,8 @@ check_return(0 FALSE "printf version >fresh-skipped; false && : >fresh-skipped 1
 check_return(0 FALSE "printf old >budget-log; : >budget-log >budget-receipt 1>&-; [[ -e budget-log && ! -s budget-log && -e budget-receipt ]]")
 check_return(0 FALSE "if false; then : >budget-left; else : >budget-right; fi; [[ ! -e budget-left && -e budget-right ]]")
 check_return(0 TRUE ": >budget-partial >missing-dir/budget-fail || :; [[ -e budget-partial ]]")
+
+# Separate pathname occurrences remain observable even after replacement.
+check_return(0 FALSE "printf old >scope-first; printf final >scope-first >scope-second; [[ -e scope-first && ! -s scope-first && $(<scope-second) == final ]]")
+check_return(0 FALSE "if false; then : >scope-skipped; else : >scope-reached >scope-other; fi; [[ ! -e scope-skipped && -e scope-reached && -e scope-other ]]")
 file(REMOVE_RECURSE "${fixture}")

@@ -7911,6 +7911,65 @@ static void test_scoped_output_attempt_limit(void) {
        j < sizeof sequential_unproved / sizeof *sequential_unproved; ++j)
     check_with_limits(gate, sequential_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4824);
+
+  const char *branch_covered[] = {"if probe; then : >a >b; else : >a >b; fi",
+                                  "if probe; then : >a; else : >b; fi; : >c"};
+  for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
+    check_with_limits(gate, branch_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *branch_unproved[] = {
+      "if probe; then : >a >b; else : >c; fi; : >a",
+      "if probe; then : >a; else : >b; fi; : >b"};
+  for (size_t j = 0; j < sizeof branch_unproved / sizeof *branch_unproved; ++j)
+    check_with_limits(gate, branch_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4824);
+
+  const char *combined_covered[] = {": &>a &>b", ": &>>a 2>&- >b"};
+  for (size_t j = 0; j < sizeof combined_covered / sizeof *combined_covered;
+       ++j)
+    check_with_limits(gate, combined_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *combined_unproved[] = {": &>a &>b &>a", ": >a 2>a >b"};
+  for (size_t j = 0; j < sizeof combined_unproved / sizeof *combined_unproved;
+       ++j)
+    check_with_limits(gate, combined_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4824);
+
+  const char *alias_covered[] = {": >/project/a >aa; : >other/a",
+                                 ": >./a >/elsewhere/a"};
+  for (size_t j = 0; j < sizeof alias_covered / sizeof *alias_covered; ++j)
+    check_with_limits(gate, alias_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *alias_unproved[] = {": >a >/project/./a",
+                                  ": >/project/a; : >./a"};
+  for (size_t j = 0; j < sizeof alias_unproved / sizeof *alias_unproved; ++j)
+    check_with_limits(gate, alias_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4824);
+
+  sg_effect_rule_t inside = rule;
+  inside.first.path = "/project/tree";
+  inside.first.path_length = sizeof("/project/tree") - 1u;
+  inside.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &inside, 1) == SG_OK);
+  check_with_limits(gate, ": >tree/a >tree/b >trees/a >trees/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >tree/a >tree/b; : >tree/./a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
+  check_with_limits(gate, ": >tree >tree", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t outside = inside;
+  outside.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &outside, 1) == SG_OK);
+  check_with_limits(gate, ": >tree/a >tree/a >trees/a >trees/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >tree/a >trees/a; : >trees/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
