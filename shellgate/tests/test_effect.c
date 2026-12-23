@@ -13894,6 +13894,58 @@ static void test_declared_deadline_operand(void) {
   check(gate, "false && deadline_fixture --seconds 31 build",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  /* Adjacent rules share invocation facts, not a result for a different
+   * interval. Reverse which end supplies the distinguishing bound. */
+  rules[1] = rules[0];
+  rules[1].id = 4893;
+  rules[1].first.maximum_decimal = 29;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "deadline_fixture --seconds 30 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4893);
+  rules[1].first.maximum_decimal = 30;
+  rules[1].first.minimum_decimal = 2;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "deadline_fixture --seconds 1 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+  rules[1].first.minimum_decimal = 31;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
+  check(gate, "deadline_fixture --seconds 1 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+
+  rules[0].first.maximum_decimal = SIZE_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  char large[128];
+  CHECK(snprintf(large, sizeof(large), "deadline_fixture --seconds %zu build",
+                 SIZE_MAX) > 0);
+  check(gate, large, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(snprintf(large, sizeof(large), "deadline_fixture --seconds %zu0 build",
+                 SIZE_MAX) > 0);
+  check(gate, large, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4892);
+  rules[0].first.maximum_decimal = 30;
+
+  model.argument = 1;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("--seconds=");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds=09 build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds=90 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --other=9 build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+
+  field_resolution_t fields = {.argv = "12:--seconds=30,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, "deadline_fixture $fields build", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "12:--seconds=31,";
+  check_source_fields(gate, "deadline_fixture $fields build", buffer, bytes,
+                      SG_EFFECT_MATCH, 4892);
+  free(buffer);
+
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);
