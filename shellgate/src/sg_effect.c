@@ -85,6 +85,7 @@ static bool destination_kind(sg_effect_kind_t kind) {
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
+         kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
 }
@@ -271,6 +272,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
            !c->required_umask;
+  if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
+    return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
+           !c->operand_model->operand_prefix.length &&
+           !c->operand_model->no_file.length &&
+           !c->operand_model->unresolved_prefix.length;
   if (c->peer_policy)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
@@ -1328,6 +1334,22 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return truth;
 }
 
+/* Full-argv tests can use the same membership cache whether framing was
+ * needed for the test itself or for an operand projection. A suffix is not
+ * a full invocation and must never populate that cache. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    framed_command_test(const shell_dep_node_t *node, const st_policy_t *policy,
+                        const unsigned char *argv, size_t length,
+                        command_subject_index_t *subjects, sg_error_t *error) {
+  uint8_t *saved = command_membership_slot(subjects, node, policy);
+  if (*saved != EFFECT_SUBJECT_UNTESTED)
+    return (fact_truth_t)*saved;
+  fact_truth_t result = match_effect_argv(policy, argv, length, error);
+  if (*error == SG_OK)
+    *saved = (uint8_t)result;
+  return result;
+}
+
 static bool same_operand_word(const void *p, size_t n,
                               sg_effect_operand_bytes_t word) {
   return word.length && word.length == n && !memcmp(p, word.data, n);
@@ -1513,12 +1535,8 @@ read_modeled_operand(const shell_dep_node_t *node,
   if (!append_effect_word(argv, &cursor, head_value, word, len) ||
       !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
     return true;
-  fact_truth_t shape =
-      *saved == FACT_YES
-          ? FACT_YES
-          : match_effect_argv(model->shape_policy, argv, cursor.used, error);
-  if (*error == SG_OK)
-    *saved = (uint8_t)shape;
+  fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
+                                           cursor.used, subjects, error);
   if (shape == FACT_NO)
     selection->shape = SHAPE_EXCLUDED;
   else if (shape == FACT_YES)
@@ -2683,6 +2701,54 @@ source_origin_requirement(const shell_dep_node_t *node,
                                        error, subjects);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    argv_tail_requirement(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  const shell_dep_word_value_t *head;
+  size_t length;
+  fact_truth_t scope =
+      modeled_operand_scope(node, model, subjects->arguments, storage->data,
+                            sizeof(storage->data), &length, &head);
+  if (scope == FACT_NO)
+    return FACT_NO;
+  if (scope == FACT_UNKNOWN)
+    return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
+                                         FACT_UNKNOWN, error, subjects);
+
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  if (!append_effect_word(argv, &cursor, head, storage->data, length) ||
+      !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
+    return FACT_UNKNOWN;
+  fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
+                                           cursor.used, subjects, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  fact_truth_t proof = FACT_UNKNOWN;
+  if (shape == FACT_YES) {
+    size_t index = operand_slot_for_width(model, cursor.fields);
+    shell_netstring_view_t field;
+    if (index &&
+        framed_operand_view((const char *)argv, cursor.used, index, &field,
+                            NULL) &&
+        field.payload_length)
+      proof =
+          match_effect_argv(clause->peer_policy, field.record,
+                            cursor.used - (size_t)(field.record - argv), error);
+  }
+  if (*error != SG_OK || proof == FACT_YES)
+    return FACT_NO;
+  fact_truth_t subject =
+      clause->owner_policy == model->shape_policy
+          ? shape
+          : framed_command_test(node, clause->owner_policy, argv, cursor.used,
+                                subjects, error);
+  return requirement_violation(subject, proof);
+}
+
 typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
@@ -2696,6 +2762,8 @@ static SHELL_NONNULL(1,
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
+  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
+    return a->peer_policy == b->peer_policy;
   if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
     return true;
   if (a->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
@@ -2727,6 +2795,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t value;
     switch (clause->kind) {
+    case SG_EFFECT_COMMAND_ARGV_TAIL:
+      value = argv_tail_requirement(node, clause, storage, error, subjects);
+      break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
       value = source_fields_requirement(node, clause, storage, error, subjects);
       break;

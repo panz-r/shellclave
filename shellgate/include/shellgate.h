@@ -344,6 +344,13 @@ typedef enum {
    * parameter. This matches direct source references, not credential
    * contents, assignments, aliases or transitive value flow. */
   SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+  /* Unary REQUIRE. A declared direct invocation shape identifies the first
+   * logical field of a helper argv. Apply peer_policy to the exact suffix,
+   * including that field as argv[0]. A rejected suffix matches a violation;
+   * an unproved shape or missing suffix does not pass. This does not resolve
+   * an executable, assert wrapper behavior, launch anything or attribute
+   * caller redirects to the declared helper. */
+  SG_EFFECT_COMMAND_ARGV_TAIL,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -463,7 +470,8 @@ typedef struct {
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
    * file effect owner, or producer of a PIPE edge. Peer selects the
-   * consumer for PIPE edges, or the producer for STDIN_PIPE_FROM.
+   * consumer for PIPE edges, the producer for STDIN_PIPE_FROM, or the
+   * helper argv policy for COMMAND_ARGV_TAIL.
    * Matches exact argv (not wrapper-stripped). Source evaluation can use
    * proven expansion fields; a bare graph cannot recover those fields.
    * Non-command endpoints or unresolved argv are undecidable. */
