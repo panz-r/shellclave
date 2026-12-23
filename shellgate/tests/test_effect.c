@@ -14729,6 +14729,52 @@ static void test_declared_setting_environment_fallback(void) {
   invalid.second.environment_precedence_length = sizeof("PRIMARY:PRIMARY") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "PRIMARY=on verify_layered peer", SG_EFFECT_NO_MATCH, 0, 0);
+  static const char wide[] = "PRIMARY:FALLBACK:THIRD:LAST";
+  pair[0] = rule;
+  pair[0].second.environment_precedence = wide;
+  pair[0].second.environment_precedence_length = sizeof(wide) - 1u;
+  pair[1] = pair[0];
+  pair[1].id = 60122;
+  pair[1].outcome = SG_VERDICT_DENY_ESCALATE;
+  pair[1].first.setting_value = "off";
+  pair[1].first.setting_value_length = sizeof("off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check_with_limits(gate,
+                    "unset -v PRIMARY FALLBACK THIRD && export LAST=on && "
+                    "verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60122);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60122);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  enum { many_count = 5000 };
+  sg_effect_rule_t *many = malloc(many_count * sizeof(*many));
+  CHECK(many);
+  for (size_t j = 0; j < many_count; ++j) {
+    many[j] = pair[0];
+    many[j].id = 62000u + j;
+  }
+  many[many_count - 1].first.setting_value = "off";
+  many[many_count - 1].first.setting_value_length = sizeof("off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, many_count) == SG_OK);
+  free(many);
+  check_with_limits(gate,
+                    "unset -v PRIMARY FALLBACK THIRD && export LAST=on && "
+                    "verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    62000u + many_count - 1u);
+  check(gate, "PRIMARY=unknown verify_layered peer --verify=on",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 62000u + many_count - 1u);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  char owned_profile[] = "PRIMARY:FALLBACK";
+  char owned_value[] = "on";
+  sg_effect_rule_t transient = rule;
+  transient.first.setting_value = owned_value;
+  transient.second.environment_precedence = owned_profile;
+  CHECK(sg_gate_set_effect_rules(gate, &transient, 1) == SG_OK);
+  memset(owned_profile, 0, sizeof owned_profile);
+  memset(owned_value, 0, sizeof owned_value);
+  check(gate, "PRIMARY=on verify_layered peer", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PRIMARY=off verify_layered peer --verify=on", SG_EFFECT_NO_MATCH,
+        0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);
