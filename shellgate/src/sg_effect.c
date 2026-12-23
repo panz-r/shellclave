@@ -1515,9 +1515,12 @@ enum { ORIGIN_REFERENCES = 1u, ORIGIN_LITERAL = 2u };
 typedef struct {
   const sg_effect_operand_model_t *model;
   origin_operand_t selected[SHELL_DEP_MAX_NODES];
+  uint64_t suffix_words[SHELL_DEP_MAX_NODES];
   origin_word_entry_t words[ORIGIN_WORD_SLOTS];
 } source_reference_memo_t;
 
+_Static_assert(SHELL_DEP_MAX_TOKENS <= 64u,
+               "a source suffix fits a packed token set");
 _Static_assert(ORIGIN_WORD_SLOTS >= SHELL_DEP_MAX_TOKENS &&
                    (ORIGIN_WORD_SLOTS & (ORIGIN_WORD_SLOTS - 1u)) == 0,
                "the odd token stride permutes power-of-two cache slots");
@@ -3046,6 +3049,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
     memo->model = model;
     memset(memo->selected, 0,
            subjects->graph->node_count * sizeof(*memo->selected));
+    memset(memo->suffix_words, 0,
+           subjects->graph->node_count * sizeof(*memo->suffix_words));
   }
   size_t owner = (size_t)(node - subjects->graph->nodes);
   origin_operand_t observation = memo->selected[owner];
@@ -3113,12 +3118,24 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
                       command_subject_index_t *subjects) {
   if (!first)
     return FACT_UNKNOWN;
+  size_t owner = (size_t)(node - subjects->graph->nodes);
+  uint64_t *known = &subjects->source_references->suffix_words[owner];
+  if (!*known) {
+    uint64_t mask = 1u;
+    for (uint32_t token = first; token < node->cmd.token_count; ++token) {
+      const shell_dep_word_value_t *value =
+          shell_command_argument_value(node, subjects->arguments, token);
+      /* Exact membership certified every unresolved static word during
+       * framing. Erased words are also irrelevant to the suffix proof. */
+      if (value && value->resolved && value->count)
+        mask |= UINT64_C(1) << token;
+    }
+    *known = mask;
+  }
   fact_truth_t proof = FACT_YES;
-  for (uint32_t token = first; token < node->cmd.token_count; ++token) {
-    const shell_dep_word_value_t *value =
-        shell_command_argument_value(node, subjects->arguments, token);
-    if (!shell_command_certified_field_count(value))
-      continue;
+  for (uint64_t pending = *known & ~UINT64_C(1); pending;
+       pending &= pending - 1u) {
+    uint32_t token = shell_ctz64(pending);
     fact_truth_t next = origin_word_proof(node, token, clause, subjects);
     if (next == FACT_NO)
       return FACT_NO;

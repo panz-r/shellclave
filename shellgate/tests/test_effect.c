@@ -14945,6 +14945,19 @@ static void test_declared_argument_origin_tail(void) {
   check_source_fields(gate,
                       "false || origin_fixture -- first \"$PRIVATE_LABEL\"",
                       buffer, bytes, SG_EFFECT_MATCH, 4910);
+  /* Moving the logical start must invalidate the suffix mask even for the
+   * same command and parser tokens. The selected expansions have different
+   * widths from their source words. */
+  sg_effect_operand_model_t later = model;
+  later.argument = 3;
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[0].first.operand_model = &later;
+  rows[0].id = 4909;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check_source_fields(gate, "origin_fixture -- \"$PRIVATE_LABEL\" clear",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
+  check_source_fields(gate, "origin_fixture -- clear \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4909);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(commands);
