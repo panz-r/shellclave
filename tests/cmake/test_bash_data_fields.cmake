@@ -77,3 +77,21 @@ check_fields("<pre:same><next:same><same><fallback>" [=[
 LABEL}"
   printf '<%s>' pre:"$COPY" "$MIX" "${PRIVATE_LABEL:+same}" "${UNSET:-fallback}"
 ]=])
+
+# Distinguish unset, set-empty and nonempty. These are local byte-value
+# controls; Shellsplit proves origin independently of matching output bytes.
+check_fields("<fallback><fallback><><fallback><same><same>" [=[
+  unset SHELLCLAVE_ORIGIN_SAMPLE
+  printf '<%s>' "${SHELLCLAVE_ORIGIN_SAMPLE-fallback}" "${SHELLCLAVE_ORIGIN_SAMPLE:-fallback}"
+  SHELLCLAVE_ORIGIN_SAMPLE=
+  printf '<%s>' "${SHELLCLAVE_ORIGIN_SAMPLE-fallback}" "${SHELLCLAVE_ORIGIN_SAMPLE:-fallback}"
+  SHELLCLAVE_ORIGIN_SAMPLE=same
+  printf '<%s>' "${SHELLCLAVE_ORIGIN_SAMPLE-fallback}" "${SHELLCLAVE_ORIGIN_SAMPLE:-fallback}"
+]=])
+check_fields("<first><kept>" [=[
+  SAMPLE=kept
+  for SAMPLE in first "${SAMPLE:-fallback}"; do
+    printf '<%s>' "$SAMPLE"
+    SAMPLE=
+  done
+]=])

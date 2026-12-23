@@ -14929,6 +14929,14 @@ static void test_lowered_scalar_copy_origin(void) {
                       "COPY=\"${PRIVATE_LABEL:-fixture}\"; "
                       "origin_fixture \"$COPY\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "origin_fixture \"${PRIVATE_LABEL:-fixture}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=; "
+                      "origin_fixture \"${PRIVATE_LABEL:-fixture}\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
@@ -14977,6 +14985,12 @@ static void test_lowered_scalar_copy_origin(void) {
                       "COPY=\"$PRIVATE_LABEL\"; "
                       "origin_fixture \"$COPY\" |& observe_fixture; done",
                       buffer, bytes, SG_EFFECT_MATCH, 4916);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY-fixture}\" |& observe_fixture; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4916);
   CHECK(result.effect.first_edge != UINT32_MAX);
   check_source_fields(gate,
                       "for run in one; do PRIVATE_LABEL=fixture; "
