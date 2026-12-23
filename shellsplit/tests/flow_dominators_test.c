@@ -6063,6 +6063,10 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("test", "! test present -ef '' && next",
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("test", "if test -e present; then next; else other; fi",
+                        SHELL_DEP_RETURN_UNPROVED, 3, 0, true, true);
+  literal_builtin_route("test", "{ test -e present -o -n fallback; } && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
 }
 
 static void literal_return_preserves_file_observation(void) {
@@ -6096,6 +6100,24 @@ static void literal_return_preserves_file_observation(void) {
                         0, false, true);
   literal_builtin_route("test", "test -t 0", SHELL_DEP_RETURN_UNPROVED, 1, 0,
                         true, true);
+}
+
+static void literal_metadata_unmodeled(void) {
+  static const char *const scripts[] = {
+      "command -- test a -ef b",
+      "test \"$a\" -ef \"$b\"",
+      "test -f \"$name\"",
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  for (size_t i = 0; i < sizeof scripts / sizeof scripts[0]; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(!shell_flow_graph_build(&graph, &flow));
+    CHECK(!flow.point_count);
+  }
 }
 
 static void quiet_option_admission(void) {
@@ -9962,6 +9984,7 @@ int main(void) {
   fixed_builtin_points();
   quiet_option_routes();
   literal_return_preserves_file_observation();
+  literal_metadata_unmodeled();
   quiet_option_admission();
   numeric_umask_facts();
   joined_umask_facts();
