@@ -3847,11 +3847,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t
 /* Start at entry without a produced version. A possibly overwriting
  * invocation invalidates that version; only a proven successful producer
  * is a barrier. A reached consumer on the cut graph still lacks proof. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    freshness_index_t *index, uint32_t *visits, sg_effect_result_t *best,
-    int *rank, command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
+    fresh_file_witness(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       const shell_flow_graph_t *flow,
+                       const shell_flow_command_index_t *commands,
+                       freshness_index_t *index, uint32_t *visits,
+                       uint8_t *owner_out, command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -3884,7 +3886,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
     shell_flow_point_insert(&consumers, i);
   }
   if (candidate == SHELL_FLOW_NO_OWNER)
-    return SG_OK;
+    goto done;
 
   error = freshness_clobbers(graph, flow, commands, &step->rule.first, index,
                              visits);
@@ -3940,9 +3942,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
     witness = flow->points[first].owner;
 
 done:
-  if (witness != SHELL_FLOW_NO_OWNER)
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
-             UINT32_MAX);
+  *owner_out = witness;
   return SG_OK;
 }
 
@@ -5279,12 +5279,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      keyed_route_memo_t *memo, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
-  if (fresh_file_action(step->rule.action) &&
-      (!flow || step->rule.first.path ||
-       (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-        !graph->output_opens_captured)))
-    return eval_fresh_file(step, graph, flow, commands, index, visits, best,
-                           rank, subjects);
   uint8_t witness;
   /* A proof cache hit retains its logical charge, but not a rule result. */
   if (memo->rule && same_keyed_route_rule(memo->rule, &step->rule)) {
@@ -5302,8 +5296,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       break;
     case SG_EFFECT_REQUIRE_FRESH_FILE:
     case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
-      error = keyed_fresh_witness(step, graph, flow, commands, reached, index,
-                                  schedule, visits, &witness, subjects);
+      if (!flow || step->rule.first.path ||
+          (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+           !graph->output_opens_captured))
+        error = fresh_file_witness(step, graph, flow, commands, index, visits,
+                                   &witness, subjects);
+      else
+        error = keyed_fresh_witness(step, graph, flow, commands, reached, index,
+                                    schedule, visits, &witness, subjects);
       break;
     default:
       error = keyed_availability_witness(step, graph, flow, commands, reached,
