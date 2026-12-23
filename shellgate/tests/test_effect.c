@@ -12665,6 +12665,66 @@ static void test_declared_code_literal_origin(void) {
   st_policy_free(commands);
 }
 
+static void test_expanded_code_literal_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("render_fragment label --code * tail");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("render_fragment"),
+      .argument = 3,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4846,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[0].id = 4845;
+  rows[0].action = SG_EFFECT_DENY_IF;
+  rows[0].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rows[0].first.path = "/project/missing";
+  rows[0].first.path_length = sizeof("/project/missing") - 1u;
+  field_resolution_t fields = {.argv = "5:label,6:--code,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  const char literal[] = "render_fragment $fields 'say hi' tail";
+  const char replacement[] = "render_fragment label $fields tail";
+  const char erased[] = "render_fragment label --code $fields 'say hi' tail";
+  size_t size = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  for (unsigned tail = 0; tail < 2; ++tail) {
+    model.from_end = tail != 0;
+    model.argument = tail ? 1 : 3;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned warm = 0; warm < 2; ++warm) {
+      if (warm)
+        CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+      fields.argv = "5:label,6:--code,";
+      check_source_fields(gate, literal, buffer, size, SG_EFFECT_NO_MATCH, 0);
+      fields.argv = "6:--code,6:say hi,";
+      check_source_fields(gate, replacement, buffer, size, SG_EFFECT_UNKNOWN,
+                          4846);
+      fields.argv = NULL;
+      check_source_fields(gate, erased, buffer, size, SG_EFFECT_NO_MATCH, 0);
+    }
+  }
+  CHECK(shell_dep_graph_parse(replacement, sizeof replacement - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t retained;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN && retained.rule_id == 4846);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -13741,6 +13801,7 @@ int main(void) {
   test_expanded_data_argument();
   test_declared_source_fields();
   test_declared_code_literal_origin();
+  test_expanded_code_literal_origin();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();
   test_declared_stdin_classes();

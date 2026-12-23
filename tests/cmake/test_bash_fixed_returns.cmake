@@ -242,4 +242,8 @@ check_return(0 FALSE "set -C; : >|mode-fixture; [[ -e mode-fixture && ! -s mode-
 check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; observed=$(emit 2>diag-stream | { IFS= read -r -d '' x || :; printf '%s' "$x"; }); [[ $observed == json && $(<diag-stream) == diag ]]]=])
 check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; observed=$(emit 2>diag-overridden |& { IFS= read -r -d '' x || :; printf '%s' "$x"; }); [[ $observed == jsondiag && -e diag-overridden && ! -s diag-overridden ]]]=])
 check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; emit >copied-data 2>&1 >new-data; [[ $(<copied-data) == diag && $(<new-data) == json ]]]=])
+# Equal actual argv does not imply equal source origin. An unquoted expansion
+# of two simple fields may take the code-bearing argument position.
+check_return(0 FALSE [=[same() { [[ $# == 3 && $1 == label && $2 == --code && $3 == 'say hi' ]]; }; same label --code 'say hi' && { text='say hi'; same label --code "$text"; }]=])
+check_return(0 FALSE [=[same() { [[ $# == 3 && $1 == label && $2 == --code && $3 == 'say hi' ]]; }; fields='label --code'; same $fields 'say hi' && { unset missing; same label --code $missing 'say hi'; }]=])
 file(REMOVE_RECURSE "${fixture}")
