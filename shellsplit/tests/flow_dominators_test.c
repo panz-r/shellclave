@@ -3911,6 +3911,59 @@ static void lowered_scalar_argument_origin(void) {
   lowered_argument_origins("for run in once; do PRIVATE_LABEL='oké'; "
                            "observe \"${PRIVATE_LABEL:0:2}\"; done",
                            "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=\"${PRIVATE_LABEL:2}\"; "
+      "observe \"$COPY\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
+                           "observe \"${PRIVATE_LABEL: -3:1}\"; observe "
+                           "\"${PRIVATE_LABEL: -8:1}\"; done",
+                           "PRIVATE_LABEL", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
+                           "observe \"${PRIVATE_LABEL:1: -1}\"; observe "
+                           "\"${PRIVATE_LABEL:1: -3}\"; done",
+                           "PRIVATE_LABEL", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=pre:same; "
+                           "COPY=\"${PRIVATE_LABEL#pre:}\"; observe \"$COPY\"; "
+                           "observe \"${PRIVATE_LABEL##*}\"; done",
+                           "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same:tail:end; "
+      "observe \"${PRIVATE_LABEL%%:*}\"; observe \"${PRIVATE_LABEL%%*}\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=aaaa; "
+      "observe \"${PRIVATE_LABEL/a/}\"; observe \"${PRIVATE_LABEL//a/}\"; "
+      "observe \"${PRIVATE_LABEL//a/x}\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=aba; "
+      "observe ${PRIVATE_LABEL//a/}; observe ${PRIVATE_LABEL:1:1}; done",
+      "PRIVATE_LABEL", 3u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
+                           "observe \"literal:${PRIVATE_LABEL##*}\"; "
+                           "observe \"literal:${PRIVATE_LABEL:8}\"; "
+                           "observe \"${PRIVATE_LABEL%%*}:literal\"; done",
+                           "PRIVATE_LABEL", 0u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; LABEL=public; "
+      "observe \"${PRIVATE_LABEL##*}$LABEL\"; "
+      "observe \"${PRIVATE_LABEL%%*}${LABEL:?required}\"; done",
+      "PRIVATE_LABEL", 0u);
+  lowered_argument_origins(
+      "for run in same aaaa aab; do "
+      "PRIVATE_LABEL=$run; observe \"${PRIVATE_LABEL//a/}\"; done",
+      "PRIVATE_LABEL", 5u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=pre; COPY=$PRIVATE_LABEL; "
+      "for ITEM in first \"${COPY#pre}\"; do "
+      "COPY=\"$PRIVATE_LABEL:same\"; observe \"$ITEM\"; done; done",
+      "PRIVATE_LABEL", 0u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=pre:same:tail; COPY=$PRIVATE_LABEL; "
+      "for ITEM in first \"${COPY#pre:}\"; do COPY=literal; "
+      "observe \"${ITEM%:tail}\"; done; done",
+      "PRIVATE_LABEL", 2u);
 }
 
 static void lowered_default_entry_origins(void) {

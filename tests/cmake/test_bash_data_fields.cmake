@@ -131,3 +131,20 @@ check_fields("<prefix:><suffix:><first><ke>" [=[
     SAMPLE=
   done
 ]=])
+
+# A whole removal can retain bytes or yield an empty but present field.
+# These fixtures check value boundaries, not provenance or policy verdicts.
+check_fields("<a><><am><>" [=[
+  SAMPLE=same
+  printf '<%s>' "${SAMPLE: -3:1}" "${SAMPLE: -8:1}" "${SAMPLE:1: -1}" "${SAMPLE:1: -3}"
+]=])
+check_fields("<same:tail><pre:same><literal:><>" [=[
+  SAMPLE=pre:same:tail
+  printf '<%s>' "${SAMPLE#pre:}" "${SAMPLE%:tail}" "literal:${SAMPLE##*}" "${SAMPLE%%*}"
+]=])
+check_fields("<b><><xxxx><L>" [=[
+  SAMPLE=aab
+  printf '<%s>' "${SAMPLE//a/}"
+  SAMPLE=aaaa
+  printf '<%s>' "${SAMPLE//a/}" "${SAMPLE//a/x}" "L${SAMPLE//a/}"
+]=])

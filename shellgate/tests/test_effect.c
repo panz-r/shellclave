@@ -14973,6 +14973,19 @@ static void test_lowered_scalar_copy_origin(void) {
       "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
       "origin_fixture \"safe:${COPY:0:0}\"; done",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY:1:2}\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=pre:fixture; "
+                      "origin_fixture \"${PRIVATE_LABEL#pre:}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=aaa; "
+                      "origin_fixture \"${PRIVATE_LABEL//a/}\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   CHECK(sg_gate_set_reject_mask(gate, slice_mask) == SG_OK);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
@@ -15171,7 +15184,7 @@ static void test_retained_slice_tail_view(void) {
   static const char input[] =
       "for run in once; do PRIVATE_LABEL=same; CLEAN=same; "
       "origin_slice \"${CLEAN:0:1}\" \"${CLEAN: -1}\" "
-      "\"${CLEAN:0:2}\" \"${PRIVATE_LABEL:0:1}\" |& origin_sink; done";
+      "\"${CLEAN:0:2}\" \"${PRIVATE_LABEL/a/}\" |& origin_sink; done";
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
