@@ -4267,6 +4267,66 @@ static void origin_view_stops_before_later_arguments(void) {
   CHECK(bits == shell_flow_scalar_origin_bit(&index, "KEY", 3u));
 }
 
+/* Entry facts give selected lowering several feasible states, despite a
+ * single exact word in the final graph. Only common origins are certified. */
+static void category_origin_check(const char *source, const char *name,
+                                  bool expected) {
+  static const shell_dep_entry_scalar_t entries[] = {
+      {.name = "U", .name_len = 1, .kind = SHELL_DEP_SCALAR_NULLISH},
+      {.name = "V", .name_len = 1, .kind = SHELL_DEP_SCALAR_NULLISH}};
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  CHECK(shell_dep_graph_parse_with_abstract_predicates(
+            source, strlen(source), "/project", &limits, entries, 2, &graph) ==
+        SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  static shell_flow_scalar_origin_event_t events[SHELL_SAIR_MAX_OPERATIONS];
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t binding = shell_flow_scalar_origin_bit(&index, name, strlen(name));
+  CHECK(binding);
+  unsigned seen = 0;
+  for (uint32_t owner = 0; owner < graph.node_count; ++owner) {
+    const shell_dep_node_t *node = &graph.nodes[owner];
+    if (node->type != SHELL_NODE_CMD || node->cmd.token_lens[0] != 7u ||
+        memcmp(node->cmd.tokens[0], "observe", 7u))
+      continue;
+    uint64_t bits = 0;
+    CHECK(shell_flow_scalar_origin_argument(&index, owner, 1, &bits));
+    CHECK(!!(bits & binding) == expected);
+    ++seen;
+  }
+  CHECK(seen);
+}
+
+static void category_origin_certificates(void) {
+  category_origin_check("for run in once; do KEY=prefix:value; "
+                        "observe \"${U+x}${U-x}:${KEY#prefix:}\"; done",
+                        "KEY", true);
+  category_origin_check("for run in once; do KEY=prefix:value; "
+                        "observe \"${U+x}${U-x}:${KEY##*}\"; done",
+                        "KEY", false);
+  category_origin_check(
+      "for run in once; do KEY=prefix:value; "
+      "observe \"${U+x}${U-x}${V+y}${V-y}:${KEY#prefix:}\"; done",
+      "KEY", true);
+  category_origin_check("for run in once; do KEY=prefix:value; "
+                        "observe \"${U+x}${U-x}:${KEY#prefix:}\"; done",
+                        "U", false);
+  category_origin_check("for run in once; do KEY=prefix:value; "
+                        "COPY=\"${U+x}${U-x}:${KEY#prefix:}\"; KEY=none; "
+                        "observe \"$COPY\"; done",
+                        "KEY", true);
+  category_origin_check("for run in once; do KEY=prefix:value; "
+                        "for ITEM in \"${U+x}${U-x}:${KEY#prefix:}\"; do KEY=; "
+                        "observe \"$ITEM\"; done; done",
+                        "KEY", true);
+  category_origin_check("for run in once; do KEY='é'; OTHER='é'; "
+                        "observe \"${U+x}${U-x}:${KEY:0:1}${OTHER:1:1}\"; done",
+                        "OTHER", false);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9696,6 +9756,7 @@ int main(void) {
   lowered_required_entry_only_origin();
   scalar_origin_view_order();
   scalar_origin_view_scan_budget();
+  category_origin_certificates();
   origin_view_stops_before_later_arguments();
   origin_view_collision();
   origin_view_owner_reset();

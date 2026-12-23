@@ -28952,10 +28952,12 @@ static SHELL_NONNULL(1, 2) unsigned dep_category_grid_domain(
   return combinations;
 }
 
+/* The optional fragment intersection starts with all bits set. It is
+ * meaningful only when the caller has accepted the completed grid. */
 static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     const dep_category_axes_t *axes, bool default_ifs, bool case_word,
-    shell_test_category_values_t *values) {
+    shell_test_category_values_t *values, uint16_t *retained) {
   unsigned combinations = dep_category_grid_domain(axes, values);
   for (unsigned pending = values->domain & ((1u << combinations) - 1u); pending;
        pending &= pending - 1u) {
@@ -28979,6 +28981,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
                                     &write) != SHELL_DEP_OK)
       return;
     values->lengths[k] = (uint16_t)plan.payload;
+    if (retained)
+      *retained &= plan.retained_fragments;
     values->states |= 1u << k;
     if (plan.payload)
       values->nonempty |= 1u << k;
@@ -28993,7 +28997,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
 static SHELL_NONNULL(1, 2, 3, 6) bool dep_for_category_locale_values(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     const dep_category_axes_t *axes, bool default_ifs, bool case_word,
-    shell_test_category_values_t *values) {
+    shell_test_category_values_t *values, uint16_t *retained) {
   if (axes->count > SHELL_TEST_CATEGORY_LOCALE_AXES ||
       !dep_word_locale_candidate(word, variables))
     return false;
@@ -29020,6 +29024,8 @@ static SHELL_NONNULL(1, 2, 3, 6) bool dep_for_category_locale_values(
                                       dep_for_copy_composed_field_bytes,
                                       &write) != SHELL_DEP_OK)
         return false;
+      if (retained)
+        *retained &= plan.retained_fragments;
       values->lengths[slot] = (uint16_t)plan.payload;
       nonempty &= plan.payload != 0;
       shell_source_scratch_release(mark);
@@ -29126,16 +29132,19 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   if (!multiple)
     return status;
   shell_test_category_values_t values = {0};
+  uint16_t retained_in_all = UINT16_MAX;
   dep_for_category_values(word, variables, &axes, default_ifs, case_word,
-                          &values);
+                          &values, &retained_in_all);
   unsigned first;
   bool common = dep_category_common_value(&values, &first);
   if (!common && !shell_test_category_complete(&values) &&
       !shell_source_work_exhausted() && !shell_source_structural_exhausted()) {
     values = (shell_test_category_values_t){0};
-    common = dep_for_category_locale_values(word, variables, &axes, default_ifs,
-                                            case_word, &values) &&
-             dep_category_common_value(&values, &first);
+    retained_in_all = UINT16_MAX;
+    common =
+        dep_for_category_locale_values(word, variables, &axes, default_ifs,
+                                       case_word, &values, &retained_in_all) &&
+        dep_category_common_value(&values, &first);
   }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
@@ -29146,8 +29155,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   status = dep_for_plan_categories(
       word, variables, &axes, first, default_ifs, case_word, plan,
       values.locale_paired ? DEP_WORD_BYTES : DEP_WORD_INVARIANT);
-  /* Common complete bytes do not establish which fragment supplied them. */
-  plan->retained_fragments = 0;
+  /* The representative constructs the agreed bytes; only the intersection
+   * of the admitted tuple proofs (and modes) can certify their origins. */
+  plan->retained_fragments = retained_in_all;
   return status;
 }
 
@@ -33164,8 +33174,8 @@ dep_partial_operand(const dep_token_t *word,
                                     variables, constraint->scalar_name.value,
                                     constraint->scalar_name.value_len)},
                                 .categories = {constraint->scalar_states}};
-    dep_for_category_values(word, variables, &axis, true, case_word,
-                            projection);
+    dep_for_category_values(word, variables, &axis, true, case_word, projection,
+                            NULL);
   }
   /* A complete grid may establish totality even if the basic abstraction
    * cannot. An incomplete grid is useful only after the basic abstraction
@@ -33177,7 +33187,8 @@ dep_partial_operand(const dep_token_t *word,
     if (dep_for_category_axes(word, variables, &axes) &&
         (axes.count > 1 || kind == SHELL_DEP_SCALAR_EXACT)) {
       shell_test_category_values_t grid = {0};
-      dep_for_category_values(word, variables, &axes, true, case_word, &grid);
+      dep_for_category_values(word, variables, &axes, true, case_word, &grid,
+                              NULL);
       if (shell_test_category_complete(&grid)) {
         unsigned first;
         if (kind != SHELL_DEP_SCALAR_EXACT ||
@@ -33223,7 +33234,7 @@ dep_partial_operand(const dep_token_t *word,
     shell_test_category_values_t grid = {0};
     if (dep_for_category_axes(word, variables, &axes) &&
         dep_for_category_locale_values(word, variables, &axes, true, case_word,
-                                       &grid)) {
+                                       &grid, NULL)) {
       unsigned first;
       bool safe_data = true;
       for (unsigned k = 0; !case_word && k < SHELL_TEST_CATEGORY_VALUE_COUNT;
@@ -44796,7 +44807,7 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
   shell_test_category_values_t grid = {0};
   if (!dep_for_category_axes(&word, view, &axes))
     return;
-  dep_for_category_values(&word, view, &axes, true, false, &grid);
+  dep_for_category_values(&word, view, &axes, true, false, &grid, NULL);
   if (!shell_test_category_complete(&grid))
     return;
   for (unsigned k = 0; k < SHELL_TEST_CATEGORY_VALUE_COUNT; ++k)
