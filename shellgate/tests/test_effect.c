@@ -13406,6 +13406,35 @@ static void test_declared_last_verification_setting(void) {
   check(gate, "false && transport_fixture node --verify=off",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  expected[0] = 'o';
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].id = 4863;
+  rows[1].first.setting_value = "off";
+  rows[1].first.setting_value_length = sizeof("off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate, "transport_fixture node --verify=on", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4863);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4863);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  field_resolution_t fields = {.argv = "12:--verify=off,11:--verify=on,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char expanded[] = "transport_fixture node $fields";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "11:--verify=on,12:--verify=off,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_MATCH, 4862);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.setting_value_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  model.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  free(buffer);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
