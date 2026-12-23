@@ -1472,10 +1472,16 @@ static inline SHELL_NONNULL(2) bool shell_builtin_word_ansi_byte(
          sink->literal(byte, sink->context);
 }
 
+enum {
+  SHELL_WORD_VISIT_UNQUOTED_DYNAMIC = 1u,
+  SHELL_WORD_VISIT_TEST_TRANSFORMS = 2u,
+  SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS = 4u,
+};
+
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     const char *word, size_t length, shell_source_byte_visitor_t literal,
-    shell_builtin_word_dynamic_fn dynamic, void *context, bool allow_unquoted,
-    shell_builtin_word_process_fn process, bool test_transforms) {
+    shell_builtin_word_dynamic_fn dynamic, void *context, unsigned mode,
+    shell_builtin_word_process_fn process) {
   if (shell_source_resource_error() != SHELL_OK)
     return false;
   char quote = 0;
@@ -1491,6 +1497,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     if (!quote && (byte == '<' || byte == '>')) {
       if (shell_source_probe_empty_process_fragment(word, length, position,
                                                     &empty_after)) {
+        if (mode & SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS)
+          return false;
         position = empty_after;
         start = false;
         continue;
@@ -1542,7 +1550,7 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     if (quote != '\'' &&
         (byte == '`' || shell_source_dollar_has_dynamic_syntax(
                             word, length, position, quote == '"'))) {
-      if (quote != '"' && !allow_unquoted)
+      if (quote != '"' && !(mode & SHELL_WORD_VISIT_UNQUOTED_DYNAMIC))
         return false;
       size_t after = 0, open = 0;
       if (byte == '`') {
@@ -1563,7 +1571,7 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
                                                   &after) ||
             (!shell_builtin_parameter_is_scalar(word + position,
                                                 after - position) &&
-             !(test_transforms && quote == '"' &&
+             !((mode & SHELL_WORD_VISIT_TEST_TRANSFORMS) && quote == '"' &&
                shell_builtin_test_scalar_transform(word + position,
                                                    after - position))))
           return false;
@@ -1615,15 +1623,16 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
     const char *word, size_t length, shell_source_byte_visitor_t literal,
     shell_builtin_word_dynamic_fn dynamic, void *context, bool allow_unquoted,
     shell_builtin_word_process_fn process) {
-  return shell_builtin_visit_word_mode(word, length, literal, dynamic, context,
-                                       allow_unquoted, process, false);
+  return shell_builtin_visit_word_mode(
+      word, length, literal, dynamic, context,
+      allow_unquoted ? SHELL_WORD_VISIT_UNQUOTED_DYNAMIC : 0u, process);
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_test_word(
     const char *word, size_t length, shell_source_byte_visitor_t literal,
     shell_builtin_word_dynamic_fn dynamic, void *context) {
   return shell_builtin_visit_word_mode(word, length, literal, dynamic, context,
-                                       false, NULL, true);
+                                       SHELL_WORD_VISIT_TEST_TRANSFORMS, NULL);
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_single_word(
@@ -1631,6 +1640,16 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_single_word(
     shell_builtin_word_dynamic_fn dynamic, void *context) {
   return shell_builtin_visit_word_impl(word, length, literal, dynamic, context,
                                        false, NULL);
+}
+
+/* Origins must not treat a process substitution as literal data, even
+ * when another evaluator elides an empty body for its restricted grammar. */
+static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_origin_word(
+    const char *word, size_t length, shell_source_byte_visitor_t literal,
+    shell_builtin_word_dynamic_fn dynamic, void *context) {
+  return shell_builtin_visit_word_mode(word, length, literal, dynamic, context,
+                                       SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                       NULL);
 }
 
 #endif
