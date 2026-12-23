@@ -660,7 +660,9 @@ enum {
 };
 
 /* Invocation environment behavior in the supported current-shell CFG.
- * Zero leaves inherited-export facts unproved across invocation. */
+ * Zero leaves inherited-export facts unproved across invocation. With an
+ * operation tag, nonzero name bits cache a single operand's name length;
+ * zero name bits certify a bounded list of operands of that operation. */
 enum {
   SHELL_DEP_ENV_OPAQUE = 0,
   SHELL_DEP_ENV_PRESERVE,

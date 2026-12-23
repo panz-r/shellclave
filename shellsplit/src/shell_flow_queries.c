@@ -1069,8 +1069,8 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
   }
 }
 
-/* Only retained, certified one-name exports reach this projection.
- * Values are decoded once and at most half the intern table can be full. */
+/* Only the selected operand of a certified export reaches this projection.
+ * At most one value per owner is interned; the table is at most half full. */
 static SHELL_NONNULL(1, 4, 5) uint8_t
     flow_env_declare_literal(const shell_dep_cmd_t *cmd, uint32_t i,
                              size_t name_length,
@@ -1126,10 +1126,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
       continue;
     }
     uint16_t operation = effect & ~SHELL_DEP_ENV_NAME_BITS;
-    if (!operation || (effect & SHELL_DEP_ENV_NAME_BITS) != length)
+    if (!operation)
       continue;
-    uint32_t operand = shell_dep_env_operand_index(cmd, operation);
-    if (memcmp(cmd->tokens[operand], name, length))
+    uint32_t operand =
+        shell_dep_env_matching_operand(cmd, operation, name, length);
+    if (operand == cmd->token_count)
       continue;
     actions[owner] = operation == SHELL_DEP_ENV_EXPORT ? SHELL_FLOW_ENV_PRESENT
                                                        : SHELL_FLOW_ENV_ABSENT;

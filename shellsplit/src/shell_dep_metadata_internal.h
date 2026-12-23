@@ -4,6 +4,8 @@
 #include "shell_conditional_internal.h"
 #include "shell_depgraph.h"
 
+#include <string.h>
+
 /* Static setup can track local numeric bindings in two packed access
  * masks. Larger and named descriptors stay outside this certificate. */
 enum { DEP_SETUP_FD_MAX = 9 };
@@ -65,6 +67,31 @@ static inline SHELL_NONNULL(1) uint32_t
 
 /* Keep membership scans bounded independently of argv size. */
 enum { SHELL_DEP_ENV_MAX_OPERANDS = 4 };
+
+/* Look up only the requested name. Lists have already been validated
+ * by lowering; match the identifier boundary without parsing any RHS.
+ * Bash processes duplicate assignments in order, so the last wins. */
+static inline SHELL_NONNULL(1, 3) uint32_t
+    shell_dep_env_matching_operand(const shell_dep_cmd_t *cmd,
+                                   uint16_t operation, const char *name,
+                                   size_t length) {
+  uint32_t first = shell_dep_env_operand_index(cmd, operation);
+  uint16_t cached = cmd->status_env & SHELL_DEP_ENV_NAME_BITS;
+  if (cached)
+    return cached == length && !memcmp(cmd->tokens[first], name, length)
+               ? first
+               : cmd->token_count;
+  for (uint32_t i = cmd->token_count; i-- > first;) {
+    uint32_t size = cmd->token_lens[i];
+    const char *word = cmd->tokens[i];
+    bool exact = operation == SHELL_DEP_ENV_EXPORT
+                     ? length < size && word[length] == '='
+                     : length == size;
+    if (exact && !memcmp(word, name, length))
+      return i;
+  }
+  return cmd->token_count;
+}
 
 /* Assignment edges retain the exact source position of an operand's name.
  * A replay of the builtin parser is unnecessary at the flow boundary. */
