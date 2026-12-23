@@ -4353,6 +4353,53 @@ static void test_effective_launch_environment(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "export VERIFY=on && { probe; publish_fixture; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t empty = rule;
+  empty.first.environment_assignment = "VERIFY=";
+  empty.first.environment_assignment_length = sizeof("VERIFY=") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &empty, 1) == SG_OK);
+  check_with_limits(gate, "export VERIFY='' && publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v VERIFY && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t deny_if = rule;
+  deny_if.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &deny_if, 1) == SG_OK);
+  check_with_limits(gate, "publish_fixture", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[1].id = 60101;
+  pair[1].first.environment_assignment = "VERIFY=off";
+  pair[1].first.environment_assignment_length = sizeof("VERIFY=off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check_with_limits(gate, "export VERIFY=on && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60101);
+  check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t presence[] = {rule, rule};
+  presence[1].id = 60102;
+  presence[1].outcome = SG_VERDICT_DENY_ESCALATE;
+  presence[1].first.kind = SG_EFFECT_COMMAND_ENV_ABSENT;
+  presence[1].first.environment_name = "OTHER";
+  presence[1].first.environment_name_length = sizeof("OTHER") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, presence, 2) == SG_OK);
+  check_with_limits(gate,
+                    "export VERIFY=on && unset -v OTHER && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && export OTHER=yes && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
+  presence[1].first.environment_name = "VERIFY";
+  presence[1].first.environment_name_length = sizeof("VERIFY") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, presence, 2) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then export VERIFY=on; else export VERIFY=off; "
+                    "fi && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
