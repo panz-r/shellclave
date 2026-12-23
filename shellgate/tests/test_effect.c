@@ -10108,6 +10108,51 @@ static void test_exact_open_verification(void) {
                     "verify_path a && { : >a; if probe; then : >./a; fi; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4839);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].id = 4840;
+  paired[1].action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  paired[1].invalidator = NULL;
+  paired[1].second = invalidator;
+  paired[1].second.path = rule.first.path;
+  paired[1].second.path_length = rule.first.path_length;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check_with_limits(gate, "verify_path a && { : >a; change_path a; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && : >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4840);
+  check_with_limits(gate, ": >a; change_path a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.first.path = "a";
+  invalid.first.path_length = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.path = rule.first.path;
+  invalid.second.path_length = rule.first.path_length;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "verify_path b && : >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].outcome = SG_VERDICT_REVIEW;
+  }
+  large[RULES - 1u].outcome = SG_VERDICT_DENY;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate, "verify_path a && : >a >b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path b && : >a >b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
