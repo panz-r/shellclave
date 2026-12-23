@@ -7970,6 +7970,70 @@ static void test_scoped_output_attempt_limit(void) {
   check_with_limits(gate, ": >tree/a >trees/a; : >trees/a", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  const char *setup_covered[] = {"{ : >a; } >b", ": >a <input || : >b"};
+  for (size_t j = 0; j < sizeof setup_covered / sizeof *setup_covered; ++j)
+    check_with_limits(gate, setup_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *setup_unproved[] = {"{ : >a; } >a", ": >a <input || : >a",
+                                  ": >a >b <input; : >b"};
+  for (size_t j = 0; j < sizeof setup_unproved / sizeof *setup_unproved; ++j)
+    check_with_limits(gate, setup_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4824);
+
+  const char *reach_covered[] = {"false && : >a >a; : >a >b",
+                                 "exit 0; : >a >a"};
+  for (size_t j = 0; j < sizeof reach_covered / sizeof *reach_covered; ++j)
+    check_with_limits(gate, reach_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *reach_unproved[] = {": >a || : >a", ": >a && : >b >a"};
+  for (size_t j = 0; j < sizeof reach_unproved / sizeof *reach_unproved; ++j)
+    check_with_limits(gate, reach_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4824);
+
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, ": >>a >>a &>b >a", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, ": >>a &>b >a; : >b", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *private_emit = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.owner_policy = private_emit;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(gate, "emit public >a >a; emit private >a >b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit private >a >b; emit private >b >c", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
+  check_with_limits(gate, "emit \"$mode\" >a >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(private_emit);
+
+  check_with_limits(gate, ": >\"$target\" >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &inside, 1) == SG_OK);
+  check_with_limits(gate, ": >tree/sub/../a >other", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  const char uncaptured[] = ": >a >b";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof uncaptured - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t missing;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 4824 &&
+        missing.first_edge == UINT32_MAX);
+  check_with_limits(gate, uncaptured, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a & : >b", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
