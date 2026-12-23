@@ -12866,7 +12866,8 @@ static SHELL_NONNULL(2) bool dep_option_query_byte(unsigned char byte,
   return true;
 }
 
-/* Query only, never an option transfer. Recognize only operand-free calls.
+/* Query only, never an option transfer. Decode the original static word
+ * once, and use the same pinned namespaces as Bash invocation analysis.
  * All options precede the first operand; after -- a dash starts a name. */
 static SHELL_NONNULL(1, 2) uint8_t
     dep_static_builtin_argv_status(const dep_token_t *target,
@@ -12875,7 +12876,8 @@ static SHELL_NONNULL(1, 2) uint8_t
   uint8_t status = dep_static_command_status(target);
   if (status != DEP_STATUS_EITHER || !dep_token_static_equals(target, "shopt"))
     return status;
-  bool options = true, quiet = false;
+  bool options = true, quiet = false, set_namespace = false;
+  bool has_name = false, any_invalid = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12897,15 +12899,26 @@ static SHELL_NONNULL(1, 2) uint8_t
         char flag = word.head[j];
         if (flag == 'q')
           quiet = true;
-        else if (flag != 'o' && flag != 'p')
+        else if (flag == 'o')
+          set_namespace = true;
+        else if (flag != 'p')
           return DEP_STATUS_EITHER;
       }
       continue;
     }
-    return DEP_STATUS_EITHER;
+    options = false;
+    has_name = true;
+    any_invalid |=
+        word.length > DEP_WORD_HEAD ||
+        !(set_namespace ? shell_bash_set_option_name(word.head, word.length)
+                        : shell_bash_shopt_name(word.head, word.length));
   }
+  if (!quiet)
+    return DEP_STATUS_EITHER;
+  if (any_invalid)
+    return DEP_STATUS_MAY_FAIL;
   /* A quiet query with no names has no output and no failing operand. */
-  return quiet ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_EITHER;
+  return has_name ? DEP_STATUS_EITHER : DEP_STATUS_MAY_SUCCEED;
 }
 
 typedef struct {
