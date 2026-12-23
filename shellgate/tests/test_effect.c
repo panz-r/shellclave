@@ -8034,6 +8034,51 @@ static void test_scoped_output_attempt_limit(void) {
   check_with_limits(gate, uncaptured, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, ": >a & : >b", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 4824);
+
+  check_with_limits(gate, ": >a >b; : >b >c", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4824);
+  sg_effect_result_t keyed_hit =
+      check_with_limits(gate, ": >a >b; : >c >b", &limits, SG_EFFECT_UNKNOWN,
+                        SG_VERDICT_DENY, 4824);
+  const shell_dep_doc_t *offending =
+      &graph.nodes[graph.edges[keyed_hit.first_edge].to].doc;
+  CHECK(offending->path_len == 1u && offending->path[0] == 'b');
+
+  sg_effect_rule_t mixed[] = {inside, outside};
+  mixed[0].id = 4820;
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check_with_limits(gate, ": >tree/a >tree/b >other >other", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
+  check_with_limits(gate, ": >tree/a >tree/a >other >elsewhere", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = inside;
+    large[j].id = 10000u + j;
+    large[j].max_attempts = (uint8_t)(3u + j % 6u);
+  }
+  large[RULES - 1u].max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate, ": >tree/a >tree/b; : >tree/a >tree/c", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(gate, ": >tree/a >tree/b; : >tree/c >tree/d", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t capped = rule;
+  capped.max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &capped, 1) == SG_OK);
+  check_with_limits(gate, "if probe; then : >a >b; else : >a >b; fi; : >a >b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "if probe; then : >a >b; else : >c; fi; : >b >d >b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
