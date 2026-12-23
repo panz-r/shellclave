@@ -14937,6 +14937,28 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in one; do PRIVATE_LABEL=; "
                       "origin_fixture \"${PRIVATE_LABEL:-fixture}\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  static const char required_slice[] =
+      "for run in one; do PRIVATE_LABEL=fixture; "
+      "COPY=\"${PRIVATE_LABEL:?required}\"; origin_fixture \"${COPY:0}\"; done";
+  CHECK(sg_gate_evaluate(gate, required_slice, sizeof required_slice - 1u,
+                         buffer, bytes, &result) == SG_OK);
+  CHECK(result.verdict == SG_VERDICT_REJECT &&
+        result.effect.status == SG_EFFECT_NOT_EVALUATED);
+  const uint32_t slice_mask =
+      SG_REJECT_MASK_DEFAULT & ~(SHELL_FEAT_IF | SHELL_FEAT_CONDITIONALS);
+  CHECK(sg_gate_set_reject_mask(gate, slice_mask & ~SHELL_FEAT_ARITH) == SG_OK);
+  check_source_fields(gate, required_slice, buffer, bytes, SG_EFFECT_MATCH,
+                      4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"${PRIVATE_LABEL/f/f}\"; "
+                      "origin_fixture \"${COPY%*}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "origin_fixture \"${PRIVATE_LABEL:1}\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_reject_mask(gate, slice_mask) == SG_OK);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
@@ -15231,6 +15253,19 @@ static void test_dynamic_for_list_origin(void) {
                       "origin_fixture \"$ITEM\" |& observe_fixture; done; done",
                       buffer, bytes, SG_EFFECT_MATCH, 4918);
   CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; "
+      "for ITEM in \"${PRIVATE_LABEL:?required}\"; do "
+      "origin_fixture \"${ITEM#*}\" |& observe_fixture; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4918);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; "
+      "for ITEM in \"${PRIVATE_LABEL:?required}\"; do "
+      "origin_fixture \"${ITEM#*}\" | observe_fixture; done; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate,
                       "for run in one; do PRIVATE_LABEL=same; "
                       "for ITEM in \"$PRIVATE_LABEL\"; do "
