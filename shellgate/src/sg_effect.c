@@ -56,7 +56,7 @@ typedef struct {
 struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
-  bool setup_umask, file_projection_reuse, exact_environment, source_references;
+  bool setup_umask, file_projection_reuse, exact_environment, source_origins;
   sg_effect_step_t steps[];
 };
 
@@ -1059,7 +1059,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->setup_umask = false;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
-  plan->source_references = false;
+  plan->source_origins = false;
   plan->env_cache_width = 2;
   bool saw_file_requirement = false;
   sg_effect_operand_model_t *model =
@@ -1069,7 +1069,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
-    plan->source_references |= protected_parameter_kind(step->rule.first.kind);
+    plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
+                            literal_source_kind(step->rule.first.kind);
     if (file_requirement_kind(step->rule.first.kind)) {
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
@@ -1506,8 +1507,10 @@ enum { ORIGIN_WORD_SLOTS = SHELL_DEP_MAX_NODES };
 
 typedef struct {
   shell_word_reference_set_t set;
-  uint8_t owner, token, status;
+  uint8_t owner, token, status, checked, literal;
 } origin_word_entry_t;
+
+enum { ORIGIN_REFERENCES = 1u, ORIGIN_LITERAL = 2u };
 
 typedef struct {
   const sg_effect_operand_model_t *model;
@@ -2998,8 +3001,7 @@ static SHELL_NONNULL(1, 2) origin_word_entry_t *origin_word_entry(
   if (entry->token != token || entry->owner != owner) {
     entry->token = (uint8_t)token;
     entry->owner = (uint8_t)owner;
-    entry->status = (uint8_t)shell_word_collect_quoted_references(
-        node->cmd.tokens[token], node->cmd.token_lens[token], &entry->set);
+    entry->checked = 0;
   }
   return entry;
 }
@@ -3007,14 +3009,16 @@ static SHELL_NONNULL(1, 2) origin_word_entry_t *origin_word_entry(
 /* Most words have few directly referenced names. An overflow is not an
  * incomplete list of possible matches: consult the same scanner. */
 static SHELL_NONNULL(1, 2, 4) source_reference_match_t
-    memoized_source_reference(command_subject_index_t *subjects,
-                              const shell_dep_node_t *node, uint32_t token,
-                              const char *name, size_t length) {
-  const origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
-  const char *word = node->cmd.tokens[token];
+    memoized_source_reference(origin_word_entry_t *entry, const char *word,
+                              size_t word_length, const char *name,
+                              size_t length) {
+  if (!(entry->checked & ORIGIN_REFERENCES)) {
+    entry->status = (uint8_t)shell_word_collect_quoted_references(
+        word, word_length, &entry->set);
+    entry->checked |= ORIGIN_REFERENCES;
+  }
   if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW)
-    return shell_word_quoted_scalar_uses(word, node->cmd.token_lens[token],
-                                         name, length)
+    return shell_word_quoted_scalar_uses(word, word_length, name, length)
                ? SOURCE_REFERENCE_MATCH
                : SOURCE_REFERENCE_OTHER;
   const shell_word_reference_set_t *set = &entry->set;
@@ -3075,24 +3079,28 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   size_t word_length = node->cmd.token_lens[token];
   if (value->count != 1u || word_length > EFFECT_ARGV_CAPACITY)
     return FACT_UNKNOWN;
+  origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
-  source_reference_match_t reference =
-      protected_parameter_kind(clause->kind)
-          ? memoized_source_reference(subjects, node, token,
-                                      clause->protected_parameter,
-                                      clause->protected_parameter_length)
-          : SOURCE_REFERENCE_NOT_CLASSIFIED;
-  if (reference == SOURCE_REFERENCE_MATCH)
-    return FACT_NO;
-  if (reference != SOURCE_REFERENCE_NOT_CLASSIFIED)
-    return FACT_UNKNOWN;
-  source_literal_comparison_t comparison = {value, true};
-  size_t decoded;
-  return shell_word_visit_static_argument(
-             word, word_length, source_literal_byte, &comparison, &decoded) &&
-                 comparison.same && decoded == value->first_length
-             ? FACT_YES
-             : FACT_UNKNOWN;
+  if (protected_parameter_kind(clause->kind) &&
+      (!(entry->checked & ORIGIN_LITERAL) || !entry->literal)) {
+    source_reference_match_t reference = memoized_source_reference(
+        entry, word, word_length, clause->protected_parameter,
+        clause->protected_parameter_length);
+    if (reference == SOURCE_REFERENCE_MATCH)
+      return FACT_NO;
+    if (reference == SOURCE_REFERENCE_OTHER)
+      return FACT_UNKNOWN;
+  }
+  if (!(entry->checked & ORIGIN_LITERAL)) {
+    source_literal_comparison_t comparison = {value, true};
+    size_t decoded;
+    entry->literal =
+        shell_word_visit_static_argument(word, word_length, source_literal_byte,
+                                         &comparison, &decoded) &&
+        comparison.same && decoded == value->first_length;
+    entry->checked |= ORIGIN_LITERAL;
+  }
+  return entry->literal ? FACT_YES : FACT_UNKNOWN;
 }
 
 /* The ordinary selector already mapped the first logical field to an
@@ -7589,7 +7597,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   }
   source_reference_memo_t origin_references;
   origin_references.model = NULL;
-  if (plan->source_references)
+  if (plan->source_origins)
     for (size_t i = 0; i < ORIGIN_WORD_SLOTS; ++i)
       origin_references.words[i].token = 0;
   command_subject_index_t subjects = {.graph = graph,
