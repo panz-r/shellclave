@@ -291,6 +291,45 @@ bool shell_word_quoted_scalar_uses(const char *text, size_t length,
 }
 
 typedef struct {
+  const char *text;
+  shell_word_reference_set_t *out;
+  bool overflow;
+} reference_collection_t;
+
+static SHELL_NONNULL(1, 3) void collect_origin_reference(const char *name,
+                                                         size_t length,
+                                                         void *context) {
+  reference_collection_t *collect = context;
+  shell_word_reference_set_t *out = collect->out;
+  if (collect->overflow)
+    return;
+  for (uint8_t i = 0; i < out->count; ++i) {
+    shell_word_reference_span_t old = out->spans[i];
+    if (old.length == length &&
+        !memcmp(collect->text + old.offset, name, length))
+      return;
+  }
+  if (out->count == SHELL_WORD_REFERENCE_SLOTS) {
+    collect->overflow = true;
+    return;
+  }
+  out->spans[out->count++] = (shell_word_reference_span_t){
+      (uint16_t)(name - collect->text), (uint16_t)length};
+}
+
+shell_word_references_status_t
+shell_word_collect_quoted_references(const char *text, size_t length,
+                                     shell_word_reference_set_t *out) {
+  out->count = 0;
+  reference_collection_t collect = {text, out, false};
+  if (!visit_origin_references(text, length, collect_origin_reference,
+                               &collect))
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
+                          : SHELL_WORD_REFERENCES_COMPLETE;
+}
+
+typedef struct {
   char *data;
   size_t used, capacity;
   bool overflow;

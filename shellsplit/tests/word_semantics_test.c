@@ -102,6 +102,28 @@ static void semantics_test_quoted_scalar_provenance(void) {
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
     CHECK(shell_word_quoted_scalar_uses(cases[i].word, strlen(cases[i].word),
                                         "SECRET", 6) == cases[i].uses);
+  static const char refs[] = "tag\"${SECOND}:$FIRST:${SECOND}\"";
+  shell_word_reference_set_t set;
+  CHECK(shell_word_collect_quoted_references(refs, sizeof refs - 1u, &set) ==
+        SHELL_WORD_REFERENCES_COMPLETE);
+  CHECK(set.count == 2);
+  CHECK(set.spans[0].length == 6 &&
+        !memcmp(refs + set.spans[0].offset, "SECOND", 6));
+  CHECK(set.spans[1].length == 5 &&
+        !memcmp(refs + set.spans[1].offset, "FIRST", 5));
+  CHECK(shell_word_collect_quoted_references("'$FIRST'", 8, &set) ==
+        SHELL_WORD_REFERENCES_COMPLETE);
+  CHECK(set.count == 0);
+  static const char wide[] = "\"$A:$B:$C:$D:$E:$F:$G:$H:$SECRET\"";
+  CHECK(shell_word_collect_quoted_references(wide, sizeof wide - 1u, &set) ==
+        SHELL_WORD_REFERENCES_OVERFLOW);
+  CHECK(shell_word_quoted_scalar_uses(wide, sizeof wide - 1u, "SECRET", 6));
+  static const char opaque[] = "\"$A:$B:$C:$D:$E:$F:$G:$H:$SECRET\"*";
+  CHECK(
+      shell_word_collect_quoted_references(opaque, sizeof opaque - 1u, &set) ==
+      SHELL_WORD_REFERENCES_UNPROVED);
+  CHECK(
+      !shell_word_quoted_scalar_uses(opaque, sizeof opaque - 1u, "SECRET", 6));
   const char *name;
   size_t len;
   CHECK(shell_word_quoted_named_parameter("\"${SECRET}\"", 11, &name, &len));

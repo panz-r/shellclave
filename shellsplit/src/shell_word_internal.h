@@ -114,6 +114,29 @@ bool shell_word_quoted_named_parameter(const char *text, size_t length,
  * quotes can surround it. Every dynamic fragment must be an ordinary
  * double-quoted named reference. No-match does not prove independence.
  * Text and name are immutable spans; no binding or value is evaluated. */
+enum { SHELL_WORD_REFERENCE_SLOTS = 8 };
+typedef struct {
+  uint16_t offset, length;
+} shell_word_reference_span_t;
+typedef struct {
+  shell_word_reference_span_t spans[SHELL_WORD_REFERENCE_SLOTS];
+  uint8_t count;
+} shell_word_reference_set_t;
+typedef enum {
+  SHELL_WORD_REFERENCES_UNPROVED,
+  SHELL_WORD_REFERENCES_COMPLETE,
+  SHELL_WORD_REFERENCES_OVERFLOW,
+} shell_word_references_status_t;
+
+/* Same origin alphabet as above. The parser word is at most UINT16_MAX
+ * bytes long. Collect distinct names as offsets into that word, in
+ * first-occurrence order. Out may be read only on COMPLETE. OVERFLOW
+ * means the word passed the grammar but the bounded summary did not fit. */
+shell_word_references_status_t
+shell_word_collect_quoted_references(const char *text, size_t length,
+                                     shell_word_reference_set_t *out)
+    SHELL_NONNULL(1, 3);
+
 bool shell_word_quoted_scalar_uses(const char *text, size_t length,
                                    const char *name, size_t name_length)
     SHELL_NONNULL(1, 3);
