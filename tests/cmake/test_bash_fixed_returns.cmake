@@ -251,4 +251,9 @@ check_return(0 FALSE [=[same() { [[ $# == 3 && $1 == label && $2 == --code && $3
 check_return(0 FALSE "ulimit -S -t 7 && [[ $(ulimit -S -t) == 7 ]]")
 check_return(0 FALSE "ulimit -S -t 7 && { (ulimit -S -t 3) && [[ $(ulimit -S -t) == 7 ]]; }")
 check_return(0 TRUE "ulimit -S -t 7 && { ulimit -S -t 3 <missing-dir/no-input || [[ $(ulimit -S -t) == 7 ]]; }")
+# Soft descriptor and CPU limits are independent. Mutate limits only in
+# these reference-shell subprocesses, not in the driving environment.
+check_return(0 FALSE "ulimit -S -n 64 && ulimit -S -t 7 && [[ $(ulimit -S -n) == 64 && $(ulimit -S -t) == 7 ]]")
+check_return(0 FALSE "ulimit -S -t 7 && ulimit -S -n 64 && [[ $(ulimit -S -n) == 64 && $(ulimit -S -t) == 7 ]]")
+check_return(0 TRUE "ulimit -S -n 64 && { ulimit -S -n 32 <missing-dir/no-input || [[ $(ulimit -S -n) == 64 ]]; }")
 file(REMOVE_RECURSE "${fixture}")
