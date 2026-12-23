@@ -2455,6 +2455,42 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
   return event ? event->inherited : 0;
 }
 
+/* Resolve every distinct name at most once, using the same latest event
+ * for its value state and its transitive ancestry. An unconditional name
+ * without any copied version still avoids the history search. */
+static SHELL_NONNULL(1) uint64_t
+    scalar_origin_argument_reads(const shell_flow_scalar_origin_index_t *index,
+                                 uint32_t composition, uint32_t ordinal) {
+  scalar_origin_reads_t reads =
+      scalar_origin_composition_reads(index, composition);
+  uint64_t guarded = (reads.if_set | reads.if_nonempty) & ~reads.copies;
+  uint64_t pending = guarded | (reads.copies & index->copied_variables);
+  uint64_t origins = reads.copies;
+  for (; pending; pending &= pending - 1u) {
+    unsigned v = shell_ctz64(pending);
+    uint64_t bit = UINT64_C(1) << v;
+    const shell_flow_scalar_origin_event_t *event =
+        scalar_origin_latest(index, v, ordinal);
+    if (guarded & bit) {
+      unsigned state =
+          event
+              ? SCALAR_ORIGIN_SET |
+                    (index->dep->scalar_assignments[event->assignment].value_len
+                         ? SCALAR_ORIGIN_NONEMPTY
+                         : 0u)
+              : scalar_origin_entry_state(index->dep, v);
+      uint32_t condition = reads.if_set & bit
+                               ? SHELL_SAIR_READ_COPY_IF_SET
+                               : SHELL_SAIR_READ_COPY_IF_NONEMPTY;
+      if (!shell_sair_scalar_read_copies(condition, state & SCALAR_ORIGIN_SET,
+                                         state & SCALAR_ORIGIN_NONEMPTY))
+        continue;
+    }
+    origins |= bit | (event ? event->inherited : 0u);
+  }
+  return origins;
+}
+
 bool shell_flow_scalar_origin_argument(
     const shell_flow_scalar_origin_index_t *index, uint32_t owner,
     uint32_t token, uint64_t *origins) {
@@ -2485,12 +2521,7 @@ bool shell_flow_scalar_origin_argument(
           op->source_length != cmd->token_lens[token] ||
           dep->sair_source + op->source_offset != cmd->tokens[token])
         continue;
-      uint64_t names = scalar_origin_composition_reads(index, j).copies;
-      *origins = names;
-      for (; names; names &= names - 1u) {
-        uint64_t one = names & (UINT64_C(0) - names);
-        *origins |= shell_flow_scalar_origin_before(index, one, ordinal);
-      }
+      *origins = scalar_origin_argument_reads(index, j, ordinal);
       return true;
     }
     break;

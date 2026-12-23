@@ -712,6 +712,8 @@ typedef struct {
  * already represents selected branches and reached iterations in execution
  * order; this is not a join across unresolved control flow. Ordinary
  * byte-copy occurrences are read from the validated word observations.
+ * Default expressions contribute only when the reached binding proves
+ * that the input, rather than the fallback operand, was selected.
  * A linked for-list observation contributes before any body write.
  * Other writes clear positive evidence, not the possibility of other
  * origins. No second source interpretation or runtime byte comparison. */

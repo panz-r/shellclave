@@ -3794,6 +3794,76 @@ static void lowered_scalar_argument_origin(void) {
       "for run in once; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
       "observe $COPY; COPY=same; observe $COPY; done",
       "PRIVATE_LABEL", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
+                           "COPY=\"${PRIVATE_LABEL:-same}\"; "
+                           "NEXT=\"${COPY-same}\"; observe \"$NEXT\"; done",
+                           "PRIVATE_LABEL", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=; "
+                           "observe \"prefix:${PRIVATE_LABEL-same}\"; "
+                           "observe \"prefix:${PRIVATE_LABEL:-same}\"; done",
+                           "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; ABSENTISH=; "
+      "observe \"pre:${ABSENTISH:-f}:${PRIVATE_LABEL-same}\"; "
+      "observe \"pre:${PRIVATE_LABEL:-same}:${ABSENTISH-f}\"; done",
+      "PRIVATE_LABEL", 3u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "for COPY in same \"${COPY:-same}\"; do "
+      "observe \"$COPY\"; COPY=; done; done",
+      "PRIVATE_LABEL", 2u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; COPY=; "
+                           "for ITEM in same \"${COPY:-same}\"; do "
+                           "COPY=$PRIVATE_LABEL; observe \"$ITEM\"; done; done",
+                           "PRIVATE_LABEL", 0u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=; COPY=$PRIVATE_LABEL; "
+      "observe \"${COPY:-same}\"; PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "observe \"${COPY:-same}\"; COPY=; observe \"${COPY:-same}\"; done",
+      "PRIVATE_LABEL", 2u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=; "
+      "observe \"p:${PRIVATE_LABEL:-same}:${PRIVATE_LABEL-same}\"; "
+      "observe \"p:${PRIVATE_LABEL:-same}:$PRIVATE_LABEL\"; done",
+      "PRIVATE_LABEL", 3u);
+}
+
+static void lowered_default_entry_origins(void) {
+  static const char source[] =
+      "for run in once; do observe \"a:${KEY-same}\"; "
+      "observe \"b:${KEY:-same}\"; KEY=same; observe \"c:${KEY:-same}\"; done";
+  static shell_dep_graph_t graph;
+  static const char *const values[] = {NULL, "", "same"};
+  for (unsigned k = 0; k < sizeof values / sizeof *values; ++k) {
+    shell_dep_limits_t limits;
+    CHECK(shellsplit_test_dep_limits(NULL, &limits));
+    shell_dep_entry_scalar_t entry = {
+        .name = "KEY",
+        .name_len = 3u,
+        .value = values[k],
+        .value_len = (uint32_t)(values[k] ? strlen(values[k]) : 0u)};
+    CHECK(shell_dep_graph_parse_with_entry_scalars(source, sizeof source - 1u,
+                                                   "/project", &limits, &entry,
+                                                   1, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    shell_flow_scalar_origin_event_t events[2];
+    CHECK(graph.scalar_assignment_count == 2u);
+    shell_flow_scalar_origin_index_t index;
+    shell_flow_scalar_origin_build(&graph, events, &index);
+    uint64_t bit = shell_flow_scalar_origin_bit(&index, "KEY", 3u);
+    CHECK(bit);
+    unsigned seen = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      if (graph.nodes[j].type != SHELL_NODE_CMD)
+        continue;
+      uint64_t origins;
+      CHECK(seen < 3u);
+      CHECK(shell_flow_scalar_origin_argument(&index, j, 1, &origins));
+      CHECK(origins == ((seen == 2u || k > seen) ? bit : 0u));
+      ++seen;
+    }
+    CHECK(seen == 3u);
+  }
 }
 
 static void command_phase_index(void) {
@@ -9221,6 +9291,7 @@ int main(void) {
   lowered_for_list_snapshot_origin();
   nested_for_list_snapshot_origin();
   lowered_scalar_argument_origin();
+  lowered_default_entry_origins();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
