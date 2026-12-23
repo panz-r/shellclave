@@ -6050,9 +6050,22 @@ static void fixed_builtin_skips(void) {
 
 static void fixed_return_omissions(void) {
   static const char *const scripts[] = {
-      "./true",    "command -v true",   "builtin nonexistent",
-      "exec true", "time true",         "false | true",
-      "true &",    "echo \"$(false)\"",
+      ("test -o braceexpand -a -o braceexpand -a -o braceexpand -a -o "
+       "braceexpand -a -o braceexpand -a -o braceexpand"),
+      "test -o braceexpand -a -o nounset",
+      "test -o braceexpand -a -n label",
+      "test -n '-o'",
+      "test -o \"$OPTION\"",
+      "[ ! -o braceexpand ]",
+      "test ! -o braceexpand",
+      "./true",
+      "command -v true",
+      "builtin nonexistent",
+      "exec true",
+      "time true",
+      "false | true",
+      "true &",
+      "echo \"$(false)\"",
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
