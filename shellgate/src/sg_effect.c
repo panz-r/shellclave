@@ -3700,11 +3700,7 @@ typedef struct {
 } file_flow_role_t;
 
 typedef struct {
-  uint8_t owner, document;
-} output_occurrence_t;
-
-typedef struct {
-  output_occurrence_t occurrence[SHELL_DEP_MAX_EDGES];
+  uint16_t edges[SHELL_DEP_MAX_EDGES];
   uint16_t count;
   bool ready;
 } output_census_t;
@@ -3720,12 +3716,24 @@ static SHELL_NONNULL(1, 2) void ensure_output_census(
   out->count = 0;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     effect_fact_t output;
-    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output)) {
-      out->occurrence[out->count++] = (output_occurrence_t){
-          (uint8_t)output.owner, (uint8_t)graph->edges[i].to};
-    }
+    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output))
+      out->edges[out->count++] = (uint16_t)i;
   }
   out->ready = true;
+}
+
+/* A captured pathname open needs its actual setup phase. A write route
+ * by itself instead needs a general command anchor. Distinguish an
+ * omitted phase from one proven unreachable. */
+static SHELL_NONNULL(1, 2) uint8_t
+    freshness_output_phase(const shell_flow_command_index_t *commands,
+                           const shell_dep_edge_t *edge, bool captured) {
+  uint8_t owner = (uint8_t)edge->from;
+  if (captured && edge->type == SHELL_EDGE_FD_OPEN)
+    return commands->setup_status[owner];
+  return shell_flow_command_has_anchor(commands, owner)
+             ? SHELL_FLOW_SETUP_REACHED
+             : SHELL_FLOW_SETUP_UNMODELED;
 }
 
 typedef struct {
@@ -3762,13 +3770,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   index->unanchored = false;
   ensure_output_census(graph, &index->outputs);
   for (uint16_t i = 0; i < index->outputs.count; ++i) {
-    output_occurrence_t output = index->outputs.occurrence[i];
-    if (!shell_flow_owner_contains(&clobber, output.owner) &&
-        path_test(graph, &graph->nodes[output.document].doc, clause) !=
-            FACT_NO) {
-      shell_flow_owner_insert(&clobber, output.owner);
-      index->unanchored |=
-          !shell_flow_command_has_anchor(commands, output.owner);
+    const shell_dep_edge_t *output = &graph->edges[index->outputs.edges[i]];
+    uint8_t owner = (uint8_t)output->from;
+    uint8_t phase =
+        freshness_output_phase(commands, output, graph->output_opens_captured);
+    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+      continue;
+    if ((phase == SHELL_FLOW_SETUP_UNMODELED ||
+         !shell_flow_owner_contains(&clobber, owner)) &&
+        path_test(graph, &graph->nodes[output->to].doc, clause) != FACT_NO) {
+      shell_flow_owner_insert(&clobber, owner);
+      index->unanchored |= phase == SHELL_FLOW_SETUP_UNMODELED;
     }
   }
   /* An open may have changed the path before a later setup failure.
@@ -4683,19 +4695,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
   uint8_t labels[SHELL_DEP_MAX_NODES];
   memset(labels, DOCUMENT_UNREAD, sizeof labels);
   for (uint16_t j = 0; j < census->count; ++j) {
-    output_occurrence_t item = census->occurrence[j];
-    uint8_t label = labels[item.document];
+    const shell_dep_edge_t *item = &graph->edges[census->edges[j]];
+    uint8_t phase =
+        freshness_output_phase(commands, item, graph->output_opens_captured);
+    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+      continue;
+    uint8_t label = labels[item->to];
     if (label == DOCUMENT_UNREAD) {
-      label = classified_file_target(graph, &graph->nodes[item.document].doc,
-                                     keys, false);
-      labels[item.document] = label;
+      label = classified_file_target(graph, &graph->nodes[item->to].doc, keys,
+                                     false);
+      labels[item->to] = label;
     }
     if (!label)
       continue;
-    if (!shell_flow_command_has_anchor(commands, item.owner))
+    if (phase == SHELL_FLOW_SETUP_UNMODELED)
       return false;
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane)
-      writes[plane][item.owner] |=
+      writes[plane][item->from] |=
           route_invalidated_bits(label, 1u + 64u * plane, UINT64_MAX);
   }
   return true;
