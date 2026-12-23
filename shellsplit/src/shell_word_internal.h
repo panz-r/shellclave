@@ -94,6 +94,13 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                                       void *context, size_t *decoded_length)
     SHELL_NONNULL(1, 5);
 
+/* Canonical literal assignment RHS, shared by explicit prefixes and
+ * the inherited environment solver. May read a NULL value only when
+ * length is zero. Refuses dynamic or unsupported assignment contexts. */
+bool shell_word_write_assignment_literal(const char *value, size_t length,
+                                         char *destination, size_t capacity,
+                                         size_t *written) SHELL_NONNULL(3, 5);
+
 /* Match one isolated double-quoted word composed only of an ordinary named
  * scalar reference. On success borrow the contiguous name from text. Does
  * not resolve the binding or accept positional/special names, operators,

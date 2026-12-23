@@ -268,14 +268,10 @@ static SHELL_NONNULL(3) bool literal_prefix_byte(unsigned char byte,
   return true;
 }
 
-bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
-                                        char *destination, size_t capacity,
-                                        size_t *written) {
+bool shell_word_write_assignment_literal(const char *value, size_t length,
+                                         char *destination, size_t capacity,
+                                         size_t *written) {
   *written = 0;
-  if (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND)
-    return false;
-  const char *value = doc->value;
-  size_t length = doc->value_len;
   if (!length)
     return true;
   /* Tilde after a colon and process substitutions can behave differently
@@ -291,6 +287,17 @@ bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
     return false;
   *written = decoded;
   return true;
+}
+
+bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
+                                        char *destination, size_t capacity,
+                                        size_t *written) {
+  if (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) {
+    *written = 0;
+    return false;
+  }
+  return shell_word_write_assignment_literal(doc->value, doc->value_len,
+                                             destination, capacity, written);
 }
 
 shell_process_status_t shell_measure_decoded_word(const char *text,
