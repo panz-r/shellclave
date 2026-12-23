@@ -13828,6 +13828,25 @@ static void test_declared_verification_setting_fallback(void) {
         CHECK(sg_result_deciding_policy(&result).effect_rule_id == id);
     }
   }
+  check(gate, "export VERIFY_DEFAULT=on && verify_fixture peer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4881);
+
+  field_resolution_t fields = {.argv = "11:--verify=on,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char expanded[] = "VERIFY_DEFAULT=off verify_fixture peer $fields";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  fields.argv = "";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_MATCH, 4881);
+  fields.argv = "14:--config=local,";
+  check_source_fields(gate, "VERIFY_DEFAULT=on verify_fixture peer $fields",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4880);
+  free(buffer);
+
   sg_gate_free(gate);
   st_policy_free(setting_shape);
   st_policy_free(commands);
