@@ -87,6 +87,7 @@ typedef enum {
 typedef enum {
   SHELL_FLOW_SOFT_LIMIT_CPU,
   SHELL_FLOW_SOFT_LIMIT_NOFILE,
+  SHELL_FLOW_SOFT_LIMIT_NPROC,
   SHELL_FLOW_SOFT_LIMIT_COUNT,
 } shell_flow_soft_limit_resource_t;
 

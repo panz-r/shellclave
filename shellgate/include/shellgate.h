@@ -391,6 +391,10 @@ typedef enum {
    * all fields from a fixed logical argument index to the end as file
    * operands. No prefixes, sentinels, or from_end selection. */
   SG_EFFECT_COMMAND_FILE_TAIL,
+  /* Unary REQUIRE. Prove an inherited soft process-limit value no higher
+   * than maximum_processes. This is a configured numeric bound, not a count
+   * of running processes or a result from the live kernel. */
+  SG_EFFECT_COMMAND_NPROC_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -463,6 +467,8 @@ typedef struct {
     uint32_t maximum_cpu_seconds;
     /* Inclusive descriptor limit for COMMAND_NOFILE_SOFT_LIMIT. */
     uint32_t maximum_open_descriptors;
+    /* Inclusive process limit for COMMAND_NPROC_SOFT_LIMIT. */
+    uint32_t maximum_processes;
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */

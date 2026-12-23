@@ -133,6 +133,8 @@ soft_limit_resource(sg_effect_kind_t kind) {
     return SHELL_FLOW_SOFT_LIMIT_CPU;
   case SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT:
     return SHELL_FLOW_SOFT_LIMIT_NOFILE;
+  case SG_EFFECT_COMMAND_NPROC_SOFT_LIMIT:
+    return SHELL_FLOW_SOFT_LIMIT_NPROC;
   default:
     return SHELL_FLOW_SOFT_LIMIT_COUNT;
   }

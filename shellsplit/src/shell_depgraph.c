@@ -13213,6 +13213,36 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
   return true;
 }
 
+/* Keep the exact resource spelling distinct from clustered flags:
+ * Bash can interpret bytes after the resource letter as its amount. */
+static SHELL_NONNULL(2) bool dep_ulimit_resource_byte(unsigned char byte,
+                                                      void *context) {
+  unsigned char *selector = context;
+  if (!*selector) {
+    *selector = '-';
+    return byte == '-';
+  }
+  if (*selector != '-' || byte < 'a' || byte > 'z')
+    return false;
+  *selector = byte;
+  return true;
+}
+
+static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
+  static const uint8_t resources[26] = {
+      ['t' - 'a'] = SHELL_FLOW_SOFT_LIMIT_CPU + 1,
+      ['n' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NOFILE + 1,
+      ['u' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NPROC + 1,
+  };
+  unsigned char selector = 0;
+  if (!shell_source_visit_static_argument(
+          word->start, word->len, dep_ulimit_resource_byte, &selector) ||
+      selector < 'a')
+    return SHELL_FLOW_SOFT_LIMIT_COUNT;
+  uint8_t resource = resources[selector - 'a'];
+  return resource ? resource - 1u : SHELL_FLOW_SOFT_LIMIT_COUNT;
+}
+
 /* Only exact single-resource forms get a typed transfer. An opaque
  * invocation can partially mutate a resource, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
@@ -13236,13 +13266,10 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   unsigned mode = soft || hard ? 1u : 0u;
   if (mode == count)
     return opaque;
-  shell_dep_soft_limit_transfer_t result = {0};
-  if (dep_token_static_equals(words[mode], "-t"))
-    result.resource = SHELL_FLOW_SOFT_LIMIT_CPU;
-  else if (dep_token_static_equals(words[mode], "-n"))
-    result.resource = SHELL_FLOW_SOFT_LIMIT_NOFILE;
-  else
+  unsigned resource = dep_ulimit_resource(words[mode]);
+  if (resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
     return opaque;
+  shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
   if (count == mode + 1u)
     return (shell_dep_soft_limit_transfer_t){0};
   if (count != mode + 2u)
@@ -13299,7 +13326,8 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
          dep_token_static_equals(word, "-f") ||
          dep_token_static_equals(word, "-n") ||
          dep_token_static_equals(word, "-s") ||
-         dep_token_static_equals(word, "-t"))) {
+         dep_token_static_equals(word, "-t") ||
+         dep_token_static_equals(word, "-u"))) {
       phase = 1;
       continue;
     }
