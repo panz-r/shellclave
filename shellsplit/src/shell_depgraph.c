@@ -19604,6 +19604,20 @@ static bool dep_route_no_write(dep_route_kind_t kind) {
          kind == DEP_ROUTE_UNAVAILABLE;
 }
 
+/* Device and proc paths might reinterpret the filename as an existing
+ * descriptor. Treat them conservatively instead of promising separation
+ * by mere pathname inequality. The rest is a lexical identity contract. */
+static SHELL_NONNULL(1, 2, 3, 5) bool dep_launch_output_path(
+    const shell_dep_graph_t *graph, const shell_dep_doc_t *doc, char *path,
+    size_t size, shell_dep_file_identity_t *identity) {
+  if (doc->kind != SHELL_DOC_FILE ||
+      !dep_doc_file_identity_write(graph, doc, path, size, identity) ||
+      !identity->absolute || identity->has_parent_component)
+    return false;
+  return strcmp(path, "/dev") && strncmp(path, "/dev/", 5) &&
+         strcmp(path, "/proc") && strncmp(path, "/proc/", 6);
+}
+
 static SHELL_NONNULL(1, 2) uint8_t
     dep_launch_output_pair(const shell_dep_graph_t *graph,
                            const shell_dep_edge_t *edges, uint32_t count,
@@ -19631,7 +19645,17 @@ static SHELL_NONNULL(1, 2) uint8_t
           : NULL;
   if (lhs && lhs == rhs)
     return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
-  return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
+  if ((!lhs && !left_pipe) || (!rhs && !right_pipe))
+    return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
+  char a[4096], b[4096];
+  shell_dep_file_identity_t ai, bi;
+  if ((lhs && !dep_launch_output_path(graph, &lhs->doc, a, sizeof(a), &ai)) ||
+      (rhs && !dep_launch_output_path(graph, &rhs->doc, b, sizeof(b), &bi)))
+    return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
+  return left_pipe || right_pipe || ai.length != bi.length ||
+                 memcmp(a, b, ai.length)
+             ? SHELL_DEP_LAUNCH_OUTPUT_SEPARATE
+             : SHELL_DEP_LAUNCH_OUTPUT_SHARED;
 }
 
 /* Compare alternatives within the same post-setup root. A product within

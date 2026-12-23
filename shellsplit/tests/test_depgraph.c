@@ -9680,6 +9680,48 @@ TEST(test_unused_output_file_setup) {
   pass_count++;
 }
 
+TEST(test_launch_output_relation) {
+  static const struct {
+    const char *source;
+    uint8_t expected;
+  } cases[] = {
+      {"emit", SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN},
+      {"emit 2>&1", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"emit 1>&2", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"emit &>data", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"emit >data 2>./data", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"emit >data 2>diagnostic", SHELL_DEP_LAUNCH_OUTPUT_SEPARATE},
+      {"emit >data 2>&1 >next", SHELL_DEP_LAUNCH_OUTPUT_SEPARATE},
+      {"emit 2>&-", SHELL_DEP_LAUNCH_OUTPUT_SEPARATE},
+      {"emit 2>&1 | receive", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"emit 2>diag |& receive", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"emit 2>diag | receive", SHELL_DEP_LAUNCH_OUTPUT_SEPARATE},
+      {"emit 2>/dev/stdout | receive", SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN},
+      {"emit >data 2>/proc/self/fd/1", SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN},
+      {"emit >data 2>dir/../diagnostic", SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN},
+  };
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_relation = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source;
+    ASSERT(shell_dep_graph_parse(source, strlen(source), "/project", &limits,
+                                 &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    uint8_t actual = graph.nodes[owner].cmd.launch_output_relation;
+    if (actual != cases[j].expected)
+      fprintf(stderr, "output relation for %s: got %u, expected %u\n", source,
+              actual, cases[j].expected);
+    ASSERT(actual == cases[j].expected);
+  }
+  ASSERT(parse("emit >data 2>diagnostic", &graph) == SHELL_DEP_OK);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && !graph.nodes[owner].cmd.launch_output_relation);
+  pass_count++;
+}
+
 TEST(test_path_open_modes) {
   static const struct {
     const char *source;
@@ -42387,6 +42429,7 @@ int main(int argc, char **argv) {
   RUN(redirect_reset_position_paths);
   RUN(test_unused_output_file_setup);
   RUN(test_path_open_modes);
+  RUN(test_launch_output_relation);
   RUN(test_unused_process_descriptor_setup);
   RUN(validation_mixed_word_substitution_kind);
   RUN(single_capture_endpoint_work);

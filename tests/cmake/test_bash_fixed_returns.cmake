@@ -236,4 +236,10 @@ file(WRITE "${fixture}/mode-fixture" "old")
 check_return(0 FALSE ": <>mode-fixture; : >>mode-fixture; [[ $(<mode-fixture) == old ]]")
 check_return(0 TRUE "set -C; : >mode-fixture || :; [[ $(<mode-fixture) == old ]]")
 check_return(0 FALSE "set -C; : >|mode-fixture; [[ -e mode-fixture && ! -s mode-fixture ]]")
+# Inspect the actual streams of a fixed two-output fixture. |& copies
+# stderr after the explicit redirect; a later stdout rebinding cannot
+# change the target that stderr copied earlier.
+check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; observed=$(emit 2>diag-stream | { IFS= read -r -d '' x || :; printf '%s' "$x"; }); [[ $observed == json && $(<diag-stream) == diag ]]]=])
+check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; observed=$(emit 2>diag-overridden |& { IFS= read -r -d '' x || :; printf '%s' "$x"; }); [[ $observed == jsondiag && -e diag-overridden && ! -s diag-overridden ]]]=])
+check_return(0 FALSE [=[emit() { printf json; printf diag >&2; }; emit >copied-data 2>&1 >new-data; [[ $(<copied-data) == diag && $(<new-data) == json ]]]=])
 file(REMOVE_RECURSE "${fixture}")
