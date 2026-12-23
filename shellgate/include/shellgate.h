@@ -386,7 +386,7 @@ typedef enum {
    * targets use the invocation CWD. Unknown paths or parent components do
    * not pass. This does not prove traversal behavior or file containment. */
   SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
-  /* With REQUIRE_DISJOINT_BACKGROUND_OUTPUTS or as the first clause of
+  /* With either disjoint background output action or as the first clause of
    * REQUIRE_FILE_OPERAND_BELOW_ROOT. The admitted direct shape declares
    * all fields from a fixed logical argument index to the end as file
    * operands. No prefixes, sentinels, or from_end selection. */
@@ -819,6 +819,14 @@ typedef enum {
    * lock key to a declared update key, but does not assert lock ownership,
    * acquisition, or filesystem identity. */
   SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS,
+
+  /* Same selectors as REQUIRE_DISJOINT_BACKGROUND_OUTPUTS, also considering
+   * shell-owned FILE opens on those background simple-command owners
+   * (including redirects that are later replaced). With multiple possible
+   * owners, require captured opens and complete bounded setup evidence;
+   * absent or unproved candidate paths do not establish disjointness.
+   * The scope excludes any claim of actual timing, success or file identity. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.

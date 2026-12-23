@@ -457,6 +457,11 @@ static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
          (!a.length || !memcmp(a.data, b.data, a.length));
 }
 
+static bool background_output_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
+}
+
 static bool operand_pair_requirement(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
          action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
@@ -508,7 +513,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
-    if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS)
+    if (background_output_action(r->action))
       return unary_effect_rule(r);
     if (r->action != SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
         r->join != SG_EFFECT_JOIN_OPERANDS ||
@@ -637,7 +642,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
-  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS)
+  if (background_output_action(r->action))
     return first_operand && !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
       r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -993,7 +998,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       plan->setup_umask = true;
     if (plan->setup_umask || output_open_kind(step->rule.first.kind) ||
-        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
+        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
+        step->rule.action ==
+            SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
@@ -4880,6 +4887,7 @@ typedef struct {
   const sg_effect_clause_t *selector;
   fact_truth_t conflict;
   uint32_t first, second;
+  bool captured;
 } background_output_memo_t;
 
 typedef struct {
@@ -4953,23 +4961,82 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   return FACT_YES;
 }
 
+static SHELL_NONNULL(1) void background_open_unproved(
+    background_output_memo_t *memo, uint32_t owner, uint32_t other) {
+  if (memo->conflict == FACT_NO) {
+    memo->first = other;
+    memo->second = owner;
+    memo->conflict = FACT_UNKNOWN;
+  }
+}
+
+/* Inspect captured setup bindings directly, not stdout/stderr use after
+ * setup. No foreground phase is needed for a represented background
+ * overlap. The per-owner certificate makes a filtered/missing capture
+ * distinguishable from a known complete output set. */
+static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t
+    background_open_conflict(const shell_dep_graph_t *graph,
+                             const shell_flow_owner_set_t *selected,
+                             uint32_t first, uint32_t second,
+                             background_paths_t *paths, uint32_t *visits,
+                             background_output_memo_t *memo) {
+  if (!graph->output_opens_captured) {
+    background_open_unproved(memo, second, first);
+    return SG_OK;
+  }
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  uint16_t seen[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    effect_fact_t fact;
+    if (edge->type != SHELL_EDGE_FD_OPEN ||
+        !shell_flow_owner_contains(selected, (uint8_t)edge->from) ||
+        !project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
+      continue;
+    ++seen[fact.owner];
+    fact_truth_t conflict =
+        background_record_path(graph, fact.document, fact.owner, paths, memo);
+    if (conflict == FACT_YES)
+      return SG_OK;
+    if (conflict == FACT_UNKNOWN)
+      background_open_unproved(memo, fact.owner,
+                               fact.owner == first ? second : first);
+  }
+  for (uint32_t owner = 0;
+       memo->conflict == FACT_NO && owner < graph->node_count; ++owner) {
+    if (!shell_flow_owner_contains(selected, (uint8_t)owner))
+      continue;
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    if (cmd->group_depth ||
+        (cmd->has_redirections &&
+         cmd->status_background_path_opens != 1u + seen[owner]))
+      background_open_unproved(memo, owner, owner == first ? second : first);
+  }
+  return SG_OK;
+}
+
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
     background_output_conflict(const shell_dep_graph_t *graph,
                                const sg_effect_clause_t *selector,
-                               command_subject_index_t *subjects,
+                               bool captured, command_subject_index_t *subjects,
                                uint32_t *visits,
                                background_output_memo_t *memo) {
-  if (memo->selector && equal_route_selector(memo->selector, selector))
+  if (memo->selector && memo->captured == captured &&
+      equal_route_selector(memo->selector, selector))
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
   bool multiple = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL;
-  uint32_t first_owner = UINT32_MAX;
+  uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX;
-  *memo = (background_output_memo_t){.selector = selector};
+  shell_flow_owner_set_t selected = {0};
+  *memo =
+      (background_output_memo_t){.selector = selector, .captured = captured};
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -5020,17 +5087,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     }
     if (selection == FACT_NO)
       continue;
-    if (memo->conflict == FACT_NO && first_owner != UINT32_MAX &&
-        (unresolved || first_unknown != UINT32_MAX)) {
-      memo->first = unresolved ? first_owner : first_unknown;
-      memo->second = owner;
-      memo->conflict = FACT_UNKNOWN;
-    }
+    if (captured && selection == FACT_YES)
+      shell_flow_owner_insert(&selected, (uint8_t)owner);
+    if (first_owner != UINT32_MAX &&
+        (unresolved || first_unknown != UINT32_MAX))
+      background_open_unproved(memo, owner,
+                               unresolved ? first_owner : first_unknown);
     if (first_owner == UINT32_MAX)
       first_owner = owner;
+    else if (second_owner == UINT32_MAX)
+      second_owner = owner;
     if (unresolved && first_unknown == UINT32_MAX)
       first_unknown = owner;
   }
+  if (captured && second_owner != UINT32_MAX)
+    return background_open_conflict(graph, &selected, first_owner, second_owner,
+                                    &paths, visits, memo);
   return SG_OK;
 }
 
@@ -7183,9 +7255,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
-    if (step->rule.action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS) {
-      error = background_output_conflict(graph, &step->rule.first, &subjects,
-                                         &visits, &background_outputs);
+    if (background_output_action(step->rule.action)) {
+      bool captured = step->rule.action ==
+                      SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
+      error =
+          background_output_conflict(graph, &step->rule.first, captured,
+                                     &subjects, &visits, &background_outputs);
       if (error != SG_OK)
         return error;
       consider(&best, &rank, step, background_outputs.conflict, UINT32_MAX,
