@@ -12808,6 +12808,82 @@ static void test_expanded_code_literal_origin(void) {
   st_policy_free(shape);
 }
 
+/* A caller supplies exact fields only; these fixtures are inert and no
+ * variable values come from the process environment. */
+static shell_expand_status_t
+resolve_origin_fixture(const shell_expand_word_request_t *request,
+                       const char **argv, size_t *length, void *context) {
+  CHECK(request->purpose == SHELL_EXPAND_WORD_ARGUMENT);
+  (void)context;
+  const char *word = request->source + request->word_offset;
+  size_t n = request->word_length;
+  *argv = "7:fixture,";
+  if (n == sizeof("\"x$PRIVATE_LABEL\"") - 1u &&
+      !memcmp(word, "\"x$PRIVATE_LABEL\"", n))
+    *argv = "8:xfixture,";
+  *length = strlen(*argv);
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void test_protected_argv_parameter(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("record_fixture --label *");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "record_fixture --other *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *shape = command_policy("record_fixture --label *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("record_fixture"),
+      .argument = 2,
+  };
+  char protected[] = "PRIVATE_LABEL";
+  sg_effect_rule_t strict = {
+      .id = 4849,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .protected_parameter = protected,
+                .protected_parameter_length = sizeof(protected) - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  const char direct[] = "record_fixture --label \"$PRIVATE_LABEL\"";
+  const char braced[] = "record_fixture --label \"${PRIVATE_LABEL}\"";
+  const char alternate[] = "record_fixture --label \"$OTHER_LABEL\"";
+  const char composite[] = "record_fixture --label \"x$PRIVATE_LABEL\"";
+  const char literal[] = "record_fixture --label 'fixture'";
+  const char mention[] = "record_fixture --label '$PRIVATE_LABEL'";
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  check(gate, direct, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4849);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  protected[0] = 'X'; /* Installation owns the spelling. */
+  check_source_fields(gate, direct, buffer, bytes, SG_EFFECT_MATCH, 4849);
+  check_source_fields(gate, braced, buffer, bytes, SG_EFFECT_MATCH, 4849);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4849);
+  check_source_fields(gate, literal, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, mention, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, alternate, buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
+  check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
+  check_source_fields(gate, "record_fixture --label $PRIVATE_LABEL", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 4849);
+  check(gate, "false && record_fixture --label \"$PRIVATE_LABEL\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check_source_fields(gate, "record_fixture --other \"$PRIVATE_LABEL\"", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(commands);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -13882,6 +13958,7 @@ int main(void) {
   test_expanded_file_tree();
   test_declared_data_argument();
   test_expanded_data_argument();
+  test_protected_argv_parameter();
   test_declared_source_fields();
   test_declared_code_literal_origin();
   test_expanded_code_literal_origin();
