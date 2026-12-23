@@ -4233,9 +4233,48 @@ typedef struct {
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
 } open_attempt_index_t;
 
-/* Each setup point has one exact lexical identity under the selector, but
- * can represent more than one open. Retain the query's outcome separately
- * from the shared topology and return the owning phase's edge witness. */
+/* Keep the singleton and weighted fast paths for fixed identities. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    exact_open_attempt_edge(const shell_flow_graph_t *flow,
+                            const shell_flow_command_index_t *commands,
+                            const shell_flow_point_set_t *reached,
+                            flow_schedule_cache_t *schedule,
+                            const open_attempt_index_t *memo, uint8_t limit) {
+  uint16_t crossing = SHELL_FLOW_NO_POINT, only = SHELL_FLOW_NO_POINT;
+  bool multiple = false;
+  uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
+  memset(weights, 0, flow->point_count);
+  memset(labels, 0, flow->point_count);
+  for (uint16_t j = 0; j < commands->setup_count; ++j) {
+    uint16_t at = commands->setup[j];
+    unsigned count = memo->weights[flow->points[at].owner];
+    if (!count)
+      continue;
+    if (count > limit) {
+      crossing = at;
+      break;
+    }
+    multiple |= only != SHELL_FLOW_NO_POINT;
+    only = at;
+    weights[at] = (uint8_t)count;
+    labels[at] = 1;
+  }
+  if (crossing == SHELL_FLOW_NO_POINT) {
+    if (multiple) {
+      ensure_flow_schedule(flow, reached, schedule);
+      crossing = shell_flow_weighted_label_attempt_limit(
+          flow, &schedule->value, labels, weights, limit);
+    } else if (route_point_can_repeat(flow, reached, schedule, only)) {
+      crossing = only;
+    }
+  }
+  return crossing == SHELL_FLOW_NO_POINT
+             ? UINT16_MAX
+             : memo->targets.by_owner[flow->points[crossing].owner];
+}
+
+/* Return the selected captured open that crosses the modeled bound.
+ * Cache the result by selector and cap, not by the outcome or rule ID. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     eval_open_attempts(const sg_effect_step_t *step,
                        const shell_dep_graph_t *graph,
@@ -4272,25 +4311,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       return SG_OK;
     unsigned slot = limit - 1u, bit = 1u << slot;
     if (!(memo->known & bit)) {
-      uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
-      memset(weights, 0, flow->point_count);
-      memset(labels, 0, flow->point_count);
-      for (uint16_t j = 0; j < commands->setup_count; ++j) {
-        uint16_t at = commands->setup[j];
-        uint8_t owner = flow->points[at].owner;
-        weights[at] = memo->weights[owner];
-        labels[at] = (uint8_t)(weights[at] != 0);
-      }
-      ensure_flow_schedule(flow, reached, schedule);
-      memo->conflicts[slot] = shell_flow_weighted_label_attempt_limit(
-          flow, &schedule->value, labels, weights, limit);
+      memo->conflicts[slot] = exact_open_attempt_edge(flow, commands, reached,
+                                                      schedule, memo, limit);
       memo->known |= (uint8_t)bit;
     }
-    uint16_t at = memo->conflicts[slot];
-    if (at == SHELL_FLOW_NO_POINT)
+    edge = memo->conflicts[slot];
+    if (edge == UINT16_MAX)
       memo->tightest_proved = limit;
-    else
-      edge = memo->targets.by_owner[flow->points[at].owner];
   }
   if (edge != UINT16_MAX)
     consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
