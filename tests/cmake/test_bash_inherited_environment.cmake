@@ -22,6 +22,29 @@ export VERIFY=o'n'
 [[ $(VERIFY='' read_child "$1") == x: ]]
 (export VERIFY=other)
 [[ $(read_child "$1") == x:on ]]
+export VERIFY=off OTHER_FIXTURE=other VERIFY=o'n'
+[[ $(read_child "$1") == x:on ]]
+[[ $OTHER_FIXTURE == other ]]
+export VERIFY=off OTHER_FIXTURE=value
+export -n OTHER_FIXTURE VERIFY
+[[ $(read_child "$1") == : && $VERIFY == off ]]
+export OTHER_FIXTURE=value VERIFY=on
+unset -v OTHER_FIXTURE VERIFY
+[[ $(read_child "$1") == : && ! ${VERIFY+x} && ! ${OTHER_FIXTURE+x} ]]
+# Neither a not-run builtin nor a partially failed batch is equivalent
+# to a successful transfer of every operand.
+export VERIFY=on
+if export VERIFY=off OTHER_FIXTURE=value 2>/dev/null </dev/null/shellclave-env-fixture; then
+  exit 1
+fi
+[[ $(read_child "$1") == x:on ]]
+readonly LOCKED_FIXTURE=old
+set +e
+export VERIFY=off LOCKED_FIXTURE=new LAST_FIXTURE=done 2>/dev/null
+transfer_status=$?
+set -e
+[[ $transfer_status == 1 ]]
+[[ $(read_child "$1") == x:off && $LOCKED_FIXTURE == old && $LAST_FIXTURE == done ]]
 export -n VERIFY
 [[ $(read_child "$1") == : ]]
 ]=]
