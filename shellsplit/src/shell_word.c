@@ -3,6 +3,7 @@
  * in shell_processor.h; private semantic-value declarations are in
  * shell_word_internal.h, and direct emitters share the inline decoder core. */
 #include "alloc.h"
+#include "shell_builtin_word_internal.h"
 #include "shell_depgraph.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
@@ -228,26 +229,65 @@ bool shell_word_quoted_named_parameter(const char *text, size_t length,
          named_parameter_fragment(text + 1, length - 2, name, name_length);
 }
 
+typedef void (*named_reference_visitor_t)(const char *name, size_t length,
+                                          void *context);
+
+typedef struct {
+  named_reference_visitor_t visit;
+  void *context;
+  bool unproved;
+} named_reference_scan_t;
+
+static bool origin_ignore_literal(unsigned char byte, void *context) {
+  (void)byte;
+  (void)context;
+  return true;
+}
+
+static SHELL_NONNULL(1, 4) void visit_origin_fragment(const char *word,
+                                                      size_t length,
+                                                      bool quoted,
+                                                      void *context) {
+  named_reference_scan_t *scan = context;
+  const char *name;
+  size_t size;
+  if (!quoted || !named_parameter_fragment(word, length, &name, &size)) {
+    scan->unproved = true;
+    return;
+  }
+  scan->visit(name, size, scan->context);
+}
+
+/* Partial visitor output is not evidence unless the complete word passes. */
+static SHELL_NONNULL(1, 3) bool visit_origin_references(
+    const char *text, size_t length, named_reference_visitor_t visitor,
+    void *context) {
+  named_reference_scan_t scan = {visitor, context, false};
+  return shell_builtin_visit_origin_word(text, length, origin_ignore_literal,
+                                         visit_origin_fragment, &scan) &&
+         !scan.unproved;
+}
+
+typedef struct {
+  const char *name;
+  size_t length;
+  bool matched;
+} named_reference_match_t;
+
+static SHELL_NONNULL(1, 3) void match_origin_reference(const char *name,
+                                                       size_t length,
+                                                       void *context) {
+  named_reference_match_t *match = context;
+  match->matched |=
+      length == match->length && !memcmp(name, match->name, length);
+}
+
 bool shell_word_quoted_scalar_uses(const char *text, size_t length,
                                    const char *name, size_t name_length) {
-  if (length < 4 || text[0] != '"' || text[length - 1] != '"')
-    return false;
-  shell_word_fragment_scan_t scan = {
-      .position = 1u, .quote = '"', .stop_at_double_quote_end = true};
-  shell_word_fragment_view_t fragment;
-  bool matched = false;
-  while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
-    const char *ref;
-    size_t ref_length;
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        !named_parameter_fragment(text + fragment.start,
-                                  fragment.after - fragment.start, &ref,
-                                  &ref_length))
-      return false;
-    matched |= name_length == ref_length && !memcmp(name, ref, ref_length);
-  }
-  return matched && scan.position == length && !scan.quote &&
-         shell_source_resource_error() == SHELL_OK;
+  named_reference_match_t match = {name, name_length, false};
+  return visit_origin_references(text, length, match_origin_reference,
+                                 &match) &&
+         match.matched;
 }
 
 typedef struct {

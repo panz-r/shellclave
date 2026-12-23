@@ -109,10 +109,11 @@ bool shell_word_quoted_named_parameter(const char *text, size_t length,
                                        const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);
 
-/* Does this isolated single double-quoted word contain a direct expansion
- * of the supplied ordinary scalar name? Only literal text and exact named
- * scalar references are admitted. No-match does not prove independence.
- * Text and name are immutable byte spans; no values are evaluated. */
+/* Does an isolated parser argument contain a directly quoted reference
+ * to the supplied ordinary scalar name? Literal affixes and concatenated
+ * quotes can surround it. Every dynamic fragment must be an ordinary
+ * double-quoted named reference. No-match does not prove independence.
+ * Text and name are immutable spans; no binding or value is evaluated. */
 bool shell_word_quoted_scalar_uses(const char *text, size_t length,
                                    const char *name, size_t name_length)
     SHELL_NONNULL(1, 3);

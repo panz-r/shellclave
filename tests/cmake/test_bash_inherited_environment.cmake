@@ -57,6 +57,13 @@ export PRIMARY_FIXTURE=off
 [[ $(read_ordered_child "$1") == off ]]
 [[ $(PRIMARY_FIXTURE='' read_ordered_child "$1") == on ]]
 [[ $(PRIMARY_FIXTURE=local read_ordered_child "$1") == local ]]
+# Quoted scalar pieces concatenate into one field even with spaces and
+# wildcard bytes in the variable. Use inert data and inspect only argc/argv.
+(
+  fixture_word='two words *'
+  set -- --label="$fixture_word" tail"$fixture_word"'end'
+  [[ $# == 2 && $1 == '--label=two words *' && $2 == 'tailtwo words *end' ]]
+)
 export -n VERIFY
 [[ $(read_child "$1") == : ]]
 ]=]

@@ -346,8 +346,12 @@ typedef enum {
    * parameter. With REQUIRE, JOIN_OWNER and a PIPE_STDERR_TO_STDIN second
    * clause (consumer peer_policy only), apply the requirement to the same
    * producer on represented direct stderr-to-stdin routes. The producer's
-   * shape declares that this operand can feed diagnostics. No runtime bytes,
-   * arbitrary routes, variable aliases or transitive value flow are inferred.
+   * shape declares that this operand can feed diagnostics. Literal affixes
+   * and concatenated quotes around direct double-quoted references are
+   * admitted when the selected source word contributes a single exact
+   * field. Unsupported fragments and other dynamic origins stay unproved.
+   * No runtime bytes, arbitrary routes, variable aliases or transitive
+   * value flow are inferred.
    */
   SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE. A declared direct invocation shape identifies the first
