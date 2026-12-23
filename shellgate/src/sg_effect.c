@@ -1543,6 +1543,7 @@ _Static_assert(SHELL_DEP_MAX_TOKENS <= UINT8_MAX,
 typedef struct {
   shell_flow_scalar_origin_index_t index;
   shell_flow_scalar_origin_event_t *events;
+  shell_flow_scalar_origin_view_t command_view;
 } scalar_origin_context_t;
 
 typedef struct {
@@ -3074,11 +3075,16 @@ static SHELL_NONNULL(1, 3, 4, 5) bool journal_origin_proof(
   if (!(entry->checked & ORIGIN_JOURNAL_CHECKED)) {
     entry->checked |= ORIGIN_JOURNAL_CHECKED;
     scalar_origin_context_t *origins = subjects->scalar_origins;
-    if (origins && scalar_origin_prepare(origins, subjects->graph, error) &&
-        shell_flow_scalar_origin_argument(
-            &origins->index, (uint32_t)(node - subjects->graph->nodes), token,
-            &entry->inherited))
-      entry->checked |= ORIGIN_JOURNAL_PRESENT;
+    if (origins && scalar_origin_prepare(origins, subjects->graph, error)) {
+      uint32_t owner = (uint32_t)(node - subjects->graph->nodes);
+      if (origins->command_view.owner != owner)
+        shell_flow_scalar_origin_open(&origins->index, owner,
+                                      &origins->command_view);
+      if (shell_flow_scalar_origin_view_argument(&origins->index,
+                                                 &origins->command_view, token,
+                                                 &entry->inherited))
+        entry->checked |= ORIGIN_JOURNAL_PRESENT;
+    }
   }
   return (entry->checked & ORIGIN_JOURNAL_PRESENT) != 0;
 }
@@ -8119,6 +8125,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     return effect_eval(plan, graph, out, arguments, NULL);
   scalar_origin_context_t context;
   context.events = NULL;
+  context.command_view.owner = SHELL_FLOW_NO_OWNER;
   sg_error_t error = effect_eval(plan, graph, out, arguments, &context);
   free(context.events);
   return error;

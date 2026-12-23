@@ -15167,6 +15167,54 @@ static void test_default_origin_history_demand(void) {
   st_policy_free(shape);
 }
 
+static void test_retained_slice_tail_view(void) {
+  static const char input[] =
+      "for run in once; do PRIVATE_LABEL=same; CLEAN=same; "
+      "origin_slice \"${CLEAN:0:1}\" \"${CLEAN: -1}\" "
+      "\"${CLEAN:0:2}\" \"${PRIVATE_LABEL:0:1}\" |& origin_sink; done";
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  st_policy_t *shape = command_policy("origin_slice * * * *");
+  st_policy_t *sink = command_policy("origin_sink");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, sink, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("origin_slice"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 6277,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_PIPE_STDERR_TO_STDIN, .peer_policy = sink},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof input);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  shellsplit_test_source_scan_reset();
+  check_source_fields(gate, input, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_COMMAND_OPEN) == 1u);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN) ==
+        8u);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(sink);
+  st_policy_free(shape);
+}
+
 static void test_dynamic_for_list_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -17150,6 +17198,7 @@ int main(void) {
   test_declared_argument_origin_tail();
   test_lowered_scalar_copy_origin();
   test_default_origin_history_demand();
+  test_retained_slice_tail_view();
   test_dynamic_for_list_origin();
   test_approved_executable_request();
   test_declared_traversal_roots();
