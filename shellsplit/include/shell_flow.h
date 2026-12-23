@@ -685,6 +685,43 @@ bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
                                 uint8_t owner, const char **value,
                                 size_t *length) SHELL_NONNULL(1, 3, 4);
 
+/* Positive provenance in a completed lowered scalar journal. Bits name
+ * Shellsplit's existing variable indices, not values or environment slots. */
+typedef struct {
+  uint64_t inherited;
+  uint16_t assignment;
+} shell_flow_scalar_origin_event_t;
+
+typedef struct {
+  const shell_dep_graph_t *dep;
+  const shell_flow_scalar_origin_event_t *events;
+  const char *names[SHELL_MAX_GROUPS];
+  uint32_t lengths[SHELL_MAX_GROUPS];
+  uint16_t offsets[SHELL_MAX_GROUPS + 1u];
+  uint8_t sorted[SHELL_MAX_GROUPS];
+  uint8_t name_count;
+} shell_flow_scalar_origin_index_t;
+
+/* Build from the successful, unchanged SAIR graph with at least one scalar
+ * assignment. events holds scalar_assignment_count caller-owned entries and
+ * stays live, unchanged along with dep, until this index is retired. Storage
+ * must not overlap. The journal already represents selected branches and
+ * reached iterations in execution order; this is not a join across unresolved
+ * control flow. Only exact ordinary double-quoted copies establish an
+ * inherited name. Other writes clear the positive evidence, not the
+ * possibility of other origins. No reparse or runtime value comparison. */
+void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
+                                    shell_flow_scalar_origin_event_t *events,
+                                    shell_flow_scalar_origin_index_t *out)
+    SHELL_NONNULL(1, 2, 3);
+
+/* Find an existing variable by exact logical spelling. Zero means no index
+ * for that name, not absence at runtime. */
+uint64_t
+shell_flow_scalar_origin_bit(const shell_flow_scalar_origin_index_t *index,
+                             const char *name, size_t length)
+    SHELL_NONNULL(1, 2);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and

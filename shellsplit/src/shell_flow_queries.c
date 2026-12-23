@@ -2226,3 +2226,108 @@ uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
   shell_flow_components_build(graph, reached, &components);
   return shell_flow_label_repeat_components(graph, &components, labels);
 }
+
+_Static_assert(SHELL_MAX_GROUPS <= 64u, "one bit per admitted scalar variable");
+_Static_assert(SHELL_SAIR_MAX_OPERATIONS <= UINT16_MAX,
+               "assignment events fit the compact offset and index types");
+
+static SHELL_NONNULL(1, 3) int scalar_origin_name_compare(
+    const shell_flow_scalar_origin_index_t *index, unsigned variable,
+    const char *name, size_t length) {
+  size_t stored = index->lengths[variable];
+  if (stored != length)
+    return stored < length ? -1 : 1;
+  return memcmp(index->names[variable], name, length);
+}
+
+uint64_t
+shell_flow_scalar_origin_bit(const shell_flow_scalar_origin_index_t *index,
+                             const char *name, size_t length) {
+  unsigned lo = 0, hi = index->name_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    unsigned variable = index->sorted[mid];
+    int cmp = scalar_origin_name_compare(index, variable, name, length);
+    if (!cmp)
+      return UINT64_C(1) << variable;
+    if (cmp < 0)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 3) void scalar_origin_name(
+    shell_flow_scalar_origin_index_t *index, unsigned variable,
+    const char *name, uint32_t length) {
+  index->names[variable] = name;
+  index->lengths[variable] = length;
+  unsigned pos = index->name_count++;
+  while (pos && scalar_origin_name_compare(index, index->sorted[pos - 1u], name,
+                                           length) > 0) {
+    index->sorted[pos] = index->sorted[pos - 1u];
+    --pos;
+  }
+  index->sorted[pos] = (uint8_t)variable;
+}
+
+/* The journal's assignment operation also represents a for binding.
+ * Only an explicit ordinary assignment with the canonical copy spelling
+ * is admitted here, never a loop header or an arbitrary value composition. */
+static SHELL_NONNULL(1, 2, 3) uint64_t
+    scalar_origin_copy_source(const shell_flow_scalar_origin_index_t *index,
+                              const shell_sair_operation_t *op,
+                              const shell_dep_scalar_assignment_t *event) {
+  const char *text = index->dep->sair_source + op->source_offset;
+  uint32_t lhs = event->name_len;
+  if (op->source_length <= lhs || text[lhs] != '=' ||
+      memcmp(text, event->name, lhs))
+    return 0;
+  const char *name;
+  size_t length;
+  if (!shell_word_quoted_named_parameter(
+          text + lhs + 1u, op->source_length - lhs - 1u, &name, &length))
+    return 0;
+  return shell_flow_scalar_origin_bit(index, name, length);
+}
+
+void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
+                                    shell_flow_scalar_origin_event_t *events,
+                                    shell_flow_scalar_origin_index_t *out) {
+  out->dep = dep;
+  out->events = events;
+  out->name_count = 0;
+  memset(out->names, 0, sizeof out->names);
+  memset(out->offsets, 0, sizeof out->offsets);
+  for (uint32_t i = 0; i < dep->entry_scalar_count; ++i) {
+    const shell_dep_entry_scalar_t *entry = &dep->entry_scalars[i];
+    scalar_origin_name(out, i, entry->name, entry->name_len);
+  }
+  for (uint32_t i = 0; i < dep->scalar_assignment_count; ++i) {
+    const shell_dep_scalar_assignment_t *event = &dep->scalar_assignments[i];
+    unsigned v = event->variable_index;
+    if (!out->names[v])
+      scalar_origin_name(out, v, event->name, event->name_len);
+    ++out->offsets[v + 1u];
+  }
+  for (unsigned i = 1; i <= SHELL_MAX_GROUPS; ++i)
+    out->offsets[i] += out->offsets[i - 1u];
+
+  uint16_t next[SHELL_MAX_GROUPS];
+  memcpy(next, out->offsets, sizeof next);
+  uint64_t current[SHELL_MAX_GROUPS] = {0};
+  for (uint32_t i = 0; i < dep->sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &dep->sair_operations[i];
+    if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT)
+      continue;
+    const shell_dep_scalar_assignment_t *event =
+        &dep->scalar_assignments[op->index];
+    unsigned v = event->variable_index;
+    uint64_t copy = scalar_origin_copy_source(out, op, event);
+    uint64_t inherited = copy ? copy | current[shell_ctz64(copy)] : 0;
+    current[v] = inherited;
+    events[next[v]++] = (shell_flow_scalar_origin_event_t){
+        .inherited = inherited, .assignment = (uint16_t)op->index};
+  }
+}

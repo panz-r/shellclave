@@ -3573,6 +3573,29 @@ static void nested_local_predicate(void) {
   }
 }
 
+static void lowered_scalar_history(void) {
+  static const char source[] =
+      "for run in once; do PRIVATE_LABEL=fixture; FIRST=\"$PRIVATE_LABEL\"; "
+      "SECOND=\"${FIRST}\"; observe \"$SECOND\"; "
+      "SECOND=fixture; observe \"$SECOND\"; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(graph.sair_source && graph.scalar_assignment_count);
+  shell_flow_scalar_origin_event_t *events =
+      malloc(graph.scalar_assignment_count * sizeof(*events));
+  CHECK(events);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t secret = shell_flow_scalar_origin_bit(&index, "PRIVATE_LABEL", 13u);
+  uint64_t first = shell_flow_scalar_origin_bit(&index, "FIRST", 5u);
+  uint64_t second = shell_flow_scalar_origin_bit(&index, "SECOND", 6u);
+  CHECK(secret && first && second && !(first & second) && !(first & secret) &&
+        !(second & secret));
+  CHECK(!shell_flow_scalar_origin_bit(&index, "FIRST_", 6u));
+  free(events);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -8993,6 +9016,7 @@ int main(void) {
   replacement_routes();
   compact_routes();
   command_phase_index();
+  lowered_scalar_history();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
