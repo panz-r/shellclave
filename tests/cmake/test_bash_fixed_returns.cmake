@@ -222,4 +222,8 @@ check_return(0 TRUE "true <missing-dir/verify-input && : >verify-guarded; [[ ! -
 # Failing input setup prevents the invocation body from running at all.
 check_return(0 FALSE "change() { printf changed >reset-target; return 1; }; change || :; [[ $(<reset-target) == changed ]]")
 check_return(0 TRUE "change() { printf wrong >reset-skipped; }; change <missing-dir/reset-input || :; [[ ! -e reset-skipped ]]")
+# Different lexical spellings can open the same path. A later descriptor
+# replacement does not undo that open; a skipped route creates no file.
+check_return(0 FALSE "printf old >exact-receipt; printf current >./exact-receipt >exact-other; [[ -e exact-receipt && ! -s exact-receipt && $(<exact-other) == current ]]")
+check_return(0 FALSE "false && : >./exact-skipped; [[ ! -e exact-skipped ]]")
 file(REMOVE_RECURSE "${fixture}")

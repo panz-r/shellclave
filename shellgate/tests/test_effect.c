@@ -9866,8 +9866,8 @@ static void test_scoped_open_invalidation(void) {
   invalid.invalidator = &fixed_path;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
-  invalid.first.path = "/project/a";
-  invalid.first.path_length = sizeof("/project/a") - 1u;
+  invalid.second.path = "/project/a";
+  invalid.second.path_length = sizeof("/project/a") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
   invalid.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
@@ -9916,6 +9916,62 @@ static void test_scoped_open_invalidation(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_gate_free(gate);
+  st_policy_free(change);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
+static void test_exact_open_verification(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify_path *");
+  add_command_pattern(commands, "change_path *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "emit *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verify = command_policy("verify_path *");
+  st_policy_t *change = command_policy("change_path *");
+  const sg_effect_operand_model_t verifier = {.shape_policy = verify,
+                                              .command =
+                                                  OPERAND_TEXT("verify_path"),
+                                              .argument = 1};
+  const sg_effect_operand_model_t writer = {.shape_policy = change,
+                                            .command =
+                                                OPERAND_TEXT("change_path"),
+                                            .argument = 1};
+  const sg_effect_clause_t invalidator = {.kind =
+                                              SG_EFFECT_COMMAND_FILE_OPERAND,
+                                          .owner_policy = change,
+                                          .operand_model = &writer};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {.id = 4832,
+                           .outcome = SG_VERDICT_DENY,
+                           .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                                     .path = "/project/a",
+                                     .path_length = sizeof("/project/a") - 1u},
+                           .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                      .owner_policy = verify,
+                                      .operand_model = &verifier},
+                           .join = SG_EFFECT_JOIN_FILE,
+                           .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+                           .invalidator = &invalidator};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >b", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && : >b >a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path b && : >b >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4832);
+
+  check_with_limits(gate, "verify_path /project/a && : >./a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path nested/../a && : >/project/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4832);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
@@ -13218,6 +13274,7 @@ int main(void) {
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
+  test_exact_open_verification();
   test_output_open_cleanup();
   test_scoped_open_cleanup();
   test_captured_file_freshness();
