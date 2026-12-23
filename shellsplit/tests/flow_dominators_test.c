@@ -6107,6 +6107,37 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("test", "command -- test a -ef b",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "command -- test -e present",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("[", "builtin [ -e present ]", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("test", "command builtin test -e present",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "! command -- test -e present",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "builtin test present -ef absent",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("[", "command -- [ present -nt absent ]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "command -- test -e present && next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("test", "command -- test -e present || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("test", "builtin test -e present <input || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
+  literal_builtin_route("[", "command -- [ -e present ] >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("test", "builtin test -e present <<<word",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route(
+      "test", "if command -- test -e present; then next; else other; fi",
+      SHELL_DEP_RETURN_EITHER, 3, 0, true, true);
+  literal_builtin_route("test", "{ builtin test -e present; } && next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("[", "builtin [ -t 0 ]", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("test", "command -- test -o nounset",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
 }
 
 static void literal_return_preserves_file_observation(void) {
@@ -6236,6 +6267,10 @@ static void fixed_builtin_skips(void) {
 
 static void fixed_return_omissions(void) {
   static const char *const scripts[] = {
+      "command -- test -e \"$target\"",
+      "test -e present -a malformed -eq 1",
+      "builtin [ -o \"$OPTION\" ]",
+      "command -- test malformed -eq 1",
       "test '3x' -eq 3",
       ("test -o braceexpand -a -o braceexpand -a -o braceexpand -a -o "
        "braceexpand -a -o braceexpand -a -o braceexpand"),
