@@ -938,6 +938,18 @@ uint16_t shell_flow_sparse_label_exit_bypass(
     const uint16_t *offsets, const uint8_t *observe, const uint8_t *stop,
     uint8_t label_count) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
 
+/* Forward form of the sparse observation query. Use the same seed planes,
+ * barrier and first-label rules as shell_flow_label_barrier, with offsets
+ * and observation layout as sparse_label_attempt_limit. The schedule covers
+ * the intended forward closure. Return an observation index whose label
+ * reaches its point from a seed without a matching barrier, or NO_POINT.
+ * A matching barrier blocks at its own point, before observation. */
+uint16_t shell_flow_sparse_label_barrier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
+    const uint8_t *barrier, uint8_t first_label)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
