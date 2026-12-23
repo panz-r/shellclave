@@ -13649,6 +13649,78 @@ static void test_declared_helper_argv_tail(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_helper_output_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *outer = command_policy("delegate_fixture --run * --emit *");
+  add_command_pattern(outer, "delegate_fixture --run * --emit * *");
+  st_policy_t *helper = command_policy("publish_fixture --emit *");
+  add_command_pattern(helper, "publish_fixture --emit * *");
+  /* Only the declared publishing helper in the outer grammar gives the
+   * final operands the output role. The shell's own redirects are separate. */
+  st_policy_t *outputs =
+      command_policy("delegate_fixture --run publish_fixture --emit *");
+  add_command_pattern(outputs,
+                      "delegate_fixture --run publish_fixture --emit * *");
+  sg_effect_operand_model_t helper_model = {
+      .shape_policy = outer,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 2,
+  };
+  sg_effect_operand_model_t output_model = helper_model;
+  output_model.shape_policy = outputs;
+  output_model.argument = 4;
+  sg_effect_rule_t rules[] = {
+      {.id = 4889,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .operand_model = &helper_model}},
+      {.id = 4890,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                 .path = "/project/stage",
+                 .path_length = sizeof("/project/stage") - 1u,
+                 .owner_policy = owner,
+                 .operand_model = &output_model}},
+      {.id = 4891,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_DENY_IF,
+       .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                 .path = "/project/caller.log",
+                 .path_length = sizeof("/project/caller.log") - 1u,
+                 .owner_policy = owner}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "delegate_fixture --run publish_fixture --emit stage/a stage/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "delegate_fixture --run other_fixture --emit stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4889);
+  check(gate,
+        "delegate_fixture --run publish_fixture --emit stage/a stage-other/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4890);
+  check(gate, "delegate_fixture --other publish_fixture --emit stage/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4889);
+  check(gate, "delegate_fixture --run publish_fixture --emit ''",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4890);
+  check(gate, "delegate_fixture --run publish_fixture --emit stage/../live",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4890);
+
+  sg_gate_free(gate);
+  st_policy_free(outputs);
+  st_policy_free(helper);
+  st_policy_free(outer);
+  st_policy_free(owner);
+}
+
 static void test_declared_lock_update_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -15481,6 +15553,7 @@ int main(void) {
   test_declared_workspace_output_set();
   test_declared_verification_setting_fallback();
   test_declared_helper_argv_tail();
+  test_declared_helper_output_scope();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
   test_declared_source_fields();
