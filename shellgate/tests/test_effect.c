@@ -13704,6 +13704,45 @@ static void test_declared_traversal_roots(void) {
   check(gate, "false && prune_fixture -- /tmp/a", SG_EFFECT_NO_MATCH, 0, 0);
 
   root[9] = 'j';
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].id = 4877;
+  rows[1].first.path = "/project/jobs/b";
+  rows[1].first.path_length = sizeof("/project/jobs/b") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate, "prune_fixture -- jobs/a jobs/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4877);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4877);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.path = "/project/../jobs";
+  invalid.first.path_length = sizeof("/project/../jobs") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  model.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  field_resolution_t fields = {.argv = "6:jobs/a,6:jobs/b,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char expanded[] = "prune_fixture -- $fields";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "6:jobs/a,6:/tmp/b,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_MATCH, 4876);
+  fields.argv = "0:,6:jobs/b,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4876);
+  fields.argv = "";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4876);
+  const char binary[] = "8:jobs/a\0x,";
+  fields.argv = binary;
+  fields.binary_length = sizeof(binary) - 1u;
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4876);
+  free(buffer);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
