@@ -9602,6 +9602,72 @@ static void test_scoped_open_verification(void) {
   const shell_dep_doc_t *bypass =
       &graph.nodes[graph.edges[uncrossed.first_edge].to].doc;
   CHECK(bypass->path_len == 1u && bypass->path[0] == 'b');
+
+  sg_effect_rule_t invalid = tree;
+  invalid.second.path = "/project/tmp/a";
+  invalid.second.path_length = sizeof("/project/tmp/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.operand_model = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, ": >a", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    4827);
+
+  sg_effect_rule_t mixed[] = {rule, rule};
+  mixed[1].id = 4828;
+  mixed[1].action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check_with_limits(gate,
+                    "verify_token a && : >a >b; verify_token a; verify_token b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4827);
+  check_with_limits(
+      gate, "verify_token a && verify_token b && : >a >b; verify_token a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  check_with_limits(gate,
+                    "verify_token a && verify_token b && : >a >b; verify_token "
+                    "a; verify_token b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *strict = command_policy("verify_token --strict *");
+  sg_effect_operand_model_t strict_model = verifier;
+  strict_model.shape_policy = strict;
+  strict_model.argument = 2;
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[0].id = 4820;
+  paired[1].second.owner_policy = strict;
+  paired[1].second.operand_model = &strict_model;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check_with_limits(gate, "verify_token a && : >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4827);
+  check_with_limits(gate, "verify_token --strict a && : >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(strict);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = tree;
+    large[j].id = 10000u + j;
+  }
+  large[RULES - 1u] = rule;
+  large[RULES - 1u].id = 14999;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(
+      gate,
+      "verify_token tmp/a && verify_token tmp/b && : >tmp/a >tmp/b >other",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(
+      gate, "verify_token tmp/a && verify_token tmp/b && : >tmp/a >tmp/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);
