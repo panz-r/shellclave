@@ -2583,13 +2583,19 @@ bool shell_flow_scalar_origin_view_argument(
   uint32_t start = view->first;
   if (view->last_token && token >= view->last_token)
     start = view->cursor + (token > view->last_token);
+  uintptr_t target = (uintptr_t)cmd->tokens[token];
   for (uint32_t j = start; j < view->end; ++j) {
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN);
     const shell_sair_operation_t *op = &dep->sair_operations[j];
-    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
-        op->value_kind != SHELL_SAIR_VALUE_EXACT ||
-        op->source_length != cmd->token_lens[token] ||
-        dep->sair_source + op->source_offset != cmd->tokens[token])
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    /* A later argv word rules out this token. If this is already a
+     * redirection observation, all argv observations have been read. */
+    uintptr_t source = (uintptr_t)(dep->sair_source + op->source_offset);
+    if (source > target)
+      break;
+    if (source != target || op->value_kind != SHELL_SAIR_VALUE_EXACT ||
+        op->source_length != cmd->token_lens[token])
       continue;
     view->cursor = (uint16_t)j;
     view->last_token = (uint8_t)token;
