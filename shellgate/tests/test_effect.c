@@ -13257,6 +13257,95 @@ static void test_declared_helper_argv_tail(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_lock_update_key(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("guard_fixture * * *");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("guard_fixture * * *");
+  st_policy_t *shape = command_policy("guard_fixture * * *");
+  st_policy_t *updater = command_policy("update_fixture *");
+  sg_effect_operand_model_t lock = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("guard_fixture"),
+      .argument = 1,
+      .operand_prefix = OPERAND_TEXT("--lock="),
+  };
+  sg_effect_operand_model_t update = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("guard_fixture"),
+      .from_end = true,
+      .operand_prefix = OPERAND_TEXT("--key="),
+  };
+  sg_effect_operand_model_t helper = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("guard_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rows[] = {
+      {.id = 4860,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS,
+       .join = SG_EFFECT_JOIN_OPERANDS,
+       .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = owner,
+                 .operand_model = &lock},
+       .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                  .owner_policy = owner,
+                  .operand_model = &update}},
+      {.id = 4861,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                 .owner_policy = owner,
+                 .peer_policy = updater,
+                 .operand_model = &helper}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --key=alpha; "
+        "guard_fixture --lock=beta update_fixture --key=beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t pair =
+      check(gate, "guard_fixture --lock=alpha update_fixture --key=beta",
+            SG_EFFECT_MATCH, SG_VERDICT_DENY, 4860);
+  CHECK(pair.first_owner == pair.second_owner && pair.first_edge == UINT32_MAX);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4860);
+  check(gate, "guard_fixture --lock=a/./b update_fixture --key=a/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4860);
+  check(gate, "guard_fixture --lock='a b' update_fixture '--key=a b' >receipt",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha inspect_fixture --key=alpha",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4861);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --key=", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4860);
+  check(gate, "guard_fixture --lock=alpha update_fixture \"$target\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4860);
+  check(gate, "false && guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rows[0];
+  invalid.join |= SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rows[0];
+  invalid.second.owner_policy = updater;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  update.argument = 2;
+  update.operand_prefix = lock.operand_prefix;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 1) == SG_OK);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4860);
+
+  sg_gate_free(gate);
+  st_policy_free(updater);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14334,6 +14423,7 @@ int main(void) {
   test_disjoint_background_output_operands();
   test_protected_argv_parameter();
   test_declared_helper_argv_tail();
+  test_declared_lock_update_key();
   test_declared_source_fields();
   test_declared_code_literal_origin();
   test_expanded_code_literal_origin();
