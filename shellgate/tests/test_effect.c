@@ -7781,6 +7781,8 @@ static void test_fixed_builtin_prior_success(void) {
   add_command_pattern(commands, "true signed");
   add_command_pattern(commands, "true unsigned");
   add_command_pattern(commands, "command -- true signed");
+  add_command_pattern(commands, "shopt -q");
+  add_command_pattern(commands, "shopt -q *");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "verify a");
   add_command_pattern(commands, "deploy");
@@ -7788,6 +7790,8 @@ static void test_fixed_builtin_prior_success(void) {
   st_policy_t *target = command_policy("deploy");
   st_policy_t *verify = command_policy("verify a");
   add_command_pattern(verify, "true");
+  add_command_pattern(verify, "shopt -q");
+  add_command_pattern(verify, "shopt -q *");
   add_command_pattern(verify, "false");
   sg_effect_rule_t rule = {
       .id = 479,
@@ -7797,6 +7801,14 @@ static void test_fixed_builtin_prior_success(void) {
       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "shopt -q && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -q nullglob && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -q nullglob || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        479);
+  check(gate, "! shopt -q nullglob && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "shopt -q <fixture || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        479);
   check(gate, "false && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! false && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "! true || deploy", SG_EFFECT_NO_MATCH, 0, 0);
