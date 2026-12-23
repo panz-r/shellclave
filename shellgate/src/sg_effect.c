@@ -4132,6 +4132,13 @@ static SHELL_NONNULL(1,
           equal_operand_model(a->operand_model, b->operand_model));
 }
 
+/* NULL means the query has no optional role; compare the contents of
+ * copied clauses when both queries declare one. */
+static bool equal_optional_route_selector(const sg_effect_clause_t *a,
+                                          const sg_effect_clause_t *b) {
+  return a == b || (a && b && equal_route_selector(a, b));
+}
+
 /* On the fourth distinct cold proof the schedule supersedes the tiny
  * singleton cache, so no eviction or graph-sized initialization is needed. */
 enum { ROUTE_LABEL_ORDER_AFTER_MISSES = 4 };
@@ -4607,13 +4614,31 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
-/* Lookup only: unknown or unrelated declared operands cannot discharge a
- * represented pathname obligation. The selected phase determines whether
- * the proof requires invocation or an actual modeled successful return. */
+static inline uint64_t route_invalidated_bits(uint8_t key, unsigned base,
+                                              uint64_t all) {
+  return key == ROUTE_KEY_UNRESOLVED ? all : shell_flow_label_bit(key, base);
+}
+
+/* Invocation observations precede effects of that invocation. Seed its
+ * outgoing continuation so a query tests strictly later occurrences. */
+static inline SHELL_NONNULL(1, 3) void route_seed_after(
+    const shell_flow_graph_t *flow, uint16_t at, uint64_t *seeds,
+    uint64_t bits) {
+  if (!bits)
+    return;
+  const shell_flow_point_t *point = &flow->points[at];
+  for (uint8_t e = 0; e < point->successor_count; ++e)
+    seeds[point->successor[e]] |= bits;
+}
+
+/* Lookup only. Unknown operands cannot prove cleanup or verification;
+ * a possible invalidator, in contrast, must retain its unresolved key.
+ * Phase selection remains the caller's choice. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const uint16_t *points, uint16_t count, const sg_effect_clause_t *selector,
-    route_keys_t *keys, command_subject_index_t *subjects, uint8_t *out) {
+    route_keys_t *keys, command_subject_index_t *subjects, uint8_t *out,
+    bool retain_unknown) {
   memset(out, 0, flow->point_count);
   operand_storage_t storage;
   sg_error_t error = SG_OK;
@@ -4624,7 +4649,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
                              &storage, &error, subjects, false);
     if (error != SG_OK)
       return error;
-    if (label != ROUTE_KEY_UNRESOLVED)
+    if (retain_unknown || label != ROUTE_KEY_UNRESOLVED)
       out[at] = label;
   }
   return SG_OK;
@@ -4639,9 +4664,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         open_route_stream_t *stream, command_subject_index_t *subjects,
         uint16_t *edge_out) {
   uint8_t stops[SHELL_FLOW_MAX_POINTS];
-  sg_error_t error = project_open_key_phases(graph, flow, commands->invocation,
-                                             commands->invocation_count, clean,
-                                             &stream->keys, subjects, stops);
+  sg_error_t error = project_open_key_phases(
+      graph, flow, commands->invocation, commands->invocation_count, clean,
+      &stream->keys, subjects, stops, false);
   if (error != SG_OK)
     return error;
   ensure_flow_schedule(flow, reached, schedule);
@@ -4719,9 +4744,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                                  command_subject_index_t *subjects,
                                  uint16_t *edge_out) {
   uint8_t barrier[SHELL_FLOW_MAX_POINTS];
-  sg_error_t error = project_open_key_phases(graph, flow, commands->success,
-                                             commands->success_count, verifier,
-                                             &stream->keys, subjects, barrier);
+  sg_error_t error = project_open_key_phases(
+      graph, flow, commands->success, commands->success_count, verifier,
+      &stream->keys, subjects, barrier, false);
   if (error != SG_OK)
     return error;
   uint64_t available[ROUTE_KEY_PLANES] = {0};
@@ -5201,11 +5226,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   return SG_OK;
 }
 
-static inline uint64_t route_invalidated_bits(uint8_t key, unsigned base,
-                                              uint64_t all) {
-  return key == ROUTE_KEY_UNRESOLVED ? all : shell_flow_label_bit(key, base);
-}
-
 /* Return UNKNOWN for an unplaceable possible output. Exact outputs for
  * unrelated keys do not participate. Preserve the existing conservative
  * treatment of retained writes lacking a certified setup/invocation phase. */
@@ -5426,18 +5446,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 done:
   *owner_out = witness;
   return SG_OK;
-}
-
-/* Invocation observations precede effects of that invocation. Seed its
- * outgoing continuation so a query tests strictly later occurrences. */
-static inline SHELL_NONNULL(1, 3) void route_seed_after(
-    const shell_flow_graph_t *flow, uint16_t at, uint64_t *seeds,
-    uint64_t bits) {
-  if (!bits)
-    return;
-  const shell_flow_point_t *point = &flow->points[at];
-  for (uint8_t e = 0; e < point->successor_count; ++e)
-    seeds[point->successor[e]] |= bits;
 }
 
 /* Entry has no available key. A proved successful return restores
@@ -5778,10 +5786,9 @@ typedef struct {
 static SHELL_NONNULL(1,
                      2) bool same_keyed_route_rule(const sg_effect_rule_t *a,
                                                    const sg_effect_rule_t *b) {
-  const sg_effect_clause_t *x = a->invalidator, *y = b->invalidator;
   return a->action == b->action && equal_route_selector(&a->first, &b->first) &&
          equal_route_selector(&a->second, &b->second) &&
-         (x == y || (x && y && equal_route_selector(x, y)));
+         equal_optional_route_selector(a->invalidator, b->invalidator);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
