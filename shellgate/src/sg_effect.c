@@ -3687,6 +3687,36 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
   return FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const sg_effect_operand_bytes_t *names, env_prefix_index_t *index,
+    sg_effect_operand_bytes_t expected, uint32_t *visits) {
+  sg_error_t error =
+      index_env_profile(graph, names, step->env_profile_count, index, visits);
+  if (error != SG_OK)
+    return error;
+  if (!equal_operand_bytes(index->expected_profile, expected)) {
+    index->expected_profile = expected;
+    memset(index->profile_comparison, 0,
+           graph->node_count * sizeof(*index->profile_comparison));
+  }
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    memoized_effective_profile_test(const env_flow_context_t *ctx,
+                                    env_prefix_index_t *index, uint8_t owner,
+                                    uint32_t *visits, sg_error_t *error) {
+  uint8_t memo = index->profile_comparison[owner];
+  if (memo)
+    return (fact_truth_t)(memo - 1u);
+  fact_truth_t proof = effective_env_profile_test(
+      ctx, index, owner, index->expected_profile, visits, error);
+  if (*error == SG_OK)
+    index->profile_comparison[owner] = (uint8_t)(proof + 1u);
+  return proof;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -3708,16 +3738,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     value = compiled_env_profile(step, c->environment_precedence, names) + 1u;
     value_length = c->environment_precedence_length -
                    (size_t)(value - c->environment_precedence);
-    error =
-        index_env_profile(graph, names, step->env_profile_count, index, visits);
-    if (error == SG_OK) {
-      sg_effect_operand_bytes_t expected = {value, value_length};
-      if (!equal_operand_bytes(index->expected_profile, expected)) {
-        index->expected_profile = expected;
-        memset(index->profile_comparison, 0,
-               graph->node_count * sizeof(*index->profile_comparison));
-      }
-    }
+    error = prepare_effective_profile(
+        step, graph, names, index,
+        (sg_effect_operand_bytes_t){value, value_length}, visits);
   } else {
     const char *name =
         need_absence ? c->environment_name : c->environment_assignment;
@@ -3767,16 +3790,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     fact_truth_t predicate;
     if (profile) {
-      uint8_t memo = index->profile_comparison[i];
-      if (!memo) {
-        predicate = effective_env_profile_test(
-            ctx, index, (uint8_t)i, index->expected_profile, visits, &error);
-        if (error != SG_OK)
-          return error;
-        index->profile_comparison[i] = (uint8_t)(predicate + 1u);
-      } else {
-        predicate = (fact_truth_t)(memo - 1u);
-      }
+      predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
+                                                  visits, &error);
+      if (error != SG_OK)
+        return error;
     } else if (presence_only) {
       predicate = FACT_NO;
     } else if (need_absence) {
