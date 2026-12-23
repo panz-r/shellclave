@@ -94,4 +94,12 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                                       void *context, size_t *decoded_length)
     SHELL_NONNULL(1, 5);
 
+/* Match one isolated double-quoted word composed only of an ordinary named
+ * scalar reference. On success borrow the contiguous name from text. Does
+ * not resolve the binding or accept positional/special names, operators,
+ * unquoted splitting, or a mixture of word fragments. */
+bool shell_word_quoted_named_parameter(const char *text, size_t length,
+                                       const char **name, size_t *name_length)
+    SHELL_NONNULL(1, 3, 4);
+
 #endif

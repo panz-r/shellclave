@@ -23530,17 +23530,11 @@ static SHELL_NONNULL(1, 3) void dep_parameter_read(const char *name,
   edge->flags = SHELL_DEP_EDGE_FLAG_ENV_READ;
 }
 
-/* A quoted bare name reads a scalar; it cannot run a substitution,
- * use an expansion operator, or resolve an indexed reference. Require
- * the ordinary identifier form even though the helper also admits digits. */
 static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {
   const char *name;
   size_t length;
-  return word->len >= 4 && word->start[0] == '"' &&
-         word->start[word->len - 1] == '"' &&
-         shell_source_word_parameter_name(word->start + 1, word->len - 2, &name,
-                                          &length) &&
-         !shell_ascii_digit((unsigned char)name[0]);
+  return shell_word_quoted_named_parameter(word->start, word->len, &name,
+                                           &length);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t

@@ -208,6 +208,20 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                            true);
 }
 
+bool shell_word_quoted_named_parameter(const char *text, size_t length,
+                                       const char **name, size_t *name_length) {
+  const char *matched;
+  size_t size;
+  if (length < 4 || text[0] != '"' || text[length - 1] != '"' ||
+      !shell_source_word_parameter_name(text + 1, length - 2, &matched,
+                                        &size) ||
+      shell_ascii_digit((unsigned char)matched[0]))
+    return false;
+  *name = matched;
+  *name_length = size;
+  return true;
+}
+
 typedef struct {
   char *data;
   size_t used, capacity;
