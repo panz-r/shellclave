@@ -401,20 +401,30 @@ static SHELL_NONNULL(1) shell_bash_option_state_t
   return SHELL_BASH_OPTION_INVALID;
 }
 
+shell_bash_option_state_t
+shell_bash_option_state(const char *name, size_t length, bool set_namespace,
+                        shell_bash_option_domain_t domain) {
+  if (!length)
+    return SHELL_BASH_OPTION_INVALID;
+  shell_bash_option_state_t state = set_namespace
+                                        ? set_option_state(name, length)
+                                        : shopt_option_state(name, length);
+  if (state != SHELL_BASH_OPTION_INVALID &&
+      domain == SHELL_BASH_OPTION_UNSPECIFIED)
+    return SHELL_BASH_OPTION_UNKNOWN;
+  return state;
+}
+
 bool shell_bash_set_option_name(const char *name, size_t length) {
-  return set_option_state(name, length) != SHELL_BASH_OPTION_INVALID;
+  return shell_bash_option_state(name, length, true,
+                                 SHELL_BASH_OPTION_UNSPECIFIED) !=
+         SHELL_BASH_OPTION_INVALID;
 }
 
 bool shell_bash_shopt_name(const char *name, size_t length) {
-  return length &&
-         shopt_option_state(name, length) != SHELL_BASH_OPTION_INVALID;
-}
-
-bool shell_bash_executor_option_off(const char *name, size_t length,
-                                    bool set_namespace) {
-  return (set_namespace
-              ? set_option_state(name, length)
-              : shopt_option_state(name, length)) == SHELL_BASH_OPTION_OFF;
+  return shell_bash_option_state(name, length, false,
+                                 SHELL_BASH_OPTION_UNSPECIFIED) !=
+         SHELL_BASH_OPTION_INVALID;
 }
 
 static SHELL_NONNULL(2) bool static_set_option_emit(unsigned char byte,

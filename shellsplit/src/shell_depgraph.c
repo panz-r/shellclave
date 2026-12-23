@@ -12908,11 +12908,15 @@ static SHELL_NONNULL(1, 2) uint8_t
     }
     options = false;
     has_name = true;
-    any_failing |=
-        word.length > DEP_WORD_HEAD ||
-        shell_bash_executor_option_off(word.head, word.length, set_namespace) ||
-        !(set_namespace ? shell_bash_set_option_name(word.head, word.length)
-                        : shell_bash_shopt_name(word.head, word.length));
+    if (!any_failing) {
+      shell_bash_option_state_t state =
+          word.length > DEP_WORD_HEAD
+              ? SHELL_BASH_OPTION_INVALID
+              : shell_bash_option_state(word.head, word.length, set_namespace,
+                                        SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+      any_failing =
+          state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
+    }
   }
   if (!quiet)
     return DEP_STATUS_EITHER;
