@@ -12594,6 +12594,77 @@ static void check_source_fields(sg_gate_t *gate, const char *source,
   }
 }
 
+static void test_declared_code_literal_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("render_fragment * *");
+  add_command_pattern(commands, "render_fragment * * * *");
+  add_command_pattern(commands, "command render_fragment * *");
+  add_command_pattern(commands, "bash -c *");
+  add_command_pattern(commands, "observe_fragment *");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("render_fragment * *");
+  st_policy_t *shape = command_policy("render_fragment --code *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("render_fragment"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4846,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "render_fragment --code 'say hi'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fragment --code say\\ hi", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fragment --code 'literal $word'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "render_fragment --code ''", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fragment --code \"$program\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4846);
+  check(gate, "program='say hi'; render_fragment --code \"$program\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4846);
+  check(gate, "render_fragment --data 'say hi'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4846);
+  check(gate, "command render_fragment --code 'say hi'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4846);
+  check(gate, "false && render_fragment --code \"$program\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "observe_fragment \"$program\"", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.argument_marker = "--";
+  invalid.first.argument_marker_length = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "render_fragment --code \"$program\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4846);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4846);
+
+  st_policy_t *bash = command_policy("bash -c *");
+  sg_effect_operand_model_t code = {
+      .shape_policy = bash, .command = OPERAND_TEXT("bash"), .argument = 2};
+  sg_effect_rule_t bash_rule = rule;
+  bash_rule.first.owner_policy = bash;
+  bash_rule.first.operand_model = &code;
+  CHECK(sg_gate_set_effect_rules(gate, &bash_rule, 1) == SG_OK);
+  check(gate, "bash -c 'printf safe'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "bash -c \"$program\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4846);
+  sg_gate_free(gate);
+  st_policy_free(bash);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -13669,6 +13740,7 @@ int main(void) {
   test_declared_data_argument();
   test_expanded_data_argument();
   test_declared_source_fields();
+  test_declared_code_literal_origin();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();
   test_declared_stdin_classes();
