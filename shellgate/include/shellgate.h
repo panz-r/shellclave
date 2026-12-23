@@ -427,6 +427,14 @@ typedef enum {
    * meet this requirement; only certified external launches inherit facts.
    * Like ENV_LITERAL, the policy value may be empty. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
+  /* Unary REQUIRE or DENY_IF. environment_precedence encodes two to four
+   * distinct colon-separated names, then '=' and a nonempty exact value.
+   * Check the highest-priority nonempty known launch value. Proven absent
+   * and literal empty settings fall through; an unknown setting or no
+   * selected setting leaves the requirement unproved. Local assignments
+   * shadow inherited facts. Retained graphs need capture_launch_env for
+   * inherited facts; this is a declared convention, not a utility model. */
+  SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -530,7 +538,9 @@ typedef struct {
      */
     const char *protected_parameter;
     /* Colon-separated distinct Bash identifiers, highest priority first.
-     * Each name is bounded by SG_EFFECT_MAX_OPERAND_TEXT. Copied on install. */
+     * EFFECTIVE_PRECEDENCE appends '=' and the required nonempty value.
+     * Each name and the optional value are bounded by
+     * SG_EFFECT_MAX_OPERAND_TEXT. Copied on install. */
     const char *environment_precedence;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;

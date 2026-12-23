@@ -65,11 +65,18 @@ static bool env_literal_kind(sg_effect_kind_t kind) {
 }
 
 static bool env_profile_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+}
+
+static bool exact_env_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
 }
 
 static bool unary_env_kind(sg_effect_kind_t kind) {
-  return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+  return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
 }
 
 static bool umask_kind(sg_effect_kind_t kind) {
@@ -300,6 +307,21 @@ static bool valid_env_profile(const char *spec, size_t length) {
   return true;
 }
 
+/* The first '=' separates the profile from the logical expected bytes.
+ * ':' and '=' inside that value have no framing significance. */
+static bool valid_effective_env_profile(const char *text, size_t length) {
+  if (!text ||
+      length > (ENV_PREFIX_WIDTH + 1u) * (SG_EFFECT_MAX_OPERAND_TEXT + 1u) - 1u)
+    return false;
+  const char *separator = memchr(text, '=', length);
+  if (!separator)
+    return false;
+  size_t profile = (size_t)(separator - text);
+  sg_effect_operand_bytes_t value = {separator + 1u, length - profile - 1u};
+  return value.length && valid_operand_bytes(value) &&
+         valid_env_profile(text, profile);
+}
+
 /* Installation rejects NULL, malformed names, embedded NULs and
  * assignments whose name or value exceeds the operand bound. */
 static bool valid_env_assignment(const char *p, size_t n) {
@@ -356,6 +378,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
                              c->environment_precedence_length);
+  if (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE)
+    return c->owner_policy && !c->required_umask &&
+           valid_effective_env_profile(c->environment_precedence,
+                                       c->environment_precedence_length);
   if (env_literal_kind(c->kind))
     return c->owner_policy &&
            valid_env_assignment(c->environment_assignment,
@@ -1037,10 +1063,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL)
-      plan->exact_environment = true;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL)
+    bool exact_env = exact_env_kind(step->rule.first.kind);
+    plan->exact_environment |= exact_env;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT || exact_env)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
@@ -1057,10 +1082,14 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       step->pipeline_repeat = 0;
     } else if (env_profile_kind(step->rule.first.kind)) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-      size_t n = split_env_profile(
-          step->rule.first.environment_precedence,
-          step->rule.first.environment_precedence_length, names);
+      const char *profile = step->rule.first.environment_precedence;
+      size_t length = step->rule.first.environment_precedence_length;
+      if (exact_env)
+        length = (size_t)((const char *)memchr(profile, '=', length) - profile);
+      size_t n = split_env_profile(profile, length, names);
       step->env_profile_count = (uint8_t)n;
+      if (exact_env && n > plan->env_cache_width)
+        plan->env_cache_width = (uint8_t)n;
       for (size_t j = 0; j < n; ++j)
         step->env_profile_lengths[j] = (uint16_t)names[j].length;
     } else {
@@ -3488,6 +3517,37 @@ static SHELL_NONNULL(4, 5) launch_value_state_t
              : LAUNCH_VALUE_UNKNOWN;
 }
 
+/* Inspect only the rows that could win. A known nonempty value is a
+ * final choice even if a lower-precedence lookup would be unknown. */
+static SHELL_NONNULL(1, 5, 8, 9) fact_truth_t
+    effective_env_profile_test(const shell_dep_graph_t *graph,
+                               const shell_flow_graph_t *flow,
+                               const shell_flow_command_index_t *reachable,
+                               const shell_flow_schedule_t *schedule,
+                               env_prefix_index_t *index, uint8_t owner,
+                               sg_effect_operand_bytes_t expected,
+                               uint32_t *visits, sg_error_t *error) {
+  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+  for (size_t row = 0; row < index->count; ++row) {
+    const shell_dep_doc_t *local = index->latest[row][owner];
+    if (!local && flow) {
+      *error =
+          prepare_env_row(graph, flow, reachable, schedule, index, row, visits);
+      if (*error != SG_OK)
+        return FACT_UNKNOWN;
+    }
+    sg_effect_operand_bytes_t actual;
+    launch_value_state_t state = launch_env_literal(
+        local, index->active_inherited[row], owner, storage, &actual);
+    if (state == LAUNCH_VALUE_UNKNOWN)
+      return FACT_UNKNOWN;
+    if (state == LAUNCH_VALUE_LITERAL && actual.length)
+      return equal_operand_bytes(actual, expected) ? FACT_YES : FACT_NO;
+  }
+  /* No declared default: all known empty or absent supplies no value. */
+  return FACT_UNKNOWN;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -3498,14 +3558,27 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
-  const char *name =
-      need_absence ? c->environment_name : c->environment_assignment;
-  size_t name_length = step->env_name_length;
-  const char *value = need_absence ? NULL : name + name_length + 1u;
-  size_t value_length =
-      need_absence ? 0 : c->environment_assignment_length - name_length - 1u;
-  sg_error_t error =
-      index_env_prefixes(graph, name, name_length, index, visits);
+  bool profile = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+  const char *value = NULL;
+  size_t value_length = 0;
+  sg_error_t error;
+  if (profile) {
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    value = compiled_env_profile(step, c->environment_precedence, names) + 1u;
+    value_length = c->environment_precedence_length -
+                   (size_t)(value - c->environment_precedence);
+    error =
+        index_env_profile(graph, names, step->env_profile_count, index, visits);
+  } else {
+    const char *name =
+        need_absence ? c->environment_name : c->environment_assignment;
+    size_t name_length = step->env_name_length;
+    if (!need_absence) {
+      value = name + name_length + 1u;
+      value_length = c->environment_assignment_length - name_length - 1u;
+    }
+    error = index_env_prefixes(graph, name, name_length, index, visits);
+  }
   if (error != SG_OK)
     return error;
   const env_inherited_entry_t *inherited = NULL;
@@ -3535,8 +3608,22 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
+    fact_truth_t subject = FACT_UNKNOWN;
+    if (profile) {
+      subject = memoized_command_test(subjects, node, c->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+    }
     fact_truth_t predicate;
-    if (presence_only) {
+    if (profile) {
+      predicate = effective_env_profile_test(
+          graph, flow, reachable, schedule, index, (uint8_t)i,
+          (sg_effect_operand_bytes_t){value, value_length}, visits, &error);
+      if (error != SG_OK)
+        return error;
+    } else if (presence_only) {
       predicate = FACT_NO;
     } else if (need_absence) {
       uint8_t state = launch_env_state(index, inherited, i);
@@ -3558,12 +3645,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
-    fact_truth_t subject =
-        memoized_command_test(subjects, node, c->owner_policy, &error);
-    if (error != SG_OK)
-      return error;
-    if (subject == FACT_NO)
-      continue;
+    if (!profile) {
+      subject = memoized_command_test(subjects, node, c->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+    }
     fact_truth_t violation =
         subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
