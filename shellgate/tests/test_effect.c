@@ -13797,6 +13797,33 @@ static void test_declared_workspace_output_set(void) {
   check(gate, "false && write_job_set --workspace jobs/alpha jobs/beta/a",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_operand_model_t bad_root = root;
+  sg_effect_rule_t invalid = rule;
+  invalid.second.operand_model = &bad_root;
+  bad_root.argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  bad_root = root;
+  bad_root.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  bad_root = root;
+  bad_root.shape_policy = owner;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+
+  field_resolution_t fields = {
+      .argv = "10:jobs/alpha,12:jobs/alpha/a,12:jobs/alpha/b,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char expanded[] = "write_job_set --workspace $fields";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "9:jobs/beta,11:jobs/beta/a,12:jobs/alpha/b,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_MATCH, 4879);
+  fields.argv = "10:jobs/alpha,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4879);
+  free(buffer);
+
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
