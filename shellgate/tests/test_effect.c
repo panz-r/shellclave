@@ -13733,6 +13733,76 @@ static void test_protected_diagnostic_origin(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_workspace_output_set(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("write_job_set * *");
+  add_command_pattern(owner, "write_job_set * * *");
+  add_command_pattern(owner, "write_job_set * * * *");
+  st_policy_t *commands = command_policy("false");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *shape = command_policy("write_job_set --workspace jobs/alpha");
+  add_command_pattern(shape, "write_job_set --workspace jobs/alpha *");
+  add_command_pattern(shape, "write_job_set --workspace jobs/alpha * *");
+  add_command_pattern(shape, "write_job_set --workspace jobs/beta * *");
+  add_command_pattern(shape, "write_job_set --workspace / *");
+  add_command_pattern(shape, "write_job_set --workspace jobs/../alpha *");
+  sg_effect_operand_model_t root = {.shape_policy = shape,
+                                    .command = OPERAND_TEXT("write_job_set"),
+                                    .argument = 2};
+  sg_effect_operand_model_t targets = root;
+  targets.argument = 3;
+  sg_effect_rule_t rule = {
+      .id = 4879,
+      .action = SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OPERANDS,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = owner,
+                .operand_model = &targets},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = owner,
+                 .operand_model = &root},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "write_job_set --workspace jobs/alpha jobs/alpha/a jobs/alpha/b; "
+        "write_job_set --workspace jobs/beta jobs/beta/c /project/jobs/beta/d",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t wrong_job = check(
+      gate,
+      "write_job_set --workspace jobs/alpha jobs/alpha/a jobs/alpha/b; "
+      "write_job_set --workspace jobs/beta jobs/beta/c /project/jobs/alpha/d",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  CHECK(wrong_job.first_owner == wrong_job.second_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4879);
+  check(gate, "write_job_set --workspace jobs/alpha jobs/alpha-other/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/alpha jobs//alpha/.",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace / /project/jobs/alpha/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "write_job_set --workspace jobs/alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/../alpha jobs/alpha/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/alpha '' jobs/alpha/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/alpha '' jobs/beta/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/gamma jobs/gamma/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4879);
+  check(gate, "false && write_job_set --workspace jobs/alpha jobs/beta/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_declared_traversal_roots(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -14977,6 +15047,7 @@ int main(void) {
   test_protected_diagnostic_origin();
   test_approved_executable_request();
   test_declared_traversal_roots();
+  test_declared_workspace_output_set();
   test_declared_helper_argv_tail();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
