@@ -5953,6 +5953,28 @@ static void quiet_option_routes(void) {
                         false, true);
   literal_builtin_route("test", "test -o nullglob", SHELL_DEP_RETURN_FAILURE, 1,
                         0, false, true);
+  literal_builtin_route("test", "command -- test -o braceexpand",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("[", "builtin [ -o noglob ]", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("test", "! test -o braceexpand",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
+  literal_builtin_route("test", "test -o braceexpand -a -o pipefail",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test -o braceexpand -o -o pipefail",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test '(' -o braceexpand ')'",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test '!' '(' -o pipefail ')'",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("[", "[ -o braceexpand -a -o interactive-comments ]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test -o braceexpand <fixture || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("test", "test -o pipefail | [[ a == a ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("[", "[[ a == a ]] | [ -o noglob ]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
 }
 
 static void quiet_option_admission(void) {
