@@ -941,7 +941,7 @@ typedef enum {
 
 typedef struct {
   size_t length; /* SIZE_MAX until a field is extracted. */
-  uint32_t slot;
+  uint32_t slot, source_token;
   operand_shape_t shape;
   bool after_marker;
 } operand_selection_t;
@@ -1345,17 +1345,18 @@ static SHELL_NONNULL(1, 4, 6) bool copy_certified_field(
 static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
     const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
     const shell_command_arguments_t *arguments, char *word, size_t capacity,
-    operand_selection_t *selection, sg_effect_operand_bytes_t marker) {
+    operand_selection_t *selection, sg_effect_operand_bytes_t marker,
+    bool source_only, size_t argv_width) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   size_t wanted = model->argument;
   if (model->from_end) {
-    size_t fields = 0;
-    for (uint32_t i = 0; i < cmd->token_count; ++i) {
-      const shell_dep_word_value_t *value =
-          shell_command_argument_value(node, arguments, i);
-      fields += shell_command_certified_field_count(value);
-    }
-    wanted = operand_slot_for_width(model, fields);
+    if (!argv_width)
+      for (uint32_t i = 0; i < cmd->token_count; ++i) {
+        const shell_dep_word_value_t *value =
+            shell_command_argument_value(node, arguments, i);
+        argv_width += shell_command_certified_field_count(value);
+      }
+    wanted = operand_slot_for_width(model, argv_width);
   }
   if (!wanted)
     return;                       /* argv[0] is not an operand. */
@@ -1375,6 +1376,10 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
         prior_width = fields;
       }
       continue;
+    }
+    if (source_only) {
+      selection->source_token = i;
+      return;
     }
     shell_netstring_view_t previous = {0};
     bool same_word = marker.length && remaining;
@@ -1426,13 +1431,12 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) fact_truth_t
 /* Scope limits uncertainty to the policy's command. Only the borrowed
  * command policy knows the admitted invocation shape. No options, tool
  * names, or operand conventions are encoded here. */
-static bool read_modeled_operand(const shell_dep_node_t *node,
-                                 const sg_effect_operand_model_t *model,
-                                 char *word, size_t capacity,
-                                 operand_selection_t *selection,
-                                 sg_effect_operand_bytes_t marker,
-                                 sg_error_t *error,
-                                 command_subject_index_t *subjects) {
+static bool
+read_modeled_operand(const shell_dep_node_t *node,
+                     const sg_effect_operand_model_t *model, char *word,
+                     size_t capacity, operand_selection_t *selection,
+                     sg_effect_operand_bytes_t marker, sg_error_t *error,
+                     command_subject_index_t *subjects, bool source_only) {
   *selection = (operand_selection_t){.length = SIZE_MAX};
   size_t len;
   const shell_dep_word_value_t *head_value;
@@ -1449,7 +1453,7 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
   if (*saved == FACT_YES) {
     selection->shape = SHAPE_MATCHED;
     select_certified_operand(node, model, subjects->arguments, word, capacity,
-                             selection, marker);
+                             selection, marker, source_only, 0);
     return true;
   }
 
@@ -1470,6 +1474,11 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_MATCHED;
   if (shape != FACT_YES)
     return true;
+  if (source_only) {
+    select_certified_operand(node, model, subjects->arguments, word, capacity,
+                             selection, marker, true, cursor.fields);
+    return true;
+  }
   size_t index = operand_slot_for_width(model, cursor.fields);
   if (!index)
     return true;
@@ -1499,7 +1508,7 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
                             &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects))
+                            subjects, false))
     return false;
   out->shape = selection.shape;
   out->operand_slot = selection.slot;
@@ -1711,7 +1720,7 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
                             &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects))
+                            subjects, false))
     return FACT_NO;
   size_t length;
   bool known = modeled_operand_bytes(model, word, &selection, &length);
@@ -1738,7 +1747,7 @@ data_argument_requirement(const shell_dep_node_t *node,
                                       c->argument_marker_length};
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, marker, error, subjects))
+                            &selection, marker, error, subjects, false))
     return FACT_NO;
   bool known = selection.length != SIZE_MAX;
   if (known && (marker.length ? selection.after_marker
@@ -4535,7 +4544,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
                             &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects))
+                            subjects, false))
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
