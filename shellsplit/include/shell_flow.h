@@ -549,6 +549,27 @@ void shell_flow_umask_index_build_scheduled(
     const shell_flow_schedule_t *schedule, shell_flow_umask_index_t *out,
     shell_flow_umask_setup_index_t *setup) SHELL_NONNULL(1, 2, 3, 5);
 
+/* Finite lower and upper bounds are seconds plus one, matching the
+ * dependency transfer encoding. An unknown upper limit is UINT32_MAX;
+ * both fields zero mean the owner has no reached invocation. */
+typedef struct {
+  uint32_t lower, upper;
+} shell_flow_cpu_limit_range_t;
+
+typedef struct {
+  shell_flow_cpu_limit_range_t launch[SHELL_DEP_MAX_NODES];
+} shell_flow_cpu_limit_index_t;
+
+/* Schedule and command phases are the same entry closure of graph.
+ * Entry is unknown. A single literal setter's raw success establishes a
+ * value; its raw failure keeps the prior bound. An opaque invocation
+ * may have changed the bound even if it fails. */
+void shell_flow_cpu_limit_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, shell_flow_cpu_limit_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Presence of one ordinary scalar name in a direct external launch.
  * Both bits mean neither presence nor absence is established. These facts
  * describe names, never values, and exclude command-local assignments. */
