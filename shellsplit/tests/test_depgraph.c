@@ -9680,6 +9680,48 @@ TEST(test_unused_output_file_setup) {
   pass_count++;
 }
 
+TEST(test_path_open_modes) {
+  static const struct {
+    const char *source;
+    uint8_t mode;
+    unsigned output_bindings;
+  } cases[] = {
+      {": >f", SHELL_DEP_PATH_OPEN_TRUNCATE, 1},
+      {": 3>|f", SHELL_DEP_PATH_OPEN_TRUNCATE, 1},
+      {": >>f", SHELL_DEP_PATH_OPEN_APPEND, 1},
+      {": <>f", SHELL_DEP_PATH_OPEN_READ_WRITE, 1},
+      {": <f", SHELL_DEP_PATH_OPEN_READ, 0},
+      {": &>f", SHELL_DEP_PATH_OPEN_TRUNCATE, 2},
+      {": &>>f", SHELL_DEP_PATH_OPEN_APPEND, 2},
+      {": >&f", SHELL_DEP_PATH_OPEN_TRUNCATE, 2},
+      {": >f 2>&1", SHELL_DEP_PATH_OPEN_TRUNCATE, 1},
+      {"{ :; } >f", SHELL_DEP_PATH_OPEN_TRUNCATE, 1},
+      {"test -n hi <>f", SHELL_DEP_PATH_OPEN_READ_WRITE, 1},
+      {": {slot}>f", SHELL_DEP_PATH_OPEN_TRUNCATE, 1},
+      {": {slot}<>f", SHELL_DEP_PATH_OPEN_READ_WRITE, 1},
+      {"cat ./f", SHELL_DEP_PATH_OPEN_NONE, 0},
+  };
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source;
+    ASSERT(shell_dep_graph_parse(source, strlen(source), "/project", &limits,
+                                 &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int d = find_file_doc(&graph,
+                          j + 1 == sizeof cases / sizeof *cases ? "./f" : "f");
+    ASSERT(d >= 0);
+    ASSERT(graph.nodes[d].doc.path_open_mode == cases[j].mode);
+    unsigned outputs = 0;
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      outputs += graph.edges[e].type == SHELL_EDGE_FD_OPEN &&
+                 graph.edges[e].to == (uint32_t)d;
+    ASSERT(outputs == cases[j].output_bindings);
+  }
+  pass_count++;
+}
+
 TEST(test_unused_process_descriptor_setup) {
   shell_dep_graph_t g;
   ASSERT(parse("test -n hi < <(cat)", &g) == SHELL_DEP_OK);
@@ -42344,6 +42386,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_argv_as_file_setup_operand);
   RUN(redirect_reset_position_paths);
   RUN(test_unused_output_file_setup);
+  RUN(test_path_open_modes);
   RUN(test_unused_process_descriptor_setup);
   RUN(validation_mixed_word_substitution_kind);
   RUN(single_capture_endpoint_work);

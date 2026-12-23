@@ -4174,6 +4174,25 @@ static SHELL_NONNULL(1, 5, 8) bool dep_add_argument_document(
   return true;
 }
 
+/* Use the parser's redirect classification, never a later WRITE route.
+ * The combined forms share one document regardless of the FD bindings. */
+static shell_dep_path_open_mode_t dep_path_open_mode(dep_redirect_t redirect) {
+  switch (redirect) {
+  case DEP_REDIRECT_IN:
+    return SHELL_DEP_PATH_OPEN_READ;
+  case DEP_REDIRECT_OUT:
+  case DEP_REDIRECT_BOTH:
+    return SHELL_DEP_PATH_OPEN_TRUNCATE;
+  case DEP_REDIRECT_APPEND:
+  case DEP_REDIRECT_BOTH_APPEND:
+    return SHELL_DEP_PATH_OPEN_APPEND;
+  case DEP_REDIRECT_READ_WRITE:
+    return SHELL_DEP_PATH_OPEN_READ_WRITE;
+  default:
+    return SHELL_DEP_PATH_OPEN_NONE;
+  }
+}
+
 static bool add_doc_file(shell_dep_graph_t *g, uint32_t max_nodes,
                          uint32_t max_edges, const char *path,
                          uint32_t path_len, uint32_t cmd_idx,
@@ -4189,6 +4208,8 @@ static bool add_doc_file(shell_dep_graph_t *g, uint32_t max_nodes,
   uint32_t document = g->node_count++;
   shell_dep_node_t *fn = &g->nodes[document];
   dep_init_file_document(fn, path, path_len);
+  if (etype != SHELL_EDGE_SUBST)
+    fn->doc.path_open_mode = (uint8_t)dep_path_open_mode(redir);
 
   shell_dep_edge_t *e = &g->edges[g->edge_count++];
   dep_init_edge(e, 0, 0, etype, edir, SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
@@ -4226,7 +4247,10 @@ static bool add_doc_file_both_output(shell_dep_graph_t *g, uint32_t max_nodes,
     return false;
   }
   if (!add_doc_file(g, max_nodes, max_edges, path, path_len, cmd_idx, etype,
-                    SHELL_DIR_FORWARD, DEP_REDIRECT_OUT, 1, status, &document))
+                    SHELL_DIR_FORWARD,
+                    etype == SHELL_EDGE_APPEND ? DEP_REDIRECT_BOTH_APPEND
+                                               : DEP_REDIRECT_BOTH,
+                    1, status, &document))
     return false;
   shell_dep_edge_t *edge = &g->edges[g->edge_count++];
   dep_init_edge(edge, cmd_idx, document, etype, SHELL_DIR_FORWARD, 2,
@@ -4254,6 +4278,7 @@ static bool add_doc_file_read_write(shell_dep_graph_t *g, uint32_t max_nodes,
   uint32_t document = g->node_count++;
   shell_dep_node_t *node = &g->nodes[document];
   dep_init_file_document(node, path, path_len);
+  node->doc.path_open_mode = SHELL_DEP_PATH_OPEN_READ_WRITE;
 
   dep_init_edge(&g->edges[g->edge_count++], document, cmd_idx, SHELL_EDGE_READ,
                 SHELL_DIR_FORWARD, SHELL_DEP_FD_NONE, fd);
@@ -4299,6 +4324,7 @@ static bool add_doc_file_named_fd_open(shell_dep_graph_t *g, uint32_t max_nodes,
   uint32_t document = g->node_count++;
   shell_dep_node_t *node = &g->nodes[document];
   dep_init_file_document(node, path, path_len);
+  node->doc.path_open_mode = SHELL_DEP_PATH_OPEN_READ_WRITE;
 
   dep_init_edge(&g->edges[g->edge_count++], document, cmd_idx,
                 SHELL_EDGE_FD_OPEN, SHELL_DIR_FORWARD, SHELL_DEP_FD_NONE,
@@ -53173,6 +53199,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                          (doc->value != NULL || doc->value_len == 0);
       bool kind_valid =
           doc->kind >= SHELL_DOC_FILE && doc->kind <= SHELL_DOC_ENVVAR;
+      bool mode_valid = doc->path_open_mode == SHELL_DEP_PATH_OPEN_NONE ||
+                        (doc->kind == SHELL_DOC_FILE &&
+                         !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+                         doc->path_open_mode <= SHELL_DEP_PATH_OPEN_READ_WRITE);
+      if (!mode_valid)
+        dep_validation_error(&r, "DOC node %u: invalid pathname-open mode", i);
       bool shape_valid = false;
       bool static_unowned_file = false;
       if (kind_valid) {

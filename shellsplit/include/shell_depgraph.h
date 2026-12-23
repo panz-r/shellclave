@@ -1033,6 +1033,18 @@ typedef struct {
   uint32_t report_external_fds[SHELL_DEP_TIME_MAX_EXTERNAL_FDS];
 } shell_dep_time_t;
 
+/* Requested operation of a single lexical pathname redirect. This is
+ * not a runtime access or successful truncation. NONE is used for other
+ * document occurrences (operands, implicit resources, substitutions) or
+ * when no pathname-open mode has been recorded. */
+typedef enum {
+  SHELL_DEP_PATH_OPEN_NONE = 0,
+  SHELL_DEP_PATH_OPEN_READ,
+  SHELL_DEP_PATH_OPEN_TRUNCATE,
+  SHELL_DEP_PATH_OPEN_APPEND,
+  SHELL_DEP_PATH_OPEN_READ_WRITE,
+} shell_dep_path_open_mode_t;
+
 /**
  * DOC node - a data artifact
  *
@@ -1089,6 +1101,8 @@ typedef struct {
   const char *value;
   uint32_t value_len;
   uint8_t flags; /* shell_dep_doc_flags_t */
+  /* One source occurrence, shared by every descriptor edge for the open. */
+  uint8_t path_open_mode; /* shell_dep_path_open_mode_t */
 } shell_dep_doc_t;
 
 typedef enum {
