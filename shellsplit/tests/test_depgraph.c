@@ -30911,6 +30911,43 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   operations[affixed].detail = SHELL_SAIR_READ_COPY_IF_OUTPUT;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
+
+  /* The nonempty literal prefix cannot make a removed fragment nonempty. */
+  graph.sair_operations = operations;
+  operations[affixed] = original[affixed];
+  ASSERT(original[affixed].index == 1);
+  ASSERT(original[affixed + 1].kind == SHELL_SAIR_VALUE_COMPOSITION);
+  ASSERT(!original[affixed + 1].index);
+  operations[affixed + 1].index = 1u;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+
+  graph.sair_operations = operations;
+  operations[affixed + 1] = original[affixed + 1];
+  operations[affixed].index = 2u;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+
+  const char placement[] = "for x in $'x'\"${KEEP#p/}\"; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             placement, sizeof placement - 1u, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  original = graph.sair_operations;
+  memcpy(operations, original,
+         graph.sair_operation_count * sizeof(*operations));
+  uint32_t candidate = 0;
+  while (candidate < graph.sair_operation_count &&
+         original[candidate].kind != SHELL_SAIR_SCALAR_READ)
+    ++candidate;
+  ASSERT(candidate + 1 < graph.sair_operation_count);
+  ASSERT(original[candidate].index == 2);
+  ASSERT(original[candidate + 1].kind == SHELL_SAIR_VALUE_COMPOSITION);
+  ASSERT(original[candidate + 1].index == 2);
+  graph.sair_operations = operations;
+  operations[candidate + 1].index = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
   pass_count++;
 }
 

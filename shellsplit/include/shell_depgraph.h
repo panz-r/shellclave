@@ -1348,16 +1348,23 @@ typedef struct {
    * BRANCH_SELECTION: selected list start; LOOP_TRANSFER: owning loop
    * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
-   * are zero except SCALAR_READ detail (shell_sair_read_detail_t or zero).
+   * are zero except for the following word observations.
+   * SCALAR_READ detail is shell_sair_read_detail_t or zero. A nonzero
+   * index is the one-based fragment number for an eligible scalar transform
+   * (counting all dynamic fragments, including non-read fragments). It
+   * contributes an origin only if that bit is proven by its composition,
+   * independently of any literal, generated or other scalar bytes.
    * SCALAR_READ uses value/value_len for the
    * logical name, not contents; predicate reads mirror graph ENV_READ and
    * never carry copy evidence.
    * VALUE_COMPOSITION records the derived value or its precision. Its
-   * detail is one plus the assignment index for a consumed dynamic for-list
-   * snapshot, otherwise zero. The observation precedes the binding;
-   * neither the observed bytes nor the scalar state are duplicated.
-   * PRESENT denotes one known-cardinality value with unknown bytes (possibly
-   * empty), NONEMPTY adds a proof that its length is positive. */
+   * index is a mask of fragments proved to copy nonempty scalar bytes
+   * (bit zero corresponds to fragment one). Its detail is one plus the
+   * assignment index for a consumed dynamic for-list snapshot, otherwise zero.
+   * The observation precedes the binding; neither the observed bytes nor the
+   * scalar state are duplicated. PRESENT denotes one known-cardinality value
+   * with unknown bytes (possibly empty), NONEMPTY adds a proof that its length
+   * is positive. */
   uint32_t index, detail;
   shell_sair_value_kind_t value_kind;
   const char *value;
