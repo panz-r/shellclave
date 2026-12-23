@@ -14437,6 +14437,91 @@ static void test_declared_source_fields(void) {
   st_policy_free(shape);
 }
 
+static void test_declared_guarded_glob_targets(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  /* The inert command's grammar takes only targets after its terminator,
+   * including zero, so the effect checks own the nonempty obligation. */
+  st_policy_t *shape = command_policy("clean_fixture --");
+  add_command_pattern(shape, "clean_fixture -- *");
+  add_command_pattern(shape, "clean_fixture -- * *");
+  add_command_pattern(shape, "clean_fixture -- * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t targets = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("clean_fixture"),
+      .argument = 2,
+  };
+  sg_effect_operand_model_t glob_word = targets;
+  glob_word.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  glob_word.literal_fallback = glob_word.source_spelling;
+  sg_effect_rule_t rules[] = {
+      {.id = 4885,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_WORD_FIELDS,
+                 .minimum_fields = 1,
+                 .maximum_fields = SIZE_MAX,
+                 .owner_policy = shape,
+                 .operand_model = &glob_word}},
+      {.id = 4886,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                 .path = "/project",
+                 .path_length = sizeof("/project") - 1u,
+                 .owner_policy = shape,
+                 .operand_model = &targets}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  const char glob[] = "clean_fixture -- ./*.fixture";
+  const char outside[] =
+      "clean_fixture -- ./*.fixture /project-other/b.fixture";
+  const char extra_inside[] = "clean_fixture -- ./*.fixture ./b.fixture";
+  check(gate, glob, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4885);
+
+  glob_fields_fixture_t fields = {.fields = "11:./a.fixture,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(160);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(fields.calls == 1 && result.verdict == SG_VERDICT_ALLOW);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(fields.calls == 2 && result.verdict == SG_VERDICT_ALLOW);
+  check_source_fields(gate, outside, buffer, bytes, SG_EFFECT_MATCH, 4886);
+  CHECK(fields.calls == 3);
+
+  /* The same bytes could denote either a real name or an unexpanded
+   * pattern. A lexical in-tree match cannot decide which happened. */
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 4885);
+  check_source_fields(gate, outside, buffer, bytes, SG_EFFECT_MATCH, 4886);
+  CHECK(sg_gate_set_effect_rules(gate, rules + 1, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+
+  fields.fields = NULL;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 4885);
+  check_source_fields(gate, extra_inside, buffer, bytes, SG_EFFECT_MATCH, 4885);
+  fields.unresolved = true;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 4885);
+  unsigned calls = fields.calls;
+  check_source_fields(gate, "clean_fixture -- './*.fixture'", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, 4885);
+  CHECK(fields.calls == calls);
+  free(buffer);
+
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_static_effect_argument_shape(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -15317,6 +15402,7 @@ int main(void) {
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
   test_declared_source_fields();
+  test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_expanded_code_literal_origin();
   test_static_effect_argument_shape();
