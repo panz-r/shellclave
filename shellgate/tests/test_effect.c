@@ -8077,6 +8077,34 @@ static void test_output_open_attempt_limit(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, ": >log >log", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 4823);
+
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].id = 4820;
+  both[0].max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, ": >log >log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4823);
+  check_with_limits(gate, ": >log >log >log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, ": >log", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].max_attempts = (uint8_t)(3u + j % 6u);
+  }
+  large[RULES - 1u].max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate, ": >log >log; : >log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(gate, ": >log", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
