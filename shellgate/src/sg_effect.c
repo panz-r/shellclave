@@ -2230,16 +2230,24 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
 /* Shared by every setup-path consumer. The cached relation belongs to the
  * occurrence (including its CWD), not just the spelling on the edge. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    cached_open_scope(const shell_dep_graph_t *graph, setup_open_index_t *index,
-                      const sg_effect_clause_t *clause, uint16_t slot) {
+    cached_open_scope_key(const shell_dep_graph_t *graph,
+                          setup_open_index_t *index,
+                          const sg_effect_clause_t *clause, uint16_t slot,
+                          effect_file_key_t *key) {
   if (!clause->path)
     return FACT_YES;
   if (!index->path_truth[slot]) {
     uint16_t edge = index->edges[slot];
     const shell_dep_doc_t *doc = &graph->nodes[graph->edges[edge].to].doc;
-    index->path_truth[slot] = 1u + path_test(graph, doc, clause);
+    index->path_truth[slot] = 1u + cached_path_test(graph, doc, clause, key);
   }
   return (fact_truth_t)(index->path_truth[slot] - 1u);
+}
+
+static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
+    cached_open_scope(const shell_dep_graph_t *graph, setup_open_index_t *index,
+                      const sg_effect_clause_t *clause, uint16_t slot) {
+  return cached_open_scope_key(graph, index, clause, slot, NULL);
 }
 
 /* Scope proof is derived from the same cached path and phase facts.
@@ -3212,6 +3220,20 @@ typedef struct {
   bool any;
 } setup_open_targets_t;
 
+/* The canonical setup census supplies class and lexical scope for both
+ * single-target and multi-target route obligations. */
+static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
+    setup_open_matches(const shell_dep_graph_t *graph,
+                       setup_open_index_t *opens,
+                       const sg_effect_clause_t *clause, uint16_t slot,
+                       effect_file_key_t *key) {
+  const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
+  return clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
+                 output_edge_appends(edge)
+             ? FACT_NO
+             : cached_open_scope_key(graph, opens, clause, slot, key);
+}
+
 /* Bind one edge to each reached setup using the same scope projection as
  * unary open rules. Unknown scope or owner is still a possible target.
  * Unmodeled candidates cannot be discharged by a graph proof. Optional
@@ -3239,9 +3261,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     uint8_t owner = (uint8_t)edge->from;
     bool already = targets->by_owner[owner] != UINT16_MAX;
     if ((weights ? seen_docs[edge->to] : already) ||
-        (clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
-         output_edge_appends(edge)) ||
-        cached_open_scope(graph, opens, clause, j) == FACT_NO)
+        setup_open_matches(graph, opens, clause, j, NULL) == FACT_NO)
       continue;
     if (!already && clause->owner_policy) {
       sg_error_t error = SG_OK;
