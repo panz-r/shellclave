@@ -3142,6 +3142,7 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
   case TEST_FILE_##kind:
       SHELL_FILE_COMPARISONS(LITERAL_FILE_COMPARISON)
 #undef LITERAL_FILE_COMPARISON
+    case TEST_TERMINAL:
     case TEST_FALSE:
     case TEST_TRUE:
     case TEST_NONEMPTY:

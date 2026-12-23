@@ -6080,6 +6080,12 @@ static void literal_return_preserves_file_observation(void) {
                                    SHELL_DEP_RETURN_FAILURE);
   literal_builtin_raw_without_flow("[ '' -nt present ]",
                                    SHELL_DEP_RETURN_FAILURE);
+  literal_builtin_route("test", "test -t -1", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("[", "[ -t 2147483648 ]", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  literal_builtin_route("test", "test -t 0", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+                        true, true);
 }
 
 static void quiet_option_admission(void) {
