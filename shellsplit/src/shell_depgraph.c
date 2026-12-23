@@ -25036,16 +25036,6 @@ static bool dep_fact_excludes(shell_dep_scalar_fact_kind_t kind) {
          kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
 }
 
-/* Project the value-domain category without losing the separate exclusion. */
-static shell_dep_scalar_fact_kind_t
-dep_fact_category(shell_dep_scalar_fact_kind_t kind) {
-  if (kind == SHELL_DEP_SCALAR_EXCLUDES)
-    return SHELL_DEP_SCALAR_PRESENT;
-  if (kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
-    return SHELL_DEP_SCALAR_NONEMPTY;
-  return kind;
-}
-
 static SHELL_NONNULL(1) bool dep_loop_extra_scalar_name_allowed(
     const char *name, size_t length) {
   static const struct {
@@ -28165,7 +28155,7 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
     const dep_loop_parameter_t *parameter, shell_dep_scalar_fact_kind_t kind,
     const char **value, size_t *length) {
   char op = parameter->op;
-  kind = dep_fact_category(kind);
+  kind = shell_dep_scalar_fact_category(kind);
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
   if ((present && op == '+') ||
@@ -28364,7 +28354,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         if (selection.op == 'R' && (selection.replacement.all_stars ||
                                     selection.replacement.all_nonempty)) {
           const shell_scalar_replacement_t *r = &selection.replacement;
-          shell_dep_scalar_fact_kind_t kind = dep_fact_category(variable->kind);
+          shell_dep_scalar_fact_kind_t kind =
+              shell_dep_scalar_fact_category(variable->kind);
           if ((kind == SHELL_DEP_SCALAR_EXACT && !selected) ||
               (kind != SHELL_DEP_SCALAR_EXACT &&
                kind != SHELL_DEP_SCALAR_PRESENT &&
@@ -28817,7 +28808,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_word_locale_plans(
 static unsigned dep_category_states(const dep_loop_variable_t *var) {
   if (!var)
     return SHELL_TEST_SCALAR_ANY;
-  switch (dep_fact_category(var->kind)) {
+  switch (shell_dep_scalar_fact_category(var->kind)) {
   case SHELL_DEP_SCALAR_EXACT:
     return !var->value->word.first         ? SHELL_TEST_SCALAR_ABSENT
            : var->value->word.first_length ? SHELL_TEST_SCALAR_NONEMPTY
@@ -31644,7 +31635,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_empty_subgroup_excluded(
     visited |= 1u << i;
     const dep_loop_variable_t *var = dep_for_find_bound_variable(
         variables, names[i].value, names[i].value_len);
-    if (!var || dep_fact_category(var->kind) != SHELL_DEP_SCALAR_NONEMPTY)
+    if (!var ||
+        shell_dep_scalar_fact_category(var->kind) != SHELL_DEP_SCALAR_NONEMPTY)
       continue;
     dep_empty_input_t group[DEP_LOOP_WORD_FRAGMENT_LIMIT];
     size_t used = 1;
@@ -31790,7 +31782,7 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
   const dep_loop_variable_t *var = dep_for_find_bound_variable(
       variables, parameter.name, parameter.name_length);
   shell_dep_scalar_fact_kind_t kind =
-      var ? dep_fact_category(var->kind) : SHELL_DEP_SCALAR_EXACT;
+      var ? shell_dep_scalar_fact_category(var->kind) : SHELL_DEP_SCALAR_EXACT;
   if (var && kind == SHELL_DEP_SCALAR_EXACT) {
     /* Exact bytes need not establish an exact character count when the
      * executor locale is unspecified within C/POSIX and UTF-8. Preserve
@@ -39644,8 +39636,10 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
    * set empty value unchanged. Neither case needs the scalar's bytes. */
   if (deletion && variable &&
       (choice.replacement.all_stars || choice.replacement.all_nonempty) &&
-      (dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_PRESENT ||
-       dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_NONEMPTY))
+      (shell_dep_scalar_fact_category(variable->kind) ==
+           SHELL_DEP_SCALAR_PRESENT ||
+       shell_dep_scalar_fact_category(variable->kind) ==
+           SHELL_DEP_SCALAR_NONEMPTY))
     return true;
   if (deletion && choice.replacement.wildcard && variable &&
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
@@ -39682,7 +39676,8 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   if (erases) {
     if (!variable)
       return false;
-    shell_dep_scalar_fact_kind_t kind = dep_fact_category(variable->kind);
+    shell_dep_scalar_fact_kind_t kind =
+        shell_dep_scalar_fact_category(variable->kind);
     return kind == SHELL_DEP_SCALAR_PRESENT ||
            kind == SHELL_DEP_SCALAR_NONEMPTY ||
            (kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
@@ -39710,8 +39705,10 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       choice.op == 'A' && dep_loop_literal_path_operand(&choice))
     return true; /* Neither absent nor empty selects the literal alternate. */
   if (variable &&
-      (dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_PRESENT ||
-       dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_NONEMPTY) &&
+      (shell_dep_scalar_fact_category(variable->kind) ==
+           SHELL_DEP_SCALAR_PRESENT ||
+       shell_dep_scalar_fact_category(variable->kind) ==
+           SHELL_DEP_SCALAR_NONEMPTY) &&
       (choice.op == '+' || choice.op == 'A') && !choice.operand_length)
     return true; /* Selection or elision of an empty alternate gives no bytes.
                   */
@@ -44091,7 +44088,7 @@ static SHELL_NONNULL(4, 5) shell_dep_error_t
     axis->slot = (*count)++;
   } else {
     const shell_dep_entry_scalar_t *fact = &entry[axis->slot];
-    switch (dep_fact_category(fact->kind)) {
+    switch (shell_dep_scalar_fact_category(fact->kind)) {
     case SHELL_DEP_SCALAR_EXACT:
       axis->exact = true;
       axis->mask = !fact->value      ? DEP_PART_ABSENT

@@ -2316,16 +2316,14 @@ static SHELL_NONNULL(1) unsigned scalar_origin_entry_state(
   if (variable >= dep->entry_scalar_count)
     return 0;
   const shell_dep_entry_scalar_t *entry = &dep->entry_scalars[variable];
-  switch (entry->kind) {
+  switch (shell_dep_scalar_fact_category(entry->kind)) {
   case SHELL_DEP_SCALAR_EXACT:
     return entry->value ? SCALAR_ORIGIN_SET |
                               (entry->value_len ? SCALAR_ORIGIN_NONEMPTY : 0u)
                         : 0;
   case SHELL_DEP_SCALAR_PRESENT:
-  case SHELL_DEP_SCALAR_EXCLUDES:
     return SCALAR_ORIGIN_SET;
   case SHELL_DEP_SCALAR_NONEMPTY:
-  case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES:
     return SCALAR_ORIGIN_SET | SCALAR_ORIGIN_NONEMPTY;
   default:
     return 0;

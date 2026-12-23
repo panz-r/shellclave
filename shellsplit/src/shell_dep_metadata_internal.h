@@ -6,6 +6,16 @@
 
 #include <string.h>
 
+/* Project the value-domain category without losing the separate exclusion. */
+static inline shell_dep_scalar_fact_kind_t
+shell_dep_scalar_fact_category(shell_dep_scalar_fact_kind_t kind) {
+  if (kind == SHELL_DEP_SCALAR_EXCLUDES)
+    return SHELL_DEP_SCALAR_PRESENT;
+  if (kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+    return SHELL_DEP_SCALAR_NONEMPTY;
+  return kind;
+}
+
 /* Ordinary scalar selection opcodes are normalized once by the lowerer.
  * Both the value evaluator and the history consumer use this relation. */
 static inline uint32_t shell_sair_scalar_copy_condition(char op) {
