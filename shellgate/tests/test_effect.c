@@ -2781,6 +2781,76 @@ static void test_staged_manifest_publication(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_job_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("write_job * *");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("write_job * *");
+  st_policy_t *shape = command_policy("write_job jobs/alpha *");
+  add_command_pattern(shape, "write_job jobs/beta *");
+  add_command_pattern(shape, "write_job ./jobs/beta *");
+  add_command_pattern(shape, "write_job jobs/alpha/../beta *");
+  sg_effect_operand_model_t root = {.shape_policy = shape,
+                                    .command = OPERAND_TEXT("write_job"),
+                                    .argument = 1};
+  sg_effect_operand_model_t target = {.shape_policy = shape,
+                                      .command = OPERAND_TEXT("write_job"),
+                                      .argument = 2};
+  sg_effect_rule_t rule = {
+      .id = 4857,
+      .action = SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OPERANDS,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = owner,
+                .operand_model = &target},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = owner,
+                 .operand_model = &root},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "write_job jobs/alpha jobs/alpha/log; "
+        "write_job ./jobs/beta /project/jobs/beta/results/out",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "write_job jobs/alpha jobs/alpha/log; "
+        "write_job jobs/beta jobs/alpha/out",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4857);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4857);
+  check(gate, "write_job jobs/alpha jobs/alpha-old/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/alpha ./jobs/alpha", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/alpha jobs/alpha/../beta/out", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/alpha/../beta jobs/beta/out", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/gamma jobs/gamma/out", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job \"$workspace\" jobs/alpha/out", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/alpha \"$target\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "false && write_job jobs/beta jobs/alpha/out", SG_EFFECT_NO_MATCH,
+        0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  sg_effect_operand_model_t other = root;
+  other.command = (sg_effect_operand_bytes_t)OPERAND_TEXT("other_job");
+  invalid.second.operand_model = &other;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "write_job jobs/alpha jobs/beta/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_pipe_descriptor_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14202,6 +14272,7 @@ int main(void) {
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_staged_manifest_publication();
+  test_declared_job_workspace();
   test_pipe_descriptor_routes();
   test_pipe_stream_index();
   test_stdout_only_pipe();
