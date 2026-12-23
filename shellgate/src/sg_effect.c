@@ -2375,6 +2375,10 @@ typedef struct {
   /* Zero means untested; otherwise stores fact_truth_t plus one. */
   uint8_t agreement[SHELL_DEP_MAX_EDGES];
   bool agreement_ready;
+  /* An active profile can share the last expected comparison across rules.
+   * Zero is untested; otherwise stores fact_truth_t plus one. */
+  sg_effect_operand_bytes_t expected_profile;
+  uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
    * live for one evaluation and are independent of prefix profile order. */
   env_inherited_entry_t inherited[ENV_PREFIX_WIDTH];
@@ -2446,6 +2450,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->presence_ready = false;
   index->agreement_ready = false;
+  index->expected_profile = (sg_effect_operand_bytes_t){0};
   return SG_OK;
 }
 
@@ -3569,6 +3574,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
                    (size_t)(value - c->environment_precedence);
     error =
         index_env_profile(graph, names, step->env_profile_count, index, visits);
+    if (error == SG_OK) {
+      sg_effect_operand_bytes_t expected = {value, value_length};
+      if (!equal_operand_bytes(index->expected_profile, expected)) {
+        index->expected_profile = expected;
+        memset(index->profile_comparison, 0,
+               graph->node_count * sizeof(*index->profile_comparison));
+      }
+    }
   } else {
     const char *name =
         need_absence ? c->environment_name : c->environment_assignment;
@@ -3618,11 +3631,17 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     }
     fact_truth_t predicate;
     if (profile) {
-      predicate = effective_env_profile_test(
-          graph, flow, reachable, schedule, index, (uint8_t)i,
-          (sg_effect_operand_bytes_t){value, value_length}, visits, &error);
-      if (error != SG_OK)
-        return error;
+      uint8_t memo = index->profile_comparison[i];
+      if (!memo) {
+        predicate = effective_env_profile_test(
+            graph, flow, reachable, schedule, index, (uint8_t)i,
+            index->expected_profile, visits, &error);
+        if (error != SG_OK)
+          return error;
+        index->profile_comparison[i] = (uint8_t)(predicate + 1u);
+      } else {
+        predicate = (fact_truth_t)(memo - 1u);
+      }
     } else if (presence_only) {
       predicate = FACT_NO;
     } else if (need_absence) {
