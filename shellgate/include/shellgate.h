@@ -626,6 +626,16 @@ typedef enum {
    * identity on each modeled route. */
   SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
 
+  /* Same operand roles, joins and optional invalidator as REQUIRE_FRESH_FILE.
+   * In addition, require Shellsplit output-open capture for any possible
+   * selected consumer. Source evaluation requests capture; retained graphs
+   * must have capture_output_opens. A byte route alone can omit opens whose
+   * descriptor was replaced or closed. A possible captured open on the
+   * same lexical path may invalidate freshness at setup even when a later
+   * redirect fails. No selected consumer needs no proof. This does not
+   * establish actual file contents, open success or filesystem identity. */
+  SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -653,9 +663,9 @@ typedef struct {
    * The action states how predicate truth contributes that floor. */
   sg_verdict_t outcome;
   sg_effect_action_t action;
-  /* Optional for REQUIRE_FRESH_FILE, REQUIRE_FRESH_KEY or keyed
+  /* Optional for REQUIRE_FRESH_FILE[_CAPTURED], REQUIRE_FRESH_KEY or keyed
    * REQUIRE_PRIOR_SUCCESS.
-   * For REQUIRE_FRESH_FILE this is a COMMAND_FILE_OPERAND clause
+   * For file freshness this is a COMMAND_FILE_OPERAND clause
    * declaring a possible rewrite, removal or replacement. Leave its path
    * and length unset. It inherits the path from first when configured;
    * otherwise its lexical key is compared to the consumer's inferred key.

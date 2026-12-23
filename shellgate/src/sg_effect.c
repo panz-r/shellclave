@@ -360,13 +360,18 @@ static SHELL_NONNULL(1,
 _Static_assert(SG_EFFECT_MAX_ATTEMPTS == SHELL_FLOW_MAX_ATTEMPT_LIMIT,
                "effect and flow attempt bounds");
 
+static bool fresh_file_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_FRESH_FILE ||
+         action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
-    bool file = r->action == SG_EFFECT_REQUIRE_FRESH_FILE &&
+    bool file = fresh_file_action(r->action) &&
                 c->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
@@ -487,7 +492,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_KEY)
     return false;
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
-      r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
+      fresh_file_action(r->action))
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
@@ -617,6 +622,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_PIPE_FAILURE;
 
   case SG_EFFECT_REQUIRE_FRESH_FILE:
+  case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE:
     if (destination_kind(rule->first.kind) ||
@@ -802,7 +808,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       plan->setup_umask = true;
-    if (plan->setup_umask || output_open_kind(step->rule.first.kind))
+    if (plan->setup_umask || output_open_kind(step->rule.first.kind) ||
+        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
@@ -3853,6 +3860,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   operand_storage_t storage;
   uint8_t witness = SHELL_FLOW_NO_OWNER, candidate = SHELL_FLOW_NO_OWNER;
   uint8_t first_consumer = SHELL_FLOW_NO_OWNER;
+  bool missing_capture =
+      step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+      !graph->output_opens_captured;
   shell_flow_point_set_t consumers = {0};
   unsigned candidates = flow ? commands->invocation_count : size;
   for (uint16_t j = 0; j < candidates; ++j) {
@@ -3864,7 +3874,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
       return error;
     if (match == FACT_NO)
       continue;
-    if (match == FACT_UNKNOWN || !flow) {
+    if (match == FACT_UNKNOWN || !flow || missing_capture) {
       witness = owner;
       goto done;
     }
@@ -5269,8 +5279,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      keyed_route_memo_t *memo, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
-  if (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE &&
-      (!flow || step->rule.first.path))
+  if (fresh_file_action(step->rule.action) &&
+      (!flow || step->rule.first.path ||
+       (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+        !graph->output_opens_captured)))
     return eval_fresh_file(step, graph, flow, commands, index, visits, best,
                            rank, subjects);
   uint8_t witness;
@@ -5289,6 +5301,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                  &index->forward, visits, &witness, subjects);
       break;
     case SG_EFFECT_REQUIRE_FRESH_FILE:
+    case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
       error = keyed_fresh_witness(step, graph, flow, commands, reached, index,
                                   schedule, visits, &witness, subjects);
       break;

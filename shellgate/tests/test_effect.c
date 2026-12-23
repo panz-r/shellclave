@@ -7870,6 +7870,60 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_captured_file_freshness(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble *");
+  add_command_pattern(commands, "submit *");
+  add_command_pattern(commands, "revise *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *build = command_policy("assemble *");
+  st_policy_t *send = command_policy("submit *");
+  const sg_effect_operand_model_t producer = {.shape_policy = build,
+                                              .command =
+                                                  OPERAND_TEXT("assemble"),
+                                              .argument = 1};
+  const sg_effect_operand_model_t consumer = {
+      .shape_policy = send, .command = OPERAND_TEXT("submit"), .argument = 1};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4822,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u,
+                .owner_policy = send,
+                .operand_model = &consumer},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .path = "/project/artifact",
+                 .path_length = sizeof("/project/artifact") - 1u,
+                 .owner_policy = build,
+                 .operand_model = &producer},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble artifact && submit artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, "assemble artifact && { : >artifact >receipt; submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 6u &&
+        !memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "submit", 6u));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4822);
+  sg_gate_free(gate);
+  st_policy_free(send);
+  st_policy_free(build);
+  st_policy_free(commands);
+}
+
 static void test_output_open_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -11460,6 +11514,7 @@ int main(void) {
   test_scoped_output_open();
   test_output_open_prior_success();
   test_output_open_cleanup();
+  test_captured_file_freshness();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
