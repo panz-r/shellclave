@@ -50573,14 +50573,6 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
 /* Each command owns exactly the preceding argument observation records.
  * Compare word occurrences, not only names. Predicate reads mirror the
  * graph ENV_READ inventory; other command reads precede their composition. */
-static uint32_t dep_sair_command_prefix(const shell_dep_graph_t *g,
-                                        uint32_t i) {
-  while (i && (g->sair_operations[i - 1].kind == SHELL_SAIR_SCALAR_READ ||
-               g->sair_operations[i - 1].kind == SHELL_SAIR_VALUE_COMPOSITION))
-    --i;
-  return i;
-}
-
 static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
     const shell_dep_graph_t *g, uint32_t i, uint32_t node, uint32_t cursor,
     const uint16_t *read_head, const uint16_t *read_next,
@@ -51841,7 +51833,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       if (dep_loop_assignment(&word, &eq, false)) {
         ok &= eq == event->name_len && !memcmp(source, event->name, eq) &&
               dep_loop_scalar_name_allowed(source, eq);
-        uint32_t first = dep_sair_command_prefix(graph, i);
+        uint32_t first = shell_sair_observation_begin(graph, i);
         if (eq + 1 == word.len) {
           ok &= first == i && !event->value_len;
         } else if (first < i) {
@@ -51886,7 +51878,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         }
         const shell_loop_span_t *loop = &spans[owner];
         dep_sair_loop_state_t *state = &loop_state[owner];
-        uint32_t first = dep_sair_command_prefix(graph, i);
+        uint32_t first = shell_sair_observation_begin(graph, i);
         if (!state->active) {
           state->active = true;
           state->word_cursor = loop->words_start;
@@ -52004,7 +51996,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               source + op->source_length ==
                   command->tokens[last_token] + command->token_lens[last_token];
       }
-      uint32_t first = dep_sair_command_prefix(graph, i);
+      uint32_t first = shell_sair_observation_begin(graph, i);
       ok &= dep_sair_validate_command_ops(
                 graph, i, node, first, index->read_head, index->read_next,
                 &redirects[node], &last_dynamic_tokens) &&
@@ -52062,7 +52054,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             const shell_sair_operation_t *retained[SHELL_DEP_MAX_TOKENS] = {0};
             /* Command ownership and composition checks have already succeeded
              * for this prefix. Predicate reads follow all composed operands. */
-            first = dep_sair_command_prefix(graph, cursor_op);
+            first = shell_sair_observation_begin(graph, cursor_op);
             uint32_t cursor = first;
             for (uint32_t t = 1; t < command->token_count; ++t) {
               /* Only the last command's validator recorded its dynamic
@@ -52095,7 +52087,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           if (cursor_op == last_command_op)
             ok &= (op->detail == SHELL_CONDITIONAL_TRUE) == passed;
           if (first == UINT32_MAX)
-            first = dep_sair_command_prefix(graph, cursor_op);
+            first = shell_sair_observation_begin(graph, cursor_op);
           if (!first ||
               command->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
             break;

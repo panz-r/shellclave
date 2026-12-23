@@ -6,6 +6,15 @@
 
 #include <string.h>
 
+/* The observations preceding an operation are stored contiguously. */
+static inline SHELL_NONNULL(1) uint32_t
+    shell_sair_observation_begin(const shell_dep_graph_t *g, uint32_t i) {
+  while (i && (g->sair_operations[i - 1].kind == SHELL_SAIR_SCALAR_READ ||
+               g->sair_operations[i - 1].kind == SHELL_SAIR_VALUE_COMPOSITION))
+    --i;
+  return i;
+}
+
 /* Static setup can track local numeric bindings in two packed access
  * masks. Larger and named descriptors stay outside this certificate. */
 enum { DEP_SETUP_FD_MAX = 9 };
