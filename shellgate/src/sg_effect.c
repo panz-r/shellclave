@@ -632,6 +632,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            equal_operand_bytes(r->first.operand_model->command,
                                r->second.operand_model->command);
   }
+  if (r->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK)
+    return r->first.kind == SG_EFFECT_COMMAND_LAST_SETTING_IS &&
+           r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
+           r->second.owner_policy == r->first.owner_policy && !r->join &&
+           valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
@@ -1066,7 +1071,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
-    bool exact_env = exact_env_kind(step->rule.first.kind);
+    bool layered =
+        step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+    bool exact_env = layered || exact_env_kind(step->rule.first.kind);
     plan->exact_environment |= exact_env;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT || exact_env)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -1083,11 +1090,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_repeat = 0;
-    } else if (env_profile_kind(step->rule.first.kind)) {
+    } else if (layered || env_profile_kind(step->rule.first.kind)) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-      const char *profile = step->rule.first.environment_precedence;
-      size_t length = step->rule.first.environment_precedence_length;
-      if (exact_env)
+      const sg_effect_clause_t *clause =
+          layered ? &step->rule.second : &step->rule.first;
+      const char *profile = clause->environment_precedence;
+      size_t length = clause->environment_precedence_length;
+      if (clause->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE)
         length = (size_t)((const char *)memchr(profile, '=', length) - profile);
       size_t n = split_env_profile(profile, length, names);
       step->env_profile_count = (uint8_t)n;
@@ -3837,14 +3846,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
 
 /* All declared-setting policies observe the same ordered reachable-owner
  * census and the same exact argv/shape proof. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     eval_declared_setting(const sg_effect_step_t *step,
                           const env_flow_context_t *ctx,
+                          env_prefix_index_t *env,
                           command_subject_index_t *subjects,
                           setting_projection_memo_t *memo, uint32_t *visits,
                           sg_effect_result_t *best, int *rank, bool *decided) {
   operand_storage_t storage;
   const shell_dep_graph_t *graph = ctx->graph;
+  const sg_effect_clause_t *clause = &step->rule.first;
+  bool layered =
+      step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  bool profile_ready = false;
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -3859,11 +3873,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       continue;
     sg_error_t error = SG_OK;
     setting_projection_t projection = memoized_declared_setting(
-        memo, &step->rule.first, node, owner, &storage, &error, subjects);
+        memo, clause, node, owner, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
-    fact_truth_t violation = requirement_violation(
-        projection.subject, setting_satisfies(projection.evidence));
+    if (projection.subject == FACT_NO)
+      continue;
+    fact_truth_t proof = setting_satisfies(projection.evidence);
+    if (layered && projection.evidence == SETTING_ABSENT) {
+      if (!profile_ready) {
+        sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+        compiled_env_profile(step, step->rule.second.environment_precedence,
+                             names);
+        error = prepare_effective_profile(
+            step, graph, names, env,
+            (sg_effect_operand_bytes_t){clause->setting_value,
+                                        clause->setting_value_length},
+            visits);
+        if (error != SG_OK)
+          return error;
+        profile_ready = true;
+      }
+      proof = memoized_effective_profile_test(ctx, env, (uint8_t)owner, visits,
+                                              &error);
+      if (error != SG_OK)
+        return error;
+    }
+    fact_truth_t violation = requirement_violation(projection.subject, proof);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
     if (violation == FACT_YES) {
@@ -7690,9 +7725,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
       if (queries & SG_FLOW_DECLARED_SETTING)
-        error =
-            eval_declared_setting(step, &context, &subjects, &declared_setting,
-                                  &visits, &best, &rank, &decided);
+        error = eval_declared_setting(step, &context, &env_prefix, &subjects,
+                                      &declared_setting, &visits, &best, &rank,
+                                      &decided);
       else
         error = eval_required_env(step, &context, &env_prefix, &subjects,
                                   &visits, &best, &rank, &decided);

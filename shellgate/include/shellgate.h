@@ -283,7 +283,8 @@ typedef enum {
    * required. This does not exclude stderr or claim actual byte provenance;
    * use a separate stream-isolation rule when needed. */
   SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
-  /* First clause of REQUIRE_PIPE_ENV_PRECEDENCE only. See that action. */
+  /* Name profile for REQUIRE_PIPE_ENV_PRECEDENCE (first clause) or
+   * REQUIRE_SETTING_WITH_ENV_FALLBACK (second clause). */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE,
   /* Unary REQUIRE or DENY_IF for a declared file operand. path is a
    * canonical absolute lexical root without parent components. REQUIRE
@@ -877,6 +878,17 @@ typedef enum {
    * The scope excludes any claim of actual timing, success or file identity. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
+  /* First is COMMAND_LAST_SETTING_IS; second is COMMAND_ENV_PRECEDENCE
+   * with the same owner_policy, no join or invalidator. Only exact argv
+   * in the declared direct invocation shape can prove the explicit option
+   * is absent and consult the environment. Nonempty explicit assignments
+   * take priority; empty or unresolved assignments never fall through.
+   * Check the selected environment value against first.setting_value,
+   * skipping only proven absent or empty higher-priority launch names.
+   * Retained graphs need capture_launch_env for inherited proof. No
+   * utility configuration, runtime defaults or actual behavior is inferred. */
+  SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -898,7 +910,9 @@ typedef struct {
    * the first pipe consumer to the second owner. Keyed flags are conjunctive.
    * SCOPE checks representation in one graph without a common key.
    * REQUIRE_PRIOR_SUCCESS uses the second clause as a verifier, while
-   * REQUIRE_NO_SHARED_KEY_ROUTE compares its two declared roles directly. */
+   * REQUIRE_NO_SHARED_KEY_ROUTE compares its two declared roles directly.
+   * REQUIRE_SETTING_WITH_ENV_FALLBACK reads the second clause at the
+   * first clause's command owner, not a joined witness. */
   uint32_t join;
   /* A non-promoting floor: REVIEW, NEEDS_REASON, DENY, or DENY_ESCALATE.
    * The action states how predicate truth contributes that floor. */
