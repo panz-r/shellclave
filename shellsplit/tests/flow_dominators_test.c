@@ -3866,6 +3866,39 @@ static void lowered_default_entry_origins(void) {
   }
 }
 
+static void lowered_required_entry_only_origin(void) {
+  static const char source[] =
+      "case one in one) observe \"x:${KEY?required}\";; esac";
+  static const shell_dep_entry_scalar_t entry = {
+      .name = "KEY",
+      .name_len = 3u,
+      .value = "",
+      .value_len = 0u,
+  };
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  CHECK(shell_dep_graph_parse_with_entry_scalars(source, sizeof source - 1u,
+                                                 "/project", &limits, &entry, 1,
+                                                 &graph) == SHELL_DEP_OK);
+  CHECK(graph.sair_source && graph.scalar_assignment_count == 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, NULL, &index);
+  uint64_t bit = shell_flow_scalar_origin_bit(&index, "KEY", 3u);
+  CHECK(bit && !shell_flow_scalar_origin_before(&index, bit, UINT32_MAX));
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    if (graph.nodes[j].type != SHELL_NODE_CMD)
+      continue;
+    uint64_t origins;
+    CHECK(shell_flow_scalar_origin_argument(&index, j, 1, &origins));
+    CHECK(origins == bit);
+    ++count;
+  }
+  CHECK(count == 1u);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9292,6 +9325,7 @@ int main(void) {
   nested_for_list_snapshot_origin();
   lowered_scalar_argument_origin();
   lowered_default_entry_origins();
+  lowered_required_entry_only_origin();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();

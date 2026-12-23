@@ -704,9 +704,11 @@ typedef struct {
   uint8_t name_count;
 } shell_flow_scalar_origin_index_t;
 
-/* Build from the successful, unchanged SAIR graph with at least one scalar
- * assignment. events holds scalar_assignment_count caller-owned entries and
- * stays live, unchanged along with dep, until this index is retired. Storage
+/* Build from a successful, unchanged SAIR graph. events holds
+ * scalar_assignment_count caller-owned entries (NULL is allowed only when
+ * there are no assignments). The events and dep stay live and unchanged
+ * until this index is retired. An entry-only graph needs no event buffer.
+ * Storage
  * must not overlap. Storage is linear in reached assignments, with bounded
  * per-variable scratch and no journal-sized auxiliary table. The journal
  * already represents selected branches and reached iterations in execution
@@ -723,7 +725,7 @@ typedef struct {
 void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                     shell_flow_scalar_origin_event_t *events,
                                     shell_flow_scalar_origin_index_t *out)
-    SHELL_NONNULL(1, 2, 3);
+    SHELL_NONNULL(1, 3);
 
 /* Find an existing variable by exact logical spelling. Zero means no index
  * for that name, not absence at runtime. */
