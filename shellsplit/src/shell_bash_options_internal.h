@@ -16,4 +16,10 @@ bool shell_bash_set_option_name(const char *name, size_t length)
  * take the same names). name may hold any bytes. */
 bool shell_bash_shopt_name(const char *name, size_t length) SHELL_NONNULL(1);
 
+/* Only options guaranteed off by the dependency executor contract. This
+ * says nothing about other recognized names or the analyzer's shell. Use
+ * only where source admission excludes option mutations. */
+bool shell_bash_executor_option_off(const char *name, size_t length,
+                                    bool set_namespace) SHELL_NONNULL(1);
+
 #endif /* SHELL_BASH_OPTIONS_INTERNAL_H */

@@ -12877,7 +12877,7 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (status != DEP_STATUS_EITHER || !dep_token_static_equals(target, "shopt"))
     return status;
   bool options = true, quiet = false, set_namespace = false;
-  bool has_name = false, any_invalid = false;
+  bool has_name = false, any_failing = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12908,14 +12908,15 @@ static SHELL_NONNULL(1, 2) uint8_t
     }
     options = false;
     has_name = true;
-    any_invalid |=
+    any_failing |=
         word.length > DEP_WORD_HEAD ||
+        shell_bash_executor_option_off(word.head, word.length, set_namespace) ||
         !(set_namespace ? shell_bash_set_option_name(word.head, word.length)
                         : shell_bash_shopt_name(word.head, word.length));
   }
   if (!quiet)
     return DEP_STATUS_EITHER;
-  if (any_invalid)
+  if (any_failing)
     return DEP_STATUS_MAY_FAIL;
   /* A quiet query with no names has no output and no failing operand. */
   return has_name ? DEP_STATUS_EITHER : DEP_STATUS_MAY_SUCCEED;

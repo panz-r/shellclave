@@ -5887,6 +5887,12 @@ static void quiet_option_routes(void) {
                         true, false);
   literal_builtin_route("shopt", "shopt '-q' -p -o --",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shopt", "shopt -q nullglob && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "shopt -q failglob || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -qo noglob && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -q -o nullglob",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -q pipefail", SHELL_DEP_RETURN_FAILURE,
@@ -5897,6 +5903,10 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
   literal_builtin_route("shopt", "shopt -q globasciiranges",
                         SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
+  literal_builtin_route("shopt", "shopt -q nocasematch globasciiranges",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "shopt -q globasciiranges nocasematch",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt",
                         "shopt -q fixture_not_an_option globasciiranges",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);

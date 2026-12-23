@@ -294,6 +294,23 @@ bool shell_bash_set_option_name(const char *name, size_t length) {
   return false;
 }
 
+bool shell_bash_executor_option_off(const char *name, size_t length,
+                                    bool set_namespace) {
+  /* Do not turn the clean executor description into an implicit test on
+   * every registered option. The following bits are explicit premises of
+   * the dependency and pipeline models. */
+  static const char *const off_set[] = {"noglob", "pipefail"};
+  static const char *const off_shopt[] = {"failglob", "nocasematch",
+                                          "nullglob"};
+  const char *const *names = set_namespace ? off_set : off_shopt;
+  size_t count = set_namespace ? sizeof off_set / sizeof *off_set
+                               : sizeof off_shopt / sizeof *off_shopt;
+  for (size_t i = 0; i < count; ++i)
+    if (length == strlen(names[i]) && !memcmp(name, names[i], length))
+      return true;
+  return false;
+}
+
 bool shell_bash_shopt_name(const char *name, size_t length) {
   static const char *const names[] = {"array_expand_once",
                                       "assoc_expand_once",
