@@ -16549,6 +16549,22 @@ static void test_pipe_failure_different_tail_status(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_failure_either_result_builtin(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("test -e present");
+  CHECK(sg_gate_add_policy_borrowed(gate, subject, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = pipeline_failure_rule(subject, SG_VERDICT_DENY, 1903);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "test -e present | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1903);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 1903);
+  check(gate, "[[ a == a ]] | test -e present", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 static void test_pipe_failure_opaque_returns(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -17340,6 +17356,7 @@ int main(void) {
   test_pipe_failure_list_and_reachability();
   test_pipe_failure_opaque_returns();
   test_pipe_failure_different_tail_status();
+  test_pipe_failure_either_result_builtin();
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
