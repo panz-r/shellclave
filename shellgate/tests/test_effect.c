@@ -9055,6 +9055,64 @@ static void test_scoped_open_cleanup(void) {
   invalid.join = 0;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, uncaptured, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t mixed[] = {rule, rule};
+  mixed[0].id = 4820;
+  mixed[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  mixed[0].max_attempts = 1;
+  mixed[0].join = 0;
+  mixed[0].second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check_with_limits(gate, ": >a >a; clear_token a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, ": >a >b; clear_token a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4826);
+  check_with_limits(gate, ": >a >b; clear_token a; clear_token b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *late = command_policy("clear_token --late *");
+  sg_effect_operand_model_t later = cleanup;
+  later.shape_policy = late;
+  later.argument = 2;
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[0].id = 4820;
+  paired[1].second.owner_policy = late;
+  paired[1].second.operand_model = &later;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check_with_limits(gate, ": >a >b; clear_token a; clear_token b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  check_with_limits(gate, ": >a >b; clear_token --late a; clear_token --late b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(late);
+
+  check_with_limits(gate, ": >a >b; clear_token /elsewhere/a; clear_token b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  CHECK(sg_gate_set_effect_rules(gate, &inside, 1) == SG_OK);
+  check_with_limits(gate, ": >tmp/sub/../a; clear_token tmp/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = inside;
+    large[j].id = 10000u + j;
+  }
+  large[RULES - 1u] = rule;
+  large[RULES - 1u].id = 14999;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(
+      gate, ": >tmp/a >tmp/b >other; clear_token tmp/a; clear_token tmp/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(gate,
+                    ": >tmp/a >tmp/b; clear_token tmp/a; clear_token tmp/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
