@@ -902,36 +902,47 @@ void shell_flow_umask_index_build_scheduled(
       setup);
 }
 
+static inline SHELL_NONNULL(1) uint32_t
+    flow_soft_limit_transfer(const shell_dep_graph_t *dep, uint8_t owner,
+                             shell_flow_soft_limit_resource_t resource) {
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  return resource == SHELL_FLOW_SOFT_LIMIT_CPU ? cmd->status_cpu_soft_limit
+                                               : cmd->status_nofile_soft_limit;
+}
+
 /* A range is a convex summary of possible inherited bounds, not a proof
- * that every second between its endpoints is possible. */
-static inline shell_flow_cpu_limit_range_t
-flow_cpu_limit_after(const shell_dep_graph_t *dep,
-                     const shell_flow_point_t *point,
-                     shell_flow_cpu_limit_range_t before) {
+ * that every value between its endpoints is possible. */
+static inline shell_flow_soft_limit_range_t
+flow_soft_limit_after(const shell_dep_graph_t *dep,
+                      const shell_flow_point_t *point,
+                      shell_flow_soft_limit_range_t before,
+                      shell_flow_soft_limit_resource_t resource) {
   if (point->kind != SHELL_FLOW_INVOKE &&
       point->kind != SHELL_FLOW_RETURN_SUCCESS)
     return before;
-  uint32_t effect = dep->nodes[point->owner].cmd.status_cpu_soft_limit;
+  uint32_t effect = flow_soft_limit_transfer(dep, point->owner, resource);
   if (point->kind == SHELL_FLOW_INVOKE)
-    return effect == SHELL_DEP_CPU_LIMIT_UNKNOWN
-               ? (shell_flow_cpu_limit_range_t){1, SHELL_DEP_CPU_LIMIT_UNKNOWN}
+    return effect == SHELL_DEP_SOFT_LIMIT_UNKNOWN
+               ? (shell_flow_soft_limit_range_t){1,
+                                                 SHELL_DEP_SOFT_LIMIT_UNKNOWN}
                : before;
-  if (effect == SHELL_DEP_CPU_LIMIT_NONE ||
-      effect == SHELL_DEP_CPU_LIMIT_UNKNOWN)
+  if (effect == SHELL_DEP_SOFT_LIMIT_NONE ||
+      effect == SHELL_DEP_SOFT_LIMIT_UNKNOWN)
     return before;
-  return (shell_flow_cpu_limit_range_t){effect, effect};
+  return (shell_flow_soft_limit_range_t){effect, effect};
 }
 
-static inline SHELL_NONNULL(1, 2, 4) void flow_cpu_limit_step(
+static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
-    shell_flow_cpu_limit_range_t *incoming, flow_scheduled_work_t *work) {
-  shell_flow_cpu_limit_range_t after =
-      flow_cpu_limit_after(dep, &graph->points[at], incoming[at]);
+    shell_flow_soft_limit_range_t *incoming, flow_scheduled_work_t *work,
+    shell_flow_soft_limit_resource_t resource) {
+  shell_flow_soft_limit_range_t after =
+      flow_soft_limit_after(dep, &graph->points[at], incoming[at], resource);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
-    shell_flow_cpu_limit_range_t prior = incoming[to];
-    shell_flow_cpu_limit_range_t joined = {
+    shell_flow_soft_limit_range_t prior = incoming[to];
+    shell_flow_soft_limit_range_t joined = {
         after.lower < prior.lower ? after.lower : prior.lower,
         after.upper > prior.upper ? after.upper : prior.upper,
     };
@@ -943,18 +954,21 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_cpu_limit_step(
   }
 }
 
-void shell_flow_cpu_limit_index_build(
+void shell_flow_soft_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule, shell_flow_cpu_limit_index_t *out) {
+    const shell_flow_schedule_t *schedule,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_soft_limit_index_t *out) {
   memset(out->launch, 0, dep->node_count * sizeof(out->launch[0]));
-  const shell_flow_cpu_limit_range_t unknown = {1, SHELL_DEP_CPU_LIMIT_UNKNOWN};
+  const shell_flow_soft_limit_range_t unknown = {1,
+                                                 SHELL_DEP_SOFT_LIMIT_UNKNOWN};
   uint16_t i = 0;
   for (; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
-    uint32_t transfer = dep->nodes[owner].cmd.status_cpu_soft_limit;
-    if (transfer != SHELL_DEP_CPU_LIMIT_NONE &&
-        transfer != SHELL_DEP_CPU_LIMIT_UNKNOWN)
+    uint32_t transfer = flow_soft_limit_transfer(dep, owner, resource);
+    if (transfer != SHELL_DEP_SOFT_LIMIT_NONE &&
+        transfer != SHELL_DEP_SOFT_LIMIT_UNKNOWN)
       break;
   }
   if (i == commands->success_count) {
@@ -962,26 +976,34 @@ void shell_flow_cpu_limit_index_build(
       out->launch[graph->points[commands->invocation[j]].owner] = unknown;
     return;
   }
-  shell_flow_cpu_limit_range_t incoming[SHELL_FLOW_MAX_POINTS];
+  shell_flow_soft_limit_range_t incoming[SHELL_FLOW_MAX_POINTS];
   for (uint16_t j = 0; j < graph->point_count; ++j)
-    incoming[j] = (shell_flow_cpu_limit_range_t){UINT32_MAX, 0};
+    incoming[j] = (shell_flow_soft_limit_range_t){UINT32_MAX, 0};
   incoming[SHELL_FLOW_ENTRY_ID] = unknown;
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
-      flow_cpu_limit_step(dep, graph, schedule->order.points[j], incoming,
-                          NULL);
+      flow_soft_limit_step(dep, graph, schedule->order.points[j], incoming,
+                           NULL, resource);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, SHELL_FLOW_ENTRY_ID,
                               &schedule->components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_cpu_limit_step(dep, graph, at, incoming, &work);
+      flow_soft_limit_step(dep, graph, at, incoming, &work, resource);
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t id = commands->invocation[j];
     out->launch[graph->points[id].owner] = incoming[id];
   }
+}
+
+void shell_flow_cpu_limit_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, shell_flow_cpu_limit_index_t *out) {
+  shell_flow_soft_limit_index_build(dep, graph, commands, schedule,
+                                    SHELL_FLOW_SOFT_LIMIT_CPU, out);
 }
 
 /* Zero is the unreached meet identity, not proof of absence. Invocation
