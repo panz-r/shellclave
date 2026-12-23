@@ -50,3 +50,20 @@ check_fields("<first:fixture><second:fresh>" [=[
     printf '<%s>' "$turn:$COPY"
   done
 ]=])
+
+# A for-list expansion is completed before any body write, including a
+# write to the loop target or the variable that supplied a later field.
+check_fields("<first><kept>" [=[
+  COPY=kept
+  for COPY in first "$COPY"; do
+    printf '<%s>' "$COPY"
+    COPY=changed
+  done
+]=])
+check_fields("<same:early><later:early>" [=[
+  COPY=early
+  for ITEM in "same:$COPY" "later:$COPY"; do
+    printf '<%s>' "$ITEM"
+    COPY=late
+  done
+]=])
