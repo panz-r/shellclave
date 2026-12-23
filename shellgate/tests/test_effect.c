@@ -13749,6 +13749,12 @@ resolve_origin_fixture(const shell_expand_word_request_t *request,
   if (n == sizeof("\"prefix:${PRIVATE_LABEL}\"") - 1u &&
       !memcmp(word, "\"prefix:${PRIVATE_LABEL}\"", n))
     *argv = "14:prefix:fixture,";
+  if (n == sizeof("literal\"$PRIVATE_LABEL\"tail") - 1u &&
+      !memcmp(word, "literal\"$PRIVATE_LABEL\"tail", n))
+    *argv = "18:literalfixturetail,";
+  if (n == sizeof("--message=\"${PRIVATE_LABEL}\"") - 1u &&
+      !memcmp(word, "--message=\"${PRIVATE_LABEL}\"", n))
+    *argv = "17:--message=fixture,";
   *length = strlen(*argv);
   return SHELL_EXPAND_RESOLVED;
 }
@@ -14056,6 +14062,18 @@ static void test_protected_argv_parameter(void) {
   CHECK(result.effect.verdict == SG_VERDICT_DENY_ESCALATE);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4851);
 
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  check_source_fields(gate,
+                      "record_fixture --label literal\"$PRIVATE_LABEL\"tail",
+                      buffer, bytes, SG_EFFECT_MATCH, 4849);
+  check_source_fields(
+      gate, "false && record_fixture --label literal\"$PRIVATE_LABEL\"tail",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "record_fixture --label \"$PRIVATE_LABEL\"*",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
+  check_source_fields(gate, "record_fixture --label \"$PRIVATE_LABEL\"$TAIL",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
+  CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
   strict.first.protected_parameter = "9INVALID";
   strict.first.protected_parameter_length = sizeof("9INVALID") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_ERR_INVALID);
@@ -14860,6 +14878,16 @@ static void test_protected_diagnostic_origin(void) {
                       "record_diagnostics",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
 
+  check_source_fields(
+      gate,
+      "diagnose_fixture --message --message=\"${PRIVATE_LABEL}\" "
+      "2>&1 | record_diagnostics",
+      buffer, bytes, SG_EFFECT_MATCH, 4872);
+  check_source_fields(
+      gate,
+      "diagnose_fixture --message --message=\"${PRIVATE_LABEL}\" "
+      "| record_diagnostics",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t invalid = rule;
   invalid.second.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
