@@ -377,6 +377,14 @@ typedef enum {
    * all modeled routes. This is the inherited limit, not a count of open
    * descriptors, a promise of available slots or an observed OS limit. */
   SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT,
+  /* Unary REQUIRE. In the admitted direct argv form, every logical field
+   * from operand_model->argument through the end is a requested root.
+   * Require at least one nonempty field and prove each is lexically in path
+   * (the canonical absolute policy root, inclusive). The shape policy owns
+   * option grammar; no prefix, sentinel or from_end is used here. Relative
+   * targets use the invocation CWD. Unknown paths or parent components do
+   * not pass. This does not prove traversal behavior or file containment. */
+  SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

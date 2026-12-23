@@ -88,6 +88,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
          kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
+         kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
 }
@@ -174,7 +175,8 @@ static bool file_kind(sg_effect_kind_t kind) {
 
 static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
-  if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+  if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
   return graph_file_kind(clause->kind)
              ? (sg_effect_path_match_t)clause->file_path_match
@@ -297,6 +299,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->operand_model->unresolved_prefix.length;
   if (c->peer_policy)
     return false;
+  if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    return c->owner_policy && c->path &&
+           valid_path_components(c->path, c->path_length, true) &&
+           !model->from_end && !model->file_prefix.length &&
+           !model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length && !model->source_spelling.length &&
+           !model->literal_fallback.length;
+  }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     sg_effect_operand_bytes_t value = {c->setting_value,
@@ -2822,6 +2833,35 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   }
 }
 
+/* Start with the already selected field. The remaining bytes are validated
+ * argv frames; borrow each field directly into the shared lexical projector.
+ * Keep scanning after an unknown to detect a definite outside request. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    requested_roots_test(const shell_dep_graph_t *graph,
+                         const shell_dep_cmd_t *cmd,
+                         const sg_effect_clause_t *clause,
+                         const shell_netstring_view_t *first, size_t length) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, first->record + first->record_length,
+                            length - first->record_length);
+  shell_netstring_view_t field = *first;
+  fact_truth_t all = FACT_YES;
+  do {
+    fact_truth_t inside = FACT_UNKNOWN;
+    /* Valid argv framing can carry binary data, but a pathname cannot. */
+    if (!memchr(field.payload, 0, field.payload_length)) {
+      shell_dep_doc_t doc = operand_file_document(
+          cmd, (const char *)field.payload, (uint32_t)field.payload_length);
+      inside = cached_path_test(graph, &doc, clause, NULL);
+    }
+    if (inside == FACT_NO)
+      return FACT_NO;
+    if (inside == FACT_UNKNOWN)
+      all = FACT_UNKNOWN;
+  } while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
+  return all;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -2857,6 +2897,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
         proof = explicit_setting_test(clause, field.record, tail);
+      else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
+        proof = requested_roots_test(subjects->graph, &node->cmd, clause,
+                                     &field, tail);
       else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
@@ -2887,6 +2930,10 @@ static SHELL_NONNULL(1,
     return false;
   if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
     return a->peer_policy == b->peer_policy;
+  if (a->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
+    return equal_operand_bytes(
+        (sg_effect_operand_bytes_t){a->path, a->path_length},
+        (sg_effect_operand_bytes_t){b->path, b->path_length});
   if (a->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
     return equal_operand_bytes(
         (sg_effect_operand_bytes_t){a->setting_value, a->setting_value_length},
@@ -2924,6 +2971,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     switch (clause->kind) {
     case SG_EFFECT_COMMAND_ARGV_TAIL:
     case SG_EFFECT_COMMAND_LAST_SETTING_IS:
+    case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
