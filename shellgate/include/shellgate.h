@@ -372,6 +372,11 @@ typedef enum {
    * parent components cannot establish this proof. No PATH resolution,
    * filesystem identity or executable-content verification is implied. */
   SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE,
+  /* Unary REQUIRE with a declared invocation owner. Prove an inherited
+   * soft open-descriptor limit no higher than maximum_open_descriptors on
+   * all modeled routes. This is the inherited limit, not a count of open
+   * descriptors, a promise of available slots or an observed OS limit. */
+  SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -442,6 +447,10 @@ typedef struct {
     uint16_t required_umask;
     /* Inclusive seconds for COMMAND_CPU_SOFT_LIMIT, zero is a bound. */
     uint32_t maximum_cpu_seconds;
+    /* Inclusive descriptor limit for COMMAND_NOFILE_SOFT_LIMIT. */
+    uint32_t maximum_open_descriptors;
+    /* Common numeric view of the resource-specific maximums. */
+    uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
