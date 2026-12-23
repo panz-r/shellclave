@@ -4797,9 +4797,41 @@ typedef struct {
   uint32_t first, second;
 } background_output_memo_t;
 
-/* This is deliberately a represented-scope check. The foreground CFG
- * cannot certify async admission or ordering. Reuse its lexical identity
- * interner without building a conflicting model of background lifetimes. */
+typedef struct {
+  route_keys_t keys;
+  uint8_t owner_for_label[SHELL_DEP_MAX_NODES];
+} background_paths_t;
+
+/* A label already inserted by this owner is not a cross-owner conflict.
+ * Uninternable (including over-capacity) identities remain unresolved. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    background_record_path(const shell_dep_graph_t *graph,
+                           const shell_dep_doc_t *doc, uint32_t owner,
+                           background_paths_t *paths,
+                           background_output_memo_t *memo) {
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  shell_dep_file_identity_t identity;
+  if (!resolved_effect_path(graph, doc, path, &identity) ||
+      identity.has_parent_component)
+    return FACT_UNKNOWN;
+  uint8_t before = paths->keys.count;
+  uint8_t label =
+      route_key_label(&paths->keys, path, (uint16_t)identity.length);
+  if (!label)
+    return FACT_UNKNOWN;
+  if (label > before) {
+    paths->owner_for_label[label - 1u] = (uint8_t)owner;
+    return FACT_NO;
+  }
+  uint32_t earlier = paths->owner_for_label[label - 1u];
+  if (earlier == owner)
+    return FACT_NO;
+  memo->first = earlier;
+  memo->second = owner;
+  memo->conflict = FACT_YES;
+  return FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     background_output_conflict(const shell_dep_graph_t *graph,
                                const sg_effect_clause_t *selector,
@@ -4808,9 +4840,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
                                background_output_memo_t *memo) {
   if (memo->selector && equal_route_selector(memo->selector, selector))
     return SG_OK;
-  route_keys_t keys;
-  route_keys_init(&keys);
-  uint8_t owner_for_label[SHELL_DEP_MAX_NODES];
+  background_paths_t paths;
+  route_keys_init(&paths.keys);
   uint32_t first_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX;
   *memo = (background_output_memo_t){.selector = selector};
@@ -4820,42 +4851,34 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     const shell_dep_node_t *node = &graph->nodes[owner];
-    if (node->type != SHELL_NODE_CMD || !node->cmd.backgrounded)
+    if (node->type != SHELL_NODE_CMD || !node->cmd.backgrounded ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
+    fact_truth_t selection;
+    bool unresolved;
     const shell_dep_doc_t *doc;
-    fact_truth_t selection = selected_file_operand(
-        graph, (uint8_t)owner, selector, &storage, &doc, &error, subjects);
+    selection = selected_file_operand(graph, (uint8_t)owner, selector, &storage,
+                                      &doc, &error, subjects);
     if (error != SG_OK)
       return error;
+    fact_truth_t conflict =
+        selection == FACT_YES
+            ? background_record_path(graph, doc, owner, &paths, memo)
+            : FACT_UNKNOWN;
+    if (conflict == FACT_YES)
+      return SG_OK;
+    unresolved = conflict == FACT_UNKNOWN;
     if (selection == FACT_NO)
       continue;
-    uint8_t label = 0;
-    if (selection == FACT_YES) {
-      char path[SG_EFFECT_MAX_PATH + 1u];
-      shell_dep_file_identity_t identity;
-      if (resolved_effect_path(graph, doc, path, &identity) &&
-          !identity.has_parent_component) {
-        uint8_t before = keys.count;
-        label = route_key_label(&keys, path, (uint16_t)identity.length);
-        if (label && label <= before) {
-          memo->first = owner_for_label[label - 1u];
-          memo->second = owner;
-          memo->conflict = FACT_YES;
-          return SG_OK;
-        }
-        if (label)
-          owner_for_label[label - 1u] = (uint8_t)owner;
-      }
-    }
-    if (!memo->conflict && first_owner != UINT32_MAX &&
-        (!label || first_unknown != UINT32_MAX)) {
-      memo->first = label ? first_unknown : first_owner;
+    if (memo->conflict == FACT_NO && first_owner != UINT32_MAX &&
+        (unresolved || first_unknown != UINT32_MAX)) {
+      memo->first = unresolved ? first_owner : first_unknown;
       memo->second = owner;
       memo->conflict = FACT_UNKNOWN;
     }
     if (first_owner == UINT32_MAX)
       first_owner = owner;
-    if (!label && first_unknown == UINT32_MAX)
+    if (unresolved && first_unknown == UINT32_MAX)
       first_unknown = owner;
   }
   return SG_OK;
