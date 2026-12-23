@@ -13194,6 +13194,88 @@ static void test_disjoint_background_output_operands(void) {
   st_policy_free(commands);
 }
 
+static void test_disjoint_background_output_sets(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("assemble_fixture --");
+  add_command_pattern(owner, "assemble_fixture * *");
+  add_command_pattern(owner, "assemble_fixture * * *");
+  st_policy_t *shape = command_policy("assemble_fixture --");
+  add_command_pattern(shape, "assemble_fixture -- *");
+  add_command_pattern(shape, "assemble_fixture -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4878,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture -- a b & assemble_fixture -- c d &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture -- a ./a & assemble_fixture -- b b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture -- a b & assemble_fixture -- c ./b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t pair =
+      check(gate, "assemble_fixture -- a b & assemble_fixture -- c ./b &",
+            SG_EFFECT_MATCH, SG_VERDICT_DENY, 4878);
+  CHECK(pair.first_owner != pair.second_owner &&
+        graph.nodes[pair.first_owner].cmd.backgrounded &&
+        graph.nodes[pair.second_owner].cmd.backgrounded);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4878);
+  check(gate, "assemble_fixture -- & assemble_fixture -- c &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4878);
+  check(gate, "assemble_fixture -- a & assemble_fixture --config b &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4878);
+  check(gate, "assemble_fixture -- '' a & assemble_fixture -- c &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4878);
+  check(gate, "assemble_fixture -- '' a & assemble_fixture -- c a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4878);
+  check(gate, "assemble_fixture -- sub/../b a & assemble_fixture -- c d &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4878);
+  check(gate, "assemble_fixture -- &", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = "/project";
+  invalid.first.path_length = sizeof("/project") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  model.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  field_resolution_t fields = {.argv = "1:a,1:b,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char expanded[] =
+      "assemble_fixture -- $fields & assemble_fixture -- c ./b &";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_MATCH, 4878);
+  fields.argv = "1:a,1:d,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "0:,1:d,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4878);
+  fields.argv = "";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4878);
+  free(buffer);
+
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_protected_argv_parameter(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -14890,6 +14972,7 @@ int main(void) {
   test_declared_data_argument();
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
+  test_disjoint_background_output_sets();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
   test_approved_executable_request();
