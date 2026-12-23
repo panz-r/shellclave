@@ -7870,6 +7870,51 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_scoped_output_attempt_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4824,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+      .action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+      .max_attempts = 1,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >a >b >c", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, ": >a >b >a", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4824);
+  CHECK(hit.first_edge < graph.edge_count);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4824);
+
+  const char *sequential_covered[] = {": >a >b; : >c 2>d", ": >a >b; : <a >c"};
+  for (size_t j = 0; j < sizeof sequential_covered / sizeof *sequential_covered;
+       ++j)
+    check_with_limits(gate, sequential_covered[j], &limits, SG_EFFECT_NO_MATCH,
+                      0, 0);
+
+  const char *sequential_unproved[] = {": >a >b; : >c >./a",
+                                       ": >a 2>b; : >b 2>c"};
+  for (size_t j = 0;
+       j < sizeof sequential_unproved / sizeof *sequential_unproved; ++j)
+    check_with_limits(gate, sequential_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4824);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_output_open_attempt_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -8067,9 +8112,10 @@ static void test_output_open_attempt_limit(void) {
   invalid = rule;
   invalid.first.path = NULL;
   invalid.first.path_length = 0;
+  invalid.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
-  invalid.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  invalid.first.file_path_match = UINT16_MAX;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
   invalid.second = invalid.first;
@@ -12027,6 +12073,7 @@ int main(void) {
   test_output_open_cleanup();
   test_captured_file_freshness();
   test_output_open_attempt_limit();
+  test_scoped_output_attempt_limit();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();

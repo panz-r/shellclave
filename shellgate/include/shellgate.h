@@ -624,7 +624,10 @@ typedef enum {
   /* Same selectors, modeled attempts and UNKNOWN handling as
    * AT_MOST_TWO_ATTEMPTS, with the rule's explicit max_attempts per
    * identity on each modeled route. Also accepts a unary OUTPUT_OPEN
-   * or OUTPUT_OPEN_NONAPPEND with one explicit exact lexical path.
+   * or OUTPUT_OPEN_NONAPPEND. Restrict to an exact path, select a lexical
+   * tree or its outside, or omit the path to select all captured opens.
+   * Each distinct lexical identity has its own budget. In a multi-path
+   * scope an unresolved candidate path cannot establish a passing budget.
    * Each applicable captured pathname open counts at setup, even when
    * another binding replaces it or a later redirect fails. A single
    * setup can count more than once. Possible matching opens are counted

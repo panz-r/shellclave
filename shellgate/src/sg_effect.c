@@ -400,9 +400,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (output_open_kind(r->first.kind)) {
     if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS)
-      return r->first.path &&
-             scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
-             unary_effect_rule(r);
+      return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
              r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
