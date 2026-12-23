@@ -4594,8 +4594,29 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
-/* Match cleanup attempts by lookup only. An unresolved argument or
- * unrelated path cannot stop an obligation for a captured lexical key. */
+/* Lookup only: unknown or unrelated declared operands cannot discharge a
+ * represented pathname obligation. The selected phase determines whether
+ * the proof requires invocation or an actual modeled successful return. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const uint16_t *points, uint16_t count, const sg_effect_clause_t *selector,
+    route_keys_t *keys, command_subject_index_t *subjects, uint8_t *out) {
+  memset(out, 0, flow->point_count);
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t at = points[j];
+    uint8_t label =
+        classified_route_key(graph, flow->points[at].owner, selector, keys,
+                             &storage, &error, subjects, false);
+    if (error != SG_OK)
+      return error;
+    if (label != ROUTE_KEY_UNRESOLVED)
+      out[at] = label;
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     scoped_open_cleanup_witness(
         const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
@@ -4605,19 +4626,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         open_route_stream_t *stream, command_subject_index_t *subjects,
         uint16_t *edge_out) {
   uint8_t stops[SHELL_FLOW_MAX_POINTS];
-  memset(stops, 0, flow->point_count);
-  operand_storage_t storage;
-  sg_error_t error = SG_OK;
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t at = commands->invocation[j];
-    uint8_t key =
-        classified_route_key(graph, flow->points[at].owner, clean,
-                             &stream->keys, &storage, &error, subjects, false);
-    if (error != SG_OK)
-      return error;
-    if (key != ROUTE_KEY_UNRESOLVED)
-      stops[at] = key;
-  }
+  sg_error_t error = project_open_key_phases(graph, flow, commands->invocation,
+                                             commands->invocation_count, clean,
+                                             &stream->keys, subjects, stops);
+  if (error != SG_OK)
+    return error;
   ensure_flow_schedule(flow, reached, schedule);
   const shell_flow_reverse_t *reverse = NULL;
   if (schedule->value.acyclic)
