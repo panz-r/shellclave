@@ -13167,6 +13167,96 @@ static void test_protected_argv_parameter(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_helper_argv_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("launch_fixture * * *");
+  add_command_pattern(commands, "launch_fixture * * * *");
+  add_command_pattern(commands, "other_fixture * * *");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("launch_fixture * * *");
+  add_command_pattern(owner, "launch_fixture * * * *");
+  st_policy_t *shape = command_policy("launch_fixture --check * *");
+  add_command_pattern(shape, "launch_fixture --check token * *");
+  st_policy_t *helper = command_policy("read_fixture report");
+  st_policy_t *other = command_policy("read_fixture summary");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("launch_fixture"),
+      .argument = 1,
+      .from_end = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4858,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --check read_fixture report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "launch_fixture --check token read_fixture report >receipt",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --check other_fixture report", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4858);
+  check(gate, "launch_fixture --check read_fixture summary", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4858);
+  check(gate, "launch_fixture --check read_fixture 'report summary'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4858);
+  check(gate, "launch_fixture --other read_fixture report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4858);
+  check(gate, "launch_fixture --check '' report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4858);
+  check(gate, "launch_fixture --check \"$unknown\" report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4858);
+  check(gate, "other_fixture --check read_fixture report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "false && launch_fixture --check other_fixture report",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].id = 4859;
+  rows[1].first.peer_policy = other;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate, "launch_fixture --check read_fixture report", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4859);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4859);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  field_resolution_t fields = {.argv = "7:--check,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char shifted[] = "launch_fixture $fields read_fixture report";
+  check_source_fields(gate, shifted, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "7:--check,5:token,";
+  check_source_fields(gate, shifted, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "launch_fixture $fields read_fixture summary",
+                      buffer, bytes, SG_EFFECT_MATCH, 4858);
+  fields.argv = "7:--other,";
+  check_source_fields(gate, shifted, buffer, bytes, SG_EFFECT_UNKNOWN, 4858);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(other);
+  st_policy_free(helper);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14243,6 +14333,7 @@ int main(void) {
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
   test_protected_argv_parameter();
+  test_declared_helper_argv_tail();
   test_declared_source_fields();
   test_declared_code_literal_origin();
   test_expanded_code_literal_origin();
