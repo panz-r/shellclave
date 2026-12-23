@@ -2391,3 +2391,46 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
   }
   return lo == start ? 0 : index->events[lo - 1u].inherited;
 }
+
+bool shell_flow_scalar_origin_argument(
+    const shell_flow_scalar_origin_index_t *index, uint32_t owner,
+    uint32_t token, uint64_t *origins) {
+  const shell_dep_graph_t *dep = index->dep;
+  const shell_dep_node_t *node = &dep->nodes[owner];
+  const shell_sair_operation_t *ops = dep->sair_operations;
+  const uint32_t ordinal = node->execution_ordinal;
+  uint32_t lo = 0, hi = dep->sair_operation_count;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2u;
+    if (ops[mid].before_ordinal < ordinal)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  /* A segment may contain several commands; the owner, not the ordinal
+   * alone, selects the argument observations. */
+  for (uint32_t i = lo;
+       i < dep->sair_operation_count && ops[i].before_ordinal == ordinal; ++i) {
+    if (ops[i].kind != SHELL_SAIR_COMMAND_OCCURRENCE || ops[i].index != owner)
+      continue;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    uint32_t first = shell_sair_observation_begin(dep, i);
+    for (uint32_t j = first; j < i; ++j) {
+      const shell_sair_operation_t *op = &ops[j];
+      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+          op->value_kind != SHELL_SAIR_VALUE_EXACT ||
+          op->source_length != cmd->token_lens[token] ||
+          dep->sair_source + op->source_offset != cmd->tokens[token])
+        continue;
+      uint64_t names = scalar_origin_composition_sources(index, j);
+      *origins = names;
+      for (; names; names &= names - 1u) {
+        uint64_t one = names & (UINT64_C(0) - names);
+        *origins |= shell_flow_scalar_origin_before(index, one, ordinal);
+      }
+      return true;
+    }
+    break;
+  }
+  return false;
+}

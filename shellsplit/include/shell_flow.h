@@ -738,6 +738,16 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
                                 uint64_t variable, uint32_t ordinal)
     SHELL_NONNULL(1);
 
+/* Positive origins of a single exact argument word in the same journal.
+ * owner is a command node in the index graph; token names a valid non-command
+ * word. The caller has verified the word contributes exactly one field.
+ * False means no exact observation was found and does not change origins.
+ * True replaces origins (zero is not proof of independence). Uses ordinal
+ * search and the command's observation range, with no new index or storage. */
+bool shell_flow_scalar_origin_argument(
+    const shell_flow_scalar_origin_index_t *index, uint32_t owner,
+    uint32_t token, uint64_t *origins) SHELL_NONNULL(1, 4);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and

@@ -3721,6 +3721,81 @@ static void nested_for_list_snapshot_origin(void) {
   free(events);
 }
 
+/* Equal retained bytes intentionally make source-name provenance observable
+ * without comparing values. Each visited command must have its own result. */
+static void lowered_argument_origins(const char *script, const char *names,
+                                     unsigned expected) {
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(graph.sair_source && graph.scalar_assignment_count);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_scalar_origin_event_t *events =
+      malloc(graph.scalar_assignment_count * sizeof(*events));
+  CHECK(events);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t secret = shell_flow_scalar_origin_bit(&index, names, strlen(names));
+  CHECK(secret);
+  unsigned seen = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD || node->cmd.token_lens[0] != 7u ||
+        memcmp(node->cmd.tokens[0], "observe", 7u))
+      continue;
+    uint64_t actual = UINT64_MAX;
+    CHECK(node->cmd.token_count >= 2u);
+    CHECK(shell_flow_scalar_origin_argument(&index, i, 1, &actual));
+    CHECK(!!(actual & secret) == !!(expected & (1u << seen)));
+    ++seen;
+  }
+  CHECK(seen && !(expected >> seen));
+  free(events);
+}
+
+static void lowered_scalar_argument_origin(void) {
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; observe $PRIVATE_LABEL; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "observe \"$COPY\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=pre:\"$PRIVATE_LABEL\"; "
+      "observe \"$COPY\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=\"${PRIVATE_\\\nLABEL}\"; "
+      "observe \"$COPY\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
+                           "COPY=\"${PRIVATE_LABEL:+same}\"; "
+                           "observe \"$COPY\"; done",
+                           "PRIVATE_LABEL", 0u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; SIDE=s; "
+      "COPY=\"$PRIVATE_LABEL:${#SIDE}\"; observe \"$COPY\"; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=12; COPY=\"$((PRIVATE_LABEL + 1))\"; "
+      "observe \"$COPY\"; done",
+      "PRIVATE_LABEL", 0u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "for ITEM in pre:\"$COPY\" later:\"$COPY\"; do COPY=same; "
+      "observe \"$ITEM\"; done; done",
+      "PRIVATE_LABEL", 3u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; CLEAN=same; "
+      "observe $PRIVATE_LABEL | observe $CLEAN; done",
+      "PRIVATE_LABEL", 1u);
+  lowered_argument_origins(
+      "for run in once; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "observe $COPY; COPY=same; observe $COPY; done",
+      "PRIVATE_LABEL", 1u);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9145,6 +9220,7 @@ int main(void) {
   lowered_scalar_history_entry();
   lowered_for_list_snapshot_origin();
   nested_for_list_snapshot_origin();
+  lowered_scalar_argument_origin();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
