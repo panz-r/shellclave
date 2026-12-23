@@ -14200,6 +14200,26 @@ static SHELL_NONNULL(1) uint16_t
   return operation | (uint16_t)end;
 }
 
+/* Require the complete list to fit the ordinary-scalar model. Bash can
+ * partially apply a failing list; flow commits the certificate only on
+ * raw success, not on reaching the builtin or on its failed return. */
+static SHELL_NONNULL(1) uint16_t
+    dep_environment_operands(const shell_dep_cmd_t *cmd, uint16_t operation) {
+  uint32_t first = shell_dep_env_operand_index(cmd, operation);
+  uint32_t count = cmd->token_count - first;
+  if (!count || count > SHELL_DEP_ENV_MAX_OPERANDS)
+    return SHELL_DEP_ENV_OPAQUE;
+  uint16_t operand = 0;
+  for (uint32_t i = first; i < cmd->token_count; ++i) {
+    operand = operation == SHELL_DEP_ENV_EXPORT
+                  ? dep_environment_assignment(cmd, i)
+                  : dep_environment_removal(cmd, i, operation);
+    if (!operand)
+      return SHELL_DEP_ENV_OPAQUE;
+  }
+  return count == 1u ? operand : operation;
+}
+
 static SHELL_NONNULL(1) uint16_t
     dep_environment_stage(const shell_dep_cmd_t *cmd) {
   if (!dep_foreground_transfer(cmd) ||
@@ -14222,18 +14242,17 @@ static SHELL_NONNULL(1) uint16_t
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
   uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
-  if (remaining == 2 && export_target)
-    return dep_environment_assignment(cmd, head + 1u);
-  if (remaining == 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
+  if (remaining >= 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
     const dep_token_t option = {cmd->tokens[head + 1u],
                                 cmd->token_lens[head + 1u]};
     if (export_target && dep_token_static_equals(&option, "-n"))
-      return dep_environment_removal(cmd, head + 2u,
-                                     SHELL_DEP_ENV_REMOVE_EXPORT);
+      return dep_environment_operands(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
     if (dep_token_static_equals(&target, "unset") &&
         dep_token_static_equals(&option, "-v"))
-      return dep_environment_removal(cmd, head + 2u, SHELL_DEP_ENV_UNSET);
+      return dep_environment_operands(cmd, SHELL_DEP_ENV_UNSET);
   }
+  if (remaining >= 2 && export_target)
+    return dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT);
   return SHELL_DEP_ENV_OPAQUE;
 }
 

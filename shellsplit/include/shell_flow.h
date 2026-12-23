@@ -62,9 +62,11 @@ typedef struct {
  * The domain is foreground direct simple commands and certified nested
  * if/elif and brace lists over sequence, && and ||. A certified ordinary
  * case permits alternative bodies and an independent empty-success outcome.
- * With launch-environment capture enabled, a certified one-name export
- * or unset can execute through a resolved command or builtin wrapper.
- * These are current-shell transfers, not modeled external wrappers.
+ * With launch-environment capture enabled, a certified list of up to
+ * four ordinary scalar assignments or removals can execute through a
+ * resolved command or builtin wrapper. These are current-shell
+ * transfers, not modeled external wrappers. A failed transfer does not
+ * establish exact state; a setup failure never runs the builtin.
  * Resolved umask invocations with a retained mutation fact may use the
  * same wrappers; an opaque mutation gives no precise mask or return status.
  * Supported local tests route status, not command invocation. These

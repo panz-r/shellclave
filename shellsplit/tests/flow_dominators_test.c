@@ -6792,11 +6792,16 @@ static void env_cycle_other_name(void) {
 }
 
 static void env_cycle_opaque(void) {
-
-  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK OTHER; }",
+  /* An over-limit list is still opaque even though a bounded list is not. */
+  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK A B C D; }",
                       "build") == SHELL_FLOW_ENV_UNKNOWN);
-  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK OTHER; }",
+  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK A B C D; }",
                       "unset") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(cyclic_export("unset -v TRACK && { build; export -n TRACK OTHER; }",
+                      "build") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(cyclic_export(
+            "unset -v TRACK && { build; export -n TRACK OTHER || true; }",
+            "build") == SHELL_FLOW_ENV_UNKNOWN);
 }
 
 static void env_cycle_pipeline(void) {
@@ -7019,7 +7024,12 @@ static void wrapped_env_external_boundary(void) {
 
 static void wrapped_env_bounded_forms(void) {
 
-  CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) == 0);
+  CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) ==
+        SHELL_DEP_ENV_REMOVE_EXPORT);
+  CHECK(wrapper_env_fact("command export TRACK=demo OTHER=value", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("builtin unset -v TRACK OTHER", true) ==
+        SHELL_DEP_ENV_UNSET);
   CHECK(wrapper_env_fact("command unset -- TRACK", true) == 0);
   CHECK(wrapper_env_fact("command export PATH=bin", true) == 0);
 }

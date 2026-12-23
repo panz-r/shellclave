@@ -4350,7 +4350,7 @@ static void test_effective_launch_environment(void) {
                     "builtin unset -v VERIFY && command -- publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "export VERIFY=on OTHER=yes && publish_fixture",
-                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export VERIFY=on && { probe; publish_fixture; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t empty = rule;
