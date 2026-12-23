@@ -350,8 +350,10 @@ typedef enum {
    * and concatenated quotes around direct double-quoted references are
    * admitted when the selected source word contributes a single exact
    * field. Unsupported fragments and other dynamic origins stay unproved.
-   * No runtime bytes, arbitrary routes, variable aliases or transitive
-   * value flow are inferred.
+   * In completed bounded scalar lowering with exact argument evidence, the
+   * shared assignment journal can also prove ancestry through ordinary
+   * double-quoted copies. An unmodeled write or origin does not prove
+   * independence. No runtime bytes or arbitrary value routes are inferred.
    */
   SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE. A declared direct invocation shape identifies the first

@@ -14843,6 +14843,67 @@ static void test_declared_setting_environment_fallback(void) {
   st_policy_free(owner);
 }
 
+static void test_lowered_scalar_copy_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_IF | SHELL_FEAT_CONDITIONALS)) == SG_OK);
+  st_policy_t *shape = command_policy("origin_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("origin_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4915,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(512);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"$PRIVATE_LABEL\"; origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=fixture; origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"$PRIVATE_LABEL\"; NEXT=\"$COPY\"; "
+                      "COPY=fixture; origin_fixture \"$NEXT\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"$PRIVATE_LABEL\"; COPY=fixture; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; COPY=fixture; "
+                      "if [[ x == x ]]; then COPY=\"$PRIVATE_LABEL\"; fi; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; COPY=fixture; "
+                      "if [[ x == y ]]; then COPY=\"$PRIVATE_LABEL\"; fi; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_argument_origin_tail(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -16664,6 +16725,7 @@ int main(void) {
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
   test_declared_argument_origin_tail();
+  test_lowered_scalar_copy_origin();
   test_approved_executable_request();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();

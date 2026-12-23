@@ -57,6 +57,7 @@ struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
   bool setup_umask, file_projection_reuse, exact_environment, source_origins;
+  bool scalar_origins;
   sg_effect_step_t steps[];
 };
 
@@ -1060,6 +1061,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
   plan->source_origins = false;
+  plan->scalar_origins = false;
   plan->env_cache_width = 2;
   bool saw_file_requirement = false;
   sg_effect_operand_model_t *model =
@@ -1071,6 +1073,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->rule = rules[i];
     plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
                             literal_source_kind(step->rule.first.kind);
+    plan->scalar_origins |= protected_parameter_kind(step->rule.first.kind);
     if (file_requirement_kind(step->rule.first.kind)) {
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
@@ -1532,9 +1535,15 @@ _Static_assert(SHELL_DEP_MAX_TOKENS <= UINT8_MAX,
                "reference cache keys fit in one byte");
 
 typedef struct {
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_event_t *events;
+} scalar_origin_context_t;
+
+typedef struct {
   const shell_dep_graph_t *graph;
   const shell_command_arguments_t *arguments;
   source_reference_memo_t *source_references;
+  scalar_origin_context_t *scalar_origins;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -3035,6 +3044,45 @@ static SHELL_NONNULL(1, 2, 4) source_reference_match_t
   return SOURCE_REFERENCE_OTHER;
 }
 
+/* Leave the other evaluation paths allocation-free. The wrapper owns
+ * this storage on success and every early error return. */
+static SHELL_NONNULL(1, 2, 3) bool scalar_origin_prepare(
+    scalar_origin_context_t *context, const shell_dep_graph_t *graph,
+    sg_error_t *error) {
+  if (context->events)
+    return true;
+  context->events =
+      malloc(graph->scalar_assignment_count * sizeof(*context->events));
+  if (!context->events) {
+    *error = SG_ERR_MEMORY;
+    return false;
+  }
+  shell_flow_scalar_origin_build(graph, context->events, &context->index);
+  return true;
+}
+
+/* Only a complete set of ordinary scalar reads enters the copy model.
+ */
+static SHELL_NONNULL(1, 2, 3, 5) bool inherited_source_reference(
+    const shell_flow_scalar_origin_index_t *index, origin_word_entry_t *entry,
+    const char *word, uint32_t ordinal, const sg_effect_clause_t *clause) {
+  if (entry->status != SHELL_WORD_REFERENCES_COMPLETE)
+    return false;
+  uint64_t protected_bit = shell_flow_scalar_origin_bit(
+      index, clause->protected_parameter, clause->protected_parameter_length);
+  if (!protected_bit)
+    return false;
+  uint64_t inherited = 0;
+  for (uint8_t i = 0; i < entry->set.count; ++i) {
+    shell_word_reference_span_t ref = entry->set.spans[i];
+    uint64_t variable =
+        shell_flow_scalar_origin_bit(index, word + ref.offset, ref.length);
+    if (variable)
+      inherited |= shell_flow_scalar_origin_before(index, variable, ordinal);
+  }
+  return (inherited & protected_bit) != 0;
+}
+
 /* Share the selected logical field independently of the protected name.
  * Different models re-project the operand; different names do not reframe
  * the command or re-decode the field mapping. */
@@ -3070,10 +3118,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
 
 /* This proof is about a parser word contributing one exact field, not
  * about an argv position or apparent equality to a run-time secret. */
-static SHELL_NONNULL(1, 3, 4) fact_truth_t
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_word_proof(const shell_dep_node_t *node, uint32_t token,
                       const sg_effect_clause_t *clause,
-                      command_subject_index_t *subjects) {
+                      command_subject_index_t *subjects, sg_error_t *error) {
   if (!token)
     return FACT_UNKNOWN;
   const shell_dep_word_value_t *value =
@@ -3093,8 +3141,15 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
         clause->protected_parameter_length);
     if (reference == SOURCE_REFERENCE_MATCH)
       return FACT_NO;
-    if (reference == SOURCE_REFERENCE_OTHER)
-      return FACT_UNKNOWN;
+    if (reference == SOURCE_REFERENCE_OTHER) {
+      scalar_origin_context_t *origins = subjects->scalar_origins;
+      return origins && entry->status == SHELL_WORD_REFERENCES_COMPLETE &&
+                     scalar_origin_prepare(origins, subjects->graph, error) &&
+                     inherited_source_reference(&origins->index, entry, word,
+                                                node->execution_ordinal, clause)
+                 ? FACT_NO
+                 : FACT_UNKNOWN;
+    }
   }
   if (!(entry->checked & ORIGIN_LITERAL)) {
     source_literal_comparison_t comparison = {value, true};
@@ -3112,10 +3167,10 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
  * original token. Following contributing tokens need no second argv
  * framing. A selected multi-field word is unproved even when only some
  * of its fields are in the suffix. */
-static SHELL_NONNULL(1, 3, 4) fact_truth_t
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_tail_proof(const shell_dep_node_t *node, uint32_t first,
                       const sg_effect_clause_t *clause,
-                      command_subject_index_t *subjects) {
+                      command_subject_index_t *subjects, sg_error_t *error) {
   if (!first)
     return FACT_UNKNOWN;
   size_t owner = (size_t)(node - subjects->graph->nodes);
@@ -3136,7 +3191,9 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   for (uint64_t pending = *known & ~UINT64_C(1); pending;
        pending &= pending - 1u) {
     uint32_t token = shell_ctz64(pending);
-    fact_truth_t next = origin_word_proof(node, token, clause, subjects);
+    fact_truth_t next = origin_word_proof(node, token, clause, subjects, error);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
     if (next == FACT_NO)
       return FACT_NO;
     if (next < proof)
@@ -3160,8 +3217,10 @@ source_origin_requirement(const shell_dep_node_t *node,
     return FACT_UNKNOWN;
   fact_truth_t proof =
       source_tail_kind(clause->kind)
-          ? origin_tail_proof(node, observation.token, clause, subjects)
-          : origin_word_proof(node, observation.token, clause, subjects);
+          ? origin_tail_proof(node, observation.token, clause, subjects, error)
+          : origin_word_proof(node, observation.token, clause, subjects, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
   return operand_requirement_violation(
       node, clause, (operand_shape_t)observation.shape, proof, error, subjects);
 }
@@ -7570,10 +7629,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
              UINT32_MAX, witness, UINT32_MAX);
   return SG_OK;
 }
-sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
-                          const shell_dep_graph_t *graph,
-                          sg_effect_result_t *out,
-                          const shell_command_arguments_t *arguments) {
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
+                sg_effect_result_t *out,
+                const shell_command_arguments_t *arguments,
+                scalar_origin_context_t *scalar_origins) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -7619,7 +7679,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       origin_references.words[i].token = 0;
   command_subject_index_t subjects = {.graph = graph,
                                       .arguments = arguments,
-                                      .source_references = &origin_references};
+                                      .source_references = &origin_references,
+                                      .scalar_origins = scalar_origins};
   background_output_memo_t background_outputs = {0};
   argv_property_memo_t data_form = {0};
   setting_projection_memo_t declared_setting;
@@ -8039,4 +8100,20 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
 done:
   *out = best;
   return SG_OK;
+}
+
+sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
+                          const shell_dep_graph_t *graph,
+                          sg_effect_result_t *out,
+                          const shell_command_arguments_t *arguments) {
+  /* No argument expansion view means the effect evaluator cannot prove an
+   * exact dynamic field, even when the retained graph owns a scalar journal. */
+  if (!plan->scalar_origins || !arguments || !graph->sair_source ||
+      !graph->scalar_assignment_count || graph->status != SHELL_DEP_STATUS_OK)
+    return effect_eval(plan, graph, out, arguments, NULL);
+  scalar_origin_context_t context;
+  context.events = NULL;
+  sg_error_t error = effect_eval(plan, graph, out, arguments, &context);
+  free(context.events);
+  return error;
 }
