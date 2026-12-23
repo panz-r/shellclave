@@ -30606,7 +30606,8 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
  * removal with an empty/all-star pattern always chooses the empty match;
  * literal substitution by the very same bytes cannot change the string.
  * Do not apply this to an absent scalar (nounset). */
-static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
+static bool
+dep_scalar_simple_identity_transform(const dep_loop_parameter_t *p) {
   if (p->op == 'S')
     return !p->offset && !p->bounded;
   if (p->op == '#' || p->op == '%') {
@@ -30620,20 +30621,8 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
         return false;
     return true;
   }
-  if (p->op == 'R') {
+  if (p->op == 'R' && !p->replacement.wildcard) {
     const shell_scalar_replacement_t *r = &p->replacement;
-    if (r->wildcard) {
-      /* A finite singleton pattern is an identity when its only match is
-       * replaced by those same bytes, regardless of match order or mode. */
-      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-      char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
-      size_t width =
-          shell_scalar_pattern_atoms(r->pattern, r->pattern_length, atoms);
-      return width == r->replacement_length &&
-             shell_scalar_pattern_finite_literals(atoms, width, members) == 1 &&
-             shell_source_work_charge(width) &&
-             !memcmp(members[0], r->replacement, width);
-    }
     if (!r->pattern_length && (r->mode == SHELL_SCALAR_REPLACE_FIRST ||
                                r->mode == SHELL_SCALAR_REPLACE_ALL))
       return true;
@@ -30642,6 +30631,24 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
            !memcmp(r->pattern, r->replacement, r->pattern_length);
   }
   return false;
+}
+
+/* Case proofs can additionally afford a bounded finite-pattern reduction.
+ * Journal annotation uses only the simple test, never a new pattern census. */
+static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
+  if (p->op != 'R' || !p->replacement.wildcard)
+    return dep_scalar_simple_identity_transform(p);
+  const shell_scalar_replacement_t *r = &p->replacement;
+  /* A finite singleton pattern is an identity when its only match is
+   * replaced by those same bytes, regardless of match order or mode. */
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+  size_t width =
+      shell_scalar_pattern_atoms(r->pattern, r->pattern_length, atoms);
+  return width == r->replacement_length &&
+         shell_scalar_pattern_finite_literals(atoms, width, members) == 1 &&
+         shell_source_work_charge(width) &&
+         !memcmp(members[0], r->replacement, width);
 }
 
 /* Defaults and error operators are identities on nonempty input, even
@@ -38401,6 +38408,8 @@ static SHELL_NONNULL(1, 2) uint32_t
   if (fragment->kind != SHELL_WORD_FRAGMENT_PARAMETER)
     return 0;
   uint32_t condition = shell_sair_scalar_copy_condition(parameter->op);
+  if (!condition && dep_scalar_simple_identity_transform(parameter))
+    condition = SHELL_SAIR_READ_COPY_IF_SET;
   return condition && dep_loop_parameter_name_allowed(parameter) ? condition
                                                                  : 0;
 }
