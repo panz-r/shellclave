@@ -351,6 +351,15 @@ typedef enum {
    * an executable, assert wrapper behavior, launch anything or attribute
    * caller redirects to the declared helper. */
   SG_EFFECT_COMMAND_ARGV_TAIL,
+  /* Unary REQUIRE. In the admitted direct argv form, scan from the
+   * declared fixed logical argument index to the end. The last field
+   * starting with operand_prefix must have the exact setting_value after
+   * its prefix. A missing setting or any empty assignment is unproved.
+   * The shape policy must certify that matching fields really are
+   * last-wins assignments, not data, values of other options or words
+   * after an option terminator. No defaults, configuration or external
+   * command behavior are inferred. */
+  SG_EFFECT_COMMAND_LAST_SETTING_IS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -447,6 +456,8 @@ typedef struct {
     const char *environment_precedence;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;
+    /* Exact nonempty required value for COMMAND_LAST_SETTING_IS. */
+    const char *setting_value;
     /* Exact preceding argv field for ARG_IS_DATA; otherwise set
      * operand_prefix on the model for its attached-value form. */
     const char *argument_marker;
@@ -463,6 +474,7 @@ typedef struct {
     size_t protected_parameter_length;
     size_t environment_precedence_length;
     size_t destination_length;
+    size_t setting_value_length;
     size_t argument_marker_length;
     /* SIZE_MAX means no upper bound for WORD_FIELDS. */
     size_t maximum_fields;

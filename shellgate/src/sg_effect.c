@@ -86,6 +86,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
          kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+         kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
 }
@@ -279,6 +280,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->operand_model->unresolved_prefix.length;
   if (c->peer_policy)
     return false;
+  if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    sg_effect_operand_bytes_t value = {c->setting_value,
+                                       c->setting_value_length};
+    return c->owner_policy && !model->from_end &&
+           model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length && value.length &&
+           valid_operand_bytes(value);
+  }
   if (c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
@@ -2706,11 +2716,42 @@ source_origin_requirement(const shell_dep_node_t *node,
                                        error, subjects);
 }
 
+/* The admitted shape declares the option grammar and precedence. Scan
+ * exact frames, never lexical spellings and never a guessed default. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    explicit_setting_test(const sg_effect_clause_t *clause,
+                          const unsigned char *frames, size_t length) {
+  sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
+  sg_effect_operand_bytes_t required = {clause->setting_value,
+                                        clause->setting_value_length};
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, frames, length);
+  fact_truth_t last = FACT_UNKNOWN;
+  for (;;) {
+    shell_netstring_view_t field;
+    shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
+    if (status == SHELL_NETSTRING_DONE)
+      return last;
+    if (status != SHELL_NETSTRING_OK)
+      return FACT_UNKNOWN;
+    if (!operand_prefix((const char *)field.payload, field.payload_length,
+                        prefix))
+      continue;
+    size_t value_length = field.payload_length - prefix.length;
+    if (!value_length)
+      return FACT_UNKNOWN;
+    last =
+        same_operand_word(field.payload + prefix.length, value_length, required)
+            ? FACT_YES
+            : FACT_NO;
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    argv_tail_requirement(const shell_dep_node_t *node,
-                          const sg_effect_clause_t *clause,
-                          operand_storage_t *storage, sg_error_t *error,
-                          command_subject_index_t *subjects) {
+    framed_argv_requirement(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause,
+                            operand_storage_t *storage, sg_error_t *error,
+                            command_subject_index_t *subjects) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_word_value_t *head;
   size_t length;
@@ -2736,13 +2777,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (shape == FACT_YES) {
     size_t index = operand_slot_for_width(model, cursor.fields);
     shell_netstring_view_t field;
-    if (index &&
-        framed_operand_view((const char *)argv, cursor.used, index, &field,
-                            NULL) &&
-        field.payload_length)
-      proof =
-          match_effect_argv(clause->peer_policy, field.record,
-                            cursor.used - (size_t)(field.record - argv), error);
+    if (index && framed_operand_view((const char *)argv, cursor.used, index,
+                                     &field, NULL)) {
+      size_t tail = cursor.used - (size_t)(field.record - argv);
+      if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
+        proof = explicit_setting_test(clause, field.record, tail);
+      else if (field.payload_length)
+        proof =
+            match_effect_argv(clause->peer_policy, field.record, tail, error);
+    }
   }
   if (*error != SG_OK || proof == FACT_YES)
     return FACT_NO;
@@ -2769,6 +2812,10 @@ static SHELL_NONNULL(1,
     return false;
   if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
     return a->peer_policy == b->peer_policy;
+  if (a->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
+    return equal_operand_bytes(
+        (sg_effect_operand_bytes_t){a->setting_value, a->setting_value_length},
+        (sg_effect_operand_bytes_t){b->setting_value, b->setting_value_length});
   if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
     return true;
   if (a->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
@@ -2801,7 +2848,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     fact_truth_t value;
     switch (clause->kind) {
     case SG_EFFECT_COMMAND_ARGV_TAIL:
-      value = argv_tail_requirement(node, clause, storage, error, subjects);
+    case SG_EFFECT_COMMAND_LAST_SETTING_IS:
+      value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
       value = source_fields_requirement(node, clause, storage, error, subjects);
