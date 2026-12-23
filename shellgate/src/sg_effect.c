@@ -378,8 +378,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
-    bool file = fresh_file_action(r->action) &&
-                c->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+    bool file = c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+                (fresh_file_action(r->action) ||
+                 (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+                  output_open_kind(r->first.kind) &&
+                  r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
@@ -874,8 +877,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (step->rule.invalidator) {
       *extra = *step->rule.invalidator;
       compile_clause(extra, &model, &paths);
-      extra->path = step->rule.first.path;
-      extra->path_length = step->rule.first.path_length;
+      /* A fixed freshness consumer provides an exact path. A pre-open
+       * verifier's first clause instead scopes a set of lexical paths: the
+       * invalidator must keep its own path-free operand projection. */
+      if (fresh_file_action(step->rule.action)) {
+        extra->path = step->rule.first.path;
+        extra->path_length = step->rule.first.path_length;
+      }
       step->rule.invalidator = extra++;
     }
   }
@@ -4367,7 +4375,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 }
 
 typedef struct {
-  const sg_effect_clause_t *selector, *cleanup, *verifier;
+  const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator;
   setup_open_targets_t targets;
   uint8_t weights[SHELL_DEP_MAX_NODES];
   open_route_stream_t stream;
@@ -4732,17 +4740,17 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
 
 /* Entry carries "not yet verified" for each selected lexical path.
  * Only raw successful returns of the same key clear its lane. An owning
- * command therefore cannot verify the setup preceding its own invocation. */
+ * command cannot verify its own setup or invalidate that earlier open.
+ * A possible declared mutation seeds its invocation's successors, including
+ * failure; an unknown path can affect every selected key. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
-    scoped_open_verifier_witness(const shell_dep_graph_t *graph,
-                                 const shell_flow_graph_t *flow,
-                                 const shell_flow_command_index_t *commands,
-                                 const shell_flow_point_set_t *reached,
-                                 const sg_effect_clause_t *verifier,
-                                 flow_schedule_cache_t *schedule,
-                                 open_route_stream_t *stream,
-                                 command_subject_index_t *subjects,
-                                 uint16_t *edge_out) {
+    scoped_open_verifier_witness(
+        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached,
+        const sg_effect_clause_t *verifier, flow_schedule_cache_t *schedule,
+        open_route_stream_t *stream, command_subject_index_t *subjects,
+        uint16_t *edge_out, const sg_effect_clause_t *invalidator) {
   uint8_t barrier[SHELL_FLOW_MAX_POINTS];
   sg_error_t error = project_open_key_phases(
       graph, flow, commands->success, commands->success_count, verifier,
@@ -4766,12 +4774,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return SG_OK;
     }
   }
+  uint8_t reset[SHELL_FLOW_MAX_POINTS];
+  if (invalidator) {
+    error = project_open_key_phases(graph, flow, commands->invocation,
+                                    commands->invocation_count, invalidator,
+                                    &stream->keys, subjects, reset, true);
+    if (error != SG_OK)
+      return error;
+  }
   ensure_flow_schedule(flow, reached, schedule);
   uint64_t seeds[SHELL_FLOW_MAX_POINTS];
   memset(seeds, 0, flow->point_count * sizeof(*seeds));
   for (unsigned base = 1; base <= stream->keys.count; base += 64u) {
-    seeds[SHELL_FLOW_ENTRY_ID] =
-        shell_flow_label_plane(base, stream->keys.count);
+    uint64_t all = shell_flow_label_plane(base, stream->keys.count);
+    if (invalidator) {
+      if (base != 1)
+        memset(seeds, 0, flow->point_count * sizeof(*seeds));
+      for (uint16_t k = 0; k < commands->invocation_count; ++k) {
+        uint16_t at = commands->invocation[k];
+        route_seed_after(flow, at, seeds,
+                         route_invalidated_bits(reset[at], base, all));
+      }
+    }
+    seeds[SHELL_FLOW_ENTRY_ID] |= all;
     uint16_t j = shell_flow_sparse_label_barrier(
         flow, &schedule->value, seeds, stream->offsets, stream->labels, barrier,
         (uint8_t)base);
@@ -4807,17 +4832,23 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return error;
   uint16_t edge = memo->stream.unproved;
   if (edge == UINT16_MAX && memo->stream.count) {
-    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += flow->point_count;
     const sg_effect_clause_t *verifier = &step->rule.second;
-    if (!memo->verifier || !equal_route_selector(memo->verifier, verifier)) {
-      error = scoped_open_verifier_witness(graph, flow, commands, reached,
-                                           verifier, schedule, &memo->stream,
-                                           subjects, &memo->verifier_witness);
+    const sg_effect_clause_t *invalidator = step->rule.invalidator;
+    uint32_t charge = flow->point_count;
+    if (invalidator)
+      charge += commands->invocation_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    if (!memo->verifier || !equal_route_selector(memo->verifier, verifier) ||
+        !equal_optional_route_selector(memo->invalidator, invalidator)) {
+      error = scoped_open_verifier_witness(
+          graph, flow, commands, reached, verifier, schedule, &memo->stream,
+          subjects, &memo->verifier_witness, invalidator);
       if (error != SG_OK)
         return error;
       memo->verifier = verifier;
+      memo->invalidator = invalidator;
     }
     edge = memo->verifier_witness;
   }

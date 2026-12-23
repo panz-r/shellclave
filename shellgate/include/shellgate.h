@@ -470,6 +470,8 @@ typedef enum {
    * earlier raw verifier success for its own lexical path on every modeled
    * route to setup. Unresolved open identity or missing capture stays
    * unproved; unresolved verifier operands do not establish success.
+   * A path-free COMMAND_FILE_OPERAND invalidator can make an earlier
+   * verification stale before a later open; see invalidator below.
    * Alternatively both clauses are COMMAND_KEY, with no join. Every
    * selected invocation of the first command must follow a raw successful
    * return from the second with the same declared byte key on each modeled
@@ -692,8 +694,8 @@ typedef struct {
    * The action states how predicate truth contributes that floor. */
   sg_verdict_t outcome;
   sg_effect_action_t action;
-  /* Optional for REQUIRE_FRESH_FILE[_CAPTURED], REQUIRE_FRESH_KEY or keyed
-   * REQUIRE_PRIOR_SUCCESS.
+  /* Optional for REQUIRE_FRESH_FILE[_CAPTURED], REQUIRE_FRESH_KEY or
+   * REQUIRE_PRIOR_SUCCESS with declared lexical file or byte keys.
    * For file freshness this is a COMMAND_FILE_OPERAND clause
    * declaring a possible rewrite, removal or replacement. Leave its path
    * and length unset. It inherits the path from first when configured;
@@ -701,6 +703,12 @@ typedef struct {
    * Any reached possible match invalidates at invocation, including a
    * failing invocation. This neither asserts damage nor interprets an
    * undeclared utility.
+   * For same-path REQUIRE_PRIOR_SUCCESS use a path-free
+   * COMMAND_FILE_OPERAND. A possible attempted change resets only the
+   * matching lexical key, or all keys when its operand is unresolved.
+   * Its own redirections precede this reset. Only subsequent raw verifier
+   * success of the same key can re-establish proof. This does not track
+   * file contents, and opens are not implicit invalidators for this rule.
    * For REQUIRE_FRESH_KEY or keyed REQUIRE_PRIOR_SUCCESS use invalidator
    * with a COMMAND_KEY clause. Exact keys reset only their matching
    * verification; an unresolved possible key can reset any. The attempted
