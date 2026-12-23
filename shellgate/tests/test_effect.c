@@ -9673,6 +9673,88 @@ static void test_scoped_open_verification(void) {
   st_policy_free(commands);
 }
 
+static void test_scoped_open_invalidation(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify_path *");
+  add_command_pattern(commands, "change_path *");
+  add_command_pattern(commands, "change_path * *");
+  add_command_pattern(commands, "other_change *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true *");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "false *");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "emit *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+
+  st_policy_t *verify = command_policy("verify_path *");
+  st_policy_t *change = command_policy("change_path *");
+  add_command_pattern(change, "change_path * *");
+  sg_effect_operand_model_t verifier = {.shape_policy = verify,
+                                        .command = OPERAND_TEXT("verify_path"),
+                                        .argument = 1};
+  sg_effect_operand_model_t writer = {.shape_policy = change,
+                                      .command = OPERAND_TEXT("change_path"),
+                                      .argument = 1};
+  sg_effect_clause_t invalidator = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                    .owner_policy = change,
+                                    .operand_model = &writer};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {.id = 4829,
+                           .outcome = SG_VERDICT_DENY,
+                           .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+                           .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                      .owner_policy = verify,
+                                      .operand_model = &verifier},
+                           .join = SG_EFFECT_JOIN_FILE,
+                           .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+                           .invalidator = &invalidator};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "verify_path a && { change_path a; : >a; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, "verify_path a && { change_path b; : >a; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  check_with_limits(gate,
+                    "verify_path /project/a && { change_path ./a; : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate,
+                    "verify_path a && { change_path /elsewhere/a; : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  check_with_limits(gate, "verify_path a && { change_path a || : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, "verify_path a && { ! change_path a && : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+
+  check_with_limits(
+      gate, "verify_path a && { change_path a; verify_path ./a && : >a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_path a && { change_path a; verify_path b && : >a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+
+  check_with_limits(
+      gate, "verify_path a && if probe; then change_path a; else : >a; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_path a && { if probe; then change_path a; fi; : >a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+
+  check_with_limits(gate, "verify_path a && { false && change_path a; : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && { true && change_path a; : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  sg_gate_free(gate);
+  st_policy_free(change);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
 static void test_output_open_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -12968,6 +13050,7 @@ int main(void) {
   test_scoped_output_open();
   test_output_open_prior_success();
   test_scoped_open_verification();
+  test_scoped_open_invalidation();
   test_output_open_cleanup();
   test_scoped_open_cleanup();
   test_captured_file_freshness();

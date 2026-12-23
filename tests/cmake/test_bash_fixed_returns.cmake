@@ -218,4 +218,8 @@ check_return(0 FALSE "if false; then : >scoped-clean-absent; else : >scoped-clea
 # A failed or skipped verifier body does not undo its own pathname setup.
 check_return(0 FALSE "false >verify-own-output || :; [[ -e verify-own-output ]]")
 check_return(0 TRUE "true <missing-dir/verify-input && : >verify-guarded; [[ ! -e verify-guarded ]]")
+# Returning failure does not roll back an earlier observable change.
+# Failing input setup prevents the invocation body from running at all.
+check_return(0 FALSE "change() { printf changed >reset-target; return 1; }; change || :; [[ $(<reset-target) == changed ]]")
+check_return(0 TRUE "change() { printf wrong >reset-skipped; }; change <missing-dir/reset-input || :; [[ ! -e reset-skipped ]]")
 file(REMOVE_RECURSE "${fixture}")
