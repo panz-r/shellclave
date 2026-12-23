@@ -7940,6 +7940,64 @@ static void test_distinct_output_path_budget(void) {
   for (size_t j = 0; j < sizeof dups_unproved / sizeof *dups_unproved; ++j)
     check_with_limits(gate, dups_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4825);
+
+  sg_effect_rule_t two = rule;
+  two.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+  CHECK(sg_gate_set_effect_rules(gate, &two, 1) == SG_OK);
+  check_with_limits(gate, ": >a >b >a; : >b >a", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, ": >a >b >c", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  CHECK(sg_gate_set_effect_rules(gate, &two, 1) == SG_OK);
+  check_with_limits(gate, "if probe; then : >a >b; else : >c >d; fi", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "if probe; then : >a >b; else : >a >c; fi; : >a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "if probe; then : >a >b; else : >a >c; fi; : >b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t tree = rule;
+  tree.first.path = "/project/tree";
+  tree.first.path_length = sizeof("/project/tree") - 1u;
+  tree.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &tree, 1) == SG_OK);
+  check_with_limits(gate, ": >tree/a >trees/a >other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >tree/a >tree/b >trees/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t outside = tree;
+  outside.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &outside, 1) == SG_OK);
+  check_with_limits(gate, ": >tree/a >tree/b >trees/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >tree/a >trees/a >other", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t exact = rule;
+  exact.first.path = "/project/a";
+  exact.first.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &exact, 1) == SG_OK);
+  check_with_limits(gate, ": >a >b >a; : >a >other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *selected_owner = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  selected.first.owner_policy = selected_owner;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(gate, "emit public >a >b; emit private >>a &>b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit private &>a >b", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(selected_owner);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
