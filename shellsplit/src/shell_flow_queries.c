@@ -2227,6 +2227,8 @@ uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
   return shell_flow_label_repeat_components(graph, &components, labels);
 }
 
+_Static_assert(sizeof(shell_flow_scalar_origin_event_t) <= 16u,
+               "the in-place history permutation fits the existing record");
 _Static_assert(SHELL_MAX_GROUPS <= 64u, "one bit per admitted scalar variable");
 _Static_assert(SHELL_SAIR_MAX_OPERATIONS <= UINT16_MAX,
                "assignment events fit the compact offset and index types");
@@ -2283,21 +2285,9 @@ static SHELL_NONNULL(1, 3) void scalar_origin_read(const char *name,
   reads->names |= shell_flow_scalar_origin_bit(reads->index, name, length);
 }
 
-/* The journal's assignment operation also represents a for binding.
- * Require an explicit contiguous LHS and a quoted RHS in the shared
- * ordinary-reference alphabet. Partial output from an opaque RHS does
- * not establish positive provenance. */
-static SHELL_NONNULL(1, 2, 3) uint64_t
-    scalar_origin_copy_sources(const shell_flow_scalar_origin_index_t *index,
-                               const shell_sair_operation_t *op,
-                               const shell_dep_scalar_assignment_t *event) {
-  const char *text = index->dep->sair_source + op->source_offset;
-  uint32_t lhs = event->name_len;
-  if (op->source_length <= lhs || text[lhs] != '=' ||
-      memcmp(text, event->name, lhs))
-    return 0;
-  const char *rhs = text + lhs + 1u;
-  size_t bytes = op->source_length - lhs - 1u;
+static SHELL_NONNULL(1, 2) uint64_t
+    scalar_origin_word_sources(const shell_flow_scalar_origin_index_t *index,
+                               const char *rhs, size_t bytes) {
   if (bytes < 4u || rhs[0] != '"' || rhs[bytes - 1u] != '"' ||
       !memchr(rhs, '$', bytes))
     return 0;
@@ -2310,6 +2300,29 @@ static SHELL_NONNULL(1, 2, 3) uint64_t
                                             &reads)
              ? reads.names
              : 0;
+}
+
+/* Only a contiguous explicit LHS identifies an assignment RHS. A for
+ * binding's source is recorded separately at its earlier list snapshot. */
+static SHELL_NONNULL(1, 2, 3) uint64_t
+    scalar_origin_copy_sources(const shell_flow_scalar_origin_index_t *index,
+                               const shell_sair_operation_t *op,
+                               const shell_dep_scalar_assignment_t *event) {
+  const char *text = index->dep->sair_source + op->source_offset;
+  uint32_t lhs = event->name_len;
+  if (op->source_length <= lhs || text[lhs] != '=' ||
+      memcmp(text, event->name, lhs))
+    return 0;
+  return scalar_origin_word_sources(index, text + lhs + 1u,
+                                    op->source_length - lhs - 1u);
+}
+
+static SHELL_NONNULL(2) uint64_t
+    scalar_origin_expand(uint64_t direct, const uint64_t *current) {
+  uint64_t inherited = direct;
+  for (uint64_t left = direct; left; left &= left - 1u)
+    inherited |= current[shell_ctz64(left)];
+  return inherited;
 }
 
 void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
@@ -2335,28 +2348,47 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
   for (unsigned i = 1; i <= SHELL_MAX_GROUPS; ++i)
     out->offsets[i] += out->offsets[i - 1u];
 
+  /* Index by assignment while visiting the journal, so a snapshot can
+   * write its future binding directly. Compute final per-name slots from
+   * the same assignment census; permute in place when all links are dead. */
   uint16_t next[SHELL_MAX_GROUPS];
   memcpy(next, out->offsets, sizeof next);
+  for (uint32_t i = 0; i < dep->scalar_assignment_count; ++i) {
+    unsigned v = dep->scalar_assignments[i].variable_index;
+    events[i] = (shell_flow_scalar_origin_event_t){.assignment = (uint16_t)i,
+                                                   .sorted_slot = next[v]++};
+  }
   uint64_t current[SHELL_MAX_GROUPS] = {0};
   uint32_t remaining = dep->scalar_assignment_count;
   for (uint32_t i = 0; remaining; ++i) {
     const shell_sair_operation_t *op = &dep->sair_operations[i];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->detail) {
+      uint64_t direct = scalar_origin_word_sources(
+          out, dep->sair_source + op->source_offset, op->source_length);
+      events[op->detail - 1u].inherited = scalar_origin_expand(direct, current);
+      continue;
+    }
     if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT)
       continue;
     const shell_dep_scalar_assignment_t *event =
         &dep->scalar_assignments[op->index];
     unsigned v = event->variable_index;
     uint64_t direct = scalar_origin_copy_sources(out, op, event);
-    uint64_t inherited = direct;
-    for (uint64_t left = direct; left; left &= left - 1u)
-      inherited |= current[shell_ctz64(left)];
+    uint64_t inherited =
+        events[op->index].inherited | scalar_origin_expand(direct, current);
     current[v] = inherited;
     if (inherited)
       out->copied_variables |= UINT64_C(1) << v;
     --remaining;
-    events[next[v]++] = (shell_flow_scalar_origin_event_t){
-        .inherited = inherited, .assignment = (uint16_t)op->index};
+    events[op->index].inherited = inherited;
   }
+  for (uint32_t i = 0; i < dep->scalar_assignment_count; ++i)
+    while (events[i].sorted_slot != i) {
+      uint16_t slot = events[i].sorted_slot;
+      shell_flow_scalar_origin_event_t displaced = events[slot];
+      events[slot] = events[i];
+      events[i] = displaced;
+    }
 }
 
 uint64_t

@@ -3653,6 +3653,40 @@ static void lowered_scalar_history_entry(void) {
   free(events);
 }
 
+static void lowered_for_list_snapshot_origin(void) {
+  static const char source[] =
+      "for outer in once; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "for ITEM in \"$COPY\" \"$COPY\" same; do "
+      "observe \"$ITEM\"; COPY=same; done; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_scalar_origin_event_t *events =
+      malloc(graph.scalar_assignment_count * sizeof(*events));
+  CHECK(events);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t item = shell_flow_scalar_origin_bit(&index, "ITEM", 4u);
+  uint64_t copy = shell_flow_scalar_origin_bit(&index, "COPY", 4u);
+  uint64_t name = shell_flow_scalar_origin_bit(&index, "PRIVATE_LABEL", 13u);
+  CHECK(item && copy && name);
+  unsigned seen = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    CHECK(node->cmd.token_lens[0] == 7u &&
+          !memcmp(node->cmd.tokens[0], "observe", 7u));
+    CHECK(shell_flow_scalar_origin_before(&index, item,
+                                          node->execution_ordinal) ==
+          (seen < 2u ? copy | name : 0));
+    ++seen;
+  }
+  CHECK(seen == 3);
+  free(events);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9075,6 +9109,7 @@ int main(void) {
   command_phase_index();
   lowered_scalar_history();
   lowered_scalar_history_entry();
+  lowered_for_list_snapshot_origin();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();
