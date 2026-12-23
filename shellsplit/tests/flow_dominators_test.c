@@ -8350,7 +8350,8 @@ enum { ATTEMPT_ORACLE_POINTS = 36 };
 static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
                                    uint16_t root, const uint8_t *labels,
                                    uint8_t limit, bool *witness,
-                                   const uint8_t *weights) {
+                                   const uint8_t *weights,
+                                   const uint16_t *offsets) {
   enum { COUNTS = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u };
   for (uint8_t key = 1; key <= 3; ++key) {
     struct pair {
@@ -8363,10 +8364,16 @@ static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
     seen[root][0] = true;
     for (unsigned j = 0; j < end; ++j) {
       uint16_t at = queue[j].point;
-      unsigned count = queue[j].count +
-                       (labels[at] == key ? (weights ? weights[at] : 1u) : 0u);
+      unsigned count = queue[j].count;
+      unsigned first = offsets ? offsets[at] : at;
+      unsigned end_at = offsets ? offsets[at + 1u] : at + 1u;
+      for (unsigned k = first; k < end_at; ++k)
+        if (labels[k] == key) {
+          count += weights ? weights[k] : 1u;
+          if (count > limit)
+            witness[k] = true;
+        }
       if (count > limit) {
-        witness[at] = true;
         /* A later point can also witness the bound. Count saturation keeps
          * that suffix reachable without growing the oracle's state space. */
         count = limit;
@@ -8393,7 +8400,14 @@ static void bounded_occurrence_product_oracle(void) {
                                                         ATTEMPT_ORACLE_POINTS};
     uint16_t n = graph.point_count;
     uint8_t labels[ATTEMPT_ORACLE_POINTS], weights[ATTEMPT_ORACLE_POINTS];
+    uint16_t offsets[ATTEMPT_ORACLE_POINTS + 1u] = {0};
+    uint8_t sparse[3u * ATTEMPT_ORACLE_POINTS];
     for (uint16_t at = 0; at < n; ++at) {
+      uint16_t last = offsets[at];
+      unsigned observations = next_random(&weight_state) % 4u;
+      for (unsigned k = 0; k < observations; ++k)
+        sparse[last++] = (uint8_t)(next_random(&weight_state) % 4u);
+      offsets[at + 1u] = last;
       labels[at] = (uint8_t)(next_random(&random_state) % 4u);
       weights[at] = (uint8_t)(next_random(&weight_state) % 13u);
       unsigned count = next_random(&random_state) % 3u;
@@ -8415,7 +8429,7 @@ static void bounded_occurrence_product_oracle(void) {
     cyclic += !schedule.acyclic;
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
-      bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL);
+      bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL);
       uint16_t got =
           shell_flow_label_attempt_limit(&graph, &schedule, labels, limit);
       bool expected = false;
@@ -8423,20 +8437,59 @@ static void bounded_occurrence_product_oracle(void) {
         expected |= witness[at];
       CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);
       memset(witness, 0, sizeof witness);
-      bounded_attempt_oracle(&graph, root, labels, limit, witness, weights);
+      bounded_attempt_oracle(&graph, root, labels, limit, witness, weights,
+                             NULL);
       got = shell_flow_weighted_label_attempt_limit(&graph, &schedule, labels,
                                                     weights, limit);
       expected = false;
       for (uint16_t at = 0; at < n; ++at)
         expected |= witness[at];
       CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);
+      bool sparse_witness[3u * ATTEMPT_ORACLE_POINTS] = {false};
+      bounded_attempt_oracle(&graph, root, sparse, limit, sparse_witness, NULL,
+                             offsets);
+      got = shell_flow_sparse_label_attempt_limit(&graph, &schedule, offsets,
+                                                  sparse, limit);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
     }
   }
   CHECK(acyclic >= 1200 && cyclic >= 100);
 }
 
+static void sparse_occurrence_second_bank(void) {
+  /* Labels 1..64 occur in each alternate, so only 65 may repeat
+   * on one route. It enters the second packed bank. */
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor_count = 0}}};
+  uint8_t labels[130];
+  const uint16_t offsets[] = {0, 0, 65, 129, 130};
+  for (uint8_t key = 1; key <= 65; ++key)
+    labels[key - 1u] = key;
+  for (uint8_t key = 1; key <= 64; ++key)
+    labels[64u + key] = key;
+  labels[129] = 65;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(shell_flow_sparse_label_attempt_limit(&graph, &schedule, offsets,
+                                              labels, 1) == 129);
+  CHECK(shell_flow_sparse_label_attempt_limit(
+            &graph, &schedule, offsets, labels, 2) == SHELL_FLOW_NO_POINT);
+}
+
 int main(void) {
   bounded_occurrence_product_oracle();
+  sparse_occurrence_second_bank();
   bounded_occurrence_second_bank();
   bounded_occurrence_disconnected();
   bounded_occurrence_cycles();
