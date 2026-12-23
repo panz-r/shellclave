@@ -334,18 +334,19 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_ENV &&
         e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
-        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE)
+        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE) {
+      /* A temporary prefix may shadow or restore a builtin's assignment.
+       * The ordinary export transfer does not model that interaction. */
+      if (to->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS)
+        return false;
       continue;
-    /* A certified one-name export already owns an assignment document.
-     * It is a dependency, not an additional control-flow stage. Do not
-     * admit an unrelated prefix on the builtin as this operand. */
+    }
+    /* A certified export operand owns its assignment document.
+     * It is a dependency, not an additional control-flow stage. */
     if (e->type == SHELL_EDGE_ENV && !e->flags &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD &&
-        (to->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ==
-            SHELL_DEP_ENV_EXPORT &&
-        from->doc.name == to->cmd.tokens[shell_dep_env_operand_index(
-                              &to->cmd, SHELL_DEP_ENV_EXPORT)] &&
+        shell_dep_env_owns_assignment(&to->cmd, from->doc.name) &&
         stage[e->to] == CONTROL_STAGE)
       continue;
     /* Present byte routes do not define control ordering inside a certified

@@ -14172,8 +14172,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
     const char *name, size_t length);
 
 static SHELL_NONNULL(1) uint16_t
-    dep_environment_assignment(const shell_dep_cmd_t *cmd) {
-  uint32_t index = shell_dep_env_operand_index(cmd, SHELL_DEP_ENV_EXPORT);
+    dep_environment_assignment(const shell_dep_cmd_t *cmd, uint32_t index) {
   const char *word = cmd->tokens[index];
   size_t end = cmd->token_lens[index];
   if (!word || !end)
@@ -14189,8 +14188,8 @@ static SHELL_NONNULL(1) uint16_t
 }
 
 static SHELL_NONNULL(1) uint16_t
-    dep_environment_removal(const shell_dep_cmd_t *cmd, uint16_t operation) {
-  uint32_t index = shell_dep_env_operand_index(cmd, operation);
+    dep_environment_removal(const shell_dep_cmd_t *cmd, uint32_t index,
+                            uint16_t operation) {
   const char *word = cmd->tokens[index];
   size_t end = cmd->token_lens[index];
   if (!word || !end || end > SHELL_DEP_ENV_NAME_BITS ||
@@ -14224,15 +14223,16 @@ static SHELL_NONNULL(1) uint16_t
   uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
   if (remaining == 2 && export_target)
-    return dep_environment_assignment(cmd);
+    return dep_environment_assignment(cmd, head + 1u);
   if (remaining == 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
     const dep_token_t option = {cmd->tokens[head + 1u],
                                 cmd->token_lens[head + 1u]};
     if (export_target && dep_token_static_equals(&option, "-n"))
-      return dep_environment_removal(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+      return dep_environment_removal(cmd, head + 2u,
+                                     SHELL_DEP_ENV_REMOVE_EXPORT);
     if (dep_token_static_equals(&target, "unset") &&
         dep_token_static_equals(&option, "-v"))
-      return dep_environment_removal(cmd, SHELL_DEP_ENV_UNSET);
+      return dep_environment_removal(cmd, head + 2u, SHELL_DEP_ENV_UNSET);
   }
   return SHELL_DEP_ENV_OPAQUE;
 }
