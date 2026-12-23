@@ -12590,6 +12590,7 @@ static void test_occurrence_local_effect_arguments(void) {
 typedef struct {
   const char *argv;
   unsigned calls;
+  size_t binary_length;
 } field_resolution_t;
 
 static shell_expand_status_t
@@ -12601,7 +12602,8 @@ resolve_effect_fields(const shell_expand_word_request_t *request,
   CHECK(!memcmp(request->source + request->word_offset, "$fields", 7));
   ++fields->calls;
   *argv = fields->argv;
-  *length = fields->argv ? strlen(fields->argv) : 0;
+  *length = fields->binary_length ? fields->binary_length
+                                  : (fields->argv ? strlen(fields->argv) : 0);
   return SHELL_EXPAND_RESOLVED;
 }
 
@@ -13647,6 +13649,64 @@ static void test_protected_diagnostic_origin(void) {
   st_policy_free(sink);
   st_policy_free(producer);
   st_policy_free(commands);
+}
+
+static void test_declared_traversal_roots(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("prune_fixture --");
+  add_command_pattern(owner, "prune_fixture * *");
+  add_command_pattern(owner, "prune_fixture * * *");
+  add_command_pattern(owner, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  /* The fixture models only invocation forms whose tail is all targets. */
+  st_policy_t *shape = command_policy("prune_fixture --");
+  add_command_pattern(shape, "prune_fixture -- *");
+  add_command_pattern(shape, "prune_fixture -- * *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("prune_fixture"),
+      .argument = 2,
+  };
+  char root[] = "/project/jobs";
+  sg_effect_rule_t rule = {
+      .id = 4876,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                .path = root,
+                .path_length = sizeof(root) - 1u,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  root[9] = 'x'; /* Installation owns the lexical root text. */
+  check(gate, "prune_fixture -- jobs /project/jobs//./b", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "prune_fixture -- 'jobs/a folder' jobs/b/", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "prune_fixture -- jobs/a jobs-archive/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4876);
+  check(gate, "prune_fixture -- /tmp/a jobs/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4876);
+  check(gate, "prune_fixture -- jobs/alias/../a jobs/b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4876);
+  check(gate, "prune_fixture -- jobs/alias/../a /tmp/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4876);
+  check(gate, "prune_fixture -- '' jobs/b", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4876);
+  check(gate, "prune_fixture --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4876);
+  check(gate, "prune_fixture --config jobs/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4876);
+  check(gate, "prune_fixture -- \"$fields\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4876);
+  check(gate, "false && prune_fixture -- /tmp/a", SG_EFFECT_NO_MATCH, 0, 0);
+
+  root[9] = 'j';
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
 }
 
 static void test_approved_executable_request(void) {
@@ -14794,6 +14854,7 @@ int main(void) {
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
   test_approved_executable_request();
+  test_declared_traversal_roots();
   test_declared_helper_argv_tail();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
