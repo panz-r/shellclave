@@ -647,6 +647,34 @@ void shell_flow_env_index_build_scheduled(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
 
+/* Bounded interned literals for one environment name. A capacity miss
+ * keeps presence but not its exact value. Offsets and lengths index the
+ * pool; returned value spans are borrowed until the next build. */
+#define SHELL_FLOW_ENV_VALUE_BYTES 4096u
+#define SHELL_FLOW_ENV_LITERAL_BYTES 256u
+typedef struct {
+  uint8_t launch[SHELL_DEP_MAX_NODES];
+  uint8_t value_count;
+  uint16_t used;
+  uint16_t offset[SHELL_DEP_MAX_NODES], length[SHELL_DEP_MAX_NODES];
+  char values[SHELL_FLOW_ENV_VALUE_BYTES];
+} shell_flow_env_value_index_t;
+
+/* Same graph, name, schedule and lifetime contract as the presence index.
+ * A definite value is published only on certified external launches.
+ * Each query takes a valid depgraph owner and corresponding built index. */
+void shell_flow_env_value_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
+shell_flow_env_presence_t
+shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
+                              uint8_t owner) SHELL_NONNULL(1);
+bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
+                                uint8_t owner, const char **value,
+                                size_t *length) SHELL_NONNULL(1, 3, 4);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and

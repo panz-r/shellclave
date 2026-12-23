@@ -1022,6 +1022,23 @@ void shell_flow_cpu_limit_index_build(
       SHELL_FLOW_SOFT_LIMIT_CPU, out);
 }
 
+/* An exact ID is a refinement of present. Two different known values
+ * still prove presence, but a route where it is absent loses that fact. */
+enum { FLOW_ENV_EXACT = SHELL_FLOW_ENV_UNKNOWN + 1u };
+_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <= UINT8_MAX,
+               "environment value IDs fit in one byte");
+
+static inline uint8_t flow_env_join(uint8_t left, uint8_t right) {
+  if (!left || left == right)
+    return right;
+  if (!right)
+    return left;
+  if (left == SHELL_FLOW_ENV_ABSENT || right == SHELL_FLOW_ENV_ABSENT ||
+      left == SHELL_FLOW_ENV_UNKNOWN || right == SHELL_FLOW_ENV_UNKNOWN)
+    return SHELL_FLOW_ENV_UNKNOWN;
+  return SHELL_FLOW_ENV_PRESENT;
+}
+
 /* Zero is the unreached meet identity, not proof of absence. Invocation
  * can start an opaque transition; a successful return assigns a constant
  * for the matching scalar only. Reaching an open cannot commit a change. */
@@ -1045,7 +1062,7 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
   for (uint16_t i = 0; i < next.count; ++i) {
     uint16_t to = next.points[i];
     uint8_t prior = incoming[to];
-    incoming[to] = prior | after;
+    incoming[to] = flow_env_join(prior, after);
     if (work && incoming[to] != prior)
       flow_scheduled_queue(work, to);
   }
@@ -1055,7 +1072,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, const char *name, size_t length,
-    shell_flow_env_index_t *out) {
+    uint8_t *launch) {
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
@@ -1080,7 +1097,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
                            : SHELL_FLOW_ENV_ABSENT;
   }
 
-  memset(out->launch, SHELL_FLOW_ENV_UNKNOWN, sizeof out->launch);
+  memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   bool generates = false;
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
@@ -1111,7 +1128,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
         shell_dep_pipeline_external_return(cmd))
-      out->launch[owner] = incoming[at];
+      launch[owner] = incoming[at];
   }
 }
 
@@ -1121,7 +1138,8 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const shell_flow_order_t *order,
                                 const char *name, size_t length,
                                 shell_flow_env_index_t *out) {
-  flow_env_index_build(dep, graph, commands, order, NULL, name, length, out);
+  flow_env_index_build(dep, graph, commands, order, NULL, name, length,
+                       out->launch);
 }
 
 void shell_flow_env_index_build_scheduled(
@@ -1133,7 +1151,41 @@ void shell_flow_env_index_build_scheduled(
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, out);
+                       name, length, out->launch);
+}
+
+void shell_flow_env_value_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_value_index_t *out) {
+  out->value_count = 0;
+  out->used = 0;
+  flow_env_index_build(dep, graph, commands,
+                       schedule && schedule->acyclic ? &schedule->order : NULL,
+                       schedule && !schedule->acyclic ? &schedule->components
+                                                      : NULL,
+                       name, length, out->launch);
+}
+
+shell_flow_env_presence_t
+shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
+                              uint8_t owner) {
+  uint8_t fact = index->launch[owner];
+  return fact >= FLOW_ENV_EXACT ? SHELL_FLOW_ENV_PRESENT
+                                : (shell_flow_env_presence_t)fact;
+}
+
+bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
+                                uint8_t owner, const char **value,
+                                size_t *length) {
+  uint8_t fact = index->launch[owner];
+  if (fact < FLOW_ENV_EXACT)
+    return false;
+  unsigned literal = fact - FLOW_ENV_EXACT;
+  *value = index->values + index->offset[literal];
+  *length = index->length[literal];
+  return true;
 }
 
 enum { FLOW_ONE_EMPTY = 1u, FLOW_ONE_MIXED = UINT8_MAX };
