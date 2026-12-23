@@ -3393,6 +3393,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   }
 }
 
+/* On the fourth distinct cold proof the schedule supersedes the tiny
+ * singleton cache, so no eviction or graph-sized initialization is needed. */
+enum { ROUTE_LABEL_ORDER_AFTER_MISSES = 4 };
+
+typedef struct {
+  shell_flow_schedule_t value;
+  uint16_t singleton_point[ROUTE_LABEL_ORDER_AFTER_MISSES - 1];
+  uint8_t singleton_count, singleton_cyclic, cold_route_misses;
+  bool ready;
+} flow_schedule_cache_t;
+
+static SHELL_NONNULL(1, 2, 3) void ensure_flow_schedule(
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    flow_schedule_cache_t *cache) {
+  if (!cache->ready) {
+    shell_flow_schedule_build(flow, reached, &cache->value);
+    cache->ready = true;
+  }
+}
+
 /* Allow a reused schedule but keep the historical logical charge at each
  * active name change. The same charge bounds a cold worklist, where two
  * bits may reach a point and each visit sees at most two successors. */
@@ -3408,10 +3428,17 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 6) const env_inherited_entry_t *memo_env_flow(
-    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-    const shell_flow_command_index_t *reachable,
-    const shell_flow_schedule_t *schedule, sg_effect_operand_bytes_t name,
+typedef struct {
+  const shell_dep_graph_t *graph;
+  /* Optional CFG and matching reachability data for this evaluation. */
+  const shell_flow_graph_t *flow;
+  const shell_flow_command_index_t *reachable;
+  const shell_flow_point_set_t *reached;
+  flow_schedule_cache_t *schedule;
+} env_flow_context_t;
+
+static SHELL_NONNULL(1, 3) const env_inherited_entry_t *memo_env_flow(
+    const env_flow_context_t *ctx, sg_effect_operand_bytes_t name,
     env_prefix_index_t *index) {
   size_t age = 0;
   for (; age < index->cache_width; ++age) {
@@ -3431,32 +3458,31 @@ static SHELL_NONNULL(1, 2, 3, 6) const env_inherited_entry_t *memo_env_flow(
   if (hit)
     return entry;
   entry->name = name;
+  const shell_flow_schedule_t *schedule =
+      ctx->schedule->ready ? &ctx->schedule->value : NULL;
   if (index->exact_environment)
-    shell_flow_env_value_index_build(graph, flow, reachable, schedule,
-                                     name.data, name.length, &entry->values);
+    shell_flow_env_value_index_build(ctx->graph, ctx->flow, ctx->reachable,
+                                     schedule, name.data, name.length,
+                                     &entry->values);
   else
-    shell_flow_env_index_build_scheduled(graph, flow, reachable, schedule,
-                                         name.data, name.length,
+    shell_flow_env_index_build_scheduled(ctx->graph, ctx->flow, ctx->reachable,
+                                         schedule, name.data, name.length,
                                          &entry->presence);
   return entry;
 }
 
 /* Build and charge each active row once. The wider name memo is independent
  * of profile order and may already contain the result. */
-static SHELL_NONNULL(1, 2, 3, 5, 7) sg_error_t
-    prepare_env_row(const shell_dep_graph_t *graph,
-                    const shell_flow_graph_t *flow,
-                    const shell_flow_command_index_t *reachable,
-                    const shell_flow_schedule_t *schedule,
-                    env_prefix_index_t *index, size_t row, uint32_t *visits) {
+static SHELL_NONNULL(1, 2, 4) sg_error_t
+    prepare_env_row(const env_flow_context_t *ctx, env_prefix_index_t *index,
+                    size_t row, uint32_t *visits) {
   if (index->active_inherited[row])
     return SG_OK;
-  sg_error_t error = charge_env_flow(flow, reachable, visits);
+  sg_error_t error = charge_env_flow(ctx->flow, ctx->reachable, visits);
   if (error != SG_OK)
     return error;
   sg_effect_operand_bytes_t name = index->names[row];
-  index->active_inherited[row] =
-      memo_env_flow(graph, flow, reachable, schedule, name, index);
+  index->active_inherited[row] = memo_env_flow(ctx, name, index);
   return SG_OK;
 }
 
@@ -3525,20 +3551,16 @@ static SHELL_NONNULL(4, 5) launch_value_state_t
 
 /* Inspect only the rows that could win. A known nonempty value is a
  * final choice even if a lower-precedence lookup would be unknown. */
-static SHELL_NONNULL(1, 5, 8, 9) fact_truth_t
-    effective_env_profile_test(const shell_dep_graph_t *graph,
-                               const shell_flow_graph_t *flow,
-                               const shell_flow_command_index_t *reachable,
-                               const shell_flow_schedule_t *schedule,
+static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
+    effective_env_profile_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
                                sg_effect_operand_bytes_t expected,
                                uint32_t *visits, sg_error_t *error) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   for (size_t row = 0; row < index->count; ++row) {
     const shell_dep_doc_t *local = index->latest[row][owner];
-    if (!local && flow) {
-      *error =
-          prepare_env_row(graph, flow, reachable, schedule, index, row, visits);
+    if (!local && ctx->flow) {
+      *error = prepare_env_row(ctx, index, row, visits);
       if (*error != SG_OK)
         return FACT_UNKNOWN;
     }
@@ -3555,12 +3577,14 @@ static SHELL_NONNULL(1, 5, 8, 9) fact_truth_t
 }
 
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_command_index_t *reachable, const shell_flow_graph_t *flow,
-    const shell_flow_schedule_t *schedule, env_prefix_index_t *index,
-    command_subject_index_t *subjects, uint32_t *visits,
-    sg_effect_result_t *best, int *rank, bool *decided) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_required_env(const sg_effect_step_t *step,
+                      const env_flow_context_t *ctx, env_prefix_index_t *index,
+                      command_subject_index_t *subjects, uint32_t *visits,
+                      sg_effect_result_t *best, int *rank, bool *decided) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  const shell_flow_graph_t *flow = ctx->flow;
+  const shell_flow_command_index_t *reachable = ctx->reachable;
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
@@ -3598,7 +3622,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
   const env_inherited_entry_t *inherited = NULL;
   bool effective = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
   if ((need_absence || effective) && flow) {
-    error = prepare_env_row(graph, flow, reachable, schedule, index, 0, visits);
+    error = prepare_env_row(ctx, index, 0, visits);
     if (error != SG_OK)
       return error;
     inherited = index->active_inherited[0];
@@ -3635,8 +3659,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
       uint8_t memo = index->profile_comparison[i];
       if (!memo) {
         predicate = effective_env_profile_test(
-            graph, flow, reachable, schedule, index, (uint8_t)i,
-            index->expected_profile, visits, &error);
+            ctx, index, (uint8_t)i, index->expected_profile, visits, &error);
         if (error != SG_OK)
           return error;
         index->profile_comparison[i] = (uint8_t)(predicate + 1u);
@@ -5365,26 +5388,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
 static bool equal_optional_route_selector(const sg_effect_clause_t *a,
                                           const sg_effect_clause_t *b) {
   return a == b || (a && b && equal_route_selector(a, b));
-}
-
-/* On the fourth distinct cold proof the schedule supersedes the tiny
- * singleton cache, so no eviction or graph-sized initialization is needed. */
-enum { ROUTE_LABEL_ORDER_AFTER_MISSES = 4 };
-
-typedef struct {
-  shell_flow_schedule_t value;
-  uint16_t singleton_point[ROUTE_LABEL_ORDER_AFTER_MISSES - 1];
-  uint8_t singleton_count, singleton_cyclic, cold_route_misses;
-  bool ready;
-} flow_schedule_cache_t;
-
-static SHELL_NONNULL(1, 2, 3) void ensure_flow_schedule(
-    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
-    flow_schedule_cache_t *cache) {
-  if (!cache->ready) {
-    shell_flow_schedule_build(flow, reached, &cache->value);
-    cache->ready = true;
-  }
 }
 
 /* Route queries taking the DAG fast path borrow the shared point order. */
@@ -7514,10 +7517,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
-      error = eval_required_env(
-          step, graph, modeled ? &commands : NULL, modeled ? &flow : NULL,
-          schedule.ready ? &schedule.value : NULL, &env_prefix, &subjects,
-          &visits, &best, &rank, &decided);
+      env_flow_context_t context = {graph, modeled ? &flow : NULL,
+                                    modeled ? &commands : NULL, &reached,
+                                    &schedule};
+      error = eval_required_env(step, &context, &env_prefix, &subjects, &visits,
+                                &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
