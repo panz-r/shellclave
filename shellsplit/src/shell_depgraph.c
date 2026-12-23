@@ -12932,10 +12932,23 @@ static inline bool dep_builtin_is_test(shell_source_builtin_kind_t kind) {
          kind == SHELL_SOURCE_BUILTIN_BRACKET;
 }
 
-static uint8_t dep_test_builtin_status(unsigned test_result) {
-  return test_result == SHELL_TEST_TRUE    ? DEP_STATUS_MAY_SUCCEED
-         : test_result == SHELL_TEST_FALSE ? DEP_STATUS_MAY_FAIL
-                                           : DEP_STATUS_EITHER;
+static uint8_t dep_test_builtin_return(unsigned outcomes) {
+  switch (outcomes) {
+  case SHELL_TEST_TRUE:
+    return SHELL_DEP_RETURN_SUCCESS;
+  case SHELL_TEST_FALSE:
+    return SHELL_DEP_RETURN_FAILURE;
+  case SHELL_TEST_FALSE | SHELL_TEST_TRUE:
+    return SHELL_DEP_RETURN_EITHER;
+  default:
+    return SHELL_DEP_RETURN_UNPROVED;
+  }
+}
+
+static uint8_t dep_builtin_outcomes(uint8_t certificate) {
+  return certificate == SHELL_DEP_RETURN_SUCCESS   ? DEP_STATUS_MAY_SUCCEED
+         : certificate == SHELL_DEP_RETURN_FAILURE ? DEP_STATUS_MAY_FAIL
+                                                   : DEP_STATUS_EITHER;
 }
 
 typedef struct {
@@ -15618,7 +15631,7 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
 
 /* Private candidate values otherwise use the fixed-return vocabulary.
  * An opaque external invocation cannot supply either fixed return. */
-enum { DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_FAILURE + 1 };
+enum { DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1 };
 
 /* A synchronous run belongs to one source scope. A failed stage recipe
  * blocks the whole run rather than turning a later suffix into a proof. */
@@ -34021,7 +34034,7 @@ typedef struct {
   uint32_t command, effective_command, readonly_stop, assignment_stop;
   uint32_t word, token, document_cursor;
   uint32_t cd_next_cwd_offset;
-  uint8_t argv_presence, builtin_status;
+  uint8_t argv_presence, builtin_return;
   bool search_external;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
@@ -35563,18 +35576,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &dynamic_command, &exec_persistent,
                                            &effective_wrapper,
                                            &current_redirects, NULL);
-    locals->command_resume.builtin_status =
-        effective_builtin ? dep_static_builtin_argv_status(
-                                effective_builtin, tokens, effective_command)
-                          : DEP_STATUS_EITHER;
+    locals->command_resume.builtin_return =
+        effective_builtin
+            ? dep_exact_builtin_return(dep_static_builtin_argv_status(
+                  effective_builtin, tokens, effective_command))
+            : SHELL_DEP_RETURN_UNPROVED;
     shell_test_program_t *builtin_test = NULL;
     if (effective_builtin && !dynamic_command &&
         dep_builtin_is_test(shell_source_static_builtin_kind(
             effective_builtin->start, effective_builtin->len))) {
       builtin_test =
           dep_test_program(&route_workspace->tests, effective_builtin->start);
-      locals->command_resume.builtin_status =
-          dep_test_builtin_status(shell_test_literal_return(builtin_test));
+      locals->command_resume.builtin_return =
+          dep_test_builtin_return(shell_test_literal_return(builtin_test));
     }
     locals->command_resume.search_external =
         effective_builtin &&
@@ -35728,10 +35742,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         compound_command ||
         (effective_builtin && exec_analysis.kind == DEP_EXEC_NONE &&
          (effective_wrapper == SHELL_DEP_COMMAND_DIRECT ||
-          (command == 0 &&
-           (locals->command_resume.search_external ||
-            (locals->command_resume.builtin_status != DEP_STATUS_EITHER &&
-             dep_builtin_return_wrapper(effective_wrapper))))));
+          (command == 0 && (locals->command_resume.search_external ||
+                            (locals->command_resume.builtin_return &&
+                             dep_builtin_return_wrapper(effective_wrapper))))));
     /* Inline input and ordinary redirects use one lexical proof. The
      * fast ordinary-only case still works directly off the token stream. */
     uint32_t first_inline = si;
@@ -36214,7 +36227,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .word = command,
         .cd_next_cwd_offset = cd_next_cwd_offset,
         .argv_presence = argv_presence,
-        .builtin_status = command_resume->builtin_status,
+        .builtin_return = command_resume->builtin_return,
         .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
         .cd_target_kind = cd_target_kind,
@@ -37148,8 +37161,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_search_return = command_resume->search_external;
       }
       if (effective_builtin) {
-        outcomes = command_resume->builtin_status;
-        if (outcomes != DEP_STATUS_EITHER && !depth && !expansion_outcomes &&
+        uint8_t certificate = command_resume->builtin_return;
+        outcomes = dep_builtin_outcomes(certificate);
+        if (certificate &&
+            (!in_pipeline || certificate != SHELL_DEP_RETURN_EITHER) &&
+            !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_transfer(&node->cmd) &&
             exec_analysis.kind == DEP_EXEC_NONE) {
@@ -37162,11 +37178,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   : !cwd_isolated && dep_builtin_return_wrapper(
                                          node->cmd.effective_command_wrapper);
           if (bounded_return) {
-            uint8_t exact = dep_exact_builtin_return(outcomes);
             if (in_pipeline)
-              locals->range_pipeline_candidate[si] = exact;
+              locals->range_pipeline_candidate[si] = certificate;
             else
-              node->cmd.status_builtin_return = exact;
+              node->cmd.status_builtin_return = certificate;
           }
         }
       }
@@ -46308,7 +46323,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   uint8_t status;
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {
-    status = dep_test_builtin_status(dep_retained_test_literal_return(cmd));
+    return cmd->status_builtin_return ==
+           dep_test_builtin_return(dep_retained_test_literal_return(cmd));
   } else if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
     if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv))

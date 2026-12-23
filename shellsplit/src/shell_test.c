@@ -3161,8 +3161,8 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
   }
   unsigned unused = 0;
   unsigned outcome = shell_test_evaluate(program, literal_test_lookup, &unused);
-  return outcome == SHELL_TEST_FALSE || outcome == SHELL_TEST_TRUE ? outcome
-                                                                   : 0;
+  return outcome && !(outcome & ~(SHELL_TEST_FALSE | SHELL_TEST_TRUE)) ? outcome
+                                                                       : 0;
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,

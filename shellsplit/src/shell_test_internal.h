@@ -161,8 +161,9 @@ enum {
   SHELL_TEST_STATIC_RETURN_WORDS = 16,
   SHELL_TEST_STATIC_RETURN_BYTES = 4096
 };
-/* Return an exact Boolean bit for an entirely static bounded argv of known
- * scalar predicates and Boolean joins. Zero means no raw-return certificate.
+/* Return the set of possible Boolean outcomes for bounded literal argv
+ * in the admitted test grammar. An argument or resource error cannot
+ * supply a certificate. Zero means no raw-return certificate.
  * The program must still describe the original words, before any refresh for
  * substituted arguments. */
 unsigned shell_test_literal_return(const shell_test_program_t *program)

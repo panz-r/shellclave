@@ -5947,7 +5947,7 @@ static void quiet_option_routes(void) {
                         0, false, true);
   literal_builtin_route("[", "[ -o interactive-comments ]",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
-  literal_builtin_route("test", "test -o nounset", SHELL_DEP_RETURN_UNPROVED, 1,
+  literal_builtin_route("test", "test -o nounset", SHELL_DEP_RETURN_EITHER, 1,
                         0, true, true);
   literal_builtin_route("test", "test -o ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
@@ -6028,23 +6028,23 @@ static void quiet_option_routes(void) {
   literal_builtin_route("[", "[ -o pipefail -a -o nounset ]",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("test", "test -o pipefail -o -o nounset",
-                        SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("test", "test -o nounset -o -o braceexpand",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("test", "test -e ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
-  literal_builtin_route("[", "[ -e present ]", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+  literal_builtin_route("[", "[ -e present ]", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
-  literal_builtin_route("[", "[ -e present ] && next",
-                        SHELL_DEP_RETURN_UNPROVED, 2, 0, true, true);
-  literal_builtin_route("[", "[ -f present ] || next",
-                        SHELL_DEP_RETURN_UNPROVED, 2, 0, true, true);
-  literal_builtin_route("test", "test -e 'two words'",
-                        SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
-  literal_builtin_route("test", "test -e ./present", SHELL_DEP_RETURN_UNPROVED,
+  literal_builtin_route("[", "[ -e present ] && next", SHELL_DEP_RETURN_EITHER,
+                        2, 0, true, true);
+  literal_builtin_route("[", "[ -f present ] || next", SHELL_DEP_RETURN_EITHER,
+                        2, 0, true, true);
+  literal_builtin_route("test", "test -e 'two words'", SHELL_DEP_RETURN_EITHER,
                         1, 0, true, true);
+  literal_builtin_route("test", "test -e ./present", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
   literal_builtin_route("test", "test -L dangling && next",
-                        SHELL_DEP_RETURN_UNPROVED, 2, 0, true, true);
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("test",
                         "command -- test -e present -a -z nonempty && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
@@ -6053,18 +6053,18 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
   literal_builtin_route("test", "! test -e present -o -n fallback && next",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
-  literal_builtin_route("test", "test a -ef b", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+  literal_builtin_route("test", "test a -ef b", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
-  literal_builtin_route("test", "test a -nt b", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+  literal_builtin_route("test", "test a -nt b", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
-  literal_builtin_route("test", "test a -ot b", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+  literal_builtin_route("test", "test a -ot b", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   literal_builtin_route("test", "test a -nt b -o -n fallback",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("test", "! test present -ef '' && next",
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
   literal_builtin_route("test", "if test -e present; then next; else other; fi",
-                        SHELL_DEP_RETURN_UNPROVED, 3, 0, true, true);
+                        SHELL_DEP_RETURN_EITHER, 3, 0, true, true);
   literal_builtin_route("test", "{ test -e present -o -n fallback; } && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
   literal_builtin_route("test", "test -e present -o -n fallback | [[ x == x ]]",
@@ -6103,6 +6103,10 @@ static void quiet_option_routes(void) {
   literal_builtin_route("[",
                         "[[ x == x ]] | [ -e present -o -n fallback ] >output",
                         SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
+  literal_builtin_route("test", "test -o braceexpand -a -o nounset",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "command -- test a -ef b",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
 }
 
 static void literal_return_preserves_file_observation(void) {
@@ -6134,7 +6138,7 @@ static void literal_return_preserves_file_observation(void) {
                         false, true);
   literal_builtin_route("[", "[ -t 2147483648 ]", SHELL_DEP_RETURN_FAILURE, 1,
                         0, false, true);
-  literal_builtin_route("test", "test -t 0", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+  literal_builtin_route("test", "test -t 0", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
 }
 
@@ -6144,7 +6148,6 @@ static void literal_metadata_unmodeled(void) {
       "test -e \"$name\" -o -n fallback | [[ x == x ]]",
       "test -e present | [[ x == x ]]",
       "test -e present -o -n fallback | test label",
-      "command -- test a -ef b",
       "test \"$a\" -ef \"$b\"",
       "test -f \"$name\"",
   };
@@ -6236,7 +6239,6 @@ static void fixed_return_omissions(void) {
       "test '3x' -eq 3",
       ("test -o braceexpand -a -o braceexpand -a -o braceexpand -a -o "
        "braceexpand -a -o braceexpand -a -o braceexpand"),
-      "test -o braceexpand -a -o nounset",
       "test -o \"$OPTION\"",
       "./true",
       "command -v true",
