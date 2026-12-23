@@ -1488,14 +1488,27 @@ typedef struct {
   uint8_t status, shape, token;
 } origin_operand_t;
 
+/* One bounded source-word cache per evaluation. Key both owner and token:
+ * a shape can project more than one word, and names are not part of the key.
+ * Consecutive tokens of an owner use distinct slots. */
+enum { ORIGIN_WORD_SLOTS = SHELL_DEP_MAX_NODES };
+
+typedef struct {
+  shell_word_reference_set_t set;
+  uint8_t owner, token, status;
+} origin_word_entry_t;
+
 typedef struct {
   const sg_effect_operand_model_t *model;
   origin_operand_t selected[SHELL_DEP_MAX_NODES];
-  shell_word_reference_set_t owners[SHELL_DEP_MAX_NODES];
-  uint8_t token[SHELL_DEP_MAX_NODES];
-  uint8_t status[SHELL_DEP_MAX_NODES];
+  origin_word_entry_t words[ORIGIN_WORD_SLOTS];
 } source_reference_memo_t;
 
+_Static_assert(ORIGIN_WORD_SLOTS >= SHELL_DEP_MAX_TOKENS &&
+                   (ORIGIN_WORD_SLOTS & (ORIGIN_WORD_SLOTS - 1u)) == 0,
+               "the odd token stride permutes power-of-two cache slots");
+_Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX + 1u,
+               "reference cache owner keys fit in one byte");
 _Static_assert(EFFECT_ARGV_CAPACITY <= UINT16_MAX,
                "reference offsets cover the accepted argv words");
 _Static_assert(SHELL_DEP_MAX_TOKENS <= UINT8_MAX,
@@ -2958,28 +2971,40 @@ typedef enum {
   SOURCE_REFERENCE_MATCH,
 } source_reference_match_t;
 
-/* Reference membership is one projection of a policy-independent source
- * word. Reuse the zero-copy summary across policies, argument shapes and
- * byte routes. Overlarge sets keep exact membership via the same scanner. */
+/* The cached classification belongs to the source occurrence, not a rule.
+ * Only consult expansion facts from this immutable evaluation snapshot. */
+static SHELL_NONNULL(1, 2) origin_word_entry_t *origin_word_entry(
+    command_subject_index_t *subjects, const shell_dep_node_t *node,
+    uint32_t token) {
+  size_t owner = (size_t)(node - subjects->graph->nodes);
+  /* Same-token probes on adjacent owners no longer alias after a handful
+   * of launches. The odd stride also keeps an owner's tokens distinct. */
+  size_t slot = (owner + 17u * token) % ORIGIN_WORD_SLOTS;
+  origin_word_entry_t *entry = &subjects->source_references->words[slot];
+  if (entry->token != token || entry->owner != owner) {
+    entry->token = (uint8_t)token;
+    entry->owner = (uint8_t)owner;
+    entry->status = (uint8_t)shell_word_collect_quoted_references(
+        node->cmd.tokens[token], node->cmd.token_lens[token], &entry->set);
+  }
+  return entry;
+}
+
+/* Most words have few directly referenced names. An overflow is not an
+ * incomplete list of possible matches: consult the same scanner. */
 static SHELL_NONNULL(1, 2, 4) source_reference_match_t
     memoized_source_reference(command_subject_index_t *subjects,
                               const shell_dep_node_t *node, uint32_t token,
                               const char *name, size_t length) {
-  source_reference_memo_t *memo = subjects->source_references;
-  size_t owner = (size_t)(node - subjects->graph->nodes);
+  const origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
-  size_t bytes = node->cmd.token_lens[token];
-  shell_word_reference_set_t *set = &memo->owners[owner];
-  if (memo->token[owner] != token) {
-    memo->token[owner] = (uint8_t)token;
-    memo->status[owner] =
-        (uint8_t)shell_word_collect_quoted_references(word, bytes, set);
-  }
-  if (memo->status[owner] == SHELL_WORD_REFERENCES_OVERFLOW)
-    return shell_word_quoted_scalar_uses(word, bytes, name, length)
+  if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW)
+    return shell_word_quoted_scalar_uses(word, node->cmd.token_lens[token],
+                                         name, length)
                ? SOURCE_REFERENCE_MATCH
                : SOURCE_REFERENCE_OTHER;
-  if (memo->status[owner] != SHELL_WORD_REFERENCES_COMPLETE || !set->count)
+  const shell_word_reference_set_t *set = &entry->set;
+  if (entry->status != SHELL_WORD_REFERENCES_COMPLETE || !set->count)
     return SOURCE_REFERENCE_NOT_CLASSIFIED;
   for (uint8_t i = 0; i < set->count; ++i) {
     shell_word_reference_span_t ref = set->spans[i];
@@ -7516,7 +7541,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   source_reference_memo_t origin_references;
   origin_references.model = NULL;
   if (plan->source_references)
-    memset(origin_references.token, 0, graph->node_count);
+    for (size_t i = 0; i < ORIGIN_WORD_SLOTS; ++i)
+      origin_references.words[i].token = 0;
   command_subject_index_t subjects = {.graph = graph,
                                       .arguments = arguments,
                                       .source_references = &origin_references};
