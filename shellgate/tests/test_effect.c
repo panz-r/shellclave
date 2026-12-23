@@ -8118,6 +8118,78 @@ static void test_captured_file_freshness(void) {
   CHECK(!shell_flow_graph_build(&graph, &unsupported));
   check_with_limits(gate, detached, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     4822);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.second.path = "/project/other";
+  invalid.second.path_length = sizeof("/project/other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.kind = SG_EFFECT_OUTPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = NULL;
+  invalid.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "submit artifact", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4822);
+
+  sg_effect_rule_t both[] = {legacy, rule};
+  both[0].id = 4820;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &missing_capture) == SG_OK &&
+        missing_capture.status == SG_EFFECT_UNKNOWN &&
+        missing_capture.rule_id == 4822);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble artifact && { : >artifact 1>&-; submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY_ESCALATE, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[0].id = 4820;
+  pair[0].first.path = pair[0].second.path = "/project/other";
+  pair[0].first.path_length = pair[0].second.path_length =
+      sizeof("/project/other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check_with_limits(
+      gate, "assemble artifact && { : >artifact >receipt; submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(gate,
+                    "assemble other && { : >other >receipt; submit other; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].first.path = large[j].second.path = "/project/other";
+    large[j].first.path_length = large[j].second.path_length =
+        sizeof("/project/other") - 1u;
+  }
+  large[RULES - 1u] = rule;
+  large[RULES - 1u].id = 14999;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate,
+                    "assemble other && assemble artifact && "
+                    "{ : >artifact 1>&-; submit other; submit artifact; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(gate,
+                    "assemble other && assemble artifact && { submit other; "
+                    "submit artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);
