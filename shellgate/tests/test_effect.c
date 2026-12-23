@@ -13384,6 +13384,87 @@ static void test_disjoint_background_output_sets(void) {
   st_policy_free(owner);
 }
 
+static void test_disjoint_captured_background_outputs(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("assemble_capture -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("assemble_capture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t captured = {
+      .id = 4887,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  sg_effect_rule_t legacy = captured;
+  legacy.id = 4888;
+  legacy.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS;
+  const char separate[] =
+      "assemble_capture -- a b >one >two & assemble_capture -- c d &>three &";
+  const char overwritten[] = "assemble_capture -- a b >shared >last & "
+                             "assemble_capture -- c d >>./shared &";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &captured, 1) == SG_OK);
+  check_with_limits(gate, separate, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  sg_effect_result_t pair = check_with_limits(
+      gate, overwritten, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
+  CHECK(pair.first_owner != pair.second_owner &&
+        graph.nodes[pair.first_owner].cmd.backgrounded &&
+        graph.nodes[pair.second_owner].cmd.backgrounded);
+  check_with_limits(gate,
+                    "assemble_capture -- a b >shared & "
+                    "assemble_capture -- c ./shared &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate,
+                    "assemble_capture -- a b >./a & assemble_capture -- c d &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_capture -- a b <shared & "
+                    "assemble_capture -- c d >shared &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_capture -- a b <>shared & "
+                    "assemble_capture -- c d >shared &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate,
+                    "assemble_capture -- a b >\"$destination\" & "
+                    "assemble_capture -- c d >elsewhere &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate,
+                    "assemble_capture -- a b >one 2>&1 & "
+                    "assemble_capture -- c d >two &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate, "assemble_capture -- a b >\"$destination\" &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  CHECK(shell_dep_graph_parse(separate, sizeof separate - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 4887);
+  CHECK(sg_gate_set_effect_rules(gate, &legacy, 1) == SG_OK);
+  check_with_limits(gate, overwritten, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t both[] = {legacy, captured};
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, overwritten, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4887);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4887);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_protected_argv_parameter(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -15392,6 +15473,7 @@ int main(void) {
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
   test_disjoint_background_output_sets();
+  test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
   test_approved_executable_request();
