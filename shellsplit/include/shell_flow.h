@@ -899,6 +899,19 @@ uint16_t shell_flow_weighted_label_attempt_limit(
     const uint8_t *labels, const uint8_t *weights, uint8_t limit)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* As above for unit observations stored in point order. offsets is a
+ * nondecreasing point_count+1 array starting at zero; for point p,
+ * labels[offsets[p]..offsets[p+1]) are independent label observations.
+ * Repeated labels at p count separately. labels has offsets[point_count]
+ * readable bytes (zero labels are ignored). Schedule and limit contracts
+ * are unchanged. Returns an observation index, not its owning point,
+ * or SHELL_FLOW_NO_POINT. A reached cyclic component can repeat any
+ * selected observation in it. The graph itself remains unchanged. */
+uint16_t shell_flow_sparse_label_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, const uint8_t *labels, uint8_t limit)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
