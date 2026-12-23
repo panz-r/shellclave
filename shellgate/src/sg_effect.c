@@ -415,10 +415,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
-             (r->first.path &&
-                      scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT
-                  ? same_required_path(&r->first, &r->second)
-                  : !r->second.path);
+             (!r->second.path || (exact_output_scope(&r->first) &&
+                                  same_required_path(&r->first, &r->second)));
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
       if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
         return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
@@ -789,6 +787,13 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
   }
 }
 
+/* Both plan passes skip the duplicate path for this validated role. */
+static SHELL_NONNULL(1) bool cleanup_shares_exact_path(
+    const sg_effect_rule_t *rule) {
+  return rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
+         output_open_kind(rule->first.kind) && exact_output_scope(&rule->first);
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -803,7 +808,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (!valid_rule(&rules[i]))
       return SG_ERR_INVALID;
     size_t n = compiled_clause_bytes(&rules[i].first, &models);
-    n += compiled_clause_bytes(&rules[i].second, &models);
+    sg_effect_clause_t second = rules[i].second;
+    if (cleanup_shares_exact_path(&rules[i])) {
+      second.path = NULL;
+      second.path_length = 0;
+    }
+    n += compiled_clause_bytes(&second, &models);
     if (rules[i].invalidator) {
       ++invalidators;
       n += sizeof(sg_effect_clause_t) +
@@ -871,7 +881,17 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           compiled_environment_name_length(&step->rule.first);
     }
     compile_clause(&step->rule.first, &model, &paths);
-    compile_clause(&step->rule.second, &model, &paths);
+    if (cleanup_shares_exact_path(&step->rule)) {
+      /* Installation validates any explicitly repeated key, so all exact
+       * cleanup forms can borrow the one installed key from the selector. */
+      step->rule.second.path = NULL;
+      step->rule.second.path_length = 0;
+      compile_clause(&step->rule.second, &model, &paths);
+      step->rule.second.path = step->rule.first.path;
+      step->rule.second.path_length = step->rule.first.path_length;
+    } else {
+      compile_clause(&step->rule.second, &model, &paths);
+    }
     if (step->rule.invalidator) {
       *extra = *step->rule.invalidator;
       compile_clause(extra, &model, &paths);

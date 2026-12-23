@@ -9408,6 +9408,45 @@ static void test_output_open_cleanup(void) {
   check_with_limits(gate, ": >scratch; clear_token scratch", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t inferred = rule;
+  inferred.second.path = NULL;
+  inferred.second.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &inferred, 1) == SG_OK);
+  check_with_limits(gate, ": >./scratch >receipt; clear_token /project/scratch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >scratch >receipt && clear_token scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  check_with_limits(gate,
+                    ": >scratch; if probe; then clear_token ./scratch; else "
+                    "clear_token /project/scratch; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, ": >scratch; if probe; then exit 0; else clear_token scratch; fi",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+
+  check_with_limits(gate, ": >scratch; clear_token scratch || :", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >scratch; clear_token scratch <input || :", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  check_with_limits(gate, ": >scratch; clear_token \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  check_with_limits(gate, "clear_token scratch; : >scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+
+  sg_effect_result_t reopened = check_with_limits(
+      gate, ": &>scratch; clear_token scratch; : >./scratch 1>&-", &limits,
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  CHECK(reopened.first_edge < graph.edge_count);
+  const shell_dep_doc_t *latest =
+      &graph.nodes[graph.edges[reopened.first_edge].to].doc;
+  CHECK(latest->path_len == sizeof("./scratch") - 1u &&
+        !memcmp(latest->path, "./scratch", sizeof("./scratch") - 1u));
+  check_with_limits(gate,
+                    ": &>scratch; clear_token scratch; : >./scratch 1>&-; "
+                    "clear_token scratch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);

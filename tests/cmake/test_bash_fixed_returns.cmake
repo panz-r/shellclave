@@ -226,4 +226,8 @@ check_return(0 TRUE "change() { printf wrong >reset-skipped; }; change <missing-
 # replacement does not undo that open; a skipped route creates no file.
 check_return(0 FALSE "printf old >exact-receipt; printf current >./exact-receipt >exact-other; [[ -e exact-receipt && ! -s exact-receipt && $(<exact-other) == current ]]")
 check_return(0 FALSE "false && : >./exact-skipped; [[ ! -e exact-skipped ]]")
+# A later open recreates an obligation after an intervening action.
+# An independent attempted action after setup failure still runs.
+check_return(0 FALSE ": &>reopened; printf marker >reopened; : >./reopened 1>&-; [[ -e reopened && ! -s reopened ]]")
+check_return(0 TRUE ": >cleanup-scratch >missing-dir/failed || :; printf attempted >cleanup-attempt; [[ -e cleanup-scratch && $(<cleanup-attempt) == attempted ]]")
 file(REMOVE_RECURSE "${fixture}")

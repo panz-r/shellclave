@@ -495,10 +495,10 @@ typedef enum {
    * for an exact lexical path, not deletion success, filesystem identity,
    * cleanup after a failed creator, or unmodeled runtime termination.
    * With OUTPUT_OPEN[_NONAPPEND] first and COMMAND_FILE_OPERAND second,
-   * JOIN_FILE is required. Use identical explicit exact paths, or leave
-   * the cleanup path unset when the open selector is unscoped, in a tree,
-   * or outside a tree. In the latter forms each captured lexical key has
-   * its own matching cleanup obligation. A possible open creates the
+   * JOIN_FILE is required. Set the exact path on the open selector; the
+   * cleanup role can omit it or repeat the identical path. For unscoped,
+   * inside-tree or outside-tree selectors, omit the cleanup path so each
+   * captured key has its own cleanup obligation. A possible open creates the
    * obligation at setup, including modeled setup failures: an earlier redirect
    * may have opened the file before failure. This does not prove opening,
    * creation or removal. Missing retained output-open capture, an unmodeled
