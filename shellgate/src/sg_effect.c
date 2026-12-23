@@ -2961,34 +2961,48 @@ source_origin_requirement(const shell_dep_node_t *node,
                                        error, subjects);
 }
 
+typedef enum {
+  SETTING_UNTESTED,
+  SETTING_UNPROVED,
+  SETTING_ABSENT,
+  SETTING_MATCH,
+  SETTING_MISMATCH,
+} setting_evidence_t;
+
+static fact_truth_t setting_satisfies(setting_evidence_t value) {
+  return value == SETTING_MATCH      ? FACT_YES
+         : value == SETTING_MISMATCH ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
-static SHELL_NONNULL(1, 2) fact_truth_t
-    explicit_setting_test(const sg_effect_clause_t *clause,
+static SHELL_NONNULL(1, 2) setting_evidence_t
+    scan_explicit_setting(const sg_effect_clause_t *clause,
                           const unsigned char *frames, size_t length) {
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   sg_effect_operand_bytes_t required = {clause->setting_value,
                                         clause->setting_value_length};
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
-  fact_truth_t last = FACT_UNKNOWN;
+  setting_evidence_t last = SETTING_ABSENT;
   for (;;) {
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE)
       return last;
     if (status != SHELL_NETSTRING_OK)
-      return FACT_UNKNOWN;
+      return SETTING_UNPROVED;
     if (!operand_prefix((const char *)field.payload, field.payload_length,
                         prefix))
       continue;
     size_t value_length = field.payload_length - prefix.length;
     if (!value_length)
-      return FACT_UNKNOWN;
+      return SETTING_UNPROVED;
     last =
         same_operand_word(field.payload + prefix.length, value_length, required)
-            ? FACT_YES
-            : FACT_NO;
+            ? SETTING_MATCH
+            : SETTING_MISMATCH;
   }
 }
 
@@ -3103,6 +3117,22 @@ static SHELL_NONNULL(1, 2, 3, 4) bool framed_modeled_tail(
                                       first, predecessor);
 }
 
+/* An admitted frame with exactly the declared number of preceding fields
+ * has an empty suffix. A start beyond that boundary is unproved. */
+static SHELL_NONNULL(1, 2, 3) setting_evidence_t
+    framed_setting_evidence(const sg_effect_clause_t *clause,
+                            const unsigned char *argv,
+                            const effect_argv_cursor_t *cursor) {
+  size_t start = clause->operand_model->argument;
+  if (start >= cursor->fields)
+    return start == cursor->fields ? SETTING_ABSENT : SETTING_UNPROVED;
+  shell_netstring_view_t first;
+  if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
+    return SETTING_UNPROVED;
+  return scan_explicit_setting(clause, first.record,
+                               cursor->used - (size_t)(first.record - argv));
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     workspace_tail_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd,
@@ -3142,7 +3172,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
-  if (shape == FACT_YES) {
+  if (shape == FACT_YES && clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
+    proof = setting_satisfies(framed_setting_evidence(clause, argv, &cursor));
+  } else if (shape == FACT_YES) {
     shell_netstring_view_t field, root;
     bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     if (framed_modeled_tail(model, argv, &cursor, &field,
@@ -3151,8 +3183,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       if (workspace)
         proof = workspace_tail_test(subjects->graph, &node->cmd, &root, &field,
                                     tail);
-      else if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
-        proof = explicit_setting_test(clause, field.record, tail);
       else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
         proof = path_tail_tree_test(subjects->graph, &node->cmd, clause->path,
                                     &field, tail, clause->path_length, false);
