@@ -2833,32 +2833,62 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   }
 }
 
-/* Start with the already selected field. The remaining bytes are validated
- * argv frames; borrow each field directly into the shared lexical projector.
- * Keep scanning after an unknown to detect a definite outside request. */
+typedef struct {
+  shell_netstring_view_t field;
+  shell_netstring_iter_t remainder;
+} path_tail_t;
+
+/* The first record was already decoded during selection. The remaining
+ * records had their framing validated at the argv boundary. */
+static SHELL_NONNULL(1,
+                     2) void path_tail_init(path_tail_t *tail,
+                                            const shell_netstring_view_t *first,
+                                            size_t length) {
+  tail->field = *first;
+  shell_netstring_iter_init(&tail->remainder,
+                            first->record + first->record_length,
+                            length - first->record_length);
+}
+
+/* Read one requested path (YES), an unproved field (UNKNOWN), or exhaustion
+ * (NO). The yielded document borrows the exact operand bytes. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    path_tail_next(path_tail_t *tail, const shell_dep_cmd_t *cmd,
+                   shell_dep_doc_t *doc) {
+  if (!tail->field.record &&
+      shell_netstring_iter_next(&tail->remainder, &tail->field) !=
+          SHELL_NETSTRING_OK)
+    return FACT_NO;
+  shell_netstring_view_t field = tail->field;
+  tail->field.record = NULL;
+  /* Valid argv framing can carry binary data, but a pathname cannot. */
+  if (!field.payload_length || memchr(field.payload, 0, field.payload_length))
+    return FACT_UNKNOWN;
+  *doc = operand_file_document(cmd, (const char *)field.payload,
+                               (uint32_t)field.payload_length);
+  return FACT_YES;
+}
+
+/* Keep scanning after an unknown to detect a definite outside request. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     requested_roots_test(const shell_dep_graph_t *graph,
                          const shell_dep_cmd_t *cmd,
                          const sg_effect_clause_t *clause,
                          const shell_netstring_view_t *first, size_t length) {
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, first->record + first->record_length,
-                            length - first->record_length);
-  shell_netstring_view_t field = *first;
+  path_tail_t tail;
+  path_tail_init(&tail, first, length);
   fact_truth_t all = FACT_YES;
-  do {
-    fact_truth_t inside = FACT_UNKNOWN;
-    /* Valid argv framing can carry binary data, but a pathname cannot. */
-    if (!memchr(field.payload, 0, field.payload_length)) {
-      shell_dep_doc_t doc = operand_file_document(
-          cmd, (const char *)field.payload, (uint32_t)field.payload_length);
-      inside = cached_path_test(graph, &doc, clause, NULL);
-    }
+  shell_dep_doc_t doc;
+  fact_truth_t field;
+  while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
+    fact_truth_t inside = field == FACT_YES
+                              ? cached_path_test(graph, &doc, clause, NULL)
+                              : FACT_UNKNOWN;
     if (inside == FACT_NO)
       return FACT_NO;
     if (inside == FACT_UNKNOWN)
       all = FACT_UNKNOWN;
-  } while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
+  }
   return all;
 }
 
