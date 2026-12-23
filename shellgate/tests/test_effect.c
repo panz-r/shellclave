@@ -14839,6 +14839,78 @@ static void test_declared_setting_environment_fallback(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_argument_origin_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("origin_fixture -- *");
+  add_command_pattern(shape, "origin_fixture -- * *");
+  add_command_pattern(shape, "origin_fixture -- * * *");
+  add_command_pattern(shape, "origin_fixture --");
+  st_policy_t *commands = command_policy("false");
+  add_command_pattern(commands, "origin_fixture --other *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("origin_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4910,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "origin_fixture -- first last", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "origin_fixture --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4910);
+  check(gate, "origin_fixture --other literal", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, "origin_fixture -- first \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
+  check_source_fields(gate, "origin_fixture -- \"$PRIVATE_LABEL\" last", buffer,
+                      bytes, SG_EFFECT_MATCH, 4910);
+  check_source_fields(gate, "origin_fixture -- first '$PRIVATE_LABEL'", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  /* A different or opaque origin does not hide a later direct reference.
+   * In the absence of that proof, REQUIRE and DENY_IF differ. */
+  const char uncertain[] = "origin_fixture -- \"$OTHER_LABEL\" last";
+  const char mixed[] = "origin_fixture -- \"$OTHER_LABEL\" \"$PRIVATE_LABEL\"";
+  check_source_fields(gate, uncertain, buffer, bytes, SG_EFFECT_UNKNOWN, 4910);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_MATCH, 4910);
+  sg_effect_rule_t proved = rule;
+  proved.id = 4911;
+  proved.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &proved, 1) == SG_OK);
+  check_source_fields(gate, uncertain, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_MATCH, 4911);
+  sg_effect_rule_t literal = rule;
+  literal.id = 4912;
+  literal.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL;
+  literal.first.protected_parameter = NULL;
+  literal.first.protected_parameter_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &literal, 1) == SG_OK);
+  check_source_fields(gate, "origin_fixture -- first 'literal code'", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, uncertain, buffer, bytes, SG_EFFECT_UNKNOWN, 4912);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_UNKNOWN, 4912);
+  check_source_fields(gate, "origin_fixture -- ''", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(shape);
+}
+
 static void test_protected_diagnostic_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -16492,6 +16564,7 @@ int main(void) {
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
+  test_declared_argument_origin_tail();
   test_approved_executable_request();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
