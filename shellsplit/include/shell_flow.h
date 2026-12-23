@@ -722,6 +722,15 @@ shell_flow_scalar_origin_bit(const shell_flow_scalar_origin_index_t *index,
                              const char *name, size_t length)
     SHELL_NONNULL(1, 2);
 
+/* Positive transitive copy origins at the specified occurrence ordinal.
+ * variable is a single nonzero bit returned by origin_bit for this index.
+ * A zero result is not a proof of independence. A later write cannot
+ * change a previously observed occurrence's answer. */
+uint64_t
+shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
+                                uint64_t variable, uint32_t ordinal)
+    SHELL_NONNULL(1);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and

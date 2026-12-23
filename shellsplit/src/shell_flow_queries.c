@@ -2331,3 +2331,20 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
         .inherited = inherited, .assignment = (uint16_t)op->index};
   }
 }
+
+uint64_t
+shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
+                                uint64_t variable, uint32_t ordinal) {
+  unsigned v = shell_ctz64(variable);
+  unsigned start = index->offsets[v];
+  unsigned lo = start, hi = index->offsets[v + 1u];
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    uint16_t assignment = index->events[mid].assignment;
+    if (index->dep->scalar_assignments[assignment].before_ordinal <= ordinal)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  return lo == start ? 0 : index->events[lo - 1u].inherited;
+}

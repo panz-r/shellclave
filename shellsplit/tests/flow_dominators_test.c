@@ -3593,6 +3593,18 @@ static void lowered_scalar_history(void) {
   CHECK(secret && first && second && !(first & second) && !(first & secret) &&
         !(second & secret));
   CHECK(!shell_flow_scalar_origin_bit(&index, "FIRST_", 6u));
+  CHECK(!shell_flow_scalar_origin_before(&index, second, 0));
+  unsigned count = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    uint64_t inherited = shell_flow_scalar_origin_before(
+        &index, second, node->execution_ordinal);
+    CHECK(inherited == (count ? 0u : (first | secret)));
+    ++count;
+  }
+  CHECK(count == 2);
   free(events);
 }
 
