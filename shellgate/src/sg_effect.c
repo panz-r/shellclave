@@ -3379,6 +3379,38 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   return requirement_violation(subject, proof);
 }
 
+/* A selected attempt without a proved key cannot discharge a retry
+ * requirement. Keep outside-scope commands separate from unproved keys.
+ * On a proved key, the optional slot identifies its actual logical field. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    selected_command_key(const shell_dep_node_t *node,
+                         const sg_effect_clause_t *selector,
+                         operand_storage_t *storage,
+                         sg_effect_operand_bytes_t *key, sg_error_t *error,
+                         command_subject_index_t *subjects, uint32_t *slot) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  operand_selection_t selection;
+  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
+                            &selection, (sg_effect_operand_bytes_t){0}, error,
+                            subjects, false))
+    return FACT_NO;
+  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
+    return FACT_UNKNOWN;
+  fact_truth_t subject =
+      modeled_operand_subject(node, selector, selection.shape, error, subjects);
+  if (subject != FACT_YES)
+    return subject;
+  if (!modeled_operand_bytes(model, storage->data, &selection, &key->length))
+    return FACT_UNKNOWN;
+  key->data = storage->data + model->operand_prefix.length;
+  if (slot)
+    *slot = selection.slot;
+  return FACT_YES;
+}
+
 /* Both operand projections are owned by the current invocation. Check
  * the actual decoded slots, not the declaration's direction or address. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
@@ -4892,35 +4924,6 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return memoized_command_test(subjects, node, policy, error);
 }
 
-/* A selected attempt without a proved key cannot discharge a retry
- * requirement. Keep outside-scope commands separate from unproved keys. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
-    selected_command_key(const shell_dep_node_t *node,
-                         const sg_effect_clause_t *selector,
-                         operand_storage_t *storage,
-                         sg_effect_operand_bytes_t *key, sg_error_t *error,
-                         command_subject_index_t *subjects) {
-  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !node->cmd.token_count)
-    return FACT_NO;
-  const sg_effect_operand_model_t *model = selector->operand_model;
-  operand_selection_t selection;
-  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects, false))
-    return FACT_NO;
-  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
-    return FACT_UNKNOWN;
-  fact_truth_t subject =
-      modeled_operand_subject(node, selector, selection.shape, error, subjects);
-  if (subject != FACT_YES)
-    return subject;
-  if (!modeled_operand_bytes(model, storage->data, &selection, &key->length))
-    return FACT_UNKNOWN;
-  key->data = storage->data + model->operand_prefix.length;
-  return FACT_YES;
-}
-
 /* Project one declared command key into the shared table. A lookup-only
  * projection does not add unrelated identities. Callers give unresolved
  * operands or an exhausted insertion arena their query-specific meaning. */
@@ -4931,8 +4934,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create) {
   sg_effect_operand_bytes_t key;
-  fact_truth_t match =
-      selected_command_key(node, selector, storage, &key, error, subjects);
+  fact_truth_t match = selected_command_key(node, selector, storage, &key,
+                                            error, subjects, NULL);
   if (match == FACT_YES) {
     uint16_t len = (uint16_t)key.length;
     if (!create)
@@ -5252,7 +5255,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND_KEY) {
     sg_effect_operand_bytes_t bytes;
     return selected_command_key(&graph->nodes[owner], selector, storage, &bytes,
-                                error, subjects);
+                                error, subjects, NULL);
   }
   const shell_dep_doc_t *doc;
   return selected_file_operand(graph, owner, selector, storage, &doc, error,
@@ -5372,8 +5375,8 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   sg_error_t error = SG_OK;
   for (uint16_t i = 0; i < graph->node_count; ++i) {
     sg_effect_operand_bytes_t key;
-    fact_truth_t match = selected_command_key(&graph->nodes[i], creator,
-                                              &storage, &key, &error, subjects);
+    fact_truth_t match = selected_command_key(
+        &graph->nodes[i], creator, &storage, &key, &error, subjects, NULL);
     if (error != SG_OK)
       return error;
     if (match != FACT_NO) {
@@ -5908,7 +5911,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     sg_effect_operand_bytes_t key;
     fact_truth_t match =
         selected_command_key(&graph->nodes[owner], &step->rule.first, &storage,
-                             &key, &error, subjects);
+                             &key, &error, subjects, NULL);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -6129,7 +6132,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     for (; i < graph->node_count; ++i) {
       sg_effect_operand_bytes_t key;
       fact_truth_t match = selected_command_key(
-          &graph->nodes[i], role[r], &storage, &key, &error, subjects);
+          &graph->nodes[i], role[r], &storage, &key, &error, subjects, NULL);
       if (error != SG_OK)
         return error;
       if (match != FACT_NO)
