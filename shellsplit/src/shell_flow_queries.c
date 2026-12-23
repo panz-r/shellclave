@@ -2274,21 +2274,31 @@ static SHELL_NONNULL(1, 3) void scalar_origin_name(
   index->sorted[pos] = (uint8_t)variable;
 }
 
+typedef struct {
+  uint64_t copies, if_set, if_nonempty;
+} scalar_origin_reads_t;
+
 /* A composition owns only its immediately preceding reads; other kinds
  * (including predicate and arithmetic reads) are not byte-copy evidence. */
-static SHELL_NONNULL(1) uint64_t scalar_origin_composition_sources(
+static SHELL_NONNULL(1) scalar_origin_reads_t scalar_origin_composition_reads(
     const shell_flow_scalar_origin_index_t *index, uint32_t position) {
-  uint64_t sources = 0;
+  scalar_origin_reads_t reads = {0};
   const shell_sair_operation_t *ops = index->dep->sair_operations;
   while (position && ops[position - 1u].kind == SHELL_SAIR_SCALAR_READ) {
     const shell_sair_operation_t *read = &ops[--position];
+    if (!read->detail)
+      continue;
+    uint64_t variable =
+        shell_flow_scalar_origin_bit(index, read->value, read->value_len);
     if (read->detail == SHELL_SAIR_READ_COPY)
-      sources |=
-          shell_flow_scalar_origin_bit(index, read->value, read->value_len);
+      reads.copies |= variable;
+    else if (read->detail == SHELL_SAIR_READ_COPY_IF_SET)
+      reads.if_set |= variable;
+    else
+      reads.if_nonempty |= variable;
   }
-  return sources;
+  return reads;
 }
-
 static SHELL_NONNULL(2) uint64_t
     scalar_origin_expand(uint64_t direct, const uint64_t *current) {
   uint64_t inherited = direct;
@@ -2335,7 +2345,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
   for (uint32_t i = 0; remaining; ++i) {
     const shell_sair_operation_t *op = &dep->sair_operations[i];
     if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->detail) {
-      uint64_t direct = scalar_origin_composition_sources(out, i);
+      uint64_t direct = scalar_origin_composition_reads(out, i).copies;
       events[op->detail - 1u].inherited = scalar_origin_expand(direct, current);
       continue;
     }
@@ -2353,7 +2363,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
           rhs->value_kind == SHELL_SAIR_VALUE_EXACT &&
           rhs->source_offset == op->source_offset + event->name_len + 1u &&
           rhs->source_length + event->name_len + 1u == op->source_length)
-        direct = scalar_origin_composition_sources(out, i - 1u);
+        direct = scalar_origin_composition_reads(out, i - 1u).copies;
     }
     uint64_t inherited =
         events[op->index].inherited | scalar_origin_expand(direct, current);
@@ -2372,13 +2382,11 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     }
 }
 
-uint64_t
-shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
-                                uint64_t variable, uint32_t ordinal) {
-  /* A name with no copied version requires no binary search. */
-  if (!(index->copied_variables & variable))
-    return 0;
-  unsigned v = shell_ctz64(variable);
+/* Find the reached assignment at this occurrence in the existing per-name
+ * history. The caller can inspect its value facts and ancestry together. */
+static SHELL_NONNULL(1) const shell_flow_scalar_origin_event_t
+    *scalar_origin_latest(const shell_flow_scalar_origin_index_t *index,
+                          unsigned v, uint32_t ordinal) {
   unsigned start = index->offsets[v];
   unsigned lo = start, hi = index->offsets[v + 1u];
   while (lo < hi) {
@@ -2389,7 +2397,18 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
     else
       hi = mid;
   }
-  return lo == start ? 0 : index->events[lo - 1u].inherited;
+  return lo == start ? NULL : &index->events[lo - 1u];
+}
+
+uint64_t
+shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
+                                uint64_t variable, uint32_t ordinal) {
+  /* A name with no copied version requires no binary search. */
+  if (!(index->copied_variables & variable))
+    return 0;
+  const shell_flow_scalar_origin_event_t *event =
+      scalar_origin_latest(index, shell_ctz64(variable), ordinal);
+  return event ? event->inherited : 0;
 }
 
 bool shell_flow_scalar_origin_argument(
@@ -2422,7 +2441,7 @@ bool shell_flow_scalar_origin_argument(
           op->source_length != cmd->token_lens[token] ||
           dep->sair_source + op->source_offset != cmd->tokens[token])
         continue;
-      uint64_t names = scalar_origin_composition_sources(index, j);
+      uint64_t names = scalar_origin_composition_reads(index, j).copies;
       *origins = names;
       for (; names; names &= names - 1u) {
         uint64_t one = names & (UINT64_C(0) - names);
