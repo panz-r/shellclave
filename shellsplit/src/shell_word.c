@@ -223,6 +223,11 @@ static SHELL_NONNULL(1, 3, 4) bool named_parameter_fragment(
   return true;
 }
 
+bool shell_word_bare_named_parameter(const char *text, size_t length,
+                                     const char **name, size_t *name_length) {
+  return named_parameter_fragment(text, length, name, name_length);
+}
+
 bool shell_word_quoted_named_parameter(const char *text, size_t length,
                                        const char **name, size_t *name_length) {
   return length >= 4 && text[0] == '"' && text[length - 1] == '"' &&

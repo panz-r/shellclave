@@ -105,6 +105,12 @@ bool shell_word_write_assignment_literal(const char *value, size_t length,
  * scalar reference. On success borrow the contiguous name from text. Does
  * not resolve the binding or accept positional/special names, operators,
  * unquoted splitting, or a mixture of word fragments. */
+/* Exactly one unquoted ordinary named parameter spelling; no field-count
+ * proof is supplied. Borrow name bytes from text, like the quoted helper. */
+bool shell_word_bare_named_parameter(const char *text, size_t length,
+                                     const char **name, size_t *name_length)
+    SHELL_NONNULL(1, 3, 4);
+
 bool shell_word_quoted_named_parameter(const char *text, size_t length,
                                        const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);

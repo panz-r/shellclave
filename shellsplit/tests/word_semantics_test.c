@@ -157,6 +157,12 @@ static void semantics_test_quoted_scalar_provenance(void) {
   CHECK(shell_word_quoted_named_parameter("\"${SECRET}\"", 11, &name, &len));
   CHECK(len == 6 && !memcmp(name, "SECRET", len));
   CHECK(!shell_word_quoted_named_parameter("\"id=$SECRET\"", 12, &name, &len));
+  CHECK(shell_word_bare_named_parameter("${SECRET}", 9u, &name, &len));
+  CHECK(len == 6u && !memcmp(name, "SECRET", 6u));
+  CHECK(!shell_word_bare_named_parameter("\"$SECRET\"", 9u, &name, &len));
+  CHECK(!shell_word_bare_named_parameter("${SECRET:-x}", 12u, &name, &len));
+  CHECK(!shell_word_bare_named_parameter("$1", 2u, &name, &len));
+  CHECK(!shell_word_bare_named_parameter("$SECRET/end", 11u, &name, &len));
 }
 
 /* A scan that already framed an executable event does not guarantee that a
