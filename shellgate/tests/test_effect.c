@@ -13575,6 +13575,73 @@ static void test_protected_diagnostic_origin(void) {
   st_policy_free(commands);
 }
 
+static void test_approved_executable_request(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("/toolchain/bin/worker");
+  const char *selected[] = {
+      "/toolchain/bin//./worker",
+      "worker",
+      "./worker",
+      "/toolchain/binary/worker",
+      "/toolchain/bin",
+      "/toolchain/bin/worker/",
+      "/toolchain/bin/worker/.",
+      "/toolchain/bin/alias/../worker",
+      "command *",
+      "command -p *",
+      "command -v *",
+      "builtin *",
+      "exec *",
+  };
+  for (size_t j = 0; j < sizeof selected / sizeof *selected; ++j)
+    add_command_pattern(owner, selected[j]);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4873,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE,
+                .path = "/toolchain/bin",
+                .path_length = sizeof("/toolchain/bin") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "/toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "'/toolchain/bin//./worker'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -p /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PATH=/toolchain/bin worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4873);
+  check(gate, "command -p worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4873);
+  check(gate, "./worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4873);
+  check(gate, "builtin printf", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4873);
+  check(gate, "/toolchain/binary/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4873);
+  check(gate, "/toolchain/bin", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4873);
+  check(gate, "/toolchain/bin/worker/", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4873);
+  check(gate, "/toolchain/bin/worker/.", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4873);
+  check(gate, "/toolchain/bin/alias/../worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4873);
+  check(gate, "command -v /toolchain/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4873);
+  check(gate, "\"$program\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4873);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4873);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.path = "/toolchain/../bin";
+  invalid.first.path_length = sizeof("/toolchain/../bin") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "/toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14652,6 +14719,7 @@ int main(void) {
   test_disjoint_background_output_operands();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
+  test_approved_executable_request();
   test_declared_helper_argv_tail();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
