@@ -14563,6 +14563,85 @@ static void test_declared_last_verification_setting(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_setting_environment_fallback(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("verify_layered");
+  add_command_pattern(owner, "verify_layered *");
+  add_command_pattern(owner, "verify_layered * *");
+  add_command_pattern(owner, "verify_layered * * *");
+  add_command_pattern(owner, "command -- verify_layered *");
+  st_policy_t *commands = command_policy("export *");
+  add_command_pattern(commands, "export * *");
+  add_command_pattern(commands, "export * * * *");
+  add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "unset -v * *");
+  add_command_pattern(commands, "unset -v * * *");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+
+  st_policy_t *shape = command_policy("verify_layered peer");
+  add_command_pattern(shape, "verify_layered");
+  add_command_pattern(shape, "verify_layered peer --quiet");
+  add_command_pattern(shape, "verify_layered peer --verify=on");
+  add_command_pattern(shape, "verify_layered peer --verify=off");
+  add_command_pattern(shape, "verify_layered peer --verify=");
+  add_command_pattern(shape, "verify_layered peer --verify=off --verify=on");
+  add_command_pattern(shape, "verify_layered peer --verify=on --verify=off");
+  add_command_pattern(shape, "verify_layered peer --verify= --verify=on");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("verify_layered"),
+      .argument = 2,
+      .operand_prefix = OPERAND_TEXT("--verify="),
+  };
+  sg_effect_rule_t rule = {
+      .id = 60120,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_SETTING_IS,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "on",
+                .setting_value_length = sizeof("on") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = owner,
+                 .environment_precedence = "PRIMARY:FALLBACK",
+                 .environment_precedence_length =
+                     sizeof("PRIMARY:FALLBACK") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PRIMARY=off verify_layered peer --verify=on", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "PRIMARY=on verify_layered peer --verify=off", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60120);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60120);
+  check(gate, "PRIMARY=on verify_layered peer", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PRIMARY=off verify_layered peer", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on verify_layered peer --quiet", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "PRIMARY=on verify_layered", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60120);
+  check(gate, "PRIMARY=off verify_layered peer --verify=off --verify=on",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PRIMARY=on verify_layered peer --verify=on --verify=off",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on verify_layered peer --verify=", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on verify_layered peer --verify= --verify=on",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_protected_diagnostic_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -16213,6 +16292,7 @@ int main(void) {
   test_declared_helper_argv_tail();
   test_declared_helper_output_scope();
   test_declared_lock_update_key();
+  test_declared_setting_environment_fallback();
   test_declared_last_verification_setting();
   test_declared_deadline_operand();
   test_declared_source_fields();
