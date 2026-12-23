@@ -569,12 +569,6 @@ void shell_flow_umask_index_build_scheduled(
     const shell_flow_schedule_t *schedule, shell_flow_umask_index_t *out,
     shell_flow_umask_setup_index_t *setup) SHELL_NONNULL(1, 2, 3, 5);
 
-typedef enum {
-  SHELL_FLOW_SOFT_LIMIT_CPU,
-  SHELL_FLOW_SOFT_LIMIT_NOFILE,
-  SHELL_FLOW_SOFT_LIMIT_COUNT,
-} shell_flow_soft_limit_resource_t;
-
 /* Bounds are in the selected resource's units plus one: seconds for CPU
  * or open descriptor limit for NOFILE. Unknown upper is UINT32_MAX;
  * both fields zero mean the owner has no reached invocation. */

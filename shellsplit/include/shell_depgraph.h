@@ -73,14 +73,28 @@ typedef enum {
 } shell_dep_launch_output_relation_t;
 
 /* Soft-limit transfer on the admitted caller-shell invocation.
- * A finite value is the CPU time in seconds or the descriptor count,
- * plus one, established only on raw success.
+ * A finite value is in the tagged resource’s units plus one,
+ * established only on raw success.
  * Zero leaves the limit unchanged. Opaque mutations are unknown even on
  * raw failure (an unsupported multi-operation setter may partially apply).
  */
 #define SHELL_DEP_SOFT_LIMIT_NONE UINT32_C(0)
 #define SHELL_DEP_SOFT_LIMIT_UNKNOWN UINT32_MAX
 #define SHELL_DEP_SOFT_LIMIT_MAX (UINT32_MAX - UINT32_C(2))
+/* Resource identity is shared by graph producers, flow queries and policy.
+ * COUNT is not a queryable resource; a transfer tagged COUNT is opaque
+ * across modeled resources. A zero value means no transfer. */
+typedef enum {
+  SHELL_FLOW_SOFT_LIMIT_CPU,
+  SHELL_FLOW_SOFT_LIMIT_NOFILE,
+  SHELL_FLOW_SOFT_LIMIT_COUNT,
+} shell_flow_soft_limit_resource_t;
+
+typedef struct {
+  uint32_t value; /* Encoded amount, or SHELL_DEP_SOFT_LIMIT_UNKNOWN. */
+  uint8_t resource;
+} shell_dep_soft_limit_transfer_t;
+
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE
 #define SHELL_DEP_CPU_LIMIT_UNKNOWN SHELL_DEP_SOFT_LIMIT_UNKNOWN
 #define SHELL_DEP_CPU_LIMIT_MAX_SECONDS SHELL_DEP_SOFT_LIMIT_MAX
@@ -807,9 +821,7 @@ typedef struct {
   /* Applies to the current shell, not its isolated children. Imported and
    * lowered owners carry no transition into the enclosing analysis unit. */
   uint32_t status_umask;
-  uint32_t
-      status_cpu_soft_limit; /* Seconds, SHELL_DEP_SOFT_LIMIT_* encoding. */
-  uint32_t status_nofile_soft_limit; /* Descriptor limit, same encoding. */
+  shell_dep_soft_limit_transfer_t status_soft_limit;
   /* Only the opt-in abstract predicate entry APIs sets these fields. Each
    * bit indexes tokens[] (not an expanded or synthetic argv). Both masks
    * are disjoint, exclude bit zero, and establish exactly one argument:

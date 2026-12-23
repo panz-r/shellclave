@@ -5,6 +5,7 @@
 
 #include "shell_bits_internal.h"
 
+#include <stddef.h>
 #include <string.h>
 
 /* Each query owns only the live range of this bitmap. Ignore padding
@@ -905,9 +906,12 @@ void shell_flow_umask_index_build_scheduled(
 static inline SHELL_NONNULL(1) uint32_t
     flow_soft_limit_transfer(const shell_dep_graph_t *dep, uint8_t owner,
                              shell_flow_soft_limit_resource_t resource) {
-  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-  return resource == SHELL_FLOW_SOFT_LIMIT_CPU ? cmd->status_cpu_soft_limit
-                                               : cmd->status_nofile_soft_limit;
+  shell_dep_soft_limit_transfer_t effect =
+      dep->nodes[owner].cmd.status_soft_limit;
+  return effect.resource == resource ||
+                 effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
+             ? effect.value
+             : SHELL_DEP_SOFT_LIMIT_NONE;
 }
 
 /* A range is a convex summary of possible inherited bounds, not a proof
