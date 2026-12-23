@@ -12825,6 +12825,71 @@ resolve_origin_fixture(const shell_expand_word_request_t *request,
   return SHELL_EXPAND_RESOLVED;
 }
 
+static void test_disjoint_background_output_operands(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("build_fixture * *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "other_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *shape = command_policy("build_fixture --output *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("build_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4852,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "build_fixture --output a & build_fixture --output b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_fixture --output a & build_fixture --output a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_fixture --output a & other_fixture --output a &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_fixture --output \"$target\" &", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_fixture --output \"$target\" & build_fixture --output a &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4852);
+  check(gate, "build_fixture --output a & build_fixture --output sub/../b &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4852);
+  sg_effect_result_t pair =
+      check(gate, "build_fixture --output a & build_fixture --output ./a &",
+            SG_EFFECT_MATCH, SG_VERDICT_DENY, 4852);
+  CHECK(pair.first_owner != pair.second_owner &&
+        pair.first_edge == UINT32_MAX && pair.second_edge == UINT32_MAX);
+  CHECK(graph.nodes[pair.first_owner].cmd.backgrounded &&
+        graph.nodes[pair.second_owner].cmd.backgrounded);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4852);
+  check(gate,
+        "build_fixture --output \"$target\" & build_fixture --output a & "
+        "build_fixture --output /project/a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4852);
+  check(gate,
+        "if probe; then build_fixture --output a & "
+        "else build_fixture --output a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4852);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = "/project/a";
+  invalid.first.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "build_fixture --output a & build_fixture --output a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4852);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(commands);
+}
+
 static void test_protected_argv_parameter(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -13993,6 +14058,7 @@ int main(void) {
   test_expanded_file_tree();
   test_declared_data_argument();
   test_expanded_data_argument();
+  test_disjoint_background_output_operands();
   test_protected_argv_parameter();
   test_declared_source_fields();
   test_declared_code_literal_origin();
