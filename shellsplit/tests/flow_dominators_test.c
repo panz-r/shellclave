@@ -6140,6 +6140,30 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("test", "test -e present | [[ x == x ]]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("test", "command -- test -e present | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("test", "test -e present | [[ x != x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("test", "test -e present | [[ -e probe ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("[", "[[ x == x ]] | [ -e present ]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "! [[ x == x ]] | test -e present",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("[", "[[ x == x ]] | builtin [ -e present ] <input",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("test", "[[ x == x ]] | test -e present <<<word",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("test", "[[ x == x ]] | test -e present >output",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("test", "test present -ef absent | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("test", "[[ x == x ]] | test -o nounset",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "[[ x == x ]] | test -t 0",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "test -e present |& [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
 }
 
 static void paired_test_tail_returns(void) {
@@ -6211,6 +6235,10 @@ static void literal_return_preserves_file_observation(void) {
 
 static void literal_metadata_unmodeled(void) {
   static const char *const scripts[] = {
+      "C=stage test -e present | [[ x == x ]]",
+      "test -e present | test ready",
+      "test malformed -eq 1 | [[ x == x ]]",
+      "test -e \"$path\" | [[ x == x ]]",
       "C=stage test -e present -o -n fallback | [[ x == x ]]",
       "test -e \"$name\" -o -n fallback | [[ x == x ]]",
       "test -e present -o -n fallback | test label",
