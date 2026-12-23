@@ -7014,6 +7014,12 @@ static void wrapped_env_dynamic_boundary(void) {
   CHECK(wrapper_env_fact("command export TRACK=$value", true) == 0);
   CHECK(wrapper_env_fact("builtin unset -v \"$name\"", true) == 0);
   CHECK(wrapper_env_fact("command \"$builtin\" TRACK=demo", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo OTHER=$value", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo OTHER", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo OTHER+=x", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo PATH=bin", true) == 0);
+  CHECK(wrapper_env_fact("export -n TRACK -p", true) == 0);
+  CHECK(wrapper_env_fact("unset -v TRACK \"$name\"", true) == 0);
 }
 
 static void wrapped_env_external_boundary(void) {
@@ -7032,6 +7038,14 @@ static void wrapped_env_bounded_forms(void) {
         SHELL_DEP_ENV_UNSET);
   CHECK(wrapper_env_fact("command unset -- TRACK", true) == 0);
   CHECK(wrapper_env_fact("command export PATH=bin", true) == 0);
+  CHECK(wrapper_env_fact("export A=x B=x C=x D=x", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("export A=x B=x C=x D=x E=x", true) == 0);
+  CHECK(wrapper_env_fact("export -n A B C D", true) ==
+        SHELL_DEP_ENV_REMOVE_EXPORT);
+  CHECK(wrapper_env_fact("export -n A B C D E", true) == 0);
+  CHECK(wrapper_env_fact("unset -v A B C D", true) == SHELL_DEP_ENV_UNSET);
+  CHECK(wrapper_env_fact("unset -v A B C D E", true) == 0);
 }
 
 static void wrapped_env_scope_boundary(void) {
@@ -7113,6 +7127,13 @@ static void env_join_and_key_isolation(void) {
         SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("unset -v TRACK && builtin true && build", "TRACK") ==
         SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && export TRACK_MORE=x OTHER=y && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK=demo && unset -v TRACK_MORE OTHER && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export(
+            "export TRACK=demo && { export -n TRACK_MORE OTHER || build; }",
+            "TRACK") == SHELL_FLOW_ENV_PRESENT);
 }
 
 static void env_redirection_and_inversion(void) {
@@ -7124,6 +7145,12 @@ static void env_redirection_and_inversion(void) {
         SHELL_FLOW_ENV_PRESENT);
   CHECK(last_export("export TRACK=demo && : >log; build", "TRACK") ==
         SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("export OTHER=demo TRACK=demo <fixture && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export OTHER=demo TRACK=demo <fixture || build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("! export OTHER=demo TRACK=demo <fixture || build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
 }
 
 static void env_opaque_state_boundaries(void) {
