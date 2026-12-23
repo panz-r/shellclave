@@ -9413,6 +9413,68 @@ static void test_output_open_cleanup(void) {
   st_policy_free(commands);
 }
 
+static void test_scoped_open_verification(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify_token *");
+  add_command_pattern(commands, "verify_token --strict *");
+  add_command_pattern(commands, "emit *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verify = command_policy("verify_token *");
+  const sg_effect_operand_model_t verifier = {.shape_policy = verify,
+                                              .command =
+                                                  OPERAND_TEXT("verify_token"),
+                                              .argument = 1};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4827,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = verify,
+                 .operand_model = &verifier},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "verify_token a && verify_token b && : >a >b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "verify_token a && : >a >b", &limits,
+                        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4827);
+  CHECK(hit.first_edge < graph.edge_count);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  const shell_dep_doc_t *offending =
+      &graph.nodes[graph.edges[hit.first_edge].to].doc;
+  CHECK(offending->path_len == 1u && offending->path[0] == 'b');
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4827);
+
+  const char *aliases_covered[] = {
+      "verify_token /project/a && : >a >./a",
+      "verify_token /elsewhere/a && : >/elsewhere/a"};
+  for (size_t j = 0; j < sizeof aliases_covered / sizeof *aliases_covered; ++j)
+    check_with_limits(gate, aliases_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *aliases_unproved[] = {"verify_token /elsewhere/a && : >a",
+                                    "verify_token aa && : >a"};
+  for (size_t j = 0; j < sizeof aliases_unproved / sizeof *aliases_unproved;
+       ++j)
+    check_with_limits(gate, aliases_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4827);
+  sg_gate_free(gate);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
 static void test_output_open_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -12707,6 +12769,7 @@ int main(void) {
   test_retained_file_tree_effects();
   test_scoped_output_open();
   test_output_open_prior_success();
+  test_scoped_open_verification();
   test_output_open_cleanup();
   test_scoped_open_cleanup();
   test_captured_file_freshness();

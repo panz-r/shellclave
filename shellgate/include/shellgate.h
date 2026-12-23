@@ -464,6 +464,12 @@ typedef enum {
    * owner policy filters the setup owner. Possible in-scope opens with
    * no modeled phase are unproved. Without retained output-open capture
    * the rule contributes UNKNOWN even when no edge can be reported.
+   * For same-path verification, select OUTPUT_OPEN[_NONAPPEND] unscoped,
+   * in a lexical tree, or outside a tree; second is a path-free
+   * COMMAND_FILE_OPERAND and join is JOIN_FILE. Each possible open needs
+   * earlier raw verifier success for its own lexical path on every modeled
+   * route to setup. Unresolved open identity or missing capture stays
+   * unproved; unresolved verifier operands do not establish success.
    * Alternatively both clauses are COMMAND_KEY, with no join. Every
    * selected invocation of the first command must follow a raw successful
    * return from the second with the same declared byte key on each modeled

@@ -416,9 +416,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                       scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT
                   ? same_required_path(&r->first, &r->second)
                   : !r->second.path);
-    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
+    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
+      if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+        return (!r->first.path ||
+                scope_path_match(&r->first) != SG_EFFECT_PATH_EXACT) &&
+               !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+               valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
              !r->join && valid_clause(&r->second);
+    }
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            unary_effect_rule(r);
