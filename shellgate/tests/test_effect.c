@@ -14958,6 +14958,21 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in one; do PRIVATE_LABEL=fixture; "
                       "origin_fixture \"${PRIVATE_LABEL:1}\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY:0:2}\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY: -1}\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"safe:${COPY:0:0}\"; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   CHECK(sg_gate_set_reject_mask(gate, slice_mask) == SG_OK);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;

@@ -115,3 +115,19 @@ check_fields("<first><kept>" [=[
     SAMPLE=
   done
 ]=])
+
+# Positive prefix and last-character slices preserve actual source bytes.
+# Zero widths and empty input produce no bytes, even in a retained field.
+check_fields("<sa><e><e><><>" [=[
+  SAMPLE=same
+  printf '<%s>' "${SAMPLE:0:2}" "${SAMPLE: -1}" "${SAMPLE: -1:2}" "${SAMPLE:0:0}" "${SAMPLE: -1:0}"
+]=])
+check_fields("<prefix:><suffix:><first><ke>" [=[
+  SAMPLE=
+  printf '<%s>' "prefix:${SAMPLE:0:2}" "suffix:${SAMPLE: -1}"
+  SAMPLE=kept
+  for SAMPLE in first "${SAMPLE:0:2}"; do
+    printf '<%s>' "$SAMPLE"
+    SAMPLE=
+  done
+]=])

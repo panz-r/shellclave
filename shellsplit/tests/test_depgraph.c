@@ -30866,6 +30866,24 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   graph.sair_operations = operations;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
+  const char sliced[] = "for x in \"${KEEP:0:6}\"; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             sliced, sizeof sliced - 1u, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  original = graph.sair_operations;
+  memcpy(operations, original,
+         graph.sair_operation_count * sizeof(*operations));
+  uint32_t slice_read = 0;
+  while (slice_read < graph.sair_operation_count &&
+         original[slice_read].kind != SHELL_SAIR_SCALAR_READ)
+    ++slice_read;
+  ASSERT(slice_read < graph.sair_operation_count);
+  ASSERT(original[slice_read].detail == SHELL_SAIR_READ_COPY_IF_NONEMPTY);
+  operations[slice_read].detail = SHELL_SAIR_READ_COPY_IF_SET;
+  graph.sair_operations = operations;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
   pass_count++;
 }
 

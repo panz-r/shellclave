@@ -28140,6 +28140,15 @@ static SHELL_NONNULL(1) bool dep_partial_negative_slice_total(
                                (!p->offset && nonempty && p->limit == 1));
 }
 
+/* A prefix of positive (or unbounded) length, or a suffix starting at
+ * the last character, retains bytes from every nonempty input in both
+ * admitted character modes. This does not resolve any slice boundaries. */
+static SHELL_NONNULL(1) bool dep_slice_retains_nonempty(
+    const dep_loop_parameter_t *p) {
+  return p->op == 'S' && !p->negative_limit && (!p->bounded || p->limit) &&
+         (!p->offset || (p->negative_offset && p->offset == 1u));
+}
+
 static SHELL_NONNULL(1) bool dep_partial_empty_slice(
     const dep_loop_parameter_t *p) {
   return p->op == 'S' && p->bounded &&
@@ -31883,7 +31892,9 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       if (parameter.bounded && !parameter.limit)
         return SHELL_DEP_SCALAR_EXACT;
       bool last = parameter.negative_offset && parameter.offset == 1;
-      surely = !parameter.offset || last ? SHELL_TEST_SCALAR_NONEMPTY : 0;
+      surely = dep_slice_retains_nonempty(&parameter)
+                   ? SHELL_TEST_SCALAR_NONEMPTY
+                   : 0;
       if (last)
         constraint->middle_max_chars = 1;
       else if (parameter.bounded)
@@ -38410,6 +38421,8 @@ static SHELL_NONNULL(1, 2) uint32_t
   uint32_t condition = shell_sair_scalar_copy_condition(parameter->op);
   if (!condition && dep_scalar_simple_identity_transform(parameter))
     condition = SHELL_SAIR_READ_COPY_IF_SET;
+  if (!condition && dep_slice_retains_nonempty(parameter))
+    condition = SHELL_SAIR_READ_COPY_IF_NONEMPTY;
   return condition && dep_loop_parameter_name_allowed(parameter) ? condition
                                                                  : 0;
 }

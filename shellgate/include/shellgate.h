@@ -355,8 +355,8 @@ typedef enum {
    * in modeled assignments and through exact resolved argument words, even
    * when a plain fragment is unquoted. Default and required expressions
    * contribute only when a known binding selects its value. Recognized
-   * identity transforms retain that origin; changing or otherwise unproved
-   * transforms do not establish origin by this rule. A consumed exact
+   * identity transforms and slices proved to retain bytes carry that
+   * origin. Other transforms remain unproved. A consumed exact
    * for-list field inherits from its earlier snapshot, not the current
    * value of its source variable in the loop body. An unmodeled write or
    * origin does not prove independence. No runtime bytes or arbitrary value

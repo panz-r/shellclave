@@ -1324,8 +1324,8 @@ typedef enum {
   SHELL_SAIR_TRANSFER_CONTINUE,
 } shell_sair_transfer_kind_t;
 
-/* SCALAR_READ detail describes when an ordinary expansion supplies the
- * scalar unchanged. Zero records a read with no copy certificate. The
+/* SCALAR_READ detail describes when an ordinary expansion retains bytes
+ * from the scalar. Zero records a read with no copy certificate. The
  * conditional kinds still require proof of the binding at the observation. */
 typedef enum {
   SHELL_SAIR_READ_COPY = 1u,
