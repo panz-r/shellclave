@@ -13233,6 +13233,7 @@ static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
       ['t' - 'a'] = SHELL_FLOW_SOFT_LIMIT_CPU + 1,
       ['n' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NOFILE + 1,
       ['u' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NPROC + 1,
+      ['v' - 'a'] = SHELL_FLOW_SOFT_LIMIT_AS + 1,
   };
   unsigned char selector = 0;
   if (!shell_source_visit_static_argument(

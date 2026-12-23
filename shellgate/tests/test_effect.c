@@ -8120,6 +8120,71 @@ static void test_inherited_process_soft_limit(void) {
   st_policy_free(commands);
 }
 
+/* Drive each resource through the installed command rule and the shared
+ * scheduling, validation and raw-return paths, without changing OS limits. */
+static void check_inherited_size_limit(sg_effect_kind_t kind, uint32_t bound,
+                                       uint64_t id, const char *flag) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "command ulimit * * *");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = id,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = kind,
+                .maximum_soft_limit = bound,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const struct {
+    const char *format;
+    sg_effect_status_t status;
+  } cases[] = {
+      {"ulimit -S %s %u && worker", SG_EFFECT_NO_MATCH},
+      {"command ulimit -S %s %u && worker", SG_EFFECT_NO_MATCH},
+      {"! ulimit -S %s %u || worker", SG_EFFECT_NO_MATCH},
+      {"ulimit -S %s %u <config || worker", SG_EFFECT_UNKNOWN},
+      {"(ulimit -S %s %u); worker", SG_EFFECT_UNKNOWN},
+      {"ulimit -S %s %u | :; worker", SG_EFFECT_UNKNOWN},
+  };
+  char script[192];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    int length = snprintf(script, sizeof script, cases[i].format, flag, bound);
+    CHECK(length > 0 && (size_t)length < sizeof script);
+    bool pass = cases[i].status == SG_EFFECT_NO_MATCH;
+    check(gate, script, cases[i].status, pass ? 0 : SG_VERDICT_DENY,
+          pass ? 0 : id);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+  }
+  int length = snprintf(script, sizeof script, "ulimit -S %s %u && worker",
+                        flag, bound + 1u);
+  CHECK(length > 0 && (size_t)length < sizeof script);
+  check(gate, script, SG_EFFECT_MATCH, SG_VERDICT_DENY, id);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == id);
+  length = snprintf(
+      script, sizeof script,
+      "if probe; then ulimit -S %s %u; else ulimit -S %s %u; fi && worker",
+      flag, bound, flag, bound + 1u);
+  CHECK(length > 0 && (size_t)length < sizeof script);
+  check(gate, script, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, id);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
+static void test_inherited_as_soft_limit(void) {
+  check_inherited_size_limit(SG_EFFECT_COMMAND_AS_SOFT_LIMIT, 4096, 60000,
+                             "-v");
+}
+
 static void test_proved_launch_umask(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -15760,6 +15825,7 @@ int main(void) {
   test_inherited_cpu_soft_limit();
   test_inherited_descriptor_soft_limit();
   test_inherited_process_soft_limit();
+  test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
   test_retained_file_tree_effects();

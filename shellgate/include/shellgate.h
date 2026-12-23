@@ -401,6 +401,10 @@ typedef enum {
    * values are unproved. The operand model may strip a declared prefix.
    * Units and interpretation belong to the policy, not the evaluator. */
   SG_EFFECT_COMMAND_DECIMAL_IN_RANGE,
+  /* Unary REQUIRE. A selected launch needs an inherited soft virtual memory
+   * bound no greater than maximum_virtual_memory_kib on all modeled routes.
+   * Units are KiB under the fixed Bash contract. */
+  SG_EFFECT_COMMAND_AS_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -475,6 +479,7 @@ typedef struct {
     uint32_t maximum_open_descriptors;
     /* Inclusive process limit for COMMAND_NPROC_SOFT_LIMIT. */
     uint32_t maximum_processes;
+    uint32_t maximum_virtual_memory_kib; /* Inclusive KiB for AS. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
