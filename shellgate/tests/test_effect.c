@@ -13733,6 +13733,108 @@ static void test_protected_diagnostic_origin(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_verification_setting_fallback(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *plain = command_policy("verify_fixture peer");
+  st_policy_t *with_options = command_policy("verify_fixture peer *");
+  add_command_pattern(with_options, "verify_fixture peer * *");
+  st_policy_t *commands = command_policy("export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, plain, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, with_options, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  /* The synthetic client's form contract is policy data. In option-bearing
+   * calls the final explicit setting wins; only the separately recognized
+   * no-option form consults the command-local default. Neither command
+   * admission nor a known default proves a different option grammar. */
+  st_policy_t *setting_shape =
+      command_policy("verify_fixture peer --verify=on");
+  add_command_pattern(setting_shape, "verify_fixture peer --verify=off");
+  add_command_pattern(setting_shape, "verify_fixture peer --verify=");
+  add_command_pattern(setting_shape,
+                      "verify_fixture peer --verify=off --verify=on");
+  add_command_pattern(setting_shape,
+                      "verify_fixture peer --verify=on --verify=off");
+  sg_effect_operand_model_t model = {
+      .shape_policy = setting_shape,
+      .command = OPERAND_TEXT("verify_fixture"),
+      .argument = 2,
+      .operand_prefix = OPERAND_TEXT("--verify="),
+  };
+  sg_effect_rule_t rules[] = {
+      {
+          .id = 4880,
+          .action = SG_EFFECT_REQUIRE,
+          .outcome = SG_VERDICT_DENY,
+          .first = {.kind = SG_EFFECT_COMMAND_LAST_SETTING_IS,
+                    .owner_policy = with_options,
+                    .operand_model = &model,
+                    .setting_value = "on",
+                    .setting_value_length = sizeof("on") - 1u},
+      },
+      {
+          .id = 4881,
+          .action = SG_EFFECT_REQUIRE,
+          .outcome = SG_VERDICT_DENY,
+          .first = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                    .owner_policy = plain,
+                    .environment_assignment = "VERIFY_DEFAULT=on",
+                    .environment_assignment_length =
+                        sizeof("VERIFY_DEFAULT=on") - 1u},
+      },
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  static const struct {
+    const char *prefix;
+    sg_effect_status_t default_status;
+  } defaults[] = {
+      {"", SG_EFFECT_UNKNOWN},
+      {"VERIFY_DEFAULT=on ", SG_EFFECT_NO_MATCH},
+      {"VERIFY_DEFAULT=off ", SG_EFFECT_MATCH},
+      {"VERIFY_DEFAULT= ", SG_EFFECT_MATCH},
+      {"VERIFY_DEFAULT=$mode ", SG_EFFECT_UNKNOWN},
+      {"VERIFY_DEFAULT=off VERIFY_DEFAULT=on ", SG_EFFECT_NO_MATCH},
+      {"VERIFY_DEFAULT=on VERIFY_DEFAULT=off ", SG_EFFECT_MATCH},
+  };
+  static const struct {
+    const char *tail;
+    sg_effect_status_t option_status;
+  } forms[] = {
+      {"", SG_EFFECT_NO_MATCH},
+      {" --verify=on", SG_EFFECT_NO_MATCH},
+      {" --verify=off", SG_EFFECT_MATCH},
+      {" --verify=off --verify=on", SG_EFFECT_NO_MATCH},
+      {" --verify=on --verify=off", SG_EFFECT_MATCH},
+      {" --verify=", SG_EFFECT_UNKNOWN},
+      {" --config=local", SG_EFFECT_UNKNOWN},
+      {" -- --verify=on", SG_EFFECT_UNKNOWN},
+  };
+  for (size_t i = 0; i < sizeof defaults / sizeof *defaults; ++i) {
+    for (size_t j = 0; j < sizeof forms / sizeof *forms; ++j) {
+      char source[128];
+      int len = snprintf(source, sizeof source, "%sverify_fixture peer%s",
+                         defaults[i].prefix, forms[j].tail);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      sg_effect_status_t expected =
+          j ? forms[j].option_status : defaults[i].default_status;
+      uint64_t id = expected == SG_EFFECT_NO_MATCH ? 0 : rules[j ? 0 : 1].id;
+      check(gate, source, expected,
+            expected == SG_EFFECT_NO_MATCH ? 0 : SG_VERDICT_DENY, id);
+      if (expected == SG_EFFECT_NO_MATCH)
+        CHECK(result.verdict == SG_VERDICT_ALLOW);
+      else
+        CHECK(sg_result_deciding_policy(&result).effect_rule_id == id);
+    }
+  }
+  sg_gate_free(gate);
+  st_policy_free(setting_shape);
+  st_policy_free(commands);
+  st_policy_free(with_options);
+  st_policy_free(plain);
+}
+
 static void test_declared_workspace_output_set(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -15075,6 +15177,7 @@ int main(void) {
   test_approved_executable_request();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
+  test_declared_verification_setting_fallback();
   test_declared_helper_argv_tail();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
