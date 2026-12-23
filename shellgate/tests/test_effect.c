@@ -14958,6 +14958,30 @@ static void test_declared_argument_origin_tail(void) {
                       buffer, bytes, SG_EFFECT_MATCH, 4910);
   check_source_fields(gate, "origin_fixture -- clear \"$PRIVATE_LABEL\"",
                       buffer, bytes, SG_EFFECT_MATCH, 4909);
+  /* Distinct protected names prevent the whole-rule cache from supplying
+   * the answer. Suffix selection and reference classification stay shared. */
+  enum { NAME_COUNT = 5000 };
+  sg_effect_rule_t *many = malloc(NAME_COUNT * sizeof *many);
+  char (*names)[16] = malloc(NAME_COUNT * sizeof *names);
+  CHECK(many && names);
+  for (unsigned j = 0; j < NAME_COUNT; ++j) {
+    int length = snprintf(names[j], sizeof names[j], "LABEL_%u", j);
+    CHECK(length > 0 && (size_t)length < sizeof names[j]);
+    many[j] = proved;
+    many[j].id = 6000 + j;
+    many[j].first.protected_parameter = names[j];
+    many[j].first.protected_parameter_length = (size_t)length;
+  }
+  many[NAME_COUNT - 1u].first.protected_parameter = "PRIVATE_LABEL";
+  many[NAME_COUNT - 1u].first.protected_parameter_length =
+      sizeof("PRIVATE_LABEL") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, NAME_COUNT) == SG_OK);
+  check_source_fields(gate,
+                      "origin_fixture -- literal \"$OTHER_LABEL\" "
+                      "\"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 6000 + NAME_COUNT - 1u);
+  free(names);
+  free(many);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(commands);
