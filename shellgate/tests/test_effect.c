@@ -13346,6 +13346,72 @@ static void test_declared_lock_update_key(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_last_verification_setting(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("transport_fixture * *");
+  add_command_pattern(commands, "transport_fixture * * *");
+  add_command_pattern(commands, "transport_fixture *");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("transport_fixture * *");
+  add_command_pattern(owner, "transport_fixture * * *");
+  add_command_pattern(owner, "transport_fixture *");
+  /* Only these synthetic invocation forms declare last-assignment-wins.
+   * In particular, do not claim a setting for a config or terminator form. */
+  st_policy_t *shape = command_policy("transport_fixture node --verify=on");
+  add_command_pattern(shape, "transport_fixture node --verify=off");
+  add_command_pattern(shape, "transport_fixture node --verify=off --verify=on");
+  add_command_pattern(shape, "transport_fixture node --verify=on --verify=off");
+  add_command_pattern(shape, "transport_fixture node --verify= --verify=on");
+  add_command_pattern(shape, "transport_fixture --verify=off --verify=on");
+  add_command_pattern(shape, "transport_fixture --verify=on");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("transport_fixture"),
+      .argument = 2,
+      .operand_prefix = OPERAND_TEXT("--verify="),
+  };
+  char expected[] = "on";
+  sg_effect_rule_t rule = {
+      .id = 4862,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_SETTING_IS,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = expected,
+                .setting_value_length = sizeof(expected) - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  expected[0] = 'x'; /* Installation owns the value bytes. */
+  check(gate, "transport_fixture node --verify=on", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture node --verify=off --verify=on",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture node --verify=on --verify=off",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4862);
+  check(gate, "transport_fixture --verify=off --verify=on", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "transport_fixture --verify=on", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4862);
+  check(gate, "transport_fixture node --verify= --verify=on", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4862);
+  check(gate, "transport_fixture node --config=local --verify=on",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4862);
+  check(gate, "transport_fixture node -- --verify=on", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4862);
+  check(gate, "transport_fixture node \"$verify\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4862);
+  check(gate, "false && transport_fixture node --verify=off",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14424,6 +14490,7 @@ int main(void) {
   test_protected_argv_parameter();
   test_declared_helper_argv_tail();
   test_declared_lock_update_key();
+  test_declared_last_verification_setting();
   test_declared_source_fields();
   test_declared_code_literal_origin();
   test_expanded_code_literal_origin();
