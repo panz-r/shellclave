@@ -2348,7 +2348,7 @@ typedef struct {
   /* Names borrow installed clause bytes. These exact graph facts only
    * live for one evaluation and are independent of prefix profile order. */
   env_inherited_entry_t inherited[2];
-  bool inherited_ready;
+  const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
   bool presence_ready;
   uint8_t last_inherited;
@@ -2413,7 +2413,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   index->count = count;
   if (count > 1)
     memset(index->effective, 0, graph->node_count * sizeof(*index->effective));
-  index->inherited_ready = false;
+  memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->presence_ready = false;
   index->agreement_ready = false;
   return SG_OK;
@@ -3400,6 +3400,25 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) const env_inherited_entry_t *memo_env_flow(
   return entry;
 }
 
+/* Build and charge each active row once. The wider name memo is independent
+ * of profile order and may already contain the result. */
+static SHELL_NONNULL(1, 2, 3, 5, 7) sg_error_t
+    prepare_env_row(const shell_dep_graph_t *graph,
+                    const shell_flow_graph_t *flow,
+                    const shell_flow_command_index_t *reachable,
+                    const shell_flow_schedule_t *schedule,
+                    env_prefix_index_t *index, size_t row, uint32_t *visits) {
+  if (index->active_inherited[row])
+    return SG_OK;
+  sg_error_t error = charge_env_flow(flow, reachable, visits);
+  if (error != SG_OK)
+    return error;
+  sg_effect_operand_bytes_t name = index->names[row];
+  index->active_inherited[row] = memo_env_flow(graph, flow, reachable, schedule,
+                                               name.data, name.length, index);
+  return SG_OK;
+}
+
 static inline SHELL_NONNULL(1) uint8_t
     launch_env_state(const env_prefix_index_t *index,
                      const env_inherited_entry_t *inherited, uint32_t owner) {
@@ -3455,16 +3474,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
   const env_inherited_entry_t *inherited = NULL;
   bool effective = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
   if ((need_absence || effective) && flow) {
-    if (!index->inherited_ready) {
-      error = charge_env_flow(flow, reachable, visits);
-      if (error != SG_OK)
-        return error;
-      inherited = memo_env_flow(graph, flow, reachable, schedule, name,
-                                name_length, index);
-      index->inherited_ready = true;
-    } else {
-      inherited = &index->inherited[index->last_inherited];
-    }
+    error = prepare_env_row(graph, flow, reachable, schedule, index, 0, visits);
+    if (error != SG_OK)
+      return error;
+    inherited = index->active_inherited[0];
   }
   bool presence_only = need_absence && proof_only;
   if (presence_only)
