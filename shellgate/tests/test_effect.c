@@ -14073,6 +14073,9 @@ static void test_protected_argv_parameter(void) {
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
   check_source_fields(gate, "record_fixture --label \"$PRIVATE_LABEL\"$TAIL",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
+  check_source_fields(
+      gate, "record_fixture --label \"$A$B$C$D$E$F$G$H${PRIVATE_LABEL}\"",
+      buffer, bytes, SG_EFFECT_MATCH, 4849);
   CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
   strict.first.protected_parameter = "9INVALID";
   strict.first.protected_parameter_length = sizeof("9INVALID") - 1u;

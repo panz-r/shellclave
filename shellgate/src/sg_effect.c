@@ -56,7 +56,7 @@ typedef struct {
 struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
-  bool setup_umask, file_projection_reuse, exact_environment;
+  bool setup_umask, file_projection_reuse, exact_environment, source_references;
   sg_effect_step_t steps[];
 };
 
@@ -1044,6 +1044,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->setup_umask = false;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
+  plan->source_references = false;
   plan->env_cache_width = 2;
   bool saw_file_requirement = false;
   sg_effect_operand_model_t *model =
@@ -1053,6 +1054,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    plan->source_references |=
+        step->rule.first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER;
     if (file_requirement_kind(step->rule.first.kind)) {
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
@@ -1473,8 +1476,20 @@ static fact_truth_t command_test(const shell_dep_node_t *node,
 enum { EFFECT_SUBJECT_UNTESTED = 3 };
 
 typedef struct {
+  shell_word_reference_set_t owners[SHELL_DEP_MAX_NODES];
+  uint8_t token[SHELL_DEP_MAX_NODES];
+  uint8_t status[SHELL_DEP_MAX_NODES];
+} source_reference_memo_t;
+
+_Static_assert(EFFECT_ARGV_CAPACITY <= UINT16_MAX,
+               "reference offsets cover the accepted argv words");
+_Static_assert(SHELL_DEP_MAX_TOKENS <= UINT8_MAX,
+               "reference cache keys fit in one byte");
+
+typedef struct {
   const shell_dep_graph_t *graph;
   const shell_command_arguments_t *arguments;
+  source_reference_memo_t *source_references;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -2922,6 +2937,43 @@ static SHELL_NONNULL(3) bool source_literal_byte(unsigned char byte,
   return true;
 }
 
+typedef enum {
+  SOURCE_REFERENCE_NOT_CLASSIFIED,
+  SOURCE_REFERENCE_OTHER,
+  SOURCE_REFERENCE_MATCH,
+} source_reference_match_t;
+
+/* Reference membership is one projection of a policy-independent source
+ * word. Reuse the zero-copy summary across policies, argument shapes and
+ * byte routes. Overlarge sets keep exact membership via the same scanner. */
+static SHELL_NONNULL(1, 2, 4) source_reference_match_t
+    memoized_source_reference(command_subject_index_t *subjects,
+                              const shell_dep_node_t *node, uint32_t token,
+                              const char *name, size_t length) {
+  source_reference_memo_t *memo = subjects->source_references;
+  size_t owner = (size_t)(node - subjects->graph->nodes);
+  const char *word = node->cmd.tokens[token];
+  size_t bytes = node->cmd.token_lens[token];
+  shell_word_reference_set_t *set = &memo->owners[owner];
+  if (memo->token[owner] != token) {
+    memo->token[owner] = (uint8_t)token;
+    memo->status[owner] =
+        (uint8_t)shell_word_collect_quoted_references(word, bytes, set);
+  }
+  if (memo->status[owner] == SHELL_WORD_REFERENCES_OVERFLOW)
+    return shell_word_quoted_scalar_uses(word, bytes, name, length)
+               ? SOURCE_REFERENCE_MATCH
+               : SOURCE_REFERENCE_OTHER;
+  if (memo->status[owner] != SHELL_WORD_REFERENCES_COMPLETE || !set->count)
+    return SOURCE_REFERENCE_NOT_CLASSIFIED;
+  for (uint8_t i = 0; i < set->count; ++i) {
+    shell_word_reference_span_t ref = set->spans[i];
+    if (ref.length == length && !memcmp(word + ref.offset, name, length))
+      return SOURCE_REFERENCE_MATCH;
+  }
+  return SOURCE_REFERENCE_OTHER;
+}
+
 /* The selected logical field, not the declared raw token position, owns
  * the proof. Only the canonical static-argument decoder can certify its
  * source. In the presence of a supplied expansion record, its exact bytes
@@ -2954,12 +3006,16 @@ source_origin_requirement(const shell_dep_node_t *node,
       size_t decoded;
       const char *word = node->cmd.tokens[token];
       size_t word_length = node->cmd.token_lens[token];
-      if (clause->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
-          shell_word_quoted_scalar_uses(word, word_length,
-                                        clause->protected_parameter,
-                                        clause->protected_parameter_length)) {
+      source_reference_match_t reference =
+          clause->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER
+              ? memoized_source_reference(subjects, node, token,
+                                          clause->protected_parameter,
+                                          clause->protected_parameter_length)
+              : SOURCE_REFERENCE_NOT_CLASSIFIED;
+      if (reference == SOURCE_REFERENCE_MATCH) {
         proof = FACT_NO;
-      } else if (shell_word_visit_static_argument(word, word_length,
+      } else if (reference == SOURCE_REFERENCE_NOT_CLASSIFIED &&
+                 shell_word_visit_static_argument(word, word_length,
                                                   source_literal_byte,
                                                   &comparison, &decoded) &&
                  comparison.same && decoded == value->first_length) {
@@ -7411,7 +7467,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     env_prefix.inherited[j].name = (sg_effect_operand_bytes_t){0};
     env_prefix.inherited_lru[j] = (uint8_t)j;
   }
-  command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
+  source_reference_memo_t origin_references;
+  if (plan->source_references)
+    memset(origin_references.token, 0, graph->node_count);
+  command_subject_index_t subjects = {.graph = graph,
+                                      .arguments = arguments,
+                                      .source_references = &origin_references};
   background_output_memo_t background_outputs = {0};
   argv_property_memo_t data_form = {0};
   setting_projection_memo_t declared_setting;
