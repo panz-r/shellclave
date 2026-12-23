@@ -9749,6 +9749,66 @@ static void test_scoped_open_invalidation(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "verify_path a && { true && change_path a; : >a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+
+  check_with_limits(
+      gate,
+      "verify_path a && verify_path b && { change_path \"$target\"; : >a >b; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, "change_path \"$target\"; verify_path a && : >a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_result_t remaining =
+      check_with_limits(gate,
+                        "verify_path a && verify_path b && { change_path "
+                        "\"$target\"; verify_path a && : >a >b; }",
+                        &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  const shell_dep_doc_t *stale =
+      &graph.nodes[graph.edges[remaining.first_edge].to].doc;
+  CHECK(stale->path_len == 1u && stale->path[0] == 'b');
+  check_with_limits(gate,
+                    "verify_path a && verify_path b && { change_path "
+                    "\"$target\"; verify_path a && verify_path b && : >a >b; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t overlap = rule;
+  overlap.invalidator = &rule.second;
+  CHECK(sg_gate_set_effect_rules(gate, &overlap, 1) == SG_OK);
+  check_with_limits(gate, "verify_path a && verify_path a && : >a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && { verify_path a || : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *fixed = command_policy("true *");
+  sg_effect_operand_model_t fixed_model = {
+      .shape_policy = fixed, .command = OPERAND_TEXT("true"), .argument = 1};
+  sg_effect_clause_t fixed_reset = invalidator;
+  fixed_reset.owner_policy = fixed;
+  fixed_reset.operand_model = &fixed_model;
+  sg_effect_rule_t setup = rule;
+  setup.invalidator = &fixed_reset;
+  CHECK(sg_gate_set_effect_rules(gate, &setup, 1) == SG_OK);
+  check_with_limits(gate, "verify_path a && { true a <config || : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && { true a <config && : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(fixed);
+
+  check_with_limits(gate, "verify_path a && change_path a >a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && change_path a >a && : >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+
+  sg_effect_result_t wrong = check_with_limits(
+      gate,
+      "verify_path a && verify_path b && { change_path ./b; : >a >b 1>&-; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(graph.edges[wrong.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[wrong.first_edge].from == wrong.first_owner);
+  const shell_dep_doc_t *bad =
+      &graph.nodes[graph.edges[wrong.first_edge].to].doc;
+  CHECK(bad->path_len == 1u && bad->path[0] == 'b');
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
