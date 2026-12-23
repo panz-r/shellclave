@@ -284,6 +284,14 @@ static bool valid_env_assignment(const char *p, size_t n) {
          n - (size_t)(equals + 1 - p) <= SG_EFFECT_MAX_OPERAND_TEXT;
 }
 
+static SHELL_NONNULL(1) bool plain_file_model(
+    const sg_effect_operand_model_t *model) {
+  return !model->from_end && !model->file_prefix.length &&
+         !model->operand_prefix.length && !model->no_file.length &&
+         !model->unresolved_prefix.length && !model->source_spelling.length &&
+         !model->literal_fallback.length;
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (operand_kind(c->kind) ? !valid_operand_model(c->operand_model)
                             : c->operand_model != NULL)
@@ -307,10 +315,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
             : !c->path && !c->path_length;
-    return c->owner_policy && path_ok && !model->from_end &&
-           !model->file_prefix.length && !model->operand_prefix.length &&
-           !model->no_file.length && !model->unresolved_prefix.length &&
-           !model->source_spelling.length && !model->literal_fallback.length;
+    return c->owner_policy && path_ok && plain_file_model(model);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -500,9 +505,22 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
     return false;
-  if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
-    return r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS &&
-           unary_effect_rule(r);
+  if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+    if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS)
+      return unary_effect_rule(r);
+    if (r->action != SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
+        r->join != SG_EFFECT_JOIN_OPERANDS ||
+        r->second.kind != SG_EFFECT_COMMAND_FILE_OPERAND || r->second.path ||
+        r->second.path_length ||
+        r->first.owner_policy != r->second.owner_policy ||
+        !valid_clause(&r->second))
+      return false;
+    const sg_effect_operand_model_t *target = r->first.operand_model;
+    const sg_effect_operand_model_t *root = r->second.operand_model;
+    return plain_file_model(root) && root->argument + 1u == target->argument &&
+           root->shape_policy == target->shape_policy &&
+           equal_operand_bytes(root->command, target->command);
+  }
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -2956,12 +2974,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) effect_argv_scope_t frame_modeled_argv(
              : EFFECT_ARGV_INEXACT;
 }
 
+/* The predecessor, when requested, is the root role of the installed
+ * workspace relation. It is returned by the same frame walk. */
 static SHELL_NONNULL(1, 2, 3, 4) bool framed_modeled_tail(
     const sg_effect_operand_model_t *model, const unsigned char *argv,
-    const effect_argv_cursor_t *cursor, shell_netstring_view_t *first) {
+    const effect_argv_cursor_t *cursor, shell_netstring_view_t *first,
+    shell_netstring_view_t *predecessor) {
   size_t index = operand_slot_for_width(model, cursor->fields);
   return index && framed_operand_view((const char *)argv, cursor->used, index,
-                                      first, NULL);
+                                      first, predecessor);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    workspace_tail_test(const shell_dep_graph_t *graph,
+                        const shell_dep_cmd_t *cmd,
+                        const shell_netstring_view_t *root,
+                        const shell_netstring_view_t *first, size_t length) {
+  shell_dep_doc_t doc;
+  if (!path_field_document(cmd, root, &doc))
+    return FACT_UNKNOWN;
+  effect_file_key_t key;
+  key.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &doc, &key);
+  if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
+    return FACT_UNKNOWN;
+  return path_tail_tree_test(graph, cmd, key.bytes, first, length, key.length,
+                             true);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -2987,10 +3025,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
   if (shape == FACT_YES) {
-    shell_netstring_view_t field;
-    if (framed_modeled_tail(model, argv, &cursor, &field)) {
+    shell_netstring_view_t field, root;
+    bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+    if (framed_modeled_tail(model, argv, &cursor, &field,
+                            workspace ? &root : NULL)) {
       size_t tail = cursor.used - (size_t)(field.record - argv);
-      if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
+      if (workspace)
+        proof = workspace_tail_test(subjects->graph, &node->cmd, &root, &field,
+                                    tail);
+      else if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
         proof = explicit_setting_test(clause, field.record, tail);
       else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
         proof = path_tail_tree_test(subjects->graph, &node->cmd, clause->path,
@@ -3781,7 +3824,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (owner == EFFECT_OWNER_END)
       return SG_OK;
     fact_truth_t violation;
-    if (keys) {
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        continue;
+      violation = framed_argv_requirement(node, &step->rule.first, &first,
+                                          &error, subjects);
+    } else if (keys) {
       violation = key_operand_relation_violation(
           &graph->nodes[owner], &step->rule, &first, &second, &error, subjects);
     } else {
@@ -4898,7 +4948,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     return FACT_NO;
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES ||
-      !framed_modeled_tail(model, argv, &cursor, &field))
+      !framed_modeled_tail(model, argv, &cursor, &field, NULL))
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
   return FACT_YES;

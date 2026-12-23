@@ -385,9 +385,10 @@ typedef enum {
    * targets use the invocation CWD. Unknown paths or parent components do
    * not pass. This does not prove traversal behavior or file containment. */
   SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
-  /* Only with REQUIRE_DISJOINT_BACKGROUND_OUTPUTS. The admitted direct
-   * shape declares all fields from a fixed logical argument index to the
-   * end as file operands. No prefixes, sentinels, or from_end selection. */
+  /* With REQUIRE_DISJOINT_BACKGROUND_OUTPUTS or as the first clause of
+   * REQUIRE_FILE_OPERAND_BELOW_ROOT. The admitted direct shape declares
+   * all fields from a fixed logical argument index to the end as file
+   * operands. No prefixes, sentinels, or from_end selection. */
   SG_EFFECT_COMMAND_FILE_TAIL,
 } sg_effect_kind_t;
 
@@ -797,7 +798,11 @@ typedef enum {
    * are interpreted in the selected command's modeled CWD; a prefix is
    * not a component match. Unknown paths or parent components do not
    * establish containment. The command policy must independently restrict
-   * admissible roots. No filesystem or child-scope guarantee. */
+   * admissible roots. For a first clause of kind COMMAND_FILE_TAIL, require
+   * a nonempty target suffix, all strictly below the same invocation's
+   * root. The root must immediately precede the suffix at a fixed logical
+   * index, without prefixes or sentinels, and share the same shape policy.
+   * No filesystem or child-scope guarantee. */
   SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
 
   /* JOIN_OPERANDS only. Two COMMAND_KEY roles name the same command and
