@@ -13486,6 +13486,95 @@ static void test_declared_last_verification_setting(void) {
   st_policy_free(commands);
 }
 
+static void test_protected_diagnostic_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("diagnose_fixture --message *");
+  add_command_pattern(commands, "record_diagnostics");
+  add_command_pattern(commands, "inspect_diagnostics");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *producer = command_policy("diagnose_fixture --message *");
+  st_policy_t *sink = command_policy("record_diagnostics");
+  sg_effect_operand_model_t model = {
+      .shape_policy = producer,
+      .command = OPERAND_TEXT("diagnose_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4872,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .operand_model = &model,
+                .owner_policy = producer},
+      .second = {.kind = SG_EFFECT_PIPE_STDERR_TO_STDIN, .peer_policy = sink},
+  };
+  const char routed[] =
+      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&1 | record_diagnostics";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t unknown =
+      check(gate, routed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4872);
+  CHECK(unknown.first_edge < graph.edge_count);
+  CHECK(graph.edges[unknown.first_edge].source_fd == 2 &&
+        graph.edges[unknown.first_edge].target_fd == 0 &&
+        graph.edges[unknown.first_edge].from == unknown.first_owner &&
+        graph.edges[unknown.first_edge].to == unknown.second_owner);
+  check(gate, "diagnose_fixture --message 'literal' 2>&1 | record_diagnostics",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "diagnose_fixture --message \"$PRIVATE_LABEL\" | record_diagnostics",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log | "
+        "record_diagnostics",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, routed, buffer, bytes, SG_EFFECT_MATCH, 4872);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"${PRIVATE_LABEL}\" |& "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_MATCH, 4872);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$OTHER_LABEL\" 2>&1 | "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4872);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&1 | "
+                      "inspect_diagnostics; diagnose_fixture --message literal "
+                      "2>&1 | record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message '$PRIVATE_LABEL' 2>&1 | "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.second.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_source_fields(gate, routed, buffer, bytes, SG_EFFECT_MATCH, 4872);
+
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(sink);
+  st_policy_free(producer);
+  st_policy_free(commands);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -14562,6 +14651,7 @@ int main(void) {
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
   test_protected_argv_parameter();
+  test_protected_diagnostic_origin();
   test_declared_helper_argv_tail();
   test_declared_lock_update_key();
   test_declared_last_verification_setting();
