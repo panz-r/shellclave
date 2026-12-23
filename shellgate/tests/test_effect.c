@@ -2498,6 +2498,7 @@ static void test_protected_declared_operand(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("logtool discard *");
   add_command_pattern(commands, "logtool inspect *");
+  add_command_pattern(commands, "swap_log * *");
   add_command_pattern(commands, "record");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *discard = command_policy("logtool discard *");
@@ -2610,7 +2611,51 @@ static void test_protected_declared_operand(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ record; } >audit 2>&1- 2>&-", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
+  /* A replacement can publish onto the log or move the log away. The
+   * declared pair uses the same protected key, but each role is checked
+   * independently. Unknown selected operands require review. */
+  st_policy_t *replace = command_policy("swap_log * *");
+  sg_effect_operand_model_t from = model, to = model;
+  from.shape_policy = to.shape_policy = replace;
+  from.command = to.command =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("swap_log");
+  from.argument = 1;
+  to.argument = 2;
+  sg_effect_rule_t append_only[] = {rules[0], rules[1], rules[0], rules[0]};
+  for (size_t j = 0; j < sizeof append_only / sizeof *append_only; ++j)
+    append_only[j].action = SG_EFFECT_RESTRICT_ON_MATCH;
+  append_only[1].first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  append_only[2].id = 4870;
+  append_only[2].first.owner_policy = replace;
+  append_only[2].first.operand_model = &from;
+  append_only[3].id = 4871;
+  append_only[3].first.owner_policy = replace;
+  append_only[3].first.operand_model = &to;
+  CHECK(sg_gate_set_effect_rules(gate, append_only, 4) == SG_OK);
+  check_with_limits(gate, "record >>audit; swap_log tmp other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "record >audit >other", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 146);
+  check_with_limits(gate, "logtool discard audit", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 145);
+  check_with_limits(gate, "swap_log tmp ./audit", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4871);
+  check_with_limits(gate, "swap_log /project/audit rotated", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4870);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4870);
+  check_with_limits(gate, "record >\"$target\"", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_REVIEW, 146);
+  check_with_limits(gate, "logtool discard \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 145);
+  check_with_limits(gate, "swap_log tmp \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4870);
+  check_with_limits(gate, "swap_log \"$target\" rotated", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4870);
+  check_with_limits(gate, "swap_log audit \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4870);
+
   sg_gate_free(gate);
+  st_policy_free(replace);
   st_policy_free(discard);
   st_policy_free(commands);
 }
