@@ -304,6 +304,16 @@ typedef enum {
    * path and file_path_match select a lexical scope. */
   SG_EFFECT_OUTPUT_OPEN,
   SG_EFFECT_OUTPUT_OPEN_NONAPPEND,
+  /* A captured pathname setup requesting truncation (> / >| / &>).
+   * Neither append nor read-write qualifies. Use DENY_IF for proved
+   * matches, or RESTRICT_ON_MATCH to review an uncertain match.
+   * May be unary, or join OWNER|FILE to a COMMAND_FILE_OPERAND declared
+   * as input by its policy. The paired form detects a command's own
+   * requested truncating setup of that same lexical pathname, before the
+   * invocation. With missing capture the review form is UNKNOWN and no
+   * proof-only match is made. Neither a successful open nor filesystem
+   * identity is established. */
+  SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
 } sg_effect_kind_t;
 
 typedef struct {

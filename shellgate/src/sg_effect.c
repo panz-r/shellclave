@@ -137,7 +137,8 @@ static bool node_kind(sg_effect_kind_t kind) {
 
 static bool output_open_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_OUTPUT_OPEN ||
-         kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+         kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND ||
+         kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
 }
 
 static bool graph_file_kind(sg_effect_kind_t kind) {
@@ -407,6 +408,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
+    return (r->action == SG_EFFECT_DENY_IF ||
+            r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+           (unary_effect_rule(r) ||
+            (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
+             valid_clause(&r->second)));
   if (output_open_kind(r->first.kind)) {
     if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
@@ -2320,6 +2328,12 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   return index->scope_proved_classes;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    output_input_join(const shell_dep_graph_t *graph,
+                      const sg_effect_rule_t *rule,
+                      const shell_dep_edge_t *edge, effect_file_key_t *open_key,
+                      command_subject_index_t *subjects, sg_error_t *error);
+
 /* A setup point and an explicit open are joint evidence. The conditional
  * finding is about that modeled setup, not guaranteed kernel execution. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -2334,6 +2348,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  bool truncate = clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
+  if (truncate && !graph->output_opens_captured) {
+    if (!proof_only)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               UINT32_MAX, UINT32_MAX);
+    return SG_OK;
+  }
   if (proof_only && (!phases || !graph->output_opens_captured))
     return SG_OK;
   index_setup_opens(graph, phases, opens);
@@ -2346,14 +2367,32 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (proof_only && !(scope_open_classes(graph, opens, clause) & classes))
       return SG_OK;
   }
+  uint8_t seen[SHELL_DEP_MAX_NODES];
+  if (truncate)
+    memset(seen, 0, graph->node_count);
   for (uint16_t j = 0; j < opens->count; ++j) {
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (nonappend && output_edge_appends(edge))
       continue;
-    fact_truth_t truth = cached_open_scope(graph, opens, clause, j);
-    if (opens->phase_truth[j] < truth)
-      truth = (fact_truth_t)opens->phase_truth[j];
+    fact_truth_t phase = (fact_truth_t)opens->phase_truth[j];
+    if (truncate) {
+      if (seen[edge->to])
+        continue;
+      seen[edge->to] = 1;
+      uint8_t mode = graph->nodes[edge->to].doc.path_open_mode;
+      if (mode != SHELL_DEP_PATH_OPEN_TRUNCATE) {
+        if (mode != SHELL_DEP_PATH_OPEN_NONE || output_edge_appends(edge))
+          continue;
+        phase = FACT_UNKNOWN;
+      }
+    }
+    effect_file_key_t open_key;
+    open_key.length = FILE_KEY_UNREAD;
+    fact_truth_t truth = cached_open_scope_key(
+        graph, opens, clause, j, step->rule.join ? &open_key : NULL);
+    if (phase < truth)
+      truth = phase;
     if (truth == FACT_NO || (truth == FACT_UNKNOWN && proof_only))
       continue;
     if (clause->owner_policy) {
@@ -2365,7 +2404,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
       if (subject < truth)
         truth = subject;
     }
-    consider(best, rank, step, truth, i, UINT32_MAX, edge->from, UINT32_MAX);
+    uint32_t second = UINT32_MAX;
+    if (step->rule.join && truth != FACT_NO &&
+        (!proof_only || truth == FACT_YES)) {
+      sg_error_t error = SG_OK;
+      fact_truth_t input = output_input_join(graph, &step->rule, edge,
+                                             &open_key, subjects, &error);
+      if (error != SG_OK)
+        return error;
+      if (input < truth)
+        truth = input;
+      second = edge->from;
+    }
+    consider(best, rank, step, truth, i, UINT32_MAX, edge->from, second);
     if (truth == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -3433,6 +3484,30 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   fact_truth_t subject =
       modeled_operand_subject(node, clause, fact.shape, error, subjects);
   return subject < path ? subject : path;
+}
+
+/* The open fixes the owner before operand selection. This is the same
+ * lexical FILE join used elsewhere, not a byte-route or filesystem test. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    output_input_join(const shell_dep_graph_t *graph,
+                      const sg_effect_rule_t *rule,
+                      const shell_dep_edge_t *edge, effect_file_key_t *open_key,
+                      command_subject_index_t *subjects, sg_error_t *error) {
+  operand_storage_t storage;
+  const shell_dep_doc_t *operand = NULL;
+  fact_truth_t selected =
+      selected_file_operand(graph, (uint8_t)edge->from, &rule->second, &storage,
+                            &operand, error, subjects);
+  if (selected == FACT_NO || !operand)
+    return selected;
+  effect_fact_t left = {.owner = edge->from,
+                        .document = &graph->nodes[edge->to].doc};
+  effect_fact_t right = {.owner = edge->from, .document = operand};
+  effect_file_key_t operand_key;
+  operand_key.length = FILE_KEY_UNREAD;
+  fact_truth_t same =
+      join_test(graph, rule->join, &left, &right, open_key, &operand_key);
+  return selected < same ? selected : same;
 }
 
 typedef struct {
