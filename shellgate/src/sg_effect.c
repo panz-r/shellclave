@@ -4592,6 +4592,91 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
+/* Match cleanup attempts by lookup only. An unresolved argument or
+ * unrelated path cannot stop an obligation for a captured lexical key. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    scoped_open_cleanup_witness(
+        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, const sg_effect_clause_t *clean,
+        cleanup_flow_index_t *exits, flow_schedule_cache_t *schedule,
+        open_route_stream_t *stream, command_subject_index_t *subjects,
+        uint16_t *edge_out) {
+  uint8_t stops[SHELL_FLOW_MAX_POINTS];
+  memset(stops, 0, flow->point_count);
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t key =
+        classified_route_key(graph, flow->points[at].owner, clean,
+                             &stream->keys, &storage, &error, subjects, false);
+    if (error != SG_OK)
+      return error;
+    if (key != ROUTE_KEY_UNRESOLVED)
+      stops[at] = key;
+  }
+  ensure_flow_schedule(flow, reached, schedule);
+  const shell_flow_reverse_t *reverse = NULL;
+  if (schedule->value.acyclic)
+    ensure_cleanup_exits(flow, exits);
+  else {
+    ensure_cleanup_reverse(flow, exits);
+    reverse = &exits->reverse;
+  }
+  uint16_t at = shell_flow_sparse_label_exit_bypass(
+      flow, &schedule->value, reverse, &exits->exit_points, stream->offsets,
+      stream->labels, stops, stream->keys.count);
+  *edge_out = at == SHELL_FLOW_NO_POINT ? UINT16_MAX : stream->edges[at];
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
+    eval_scoped_open_cleanup(const sg_effect_step_t *step,
+                             const shell_dep_graph_t *graph,
+                             const shell_flow_graph_t *flow,
+                             const shell_flow_command_index_t *commands,
+                             const shell_flow_point_set_t *reached,
+                             setup_open_index_t *opens,
+                             open_route_index_t *memo,
+                             cleanup_flow_index_t *exits,
+                             flow_schedule_cache_t *schedule, uint32_t *visits,
+                             sg_effect_result_t *best, int *rank,
+                             command_subject_index_t *subjects) {
+  if (!graph->output_opens_captured) {
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+             UINT32_MAX);
+    return SG_OK;
+  }
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  sg_error_t error = prepare_open_route_index(
+      graph, flow, commands, &step->rule.first, opens, subjects, memo, false);
+  if (error != SG_OK)
+    return error;
+  uint16_t edge = memo->stream.unproved;
+  if (edge == UINT16_MAX && memo->stream.count) {
+    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += flow->point_count;
+    const sg_effect_clause_t *clean = &step->rule.second;
+    if (!memo->cleanup || !equal_route_selector(memo->cleanup, clean)) {
+      error = scoped_open_cleanup_witness(graph, flow, commands, reached, clean,
+                                          exits, schedule, &memo->stream,
+                                          subjects, &memo->cleanup_witness);
+      if (error != SG_OK)
+        return error;
+      memo->cleanup = clean;
+    }
+    edge = memo->cleanup_witness;
+  }
+  if (edge != UINT16_MAX)
+    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
+             graph->edges[edge].from, UINT32_MAX);
+  return SG_OK;
+}
+
 /* For a fixed-target selector, or without a modeled route, only the
  * fact that an occurrence may match matters. No identity is interned. */
 static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
@@ -5933,13 +6018,19 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (queries & SG_FLOW_CLEANUP) {
-      if (output_open_kind(step->rule.first.kind))
-        error = eval_setup_cleanup(step, graph, modeled ? &flow : NULL,
-                                   modeled ? &commands : NULL, &cleanup_index,
-                                   &setup_opens, &setup_cleanup_memo, &visits,
-                                   &best, &rank, &subjects);
-      else if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
-               (modeled && !step->rule.first.path))
+      if (output_open_kind(step->rule.first.kind)) {
+        if (exact_output_scope(&step->rule.first))
+          error = eval_setup_cleanup(step, graph, modeled ? &flow : NULL,
+                                     modeled ? &commands : NULL, &cleanup_index,
+                                     &setup_opens, &setup_cleanup_memo, &visits,
+                                     &best, &rank, &subjects);
+        else
+          error = eval_scoped_open_cleanup(
+              step, graph, modeled ? &flow : NULL, modeled ? &commands : NULL,
+              &reached, &setup_opens, &open_attempts, &cleanup_index, &schedule,
+              &visits, &best, &rank, &subjects);
+      } else if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
+                 (modeled && !step->rule.first.path))
         error =
             eval_keyed_cleanup(step, graph, modeled ? &flow : NULL, &commands,
                                &reached, &cleanup_index, &schedule,
