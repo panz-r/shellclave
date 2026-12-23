@@ -3869,7 +3869,7 @@ static void lowered_scalar_argument_origin(void) {
   lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
                            "observe \"literal:${PRIVATE_LABEL#\\*}\"; observe "
                            "\"${PRIVATE_LABEL#*}\"; done",
-                           "PRIVATE_LABEL", 2u);
+                           "PRIVATE_LABEL", 3u);
   lowered_argument_origins(
       "for run in once; do PRIVATE_LABEL=same; TAG=local; "
       "observe \"${#PRIVATE_LABEL}:${TAG?required}:${TAG:0}\"; "
@@ -3964,6 +3964,14 @@ static void lowered_scalar_argument_origin(void) {
       "for ITEM in first \"${COPY#pre:}\"; do COPY=literal; "
       "observe \"${ITEM%:tail}\"; done; done",
       "PRIVATE_LABEL", 2u);
+  /* Byte mode gets the second byte from B; UTF-8 gets the entire character
+   * from A. The final field agrees, but B is not a must-copy origin. */
+  lowered_argument_origins("for run in once; do A='é'; B='é'; "
+                           "observe \"${A:0:1}${B:1:1}\"; done",
+                           "B", 0u);
+  lowered_argument_origins("for run in once; do A='é'; B='é'; "
+                           "observe \"${A:0:1}${B:1:1}\"; done",
+                           "A", 1u);
 }
 
 static void lowered_default_entry_origins(void) {

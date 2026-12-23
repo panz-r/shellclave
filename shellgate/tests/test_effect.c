@@ -14957,7 +14957,7 @@ static void test_lowered_scalar_copy_origin(void) {
   check_source_fields(gate,
                       "for run in one; do PRIVATE_LABEL=fixture; "
                       "origin_fixture \"literal:${PRIVATE_LABEL:1}\"; done",
-                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
   check_source_fields(
       gate,
       "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
@@ -14986,6 +14986,18 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in one; do PRIVATE_LABEL=aaa; "
                       "origin_fixture \"${PRIVATE_LABEL//a/}\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=pre:fixture; "
+                      "origin_fixture pre:\"${PRIVATE_LABEL#pre:}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture:old; "
+                      "origin_fixture \"${PRIVATE_LABEL%:old}:new\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=aba; "
+                      "origin_fixture x${PRIVATE_LABEL//a/}y; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
   CHECK(sg_gate_set_reject_mask(gate, slice_mask) == SG_OK);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;

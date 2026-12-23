@@ -2295,14 +2295,17 @@ static SHELL_NONNULL(1) scalar_origin_reads_t scalar_origin_composition_reads(
    * Do not compare bytes or run the transform in the origin analysis. */
   bool output = ops[position].value_kind == SHELL_SAIR_VALUE_EXACT &&
                 ops[position].value_len != 0;
+  uint32_t retained_fragments = ops[position].index;
   while (position && ops[position - 1u].kind == SHELL_SAIR_SCALAR_READ) {
     const shell_sair_operation_t *read = &ops[--position];
-    if (!read->detail ||
+    bool retained =
+        read->index && (retained_fragments & (1u << (read->index - 1u)));
+    if ((!read->detail && !retained) ||
         (read->detail == SHELL_SAIR_READ_COPY_IF_OUTPUT && !output))
       continue;
     uint64_t variable =
         shell_flow_scalar_origin_bit(index, read->value, read->value_len);
-    if (read->detail == SHELL_SAIR_READ_COPY ||
+    if (retained || read->detail == SHELL_SAIR_READ_COPY ||
         read->detail == SHELL_SAIR_READ_COPY_IF_OUTPUT)
       reads.copies |= variable;
     else if (read->detail == SHELL_SAIR_READ_COPY_IF_SET)
