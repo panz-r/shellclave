@@ -352,8 +352,9 @@ typedef enum {
    * field. Unsupported fragments and other dynamic origins stay unproved.
    * In completed bounded scalar lowering with exact argument evidence, the
    * shared assignment journal can also prove ancestry through ordinary
-   * double-quoted copies. An unmodeled write or origin does not prove
-   * independence. No runtime bytes or arbitrary value routes are inferred.
+   * double-quoted copies and literal compositions of those reads. An unmodeled
+   * write or origin does not prove independence. No runtime bytes or arbitrary
+   * value routes are inferred.
    */
   SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE. A declared direct invocation shape identifies the first

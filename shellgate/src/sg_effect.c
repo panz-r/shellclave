@@ -2999,6 +2999,7 @@ typedef enum {
   SOURCE_REFERENCE_NOT_CLASSIFIED,
   SOURCE_REFERENCE_OTHER,
   SOURCE_REFERENCE_MATCH,
+  SOURCE_REFERENCE_OVERFLOW,
 } source_reference_match_t;
 
 /* The cached classification belongs to the source occurrence, not a rule.
@@ -3031,9 +3032,7 @@ static SHELL_NONNULL(1, 2, 4) source_reference_match_t
     entry->checked |= ORIGIN_REFERENCES;
   }
   if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW)
-    return shell_word_quoted_scalar_uses(word, word_length, name, length)
-               ? SOURCE_REFERENCE_MATCH
-               : SOURCE_REFERENCE_OTHER;
+    return SOURCE_REFERENCE_OVERFLOW;
   const shell_word_reference_set_t *set = &entry->set;
   if (entry->status != SHELL_WORD_REFERENCES_COMPLETE || !set->count)
     return SOURCE_REFERENCE_NOT_CLASSIFIED;
@@ -3062,30 +3061,49 @@ static SHELL_NONNULL(1, 2, 3) bool scalar_origin_prepare(
   return true;
 }
 
-/* Only a complete set of ordinary scalar reads enters the copy model.
- * Cache the positive result once per parser word and occurrence, not per
- * protected spelling, logical selector or downstream byte route. */
-static SHELL_NONNULL(1, 2, 3, 5) bool inherited_source_reference(
+typedef struct {
+  const shell_flow_scalar_origin_index_t *index;
+  uint64_t names;
+} argument_origin_reads_t;
+
+static SHELL_NONNULL(1, 3) void argument_origin_read(const char *name,
+                                                     size_t length, void *ctx) {
+  argument_origin_reads_t *reads = ctx;
+  reads->names |= shell_flow_scalar_origin_bit(reads->index, name, length);
+}
+
+/* Every visit is to the same complete reference alphabet. Common short
+ * words use their existing spans; wide words use the canonical visitor once.
+ * Cache the projected union per source word and execution occurrence. */
+static SHELL_NONNULL(1, 2, 3, 6, 7) bool inherited_source_reference(
     const shell_flow_scalar_origin_index_t *index, origin_word_entry_t *entry,
-    const char *word, uint32_t ordinal, const sg_effect_clause_t *clause) {
-  if (entry->status != SHELL_WORD_REFERENCES_COMPLETE)
-    return false;
+    const char *word, size_t bytes, uint32_t ordinal,
+    const sg_effect_clause_t *clause, bool *modeled) {
   uint64_t protected_bit = shell_flow_scalar_origin_bit(
       index, clause->protected_parameter, clause->protected_parameter_length);
   if (!protected_bit)
     return false;
   if (!(entry->checked & ORIGIN_INHERITED)) {
-    uint64_t inherited = 0;
-    for (uint8_t i = 0; i < entry->set.count; ++i) {
-      shell_word_reference_span_t ref = entry->set.spans[i];
-      uint64_t variable =
-          shell_flow_scalar_origin_bit(index, word + ref.offset, ref.length);
-      if (variable)
-        inherited |= shell_flow_scalar_origin_before(index, variable, ordinal);
+    argument_origin_reads_t reads = {index, 0};
+    if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW) {
+      if (!shell_word_visit_quoted_references(word, bytes, argument_origin_read,
+                                              &reads))
+        return false;
+    } else {
+      for (uint8_t i = 0; i < entry->set.count; ++i) {
+        shell_word_reference_span_t ref = entry->set.spans[i];
+        argument_origin_read(word + ref.offset, ref.length, &reads);
+      }
+    }
+    uint64_t inherited = reads.names;
+    for (uint64_t names = reads.names; names; names &= names - 1u) {
+      uint64_t one = names & (UINT64_C(0) - names);
+      inherited |= shell_flow_scalar_origin_before(index, one, ordinal);
     }
     entry->inherited = inherited;
     entry->checked |= ORIGIN_INHERITED;
   }
+  *modeled = true;
   return (entry->inherited & protected_bit) != 0;
 }
 
@@ -3147,14 +3165,23 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
         clause->protected_parameter_length);
     if (reference == SOURCE_REFERENCE_MATCH)
       return FACT_NO;
-    if (reference == SOURCE_REFERENCE_OTHER) {
+    if (reference == SOURCE_REFERENCE_OTHER ||
+        reference == SOURCE_REFERENCE_OVERFLOW) {
       scalar_origin_context_t *origins = subjects->scalar_origins;
-      return origins && entry->status == SHELL_WORD_REFERENCES_COMPLETE &&
-                     scalar_origin_prepare(origins, subjects->graph, error) &&
-                     inherited_source_reference(&origins->index, entry, word,
-                                                node->execution_ordinal, clause)
-                 ? FACT_NO
-                 : FACT_UNKNOWN;
+      bool modeled = false;
+      if (origins && scalar_origin_prepare(origins, subjects->graph, error) &&
+          inherited_source_reference(&origins->index, entry, word, word_length,
+                                     node->execution_ordinal, clause, &modeled))
+        return FACT_NO;
+      /* An unindexed spelling can still be a direct reference in a wide
+       * word (or this source may have no lowered scalar history at all). */
+      if (!modeled && reference == SOURCE_REFERENCE_OVERFLOW &&
+          *error == SG_OK &&
+          shell_word_quoted_scalar_uses(word, word_length,
+                                        clause->protected_parameter,
+                                        clause->protected_parameter_length))
+        return FACT_NO;
+      return FACT_UNKNOWN;
     }
   }
   if (!(entry->checked & ORIGIN_LITERAL)) {

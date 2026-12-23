@@ -14899,6 +14899,46 @@ static void test_lowered_scalar_copy_origin(void) {
                       "if [[ x == y ]]; then COPY=\"$PRIVATE_LABEL\"; fi; "
                       "origin_fixture \"$COPY\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; TAG=local; "
+                      "COPY=\"$TAG:${PRIVATE_LABEL}\"; "
+                      "origin_fixture \"[$COPY]\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"${PRIVATE_LABEL:-fallback}\"; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t strict = rule;
+  strict.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=\"${PRIVATE_LABEL:-fallback}\"; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4915);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=\"$PRIVATE_LABEL\"; "
+      "for COPY in fixture; do origin_fixture \"$COPY\"; done; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=\"$PRIVATE_LABEL\"; "
+      "for other in fixture; do origin_fixture \"$COPY\"; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=\"$PRIVATE_LABEL\"; "
+      "A=a; B=b; C=c; D=d; E=e; F=f; G=g; H=h; "
+      "origin_fixture \"$A:$B:$C:$D:$E:$F:$G:$H:$COPY\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; COPY=fixture; "
+                      "A=a; B=b; C=c; D=d; E=e; F=f; G=g; H=h; "
+                      "origin_fixture \"$A:$B:$C:$D:$E:$F:$G:$H:$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
