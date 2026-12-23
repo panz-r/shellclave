@@ -108,12 +108,12 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertEqual(self.probe_result(source, "--status"), 2)
 
     def test_option_predicate(self):
-        # Qualify the shared set -o namespace against the reference shell,
-        # including build-dependent option availability. Unknown truth is
-        # intentional for every existing option, even with -p at startup.
+        # Only the executor's explicit set -o guarantees determine truth.
+        modeled = {"braceexpand", "interactive-comments", "noglob", "pipefail"}
         options = self.bash_result("set -o")
         self.assertEqual(options.returncode, 0)
         names = [line.split()[0] for line in options.stdout.decode().splitlines()]
+        self.assertTrue(modeled.issubset(names))
         self.assertIn("nounset", names)
         self.assertIn("privileged", names)
         for name in names:
@@ -121,9 +121,12 @@ class ConditionalCommands(unittest.TestCase):
                 source = f"[[ {negate}-o {shlex.quote(name)} ]]"
                 with self.subTest(source=source):
                     self.assertEqual(self.probe_result(source, "--status"), 0)
-                    self.assertEqual(self.probe_result(source), 0)
                     result = self.bash_result(source)
                     self.assertIn(result.returncode, (0, 1))
+                    expected = 0
+                    if name in modeled:
+                        expected = 2 if result.returncode == 0 else 1
+                    self.assertEqual(self.probe_result(source), expected)
                     self.assertFalse(result.stderr)
         # extglob is enabled by bash_result's startup arguments, but it is
         # a shopt name, not a set -o option. No glob or prefix matching occurs.

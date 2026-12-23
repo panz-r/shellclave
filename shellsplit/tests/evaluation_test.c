@@ -2781,6 +2781,18 @@ static void conditional_check_option_predicate(void) {
     shell_conditional_truth_t truth;
     bool reached, unresolved;
   } cases[] = {
+      {"[[ -o braceexpand ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true,
+       false},
+      {"[[ ! -o interactive-comments ]] && cat <reached",
+       SHELL_CONDITIONAL_FALSE, false, false},
+      {"[[ -o 'noglob' ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false,
+       false},
+      {"[[ -o pipefail && -o $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false, false},
+      {"[[ -o braceexpand || -o $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false, false},
+      {"[[ -o braceexpand && -o $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true, true},
       {"[[ -o nounset ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
        false},
       {"[[ -o nounset ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
@@ -2813,7 +2825,7 @@ static void conditional_check_option_predicate(void) {
   }
   conditional_parse(
       "if [[ -o pipefail ]]; then cat <left; else cat <right; fi");
-  CHECK(reads_file("left") && reads_file("right"));
+  CHECK(!reads_file("left") && reads_file("right"));
   conditional_parse("if [[ -o extglob ]]; then cat <left; else cat <right; fi");
   CHECK(!reads_file("left") && reads_file("right"));
 

@@ -219,7 +219,7 @@ static const struct {
     {"[[ x > y ]]", 0},
     {"[[ -o nounset ]]", 0},
     {"[[ ! -o privileged ]]", 0},
-    {"[[ -o 'pipe'fail ]]", 0},
+    {"[[ -o 'pipe'fail ]]", 1},
     {"[[ -o does_not_exist ]]", 1},
     {"[[ ! -o does_not_exist ]]", 2},
     {"[[ -o '' ]]", 1},

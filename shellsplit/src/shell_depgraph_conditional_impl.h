@@ -209,7 +209,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   bool truth = false;
   bool known = qualified && shell_conditional_evaluate(
                                 ctx->context->cmd, primary, operation->values,
-                                &truth, SHELL_BASH_OPTION_UNSPECIFIED);
+                                &truth, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
   shell_test_set_condition_result(ctx->program, operation->index, known, truth);
   if (shell_source_scratch_exhausted())
     return SHELL_DEP_ETRUNC;
