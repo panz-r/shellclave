@@ -5900,7 +5900,7 @@ static void quiet_option_routes(void) {
   literal_builtin_route("shopt", "shopt -q -- -o", SHELL_DEP_RETURN_FAILURE, 1,
                         0, false, true);
   literal_builtin_route("shopt", "shopt -q -o braceexpand",
-                        SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("shopt", "shopt -q globasciiranges",
                         SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
   literal_builtin_route("shopt", "shopt -q nocasematch globasciiranges",

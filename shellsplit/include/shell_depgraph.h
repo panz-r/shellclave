@@ -1822,7 +1822,8 @@ void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
  * `SHELLOPTS`, and declines imported shell functions that could shadow a
  * modelled builtin such as `exec`. An equivalent launcher must establish the
  * same option and command-lookup state before source validation, including
- * nocasematch, pipefail, noglob, nullglob and failglob disabled, no startup
+ * nocasematch, pipefail, noglob, nullglob and failglob disabled, braceexpand
+ * and interactive-comments enabled, no startup
  * aliases or traps, no disabled
  * or shadowed modelled builtins, and a frozen `POSIXLY_CORRECT`, `BASH_COMPAT`,
  * `BASH_XTRACEFD`, and `LC_ALL`. A runtime-expanded command word is

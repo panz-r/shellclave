@@ -12877,7 +12877,7 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (status != DEP_STATUS_EITHER || !dep_token_static_equals(target, "shopt"))
     return status;
   bool options = true, quiet = false, set_namespace = false;
-  bool has_name = false, any_failing = false;
+  bool any_unknown = false, any_failing = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12907,7 +12907,6 @@ static SHELL_NONNULL(1, 2) uint8_t
       continue;
     }
     options = false;
-    has_name = true;
     if (!any_failing) {
       shell_bash_option_state_t state =
           word.length > DEP_WORD_HEAD
@@ -12916,6 +12915,7 @@ static SHELL_NONNULL(1, 2) uint8_t
                                         SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
       any_failing =
           state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
+      any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
     }
   }
   if (!quiet)
@@ -12923,7 +12923,7 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (any_failing)
     return DEP_STATUS_MAY_FAIL;
   /* A quiet query with no names has no output and no failing operand. */
-  return has_name ? DEP_STATUS_EITHER : DEP_STATUS_MAY_SUCCEED;
+  return any_unknown ? DEP_STATUS_EITHER : DEP_STATUS_MAY_SUCCEED;
 }
 
 typedef struct {

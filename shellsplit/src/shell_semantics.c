@@ -274,7 +274,7 @@ static const struct {
 } set_options[] = {
     {"posix", 0, SHELL_BASH_OPTION_UNKNOWN},
     {"allexport", 'a', SHELL_BASH_OPTION_UNKNOWN},
-    {"braceexpand", 'B', SHELL_BASH_OPTION_UNKNOWN},
+    {"braceexpand", 'B', SHELL_BASH_OPTION_ON},
     {"emacs", 0, SHELL_BASH_OPTION_UNKNOWN},
     {"errexit", 'e', SHELL_BASH_OPTION_UNKNOWN},
     {"errtrace", 'E', SHELL_BASH_OPTION_UNKNOWN},
@@ -283,7 +283,7 @@ static const struct {
     {"histexpand", 'H', SHELL_BASH_OPTION_UNKNOWN},
     {"history", 0, SHELL_BASH_OPTION_UNKNOWN},
     {"ignoreeof", 0, SHELL_BASH_OPTION_UNKNOWN},
-    {"interactive-comments", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"interactive-comments", 0, SHELL_BASH_OPTION_ON},
     {"keyword", 'k', SHELL_BASH_OPTION_UNKNOWN},
     {"monitor", 'm', SHELL_BASH_OPTION_UNKNOWN},
     {"noclobber", 'C', SHELL_BASH_OPTION_UNKNOWN},
