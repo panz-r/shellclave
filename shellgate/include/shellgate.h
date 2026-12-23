@@ -395,6 +395,12 @@ typedef enum {
    * than maximum_processes. This is a configured numeric bound, not a count
    * of running processes or a result from the live kernel. */
   SG_EFFECT_COMMAND_NPROC_SOFT_LIMIT,
+  /* Unary REQUIRE. In an admitted invocation, require a nonempty ASCII
+   * decimal operand in [minimum_decimal, maximum_decimal], inclusive.
+   * Leading zeroes are allowed. Signs, suffixes, and missing or unresolved
+   * values are unproved. The operand model may strip a declared prefix.
+   * Units and interpretation belong to the policy, not the evaluator. */
+  SG_EFFECT_COMMAND_DECIMAL_IN_RANGE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -504,6 +510,7 @@ typedef struct {
     const char *argument_marker;
     /* Inclusive field-count bounds for WORD_FIELDS. Zero is a count. */
     size_t minimum_fields;
+    size_t minimum_decimal;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
      * may be empty. No shell quotation is applied. */
@@ -519,6 +526,7 @@ typedef struct {
     size_t argument_marker_length;
     /* SIZE_MAX means no upper bound for WORD_FIELDS. */
     size_t maximum_fields;
+    size_t maximum_decimal;
     size_t environment_assignment_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,

@@ -90,7 +90,13 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
-         kind == SG_EFFECT_COMMAND_WORD_FIELDS;
+         kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
+         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
+}
+
+static bool numeric_argv_bounds(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
+         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
 }
 
 static bool operand_kind(sg_effect_kind_t kind) {
@@ -349,6 +355,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                : (c->path ? valid_path(c->path, c->path_length)
                           : !c->path_length);
   }
+  if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
+    return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
+           !c->operand_model->no_file.length;
   if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
@@ -909,8 +918,7 @@ static SHELL_NONNULL(1) uint16_t
  * against the plan byte count before allocation. */
 static SHELL_NONNULL(1, 2) size_t
     compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
-  size_t text =
-      clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS ? 0 : clause->path_length;
+  size_t text = numeric_argv_bounds(clause->kind) ? 0 : clause->path_length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -932,7 +940,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     c->operand_model = model;
   }
-  if (c->kind != SG_EFFECT_COMMAND_WORD_FIELDS && c->path) {
+  if (!numeric_argv_bounds(c->kind) && c->path) {
     memcpy(*next_text, c->path, c->path_length);
     c->path = *next_text;
     *next_text += c->path_length;
@@ -1928,29 +1936,57 @@ static SHELL_NONNULL(1, 2, 3) bool modeled_operand_bytes(
   return true;
 }
 
-/* A destination is an exact static operand, not a document or network
- * effect. A missing operand/prefix cannot discharge the requirement. */
-static fact_truth_t destination_requirement(const shell_dep_node_t *node,
-                                            const sg_effect_clause_t *c,
-                                            operand_storage_t *storage,
-                                            sg_error_t *error,
-                                            command_subject_index_t *subjects) {
+/* Keep validating the spelling even after exceeding the upper bound.
+ * A huge integer is a known mismatch; an integer prefix with junk is not. */
+static SHELL_NONNULL(1) fact_truth_t
+    decimal_interval(const char *digits, size_t length, size_t low,
+                     size_t high) {
+  size_t value = 0, cutoff = high / 10u, last = high % 10u;
+  bool above = false;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned digit = (unsigned char)digits[i] - (unsigned)'0';
+    if (digit > 9u)
+      return FACT_UNKNOWN;
+    if (!above) {
+      above = value > cutoff || (value == cutoff && digit > last);
+      if (!above)
+        value = value * 10u + digit;
+    }
+  }
+  return above || value < low ? FACT_NO : FACT_YES;
+}
+
+/* Compare one certified operand. Neither a destination string nor a
+ * numeric interval implies the external command actually obeys it. */
+static fact_truth_t
+modeled_value_requirement(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *c,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
   const sg_effect_operand_model_t *model = c->operand_model;
-  const char *word = storage->data;
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
                             &selection, (sg_effect_operand_bytes_t){0}, error,
                             subjects, false))
     return FACT_NO;
   size_t length;
-  bool known = modeled_operand_bytes(model, word, &selection, &length);
-  if (known && length == c->destination_length &&
-      !memcmp(word + model->operand_prefix.length, c->destination, length))
+  fact_truth_t proof = FACT_UNKNOWN;
+  if (modeled_operand_bytes(model, storage->data, &selection, &length)) {
+    const char *value = storage->data + model->operand_prefix.length;
+    if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
+      proof = decimal_interval(value, length, c->minimum_decimal,
+                               c->maximum_decimal);
+    else
+      proof = length == c->destination_length &&
+                      !memcmp(value, c->destination, length)
+                  ? FACT_YES
+                  : FACT_NO;
+  }
+  if (proof == FACT_YES)
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
-  return operand_requirement_violation(node, c, selection.shape,
-                                       known ? FACT_NO : FACT_UNKNOWN, error,
+  return operand_requirement_violation(node, c, selection.shape, proof, error,
                                        subjects);
 }
 
@@ -3090,6 +3126,9 @@ static SHELL_NONNULL(1,
                                     a->protected_parameter_length},
         (sg_effect_operand_bytes_t){b->protected_parameter,
                                     b->protected_parameter_length});
+  if (a->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
+    return a->minimum_decimal == b->minimum_decimal &&
+           a->maximum_decimal == b->maximum_decimal;
   if (a->kind == SG_EFFECT_COMMAND_WORD_FIELDS)
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields;
@@ -3117,6 +3156,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_LAST_SETTING_IS:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
+      break;
+    case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
+      value = modeled_value_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
       value = source_fields_requirement(node, clause, storage, error, subjects);
@@ -3260,10 +3302,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
             ? requirement_test(graph, clause, owner, &error, subjects)
         : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
                                                  &storage, &error, subjects)
-        : destination
-            ? destination_requirement(node, clause, &storage, &error, subjects)
-            : file_requirement(graph, clause, owner, &storage, &error, subjects,
-                               file_cache);
+        : destination   ? modeled_value_requirement(node, clause, &storage,
+                                                    &error, subjects)
+                      : file_requirement(graph, clause, owner, &storage, &error,
+                                         subjects, file_cache);
     if (error != SG_OK)
       return error;
     consider(best, rank, step, violation, edge, UINT32_MAX, owner,
