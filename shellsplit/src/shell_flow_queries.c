@@ -2,6 +2,7 @@
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_budget_internal.h"
 #include "shell_umask_internal.h"
+#include "shell_word_internal.h"
 
 #include "shell_bits_internal.h"
 
@@ -1068,12 +1069,50 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
   }
 }
 
+/* Only retained, certified one-name exports reach this projection.
+ * Values are decoded once and at most half the intern table can be full. */
+static SHELL_NONNULL(1, 4, 5) uint8_t
+    flow_env_declare_literal(const shell_dep_cmd_t *cmd, uint32_t i,
+                             size_t name_length,
+                             shell_flow_env_value_index_t *out,
+                             uint8_t table[256]) {
+  size_t start = name_length + 1u;
+  char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
+  size_t length;
+  if (!shell_word_write_assignment_literal(cmd->tokens[i] + start,
+                                           cmd->token_lens[i] - start, bytes,
+                                           sizeof bytes, &length))
+    return SHELL_FLOW_ENV_PRESENT;
+  uint32_t hash = UINT32_C(2166136261);
+  for (size_t j = 0; j < length; ++j)
+    hash = (hash ^ (unsigned char)bytes[j]) * UINT32_C(16777619);
+  uint8_t pos = (uint8_t)(hash ^ (hash >> 16));
+  for (; table[pos]; ++pos) {
+    unsigned id = table[pos] - FLOW_ENV_EXACT;
+    if (out->length[id] == length &&
+        !memcmp(out->values + out->offset[id], bytes, length))
+      return table[pos];
+  }
+  if (length > SHELL_FLOW_ENV_VALUE_BYTES - out->used)
+    return SHELL_FLOW_ENV_PRESENT;
+  unsigned id = out->value_count++;
+  out->offset[id] = out->used;
+  out->length[id] = (uint16_t)length;
+  memcpy(out->values + out->used, bytes, length);
+  out->used += (uint16_t)length;
+  return table[pos] = (uint8_t)(id + FLOW_ENV_EXACT);
+}
+
 static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, const char *name, size_t length,
-    uint8_t *launch) {
+    uint8_t *launch, shell_flow_env_value_index_t *exact) {
+  uint8_t table[256];
+  if (exact)
+    memset(table, 0, sizeof table);
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
@@ -1089,12 +1128,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     uint16_t operation = effect & ~SHELL_DEP_ENV_NAME_BITS;
     if (!operation || (effect & SHELL_DEP_ENV_NAME_BITS) != length)
       continue;
-    const char *defined =
-        cmd->tokens[shell_dep_env_operand_index(cmd, operation)];
-    if (!memcmp(defined, name, length))
-      actions[owner] = operation == SHELL_DEP_ENV_EXPORT
-                           ? SHELL_FLOW_ENV_PRESENT
-                           : SHELL_FLOW_ENV_ABSENT;
+    uint32_t operand = shell_dep_env_operand_index(cmd, operation);
+    if (memcmp(cmd->tokens[operand], name, length))
+      continue;
+    actions[owner] = operation == SHELL_DEP_ENV_EXPORT ? SHELL_FLOW_ENV_PRESENT
+                                                       : SHELL_FLOW_ENV_ABSENT;
+    if (exact && operation == SHELL_DEP_ENV_EXPORT)
+      export_operand[owner] = (uint8_t)operand;
   }
 
   memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
@@ -1102,9 +1142,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
     uint8_t action = actions[owner];
-    if (action == SHELL_FLOW_ENV_PRESENT || action == SHELL_FLOW_ENV_ABSENT) {
-      generates = true;
+    if (!action || action == SHELL_FLOW_ENV_UNKNOWN)
+      continue;
+    generates = true;
+    if (!exact)
       break;
+    /* Only a reachable raw success consumes the bounded literal pool.
+     * The invocation still kills prior proof on a failure-only path. */
+    if (action == SHELL_FLOW_ENV_PRESENT) {
+      const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+      actions[owner] = flow_env_declare_literal(cmd, export_operand[owner],
+                                                length, exact, table);
     }
   }
   if (!generates)
@@ -1139,7 +1187,7 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const char *name, size_t length,
                                 shell_flow_env_index_t *out) {
   flow_env_index_build(dep, graph, commands, order, NULL, name, length,
-                       out->launch);
+                       out->launch, NULL);
 }
 
 void shell_flow_env_index_build_scheduled(
@@ -1151,7 +1199,7 @@ void shell_flow_env_index_build_scheduled(
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, out->launch);
+                       name, length, out->launch, NULL);
 }
 
 void shell_flow_env_value_index_build(
@@ -1165,7 +1213,7 @@ void shell_flow_env_value_index_build(
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, out->launch);
+                       name, length, out->launch, out);
 }
 
 shell_flow_env_presence_t
