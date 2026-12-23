@@ -8078,6 +8078,43 @@ static void test_inherited_process_soft_limit(void) {
         4882);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4882);
 
+  /* A symbolic update is uncertain only for its own resource. A
+   * potentially multi-operation invocation still invalidates all. */
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "ulimit -S -u 512 && { ulimit -S -n hard; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -u 512 && { ulimit -S -t unlimited || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -u 512 && { ulimit -S -n 40 -u 513; worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4882);
+
+  CHECK(sg_gate_set_effect_rules(gate, limits, 3) == SG_OK);
+  static const char *setters[] = {"ulimit -S -u 512", "ulimit -S -n 64",
+                                  "ulimit -S -t 7"};
+  for (unsigned first = 0; first < 3; ++first) {
+    for (unsigned second = 0; second < 3; ++second) {
+      if (first == second)
+        continue;
+      char source[128];
+      int len = snprintf(source, sizeof source, "%s && %s && %s && worker",
+                         setters[first], setters[second],
+                         setters[3u - first - second]);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+    }
+  }
+  check(gate, "ulimit -S -n 64 && ulimit -S -t 7 && worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4882);
+  check(gate, "ulimit -S -u 512 && ulimit -S -t 7 && worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4883);
+  check(gate, "ulimit -S -u 512 && ulimit -S -n 64 && worker",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4884);
+  check(gate,
+        "ulimit -S -u 512 && ulimit -S -n 128 && ulimit -S -t 7 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4883);
+  sg_effect_rule_t invalid = limits[0];
+  invalid.first.maximum_processes = UINT32_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
