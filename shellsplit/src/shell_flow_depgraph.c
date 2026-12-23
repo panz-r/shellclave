@@ -22,7 +22,8 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
           node->cmd.status_builtin_return || node->cmd.status_search_return ||
           (node->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ||
           node->cmd.status_umask != SHELL_DEP_UMASK_NONE ||
-          node->cmd.status_cpu_soft_limit != SHELL_DEP_CPU_LIMIT_NONE ||
+          node->cmd.status_cpu_soft_limit != SHELL_DEP_SOFT_LIMIT_NONE ||
+          node->cmd.status_nofile_soft_limit != SHELL_DEP_SOFT_LIMIT_NONE ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
            node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
          !node->cmd.backgrounded &&

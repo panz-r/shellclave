@@ -72,14 +72,18 @@ typedef enum {
   SHELL_DEP_LAUNCH_OUTPUT_ALL = (1u << 3) - 1u,
 } shell_dep_launch_output_relation_t;
 
-/* CPU soft-limit transfer on the admitted caller-shell invocation.
- * A finite value is seconds plus one, established only on raw success.
+/* Soft-limit transfer on the admitted caller-shell invocation.
+ * A finite value is the CPU time in seconds or the descriptor count,
+ * plus one, established only on raw success.
  * Zero leaves the limit unchanged. Opaque mutations are unknown even on
  * raw failure (an unsupported multi-operation setter may partially apply).
  */
-#define SHELL_DEP_CPU_LIMIT_NONE UINT32_C(0)
-#define SHELL_DEP_CPU_LIMIT_UNKNOWN UINT32_MAX
-#define SHELL_DEP_CPU_LIMIT_MAX_SECONDS (UINT32_MAX - UINT32_C(2))
+#define SHELL_DEP_SOFT_LIMIT_NONE UINT32_C(0)
+#define SHELL_DEP_SOFT_LIMIT_UNKNOWN UINT32_MAX
+#define SHELL_DEP_SOFT_LIMIT_MAX (UINT32_MAX - UINT32_C(2))
+#define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE
+#define SHELL_DEP_CPU_LIMIT_UNKNOWN SHELL_DEP_SOFT_LIMIT_UNKNOWN
+#define SHELL_DEP_CPU_LIMIT_MAX_SECONDS SHELL_DEP_SOFT_LIMIT_MAX
 
 #define SHELL_DEP_MAX_NODES 128
 #define SHELL_DEP_MAX_EDGES 256
@@ -803,7 +807,9 @@ typedef struct {
   /* Applies to the current shell, not its isolated children. Imported and
    * lowered owners carry no transition into the enclosing analysis unit. */
   uint32_t status_umask;
-  uint32_t status_cpu_soft_limit; /* SHELL_DEP_CPU_LIMIT_* encoding. */
+  uint32_t
+      status_cpu_soft_limit; /* Seconds, SHELL_DEP_SOFT_LIMIT_* encoding. */
+  uint32_t status_nofile_soft_limit; /* Descriptor limit, same encoding. */
   /* Only the opt-in abstract predicate entry APIs sets these fields. Each
    * bit indexes tokens[] (not an expanded or synthetic argv). Both masks
    * are disjoint, exclude bit zero, and establish exactly one argument:
