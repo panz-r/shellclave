@@ -13714,6 +13714,34 @@ static void test_declared_helper_output_scope(void) {
   check(gate, "delegate_fixture --run publish_fixture --emit stage/../live",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4890);
 
+  const char caller_redirect[] =
+      "delegate_fixture --run publish_fixture --emit stage/a >caller.log";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, caller_redirect, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  sg_effect_result_t caller = check_with_limits(
+      gate, caller_redirect, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4891);
+  CHECK(caller.first_edge < graph.edge_count);
+  CHECK(graph.edges[caller.first_edge].type == SHELL_EDGE_FD_OPEN &&
+        graph.edges[caller.first_edge].from == caller.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4891);
+
+  field_resolution_t fields = {.argv = "8:stage/ok,8:stage/id,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char expanded[] =
+      "delegate_fixture --run publish_fixture --emit $fields";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW && fields.calls == 1);
+  fields.argv = "8:stage/ok,11:outside/bad,";
+  check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_MATCH, 4890);
+  CHECK(fields.calls == 2);
+  free(buffer);
+
   sg_gate_free(gate);
   st_policy_free(outputs);
   st_policy_free(helper);
