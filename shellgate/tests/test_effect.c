@@ -9470,6 +9470,71 @@ static void test_scoped_open_verification(void) {
        ++j)
     check_with_limits(gate, aliases_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4827);
+
+  const char *raw_covered[] = {"! verify_token a || : >a",
+                               "verify_token a || verify_token a && : >a"};
+  for (size_t j = 0; j < sizeof raw_covered / sizeof *raw_covered; ++j)
+    check_with_limits(gate, raw_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *raw_unproved[] = {"! verify_token a && : >a",
+                                "verify_token a; : >a",
+                                "verify_token a || : >a"};
+  for (size_t j = 0; j < sizeof raw_unproved / sizeof *raw_unproved; ++j)
+    check_with_limits(gate, raw_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4827);
+
+  const char *routes_covered[] = {
+      "if probe; then verify_token a && : >a; else verify_token b && : >b; fi",
+      "if probe; then verify_token a; else verify_token ./a; fi && : >a"};
+  for (size_t j = 0; j < sizeof routes_covered / sizeof *routes_covered; ++j)
+    check_with_limits(gate, routes_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *routes_unproved[] = {
+      "if probe; then verify_token a; else verify_token b; fi && : >a",
+      "if probe; then verify_token a && : >b; else verify_token b && : >a; fi"};
+  for (size_t j = 0; j < sizeof routes_unproved / sizeof *routes_unproved; ++j)
+    check_with_limits(gate, routes_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4827);
+
+  const char *own_setup_covered[] = {"verify_token a && verify_token a >a",
+                                     "verify_token a && { probe; } >a"};
+  for (size_t j = 0; j < sizeof own_setup_covered / sizeof *own_setup_covered;
+       ++j)
+    check_with_limits(gate, own_setup_covered[j], &limits, SG_EFFECT_NO_MATCH,
+                      0, 0);
+
+  const char *own_setup_unproved[] = {"verify_token a >a",
+                                      "{ verify_token a; } >a",
+                                      "if verify_token a; then :; fi >a"};
+  for (size_t j = 0; j < sizeof own_setup_unproved / sizeof *own_setup_unproved;
+       ++j)
+    check_with_limits(gate, own_setup_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4827);
+
+  const char *fail_covered[] = {"verify_token a <config && : >a",
+                                "verify_token a && : >a <config"};
+  for (size_t j = 0; j < sizeof fail_covered / sizeof *fail_covered; ++j)
+    check_with_limits(gate, fail_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *fail_unproved[] = {"verify_token a <config || : >a",
+                                 "verify_token a <config; : >a"};
+  for (size_t j = 0; j < sizeof fail_unproved / sizeof *fail_unproved; ++j)
+    check_with_limits(gate, fail_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4827);
+
+  const char *journal_covered[] = {
+      "verify_token a && verify_token b && : >a >b 1>&-",
+      "verify_token a && : &>a"};
+  for (size_t j = 0; j < sizeof journal_covered / sizeof *journal_covered; ++j)
+    check_with_limits(gate, journal_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *journal_unproved[] = {"verify_token b && : >a >b", ": >a 1>&-"};
+  for (size_t j = 0; j < sizeof journal_unproved / sizeof *journal_unproved;
+       ++j)
+    check_with_limits(gate, journal_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4827);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);
