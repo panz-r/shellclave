@@ -707,9 +707,11 @@ typedef struct {
  * stays live, unchanged along with dep, until this index is retired. Storage
  * must not overlap. The journal already represents selected branches and
  * reached iterations in execution order; this is not a join across unresolved
- * control flow. Only exact ordinary double-quoted copies establish an
- * inherited name. Other writes clear the positive evidence, not the
- * possibility of other origins. No reparse or runtime value comparison. */
+ * control flow. Only exact ordinary double-quoted copies and literal
+ * compositions of those reads establish inherited names. Other writes clear
+ * positive evidence, not the possibility of other origins. This inspects
+ * recorded assignment spans, without reparsing the script or comparing
+ * runtime values. */
 void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                     shell_flow_scalar_origin_event_t *events,
                                     shell_flow_scalar_origin_index_t *out)

@@ -36,3 +36,17 @@ check_fields("<literal><pre:fixture><>" [=[
   label=fixture; erase=; set -- -- "$erase" literal "pre:${label}" ""
   shift 2; printf '<%s>' "$@"
 ]=])
+
+# Fixed scalar-copy fixtures use equal final bytes for unrelated assignments
+# and preserve an earlier copy across writes to its source.
+check_fields("<before:fixture><fixture>" [=[
+  ROOT=fixture; COPY="before:$ROOT"; ROOT=changed
+  printf '<%s>' "$COPY" fixture
+]=])
+check_fields("<first:fixture><second:fresh>" [=[
+  ROOT=fixture; COPY="$ROOT"
+  for turn in first second; do
+    if [[ $turn == second ]]; then COPY=fresh; fi
+    printf '<%s>' "$turn:$COPY"
+  done
+]=])

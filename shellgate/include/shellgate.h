@@ -450,7 +450,7 @@ typedef enum {
    * Any proved reference violates the requirement; an unknown word does
    * not hide another word's proof. Erased words contribute no fields.
    * With the diagnostic pipe join, the shape declares the whole suffix
-   * relevant to diagnostics. Neither form infers transitive value flow. */
+   * relevant to diagnostics. The same bounded scalar copy proof applies. */
   SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER,
 } sg_effect_kind_t;
 

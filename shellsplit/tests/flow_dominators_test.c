@@ -3608,6 +3608,51 @@ static void lowered_scalar_history(void) {
   free(events);
 }
 
+static void lowered_scalar_history_entry(void) {
+  static const char source[] =
+      "for run in first second; do FIRST=\"$ROOT_BYTES\"; "
+      "if [[ \"$run\" == second ]]; then FIRST=fixture; fi; "
+      "SECOND=\"[$FIRST]\"; observe \"$SECOND\"; done";
+  static const shell_dep_entry_scalar_t entry = {
+      .name = "ROOT_BYTES",
+      .value = "fixture",
+      .name_len = sizeof("ROOT_BYTES") - 1u,
+      .value_len = sizeof("fixture") - 1u,
+  };
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  CHECK(shell_dep_graph_parse_with_entry_scalars(source, sizeof source - 1u,
+                                                 "/project", &limits, &entry, 1,
+                                                 &graph) == SHELL_DEP_OK);
+  CHECK(graph.sair_source && graph.scalar_assignment_count);
+  shell_flow_scalar_origin_event_t *events =
+      malloc(graph.scalar_assignment_count * sizeof(*events));
+  CHECK(events);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t root =
+      shell_flow_scalar_origin_bit(&index, entry.name, entry.name_len);
+  uint64_t first = shell_flow_scalar_origin_bit(&index, "FIRST", 5u);
+  uint64_t second = shell_flow_scalar_origin_bit(&index, "SECOND", 6u);
+  CHECK(root && first && second);
+  CHECK(!shell_flow_scalar_origin_before(&index, root, UINT32_MAX));
+  unsigned count = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+        node->cmd.token_lens[0] != 7 ||
+        memcmp(node->cmd.tokens[0], "observe", 7))
+      continue;
+    uint64_t observed = shell_flow_scalar_origin_before(
+        &index, second, node->execution_ordinal);
+    CHECK(observed == (count ? first : first | root));
+    ++count;
+  }
+  CHECK(count == 2);
+  free(events);
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9029,6 +9074,7 @@ int main(void) {
   compact_routes();
   command_phase_index();
   lowered_scalar_history();
+  lowered_scalar_history_entry();
   owner_phase_projection();
   exit_bitmap_boundary();
   sparse_exit_no_seed();

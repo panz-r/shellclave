@@ -2272,24 +2272,44 @@ static SHELL_NONNULL(1, 3) void scalar_origin_name(
   index->sorted[pos] = (uint8_t)variable;
 }
 
+typedef struct {
+  const shell_flow_scalar_origin_index_t *index;
+  uint64_t names;
+} scalar_origin_reads_t;
+
+static SHELL_NONNULL(1, 3) void scalar_origin_read(const char *name,
+                                                   size_t length, void *ctx) {
+  scalar_origin_reads_t *reads = ctx;
+  reads->names |= shell_flow_scalar_origin_bit(reads->index, name, length);
+}
+
 /* The journal's assignment operation also represents a for binding.
- * Only an explicit ordinary assignment with the canonical copy spelling
- * is admitted here, never a loop header or an arbitrary value composition. */
+ * Require an explicit contiguous LHS and a quoted RHS in the shared
+ * ordinary-reference alphabet. Partial output from an opaque RHS does
+ * not establish positive provenance. */
 static SHELL_NONNULL(1, 2, 3) uint64_t
-    scalar_origin_copy_source(const shell_flow_scalar_origin_index_t *index,
-                              const shell_sair_operation_t *op,
-                              const shell_dep_scalar_assignment_t *event) {
+    scalar_origin_copy_sources(const shell_flow_scalar_origin_index_t *index,
+                               const shell_sair_operation_t *op,
+                               const shell_dep_scalar_assignment_t *event) {
   const char *text = index->dep->sair_source + op->source_offset;
   uint32_t lhs = event->name_len;
   if (op->source_length <= lhs || text[lhs] != '=' ||
       memcmp(text, event->name, lhs))
     return 0;
+  const char *rhs = text + lhs + 1u;
+  size_t bytes = op->source_length - lhs - 1u;
+  if (bytes < 4u || rhs[0] != '"' || rhs[bytes - 1u] != '"' ||
+      !memchr(rhs, '$', bytes))
+    return 0;
   const char *name;
   size_t length;
-  if (!shell_word_quoted_named_parameter(
-          text + lhs + 1u, op->source_length - lhs - 1u, &name, &length))
-    return 0;
-  return shell_flow_scalar_origin_bit(index, name, length);
+  if (shell_word_quoted_named_parameter(rhs, bytes, &name, &length))
+    return shell_flow_scalar_origin_bit(index, name, length);
+  scalar_origin_reads_t reads = {index, 0};
+  return shell_word_visit_quoted_references(rhs, bytes, scalar_origin_read,
+                                            &reads)
+             ? reads.names
+             : 0;
 }
 
 void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
@@ -2324,8 +2344,10 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     const shell_dep_scalar_assignment_t *event =
         &dep->scalar_assignments[op->index];
     unsigned v = event->variable_index;
-    uint64_t copy = scalar_origin_copy_source(out, op, event);
-    uint64_t inherited = copy ? copy | current[shell_ctz64(copy)] : 0;
+    uint64_t direct = scalar_origin_copy_sources(out, op, event);
+    uint64_t inherited = direct;
+    for (uint64_t left = direct; left; left &= left - 1u)
+      inherited |= current[shell_ctz64(left)];
     current[v] = inherited;
     events[next[v]++] = (shell_flow_scalar_origin_event_t){
         .inherited = inherited, .assignment = (uint16_t)op->index};
