@@ -7974,6 +7974,87 @@ static void test_captured_file_freshness(void) {
        j < sizeof failed_setup_unproved / sizeof *failed_setup_unproved; ++j)
     check_with_limits(gate, failed_setup_unproved[j], &limits,
                       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+
+  const char *routes_covered[] = {
+      ("if probe; then assemble artifact && submit artifact; else : >artifact "
+       "1>&-; fi"),
+      "assemble artifact && { false && : >artifact 1>&-; submit artifact; }",
+      "assemble artifact && { submit artifact; : >artifact 1>&-; }"};
+  for (size_t j = 0; j < sizeof routes_covered / sizeof *routes_covered; ++j)
+    check_with_limits(gate, routes_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *routes_unproved[] = {"assemble artifact && { if probe; then : "
+                                   ">artifact 1>&-; fi; submit artifact; }"};
+  for (size_t j = 0; j < sizeof routes_unproved / sizeof *routes_unproved; ++j)
+    check_with_limits(gate, routes_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char *compound_covered[] = {
+      "assemble artifact && { submit artifact; } >receipt",
+      "{ assemble artifact && submit artifact; } >artifact"};
+  for (size_t j = 0; j < sizeof compound_covered / sizeof *compound_covered;
+       ++j)
+    check_with_limits(gate, compound_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *compound_unproved[] = {
+      "assemble artifact && { submit artifact; } >artifact",
+      "assemble artifact && if true; then submit artifact; fi >artifact"};
+  for (size_t j = 0; j < sizeof compound_unproved / sizeof *compound_unproved;
+       ++j)
+    check_with_limits(gate, compound_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char *lexical_covered[] = {
+      "assemble artifact && { : >artifact-old 1>&-; submit artifact; }",
+      "assemble artifact && { : <artifact; submit artifact; }"};
+  for (size_t j = 0; j < sizeof lexical_covered / sizeof *lexical_covered; ++j)
+    check_with_limits(gate, lexical_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *lexical_unproved[] = {
+      "assemble artifact && { : >/project/./artifact 1>&-; submit artifact; }"};
+  for (size_t j = 0; j < sizeof lexical_unproved / sizeof *lexical_unproved;
+       ++j)
+    check_with_limits(gate, lexical_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char *dynamic_covered[] = {"assemble artifact && submit unrelated",
+                                   "false && submit artifact"};
+  for (size_t j = 0; j < sizeof dynamic_covered / sizeof *dynamic_covered; ++j)
+    check_with_limits(gate, dynamic_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *dynamic_unproved[] = {
+      "assemble artifact && submit \"$target\"",
+      "assemble artifact && { : >\"$target\"; submit artifact; }"};
+  for (size_t j = 0; j < sizeof dynamic_unproved / sizeof *dynamic_unproved;
+       ++j)
+    check_with_limits(gate, dynamic_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4822);
+
+  const char retained[] = "assemble artifact && submit artifact";
+  sg_effect_result_t missing_capture;
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &missing_capture) == SG_OK);
+  CHECK(missing_capture.status == SG_EFFECT_UNKNOWN &&
+        missing_capture.rule_id == 4822 &&
+        missing_capture.first_owner < graph.node_count);
+  const char no_consumer[] = "assemble artifact && submit unrelated";
+  CHECK(shell_dep_graph_parse(no_consumer, sizeof no_consumer - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &missing_capture) == SG_OK &&
+        missing_capture.status == SG_EFFECT_NO_MATCH);
+  sg_effect_rule_t legacy = rule;
+  legacy.action = SG_EFFECT_REQUIRE_FRESH_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &legacy, 1) == SG_OK);
+  check(gate, retained, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);
