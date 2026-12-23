@@ -8937,6 +8937,51 @@ static void test_scoped_open_cleanup(void) {
        ++j)
     check_with_limits(gate, ordering_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4826);
+
+  const char *failure_covered[] = {
+      ": >a >b <input; clear_token a; clear_token b"};
+  for (size_t j = 0; j < sizeof failure_covered / sizeof *failure_covered; ++j)
+    check_with_limits(gate, failure_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *failure_unproved[] = {
+      ": >a >b <input && { clear_token a; clear_token b; }",
+      ": >a >b; clear_token a; clear_token b <input"};
+  for (size_t j = 0; j < sizeof failure_unproved / sizeof *failure_unproved;
+       ++j)
+    check_with_limits(gate, failure_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
+
+  const char *compound_covered[] = {
+      "{ :; } >a >b; clear_token a; clear_token b",
+      ": >a >b; clear_token a; clear_token b; exec /app/worker"};
+  for (size_t j = 0; j < sizeof compound_covered / sizeof *compound_covered;
+       ++j)
+    check_with_limits(gate, compound_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *compound_unproved[] = {
+      "{ exit 0; } >a >b; clear_token a; clear_token b",
+      ": >a >b; clear_token a; exec /app/worker || clear_token b"};
+  for (size_t j = 0; j < sizeof compound_unproved / sizeof *compound_unproved;
+       ++j)
+    check_with_limits(gate, compound_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
+
+  const char *descriptors_covered[] = {
+      ": &>a >b 2>&-; clear_token a; clear_token b",
+      ": 3>a 1>&3-; clear_token a"};
+  for (size_t j = 0;
+       j < sizeof descriptors_covered / sizeof *descriptors_covered; ++j)
+    check_with_limits(gate, descriptors_covered[j], &limits, SG_EFFECT_NO_MATCH,
+                      0, 0);
+
+  const char *descriptors_unproved[] = {": &>a >b 2>&-; clear_token b",
+                                        ": >a 1>&-; clear_token b"};
+  for (size_t j = 0;
+       j < sizeof descriptors_unproved / sizeof *descriptors_unproved; ++j)
+    check_with_limits(gate, descriptors_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);

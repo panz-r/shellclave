@@ -210,4 +210,8 @@ check_return(0 FALSE "if false; then : >scope-skipped; else : >scope-reached >sc
 # in an exclusive branch only the chosen pair is observable.
 check_return(0 FALSE "if true; then : >budget-distinct-a >budget-distinct-b; else : >budget-distinct-c >budget-distinct-d; fi; [[ -e budget-distinct-a && -e budget-distinct-b && ! -e budget-distinct-c && ! -e budget-distinct-d ]]")
 check_return(0 FALSE "printf old >budget-distinct-shared; : >budget-distinct-shared >./budget-distinct-shared; [[ -e budget-distinct-shared && ! -s budget-distinct-shared ]]")
+
+# A later setup failure can leave more than one earlier target present.
+check_return(0 TRUE ": >scoped-clean-a >scoped-clean-b >missing-dir/scoped-clean; [[ -e scoped-clean-a && -e scoped-clean-b ]]")
+check_return(0 FALSE "if false; then : >scoped-clean-absent; else : >scoped-clean-present; fi; [[ ! -e scoped-clean-absent && -e scoped-clean-present ]]")
 file(REMOVE_RECURSE "${fixture}")
