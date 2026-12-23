@@ -7876,6 +7876,14 @@ static void test_fixed_builtin_prior_success(void) {
   check(gate,
         "[[ x == x ]] | test -e present -o -n fallback <fixture || deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "[[ x == x ]] | command -- test -e present && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- test -e present | [[ x == x ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "! [[ x == x ]] | command -- test -e present && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "[[ x == x ]] | command -- test -e present <fixture || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "false | [[ a == a ]] && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
   check(gate, "true | [[ a != a ]] || deploy", SG_EFFECT_NO_MATCH, 0, 0);
