@@ -7934,6 +7934,78 @@ static void test_output_open_attempt_limit(void) {
   for (size_t j = 0; j < sizeof fd_unproved / sizeof *fd_unproved; ++j)
     check_with_limits(gate, fd_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4823);
+
+  const char *path_covered[] = {": >log >logger", ": >logs/log >log",
+                                ": <log >log"};
+  for (size_t j = 0; j < sizeof path_covered / sizeof *path_covered; ++j)
+    check_with_limits(gate, path_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *path_unproved[] = {": >./log >/project/log",
+                                 ": >log; : >/project/./log"};
+  for (size_t j = 0; j < sizeof path_unproved / sizeof *path_unproved; ++j)
+    check_with_limits(gate, path_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+
+  const char *group_covered[] = {"{ :; :; } >log",
+                                 "if probe; then :; else :; fi >log"};
+  for (size_t j = 0; j < sizeof group_covered / sizeof *group_covered; ++j)
+    check_with_limits(gate, group_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *group_unproved[] = {"{ : >log; } >log",
+                                  "if probe; then : >log; else :; fi >log"};
+  for (size_t j = 0; j < sizeof group_unproved / sizeof *group_unproved; ++j)
+    check_with_limits(gate, group_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+
+  const char *setup_covered[] = {": >log <file", ": >log <file || : >receipt"};
+  for (size_t j = 0; j < sizeof setup_covered / sizeof *setup_covered; ++j)
+    check_with_limits(gate, setup_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *setup_unproved[] = {": >log <file || : >log",
+                                  ": >log <file; : >log"};
+  for (size_t j = 0; j < sizeof setup_unproved / sizeof *setup_unproved; ++j)
+    check_with_limits(gate, setup_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+
+  const char *unreachable_covered[] = {"exit 0; : >log >log",
+                                       ": >log; true || : >log"};
+  for (size_t j = 0;
+       j < sizeof unreachable_covered / sizeof *unreachable_covered; ++j)
+    check_with_limits(gate, unreachable_covered[j], &limits, SG_EFFECT_NO_MATCH,
+                      0, 0);
+
+  const char *unreachable_unproved[] = {": >log || : >log", ": >log && : >log"};
+  for (size_t j = 0;
+       j < sizeof unreachable_unproved / sizeof *unreachable_unproved; ++j)
+    check_with_limits(gate, unreachable_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+
+  for (uint8_t cap = 1; cap <= SG_EFFECT_MAX_ATTEMPTS; ++cap) {
+    sg_effect_rule_t bounded = rule;
+    bounded.max_attempts = cap;
+    CHECK(sg_gate_set_effect_rules(gate, &bounded, 1) == SG_OK);
+    char source[128] = ":";
+    for (unsigned j = 0; j < cap; ++j)
+      strcat(source, " >log");
+    check_with_limits(gate, source, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+    strcat(source, " >log");
+    check_with_limits(gate, source, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                      4823);
+  }
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t bounded = rule;
+  bounded.max_attempts = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then : >log >log; else : >log >log; fi; : >log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then : >log >log; else : >log; fi; : >log >log",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4823);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
