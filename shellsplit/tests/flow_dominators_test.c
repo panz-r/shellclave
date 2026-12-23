@@ -6013,6 +6013,16 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("test", "builtin test ready <fixture || next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("test", "test 01 -eq +1", SHELL_DEP_RETURN_SUCCESS, 1,
+                        0, true, false);
+  literal_builtin_route("[", "[ -10 -lt -2 ]", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("test", "test 0 -ne -0", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("test", "test 9 -ge 9", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("test", "test 2 -gt 3", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
 }
 
 static void quiet_option_admission(void) {
@@ -6088,6 +6098,7 @@ static void fixed_builtin_skips(void) {
 
 static void fixed_return_omissions(void) {
   static const char *const scripts[] = {
+      "test '3x' -eq 3",
       ("test -o braceexpand -a -o braceexpand -a -o braceexpand -a -o "
        "braceexpand -a -o braceexpand -a -o braceexpand"),
       "test -o braceexpand -a -o nounset",
