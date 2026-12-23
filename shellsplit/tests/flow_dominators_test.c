@@ -5941,6 +5941,18 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("shopt", "shopt -q -o braceexpand nounset",
                         SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
+  literal_builtin_route("test", "test -o braceexpand", SHELL_DEP_RETURN_SUCCESS,
+                        1, 0, true, false);
+  literal_builtin_route("test", "test -o pipefail", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  literal_builtin_route("[", "[ -o interactive-comments ]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test -o nounset", SHELL_DEP_RETURN_UNPROVED, 1,
+                        0, true, true);
+  literal_builtin_route("test", "test -o ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("test", "test -o nullglob", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
 }
 
 static void quiet_option_admission(void) {

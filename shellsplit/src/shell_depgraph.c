@@ -12927,6 +12927,17 @@ static SHELL_NONNULL(1, 2) uint8_t
   return any_unknown ? DEP_STATUS_EITHER : DEP_STATUS_MAY_SUCCEED;
 }
 
+static inline bool dep_builtin_is_test(shell_source_builtin_kind_t kind) {
+  return kind == SHELL_SOURCE_BUILTIN_TEST ||
+         kind == SHELL_SOURCE_BUILTIN_BRACKET;
+}
+
+static uint8_t dep_option_builtin_status(unsigned option_result) {
+  return option_result == SHELL_TEST_TRUE    ? DEP_STATUS_MAY_SUCCEED
+         : option_result == SHELL_TEST_FALSE ? DEP_STATUS_MAY_FAIL
+                                             : DEP_STATUS_EITHER;
+}
+
 typedef struct {
   bool percent, other, invalid_conversion, precision, length_modifier;
   bool literal_escape;
@@ -35556,6 +35567,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         effective_builtin ? dep_static_builtin_argv_status(
                                 effective_builtin, tokens, effective_command)
                           : DEP_STATUS_EITHER;
+    shell_test_program_t *builtin_test = NULL;
+    if (effective_builtin && !dynamic_command &&
+        dep_builtin_is_test(shell_source_static_builtin_kind(
+            effective_builtin->start, effective_builtin->len))) {
+      builtin_test =
+          dep_test_program(&route_workspace->tests, effective_builtin->start);
+      locals->command_resume.builtin_status = dep_option_builtin_status(
+          shell_test_static_option_result(builtin_test));
+    }
     locals->command_resume.search_external =
         effective_builtin &&
         dep_search_external_target(effective_wrapper, effective_builtin);
@@ -35931,19 +35951,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * literal expression need not request a descriptor snapshot at all.
      * Dispatch is already established here; reuse it without rescanning argv.
      */
-    if (effective_builtin && !dynamic_command) {
-      shell_source_builtin_kind_t kind = shell_source_static_builtin_kind(
-          effective_builtin->start, effective_builtin->len);
-      if (kind == SHELL_SOURCE_BUILTIN_TEST ||
-          kind == SHELL_SOURCE_BUILTIN_BRACKET) {
-        assignment_source->test =
-            dep_test_program(&route_workspace->tests, effective_builtin->start);
-        size_t count = 0;
-        for (uint32_t i = effective_command + 1; i < tokens->count; ++i) {
-          if (dep_skip_nonargument(tokens, &i))
-            continue;
-          assignment_source->test->words[count++].token = i;
-        }
+    if (builtin_test) {
+      assignment_source->test = builtin_test;
+      size_t count = 0;
+      for (uint32_t i = effective_command + 1; i < tokens->count; ++i) {
+        if (dep_skip_nonargument(tokens, &i))
+          continue;
+        builtin_test->words[count++].token = i;
       }
     }
     bool command_word_active = dep_owner_phase_active(
@@ -46269,6 +46283,10 @@ static SHELL_NONNULL(1, 3) bool dep_validation_borrow_argv(
   return true;
 }
 
+/* Replay static test argv in a bounded retained source operation. */
+static SHELL_NONNULL(1) unsigned dep_retained_test_option_result(
+    const shell_dep_cmd_t *owner);
+
 /* Validate this positive certificate only at the retained-graph boundary.
  * Wrapper coherence is checked by the existing effective-target validator. */
 static SHELL_NONNULL(1) bool dep_validation_builtin_return(
@@ -46288,7 +46306,10 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   if (!target.start || !target.len)
     return false;
   uint8_t status;
-  if (dep_token_static_equals(&target, "shopt")) {
+  if (dep_builtin_is_test(
+          shell_source_static_builtin_kind(target.start, target.len))) {
+    status = dep_option_builtin_status(dep_retained_test_option_result(cmd));
+  } else if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
     if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
       return false;
@@ -46789,6 +46810,15 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
   return prepared;
+}
+
+static SHELL_NONNULL(1) unsigned dep_retained_test_option_result(
+    const shell_dep_cmd_t *owner) {
+  unsigned result = 0;
+  return dep_prepare_retained_test(owner, owner->effective_command_token, NULL,
+                                   &result)
+             ? result
+             : 0;
 }
 
 static void
