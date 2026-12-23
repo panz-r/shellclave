@@ -15079,6 +15079,58 @@ static void test_dynamic_for_list_origin(void) {
       "case one in one) COPY=same;& two) COPY=\"$PRIVATE_LABEL\";; esac; "
       "for ITEM in \"$COPY\"; do origin_fixture \"$ITEM\"; done; done",
       buffer, bytes, SG_EFFECT_MATCH, 4917);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "for ITEM in $COPY; do origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4917);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "for ITEM in \"prefix:${COPY}\"; do origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4917);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "for ITEM in \"${COPY:-fallback}\"; do origin_fixture \"$ITEM\"; done; "
+      "done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "for COPY in first \"$COPY\"; do "
+      "origin_fixture \"$COPY\"; COPY=same; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4917);
+  sg_effect_rule_t diagnostic = rule;
+  diagnostic.id = 4918;
+  diagnostic.action = SG_EFFECT_REQUIRE;
+  diagnostic.join = SG_EFFECT_JOIN_OWNER;
+  diagnostic.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
+  diagnostic.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PIPE_STDERR_TO_STDIN, .peer_policy = sink};
+  CHECK(sg_gate_set_effect_rules(gate, &diagnostic, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=same; "
+                      "for ITEM in \"$PRIVATE_LABEL\"; do "
+                      "origin_fixture \"$ITEM\" |& observe_fixture; done; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4918);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=same; "
+                      "for ITEM in \"$PRIVATE_LABEL\"; do "
+                      "origin_fixture \"$ITEM\" | observe_fixture; done; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=same; "
+                      "for ITEM in same \"$PRIVATE_LABEL\"; do "
+                      "origin_fixture \"$ITEM\"; break; done; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=same; "
+                      "for ITEM in same \"$PRIVATE_LABEL\"; do "
+                      "origin_fixture \"$ITEM\"; done; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4917);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);

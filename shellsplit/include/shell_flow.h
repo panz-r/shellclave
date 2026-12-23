@@ -707,12 +707,13 @@ typedef struct {
 /* Build from the successful, unchanged SAIR graph with at least one scalar
  * assignment. events holds scalar_assignment_count caller-owned entries and
  * stays live, unchanged along with dep, until this index is retired. Storage
- * must not overlap. Storage is linear in reached assignments, with fixed
- * variable-sized scratch and no journal-sized auxiliary table. The journal
+ * must not overlap. Storage is linear in reached assignments, with bounded
+ * per-variable scratch and no journal-sized auxiliary table. The journal
  * already represents selected branches and reached iterations in execution
- * order; this is not a join across unresolved
- * control flow. Only exact ordinary double-quoted copies and literal
- * compositions of those reads establish inherited names. Other writes clear
+ * order; this is not a join across unresolved control flow. Exact ordinary
+ * double-quoted copies and literal compositions of those reads establish
+ * inherited names. A linked one-field for-list observation can also inherit
+ * from a whole bare parameter. Other writes clear
  * positive evidence, not the possibility of other origins. This inspects
  * recorded assignment spans, without reparsing the script or comparing
  * runtime values. */

@@ -2302,6 +2302,19 @@ static SHELL_NONNULL(1, 2) uint64_t
              : 0;
 }
 
+/* A linked list observation already certifies exactly one field. That
+ * evidence admits a whole bare parameter here, not in an argv word or an
+ * arbitrary expression. The binder consumes the recorded field unchanged. */
+static SHELL_NONNULL(1, 2) uint64_t scalar_origin_snapshot_sources(
+    const shell_flow_scalar_origin_index_t *index, const char *word,
+    size_t bytes) {
+  const char *name;
+  size_t length;
+  if (shell_word_bare_named_parameter(word, bytes, &name, &length))
+    return shell_flow_scalar_origin_bit(index, name, length);
+  return scalar_origin_word_sources(index, word, bytes);
+}
+
 /* Only a contiguous explicit LHS identifies an assignment RHS. A for
  * binding's source is recorded separately at its earlier list snapshot. */
 static SHELL_NONNULL(1, 2, 3) uint64_t
@@ -2363,7 +2376,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
   for (uint32_t i = 0; remaining; ++i) {
     const shell_sair_operation_t *op = &dep->sair_operations[i];
     if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->detail) {
-      uint64_t direct = scalar_origin_word_sources(
+      uint64_t direct = scalar_origin_snapshot_sources(
           out, dep->sair_source + op->source_offset, op->source_length);
       events[op->detail - 1u].inherited = scalar_origin_expand(direct, current);
       continue;
