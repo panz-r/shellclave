@@ -62,6 +62,9 @@ typedef struct {
   /* Owned scalar snapshot with reserved, not yet published argv framing.
    * The payload is immutable; only the unused frame bytes may be written. */
   bool loop_frame_reserved : 1;
+  /* Exact composition fragment bits; not a property of the payload.
+   * Raw payload aliases must not copy this occurrence-local certificate. */
+  uint16_t retained_fragments;
   /* Private SAIR one-field abstract value. Zero for all concrete/resolver
    * values. If nonzero, resolved is false and byte spans are NULL/zero. */
   shell_dep_scalar_fact_kind_t abstract_kind;

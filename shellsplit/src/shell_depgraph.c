@@ -25956,6 +25956,7 @@ typedef struct {
   size_t match_offsets[DEP_LOOP_WORD_MATCH_LIMIT];
   size_t match_lengths[DEP_LOOP_WORD_MATCH_LIMIT];
   size_t match_count, count, payload;
+  uint16_t retained_fragments;
   bool case_word;
 } dep_loop_composition_t;
 
@@ -28289,6 +28290,33 @@ static SHELL_NONNULL(1, 3, 4) bool dep_arithmetic_lookup(const char *name,
   return true;
 }
 
+/* No literal bytes or other expansions can contribute to these placements.
+ * The fragment scanner already established the quote state and extent. */
+static SHELL_NONNULL(1, 2) bool dep_sair_whole_fragment(
+    const dep_token_t *word, const shell_word_fragment_view_t *fragment) {
+  return (!fragment->quote && fragment->start == 0 &&
+          fragment->after == word->len) ||
+         (fragment->quote == '"' && fragment->start == 1u &&
+          fragment->after + 1u == word->len && word->start[0] == '"' &&
+          word->start[word->len - 1u] == '"');
+}
+
+/* This mask describes fragments of one accepted word, not its binding
+ * bytes. A whole removal-only fragment already has the output-length proof. */
+static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_can_retain(
+    const dep_token_t *word, const shell_word_fragment_view_t *fragment,
+    const dep_loop_parameter_t *parameter) {
+  return fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+         (parameter->op == 'S' || parameter->op == '#' ||
+          parameter->op == '%' ||
+          (parameter->op == 'R' &&
+           !parameter->replacement.replacement_length)) &&
+         !dep_sair_whole_fragment(word, fragment);
+}
+
+_Static_assert(DEP_LOOP_WORD_FRAGMENT_LIMIT <= 16,
+               "retained fragments fit a word's compact mask");
+
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_plan_scalar_composition_mode_impl(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
@@ -28298,6 +28326,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   plan->payload = 0;
   plan->count = 0;
   plan->match_count = 0;
+  plan->retained_fragments = 0;
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
   if (!dep_for_word_tilde_is_inert(word))
@@ -28477,6 +28506,16 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
             return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                  : SHELL_DEP_EPARSE;
         }
+        /* Derive the certificate from selected scalar bytes, not total
+         * payload. Replacement already knows how many input bytes it removed.
+         * Branch-category plans must not introduce witness-specific evidence.
+         */
+        if (slot != UINT8_MAX &&
+            dep_sair_fragment_can_retain(word, &parameter, &selection) &&
+            (replacement
+                 ? selected_length > plan->replacements[plan->count].removed
+                 : selection.op != 'R' && selected_length != 0))
+          plan->retained_fragments |= (uint16_t)(1u << plan->count);
         /* A literal operand may contain field separators. Check it directly
          * so the cache never borrows a temporary validator source copy. */
         if (!case_word && !quote && default_ifs && selected &&
@@ -28793,6 +28832,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_word_locale_plans(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     bool default_ifs, bool case_word, dep_loop_composition_t *plan,
     shell_test_locale_values_t *values) {
+  uint16_t retained_in_both = UINT16_MAX;
   for (unsigned mode = 0; mode < 2; ++mode) {
     if (dep_for_plan_scalar_composition_mode(
             word, variables, default_ifs, case_word, plan,
@@ -28806,7 +28846,9 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_word_locale_plans(
                                     &out) != SHELL_DEP_OK)
       return false;
     values->lengths[mode] = (uint16_t)plan->payload;
+    retained_in_both &= plan->retained_fragments;
   }
+  plan->retained_fragments = retained_in_both;
   return !shell_source_work_exhausted();
 }
 
@@ -29100,9 +29142,12 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     return status;
   /* All feasible tuples have the same complete field. Reuse an exact plan
    * for that output, with original binding identities. */
-  return dep_for_plan_categories(
+  status = dep_for_plan_categories(
       word, variables, &axes, first, default_ifs, case_word, plan,
       values.locale_paired ? DEP_WORD_BYTES : DEP_WORD_INVARIANT);
+  /* Common complete bytes do not establish which fragment supplied them. */
+  plan->retained_fragments = 0;
+  return status;
 }
 
 static dep_loop_recent_argument_t *
@@ -29187,11 +29232,13 @@ static SHELL_NONNULL(1, 2, 7) shell_dep_error_t
         1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
     if (!entry)
       return dep_composition_status(SHELL_DEP_EWORKSPACE);
-    *entry = (shell_dep_word_value_t){.count = 1,
-                                      .first = plan.values[0],
-                                      .first_length = plan.payload,
-                                      .resolved = true,
-                                      .dynamic = true};
+    *entry =
+        (shell_dep_word_value_t){.count = 1,
+                                 .first = plan.values[0],
+                                 .first_length = plan.payload,
+                                 .retained_fragments = plan.retained_fragments,
+                                 .resolved = true,
+                                 .dynamic = true};
     dep_loop_remember_argument(cache, word, default_ifs, plan.count,
                                plan.identities, plan.slots, entry);
     status = dep_composition_status(SHELL_DEP_OK);
@@ -29265,6 +29312,7 @@ static SHELL_NONNULL(1, 2, 7) shell_dep_error_t
     if (require_frame)
       entry->loop_plain = dep_for_measure_display(entry);
   }
+  entry->retained_fragments = plan.retained_fragments;
   dep_loop_remember_argument(cache, word, default_ifs, plan.count,
                              plan.identities, plan.slots, entry);
   status = dep_composition_status(SHELL_DEP_OK);
@@ -29329,6 +29377,23 @@ bool shellsplit_test_composed_emission_contract(void) {
  * Prepare complete keys and values before linking them into the cache.
  * The enclosing graph lowering still aborts on failure. Standalone iteration
  * preparation can pass NULL for the cache. */
+/* A byte-cache hit may supply the frame, never another occurrence's
+ * certificate. Share the immutable frame and its classification even when a
+ * different word requires a different descriptor for the same payload. */
+static SHELL_NONNULL(1) const shell_dep_word_value_t
+    *dep_for_word_with_retention(const shell_dep_word_value_t *framed,
+                                 uint16_t retained_fragments) {
+  if (framed->retained_fragments == retained_fragments)
+    return framed;
+  shell_dep_word_value_t *word = shell_source_scratch_take_array(
+      1, sizeof(*word), _Alignof(shell_dep_word_value_t));
+  if (!word)
+    return NULL;
+  *word = *framed;
+  word->retained_fragments = retained_fragments;
+  return word;
+}
+
 static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_for_resolve_argument_field_mode(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
@@ -29369,8 +29434,6 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
          * Upgrade that result without rerunning its scalar transformations. */
         if (require_frame && !entry->value->netargv) {
           const shell_dep_word_value_t *raw = entry->value;
-          /* Use the same span key as the ordinary single-parameter path.
-           * Another alias may already have framed these exact bytes. */
           dep_loop_word_lookup_t lookup = {
               .key = {.span_identity = (uintptr_t)raw->first,
                       .span_length = raw->first_length},
@@ -29382,8 +29445,12 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
           if (resource != SHELL_DEP_OK)
             return resource;
           if (probe.match && cache->words[probe.match - 1].value->netargv) {
-            entry->value = cache->words[probe.match - 1].value;
-            *value = entry->value;
+            const shell_dep_word_value_t *framed = dep_for_word_with_retention(
+                cache->words[probe.match - 1].value, raw->retained_fragments);
+            if (!framed)
+              return dep_composition_status(SHELL_DEP_EWORKSPACE);
+            entry->value = framed;
+            *value = framed;
             return SHELL_DEP_OK;
           }
           size_t mark = shell_source_scratch_mark();
@@ -29400,6 +29467,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                 dep_for_allocate_word_record(raw->first_length, framed, &bytes);
             if (status == SHELL_DEP_OK) {
               memcpy(bytes, raw->first, raw->first_length);
+              framed->retained_fragments = raw->retained_fragments;
               framed->loop_plain = dep_for_measure_display(framed);
             }
           }
@@ -29516,6 +29584,9 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                              : dep_for_binding_is_inert(
                                    variables->character_bounds, binding)))
           return dep_composition_status(SHELL_DEP_EPARSE);
+        cached = dep_for_word_with_retention(cached, 0);
+        if (!cached)
+          return dep_composition_status(SHELL_DEP_EWORKSPACE);
         dep_loop_remember_argument(cache, word, default_ifs, 1, &identity,
                                    &slot, cached);
         resource = dep_composition_status(SHELL_DEP_OK);
@@ -29564,6 +29635,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     if (require_frame)
       entry->loop_plain = dep_for_measure_display(entry);
   }
+  /* Borrowing a binding's payload is not re-evaluating its RHS. */
+  entry->retained_fragments = 0;
   dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
                              entry);
   error = dep_composition_status(SHELL_DEP_OK);
@@ -38411,17 +38484,6 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   if (shell_arithmetic_analyze(word->start + start, length).supported)
     return true;
   return dep_arithmetic_operand(word->start + start, length, parameter);
-}
-
-/* No literal bytes or other expansions can contribute to these placements.
- * The fragment scanner already established the quote state and extent. */
-static SHELL_NONNULL(1, 2) bool dep_sair_whole_fragment(
-    const dep_token_t *word, const shell_word_fragment_view_t *fragment) {
-  return (!fragment->quote && fragment->start == 0 &&
-          fragment->after == word->len) ||
-         (fragment->quote == '"' && fragment->start == 1u &&
-          fragment->after + 1u == word->len && word->start[0] == '"' &&
-          word->start[word->len - 1u] == '"');
 }
 
 static SHELL_NONNULL(1, 2, 3) uint32_t
