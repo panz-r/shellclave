@@ -8487,9 +8487,91 @@ static void sparse_occurrence_second_bank(void) {
             &graph, &schedule, offsets, labels, 2) == SHELL_FLOW_NO_POINT);
 }
 
+/* Track each concrete set separately; do not use the budget summaries or
+ * condense SCCs. Record the first crossing on every explored route. */
+static void sparse_distinct_product_oracle(void) {
+  enum { POINTS = 24, KEYS = 5, MASKS = 1u << KEYS, OBS = POINTS * 4 };
+  uint32_t state = UINT32_C(0xb6430aa9);
+  unsigned cyclic = 0, acyclic = 0;
+  for (unsigned sample = 0; sample < 2000; ++sample) {
+    shell_flow_graph_t graph = {.point_count =
+                                    1u + next_random(&state) % POINTS};
+    uint16_t n = graph.point_count;
+    uint16_t offsets[POINTS + 1u] = {0};
+    uint8_t labels[OBS];
+    for (uint16_t at = 0; at < n; ++at) {
+      uint16_t end = offsets[at];
+      unsigned observations = next_random(&state) % 5u;
+      for (unsigned k = 0; k < observations; ++k)
+        labels[end++] = (uint8_t)(next_random(&state) % (KEYS + 1u));
+      offsets[at + 1u] = end;
+      unsigned lo = sample % 2u ? 0u : (unsigned)at + 1u;
+      unsigned count = lo < n ? next_random(&state) % 3u : 0;
+      for (unsigned k = 0; k < count; ++k) {
+        uint16_t to = (uint16_t)(lo + next_random(&state) % (n - lo));
+        shell_flow_point_t *point = &graph.points[at];
+        if (!k || point->successor[0] != to)
+          point->successor[point->successor_count++] = to;
+      }
+    }
+    uint16_t start = (uint16_t)(next_random(&state) % n);
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_forward_index(&graph, start, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    cyclic += !schedule.acyclic;
+    acyclic += schedule.acyclic;
+    for (uint8_t cap = 1; cap <= 2; ++cap) {
+      struct pair {
+        uint16_t at;
+        uint8_t mask;
+      };
+      struct pair queue[POINTS * MASKS] = {{start, 0}};
+      bool seen[POINTS][MASKS] = {{false}}, witnesses[OBS] = {false};
+      seen[start][0] = true;
+      unsigned queued = 1;
+      for (unsigned k = 0; k < queued; ++k) {
+        uint16_t at = queue[k].at;
+        unsigned mask = queue[k].mask;
+        bool crossing = false;
+        for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j) {
+          if (labels[j])
+            mask |= 1u << (labels[j] - 1u);
+          unsigned count = 0;
+          for (unsigned bits = mask; bits; bits &= bits - 1u)
+            ++count;
+          if (count > cap) {
+            witnesses[j] = crossing = true;
+            break;
+          }
+        }
+        if (crossing)
+          continue;
+        const shell_flow_point_t *point = &graph.points[at];
+        for (uint8_t j = 0; j < point->successor_count; ++j) {
+          uint16_t to = point->successor[j];
+          if (!seen[to][mask]) {
+            seen[to][mask] = true;
+            queue[queued++] = (struct pair){to, (uint8_t)mask};
+          }
+        }
+      }
+      bool any = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        any |= witnesses[j];
+      uint16_t got = shell_flow_sparse_distinct_limit(&graph, &schedule, start,
+                                                      offsets, labels, cap);
+      CHECK(got == SHELL_FLOW_NO_POINT ? !any
+                                       : got < offsets[n] && witnesses[got]);
+    }
+  }
+  CHECK(acyclic >= 1000 && cyclic >= 100);
+}
+
 int main(void) {
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
+  sparse_distinct_product_oracle();
   bounded_occurrence_second_bank();
   bounded_occurrence_disconnected();
   bounded_occurrence_cycles();
