@@ -8896,6 +8896,47 @@ static void test_scoped_open_cleanup(void) {
       &graph.nodes[graph.edges[hit.first_edge].to].doc;
   CHECK(offending->path_len == 1u && offending->path[0] == 'b');
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4826);
+
+  const char *aliases_covered[] = {
+      ": >a >./a; clear_token /project/a",
+      ": >/elsewhere/a >a; clear_token /elsewhere/a; clear_token ./a"};
+  for (size_t j = 0; j < sizeof aliases_covered / sizeof *aliases_covered; ++j)
+    check_with_limits(gate, aliases_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *aliases_unproved[] = {
+      ": >/elsewhere/a >a; clear_token /project/a", ": >a; clear_token aa"};
+  for (size_t j = 0; j < sizeof aliases_unproved / sizeof *aliases_unproved;
+       ++j)
+    check_with_limits(gate, aliases_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
+
+  const char *branch_covered[] = {
+      "if probe; then : >a; clear_token a; else : >b; clear_token b; fi",
+      ": >a; if probe; then clear_token a; else clear_token ./a; fi"};
+  for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
+    check_with_limits(gate, branch_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *branch_unproved[] = {
+      "if probe; then : >a; clear_token b; else : >b; clear_token a; fi",
+      ": >a >b; if probe; then clear_token a; else clear_token b; fi"};
+  for (size_t j = 0; j < sizeof branch_unproved / sizeof *branch_unproved; ++j)
+    check_with_limits(gate, branch_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
+
+  const char *ordering_covered[] = {": >a >b; clear_token b; clear_token a"};
+  for (size_t j = 0; j < sizeof ordering_covered / sizeof *ordering_covered;
+       ++j)
+    check_with_limits(gate, ordering_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *ordering_unproved[] = {
+      ": >a >b; clear_token a; clear_token b; : >a", "clear_token a; : >a"};
+  for (size_t j = 0; j < sizeof ordering_unproved / sizeof *ordering_unproved;
+       ++j)
+    check_with_limits(gate, ordering_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
