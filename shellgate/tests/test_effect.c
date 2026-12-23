@@ -9879,6 +9879,43 @@ static void test_scoped_open_invalidation(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "verify_path a && { change_path a; : >a; }", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+
+  sg_effect_operand_model_t right_model = writer;
+  right_model.argument = 2;
+  sg_effect_clause_t right = invalidator;
+  right.operand_model = &right_model;
+  sg_effect_rule_t mixed[] = {rule, rule, rule};
+  mixed[0].id = 4830;
+  mixed[0].invalidator = NULL;
+  mixed[1].id = 4831;
+  mixed[1].invalidator = &right;
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 3) == SG_OK);
+  check_with_limits(gate, "verify_path a && { change_path a b; : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, "verify_path a && { change_path b a; : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4831);
+  check_with_limits(gate, "verify_path a && { change_path b c; : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = rule;
+    large[j].id = 10000u + j;
+    large[j].outcome = SG_VERDICT_REVIEW;
+  }
+  large[RULES - 1u].outcome = SG_VERDICT_DENY;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(
+      gate, "verify_path a && { change_path a; verify_path a && : >a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && { change_path a; : >a; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
