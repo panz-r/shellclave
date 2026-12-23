@@ -14973,6 +14973,26 @@ static void test_lowered_scalar_copy_origin(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
         SG_OK);
   CHECK(retained.status == SG_EFFECT_UNKNOWN && retained.rule_id == 4915);
+  enum { COPY_RULES = 5000 };
+  sg_effect_rule_t *many = malloc(COPY_RULES * sizeof *many);
+  char (*names)[18] = malloc(COPY_RULES * sizeof *names);
+  CHECK(many && names);
+  for (unsigned j = 0; j < COPY_RULES; ++j) {
+    int length = snprintf(names[j], sizeof names[j], "ORIGIN_%u", j);
+    CHECK(length > 0 && (size_t)length < sizeof names[j]);
+    many[j] = rule;
+    many[j].id = 12000 + j;
+    many[j].first.protected_parameter = names[j];
+    many[j].first.protected_parameter_length = (size_t)length;
+  }
+  many[COPY_RULES - 1u].first.protected_parameter = "PRIVATE_LABEL";
+  many[COPY_RULES - 1u].first.protected_parameter_length =
+      sizeof("PRIVATE_LABEL") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, COPY_RULES) == SG_OK);
+  check_source_fields(gate, lowered, buffer, bytes, SG_EFFECT_MATCH,
+                      12000 + COPY_RULES - 1u);
+  free(names);
+  free(many);
   static const char repeated[] =
       "for run in first second; do PRIVATE_LABEL=fixture; COPY=fixture; "
       "if [[ \"$run\" == second ]]; then COPY=\"$PRIVATE_LABEL\"; fi; "
