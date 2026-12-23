@@ -23,6 +23,7 @@ enum {
   SG_FLOW_OUTPUT_OPEN = 1u << 8,
   SG_FLOW_OPEN_BUDGET = 1u << 9,
   SG_FLOW_OPEN_KEY_PRIOR = 1u << 10,
+  SG_FLOW_DIAGNOSTIC_ORIGIN = 1u << 12,
 };
 
 typedef enum {
@@ -421,6 +422,13 @@ static bool operand_pair_requirement(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
 }
 
+static bool diagnostic_origin_rule(const sg_effect_rule_t *rule) {
+  return rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
+         rule->action == SG_EFFECT_REQUIRE &&
+         rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN &&
+         rule->join == SG_EFFECT_JOIN_OWNER;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
@@ -515,6 +523,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (umask_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (diagnostic_origin_rule(r))
+    return !r->second.owner_policy && r->second.peer_policy &&
+           valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -694,6 +705,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_ENV;
   if (operand_pair_requirement(rule->action))
     return SG_FLOW_UNARY_COMMAND;
+  if (diagnostic_origin_rule(rule))
+    return SG_FLOW_DIAGNOSTIC_ORIGIN;
   if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
     return SG_FLOW_UNARY_COMMAND;
@@ -3226,6 +3239,63 @@ static SHELL_NONNULL(3, 4) bool pipe_visit(uint32_t edge_id,
   *visits += charge;
   *next = end;
   return true;
+}
+
+/* Retained stderr-to-stdin edges select both owners. Their presence
+ * records a route, not a byte emission or proof of a launch. The producer
+ * contract comes only from the declared operand shape. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+    eval_diagnostic_origin(const sg_effect_step_t *step,
+                           const shell_dep_graph_t *graph,
+                           const shell_flow_command_index_t *reachable,
+                           pipe_endpoint_index_t *pipes,
+                           command_subject_index_t *subjects,
+                           argv_property_memo_t *origin, uint32_t *visits,
+                           sg_effect_result_t *best, int *rank, bool *decided) {
+  pipe_endpoint_prepare(graph, pipes);
+  uint32_t next = 0;
+  uint16_t cursor = 0;
+  operand_storage_t storage;
+  while (next < graph->edge_count) {
+    uint32_t id = cursor < pipes->streams.count[1]
+                      ? shell_dep_pipe_stream_edge(&pipes->streams, 1, cursor++)
+                      : graph->edge_count;
+    if (!pipe_visit(id, graph->edge_count, &next, visits))
+      return SG_ERR_TRUNC;
+    if (id == graph->edge_count)
+      break;
+    const shell_dep_edge_t *edge = &graph->edges[id];
+    if (reachable &&
+        (shell_flow_command_invocation_status(reachable, (uint8_t)edge->from) ==
+             SHELL_FLOW_INVOCATION_UNREACHED ||
+         shell_flow_command_invocation_status(reachable, (uint8_t)edge->to) ==
+             SHELL_FLOW_INVOCATION_UNREACHED))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t peer =
+        memoized_command_test(subjects, &graph->nodes[edge->to],
+                              step->rule.second.peer_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (peer == FACT_NO)
+      continue;
+    fact_truth_t violation = memoized_argv_property(
+        origin, &step->rule.first, &graph->nodes[edge->from], edge->from,
+        &storage, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (peer < violation)
+      violation = peer;
+    if (violation == FACT_YES &&
+        (graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
+      violation = FACT_UNKNOWN;
+    consider(best, rank, step, violation, id, UINT32_MAX, edge->from, edge->to);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
 }
 
 /* Positive pipe edges already encode the descriptor endpoints. Cache
@@ -6501,6 +6571,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
     uint16_t queries = step->flow_queries;
+    if (queries & SG_FLOW_DIAGNOSTIC_ORIGIN) {
+      pipe_endpoint_prepare(graph, &pipes);
+      if (!pipes.streams.count[1])
+        queries &= ~SG_FLOW_DIAGNOSTIC_ORIGIN;
+    }
     if (queries && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
@@ -6688,6 +6763,17 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       bool decided = false;
       error = eval_pipe_env(step, graph, &env_prefix, &pipes, &subjects,
                             &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
+    }
+    if (step->flow_queries & SG_FLOW_DIAGNOSTIC_ORIGIN) {
+      bool decided = false;
+      error = eval_diagnostic_origin(step, graph, modeled ? &commands : NULL,
+                                     &pipes, &subjects, &data_form, &visits,
+                                     &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)

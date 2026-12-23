@@ -341,8 +341,12 @@ typedef enum {
    * double-quoted scalar reference named by protected_parameter. REQUIRE
    * additionally refuses unproved origins; a proved source literal passes.
    * Another scalar name does not prove independence from the protected
-   * parameter. This matches direct source references, not credential
-   * contents, assignments, aliases or transitive value flow. */
+   * parameter. With REQUIRE, JOIN_OWNER and a PIPE_STDERR_TO_STDIN second
+   * clause (consumer peer_policy only), apply the requirement to the same
+   * producer on represented direct stderr-to-stdin routes. The producer's
+   * shape declares that this operand can feed diagnostics. No runtime bytes,
+   * arbitrary routes, variable aliases or transitive value flow are inferred.
+   */
   SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE. A declared direct invocation shape identifies the first
    * logical field of a helper argv. Apply peer_policy to the exact suffix,
