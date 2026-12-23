@@ -8568,10 +8568,100 @@ static void sparse_distinct_product_oracle(void) {
   CHECK(acyclic >= 1000 && cyclic >= 100);
 }
 
+/* Independent forward walk for one observation. The production query
+ * solves all labels together in the reverse direction. */
+static bool sparse_cleanup_reference(const shell_flow_graph_t *graph,
+                                     const shell_flow_point_set_t *exits,
+                                     const uint8_t *stop, uint8_t label,
+                                     uint16_t at) {
+  shell_flow_point_set_t seen = {0};
+  uint16_t queue[SHELL_FLOW_MAX_POINTS] = {at};
+  uint16_t end = 1;
+  shell_flow_point_insert(&seen, at);
+  for (uint16_t j = 0; j < end; ++j) {
+    uint16_t p = queue[j];
+    if (stop[p] == label)
+      continue;
+    if (shell_flow_point_contains(exits, p))
+      return true;
+    const shell_flow_point_t *point = &graph->points[p];
+    for (uint8_t k = 0; k < point->successor_count; ++k) {
+      uint16_t to = point->successor[k];
+      if (!shell_flow_point_contains(&seen, to)) {
+        shell_flow_point_insert(&seen, to);
+        queue[end++] = to;
+      }
+    }
+  }
+  return false;
+}
+
+static void sparse_cleanup_oracle(void) {
+  enum { POINTS = 24, KEYS = 75 };
+  unsigned dag = 0, cyclic = 0;
+  uint32_t state = UINT32_C(0x71e5af49);
+  for (unsigned sample = 0; sample < 3000; ++sample) {
+    shell_flow_graph_t graph = {.point_count =
+                                    1u + next_random(&state) % POINTS};
+    shell_flow_point_set_t exits = {0};
+    uint16_t n = graph.point_count;
+    uint16_t offsets[POINTS + 1u] = {0};
+    uint8_t observe[3u * POINTS], stop[POINTS];
+    unsigned keys = sample % 3u ? KEYS : 4u;
+    for (uint16_t p = 0; p < n; ++p) {
+      unsigned limit = next_random(&state) % 4u;
+      uint16_t end = offsets[p];
+      for (unsigned j = 0; j < limit; ++j)
+        observe[end++] = (uint8_t)(next_random(&state) % (keys + 1u));
+      offsets[p + 1u] = end;
+      stop[p] = (uint8_t)(next_random(&state) % (keys + 1u));
+      if (!(next_random(&state) % 5u))
+        shell_flow_point_insert(&exits, p);
+      unsigned lo = sample % 2u ? 0u : (unsigned)p + 1u;
+      if (lo == n)
+        continue;
+      unsigned edges = next_random(&state) % 3u;
+      for (unsigned e = 0; e < edges; ++e) {
+        uint16_t next = (uint16_t)(lo + next_random(&state) % (n - lo));
+        shell_flow_point_t *point = &graph.points[p];
+        if (!e || point->successor[0] != next)
+          point->successor[point->successor_count++] = next;
+      }
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_reverse_t reverse;
+    uint16_t start = (uint16_t)(next_random(&state) % n);
+    shell_flow_forward_index(&graph, start, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    dag += schedule.acyclic;
+    cyclic += !schedule.acyclic;
+    const shell_flow_reverse_t *reverse_input = NULL;
+    if (!schedule.acyclic) {
+      shell_flow_reverse_build(&graph, &reverse);
+      reverse_input = &reverse;
+    }
+    bool any = false, witness[3u * POINTS] = {false};
+    for (uint16_t p = 0; p < n; ++p)
+      if (shell_flow_point_contains(&reached, p))
+        for (uint16_t j = offsets[p]; j < offsets[p + 1u]; ++j)
+          if (observe[j] &&
+              sparse_cleanup_reference(&graph, &exits, stop, observe[j], p))
+            any = witness[j] = true;
+    uint16_t found = shell_flow_sparse_label_exit_bypass(
+        &graph, &schedule, reverse_input, &exits, offsets, observe, stop,
+        (uint8_t)keys);
+    CHECK(found == SHELL_FLOW_NO_POINT ? !any
+                                       : found < offsets[n] && witness[found]);
+  }
+  CHECK(dag >= 1500 && cyclic >= 100);
+}
+
 int main(void) {
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
   sparse_distinct_product_oracle();
+  sparse_cleanup_oracle();
   bounded_occurrence_second_bank();
   bounded_occurrence_disconnected();
   bounded_occurrence_cycles();
