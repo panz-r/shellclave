@@ -4400,6 +4400,38 @@ static void test_effective_launch_environment(void) {
                     "fi && publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_t *explicit_shape = command_policy("publish_fixture --verify=on");
+  add_command_pattern(explicit_shape, "publish_fixture --verify=off");
+  sg_effect_operand_model_t declared_setting = {
+      .shape_policy = explicit_shape,
+      .command = {.data = "publish_fixture",
+                  .length = sizeof("publish_fixture") - 1u},
+      .argument = 1u,
+      .operand_prefix = {.data = "--verify=",
+                         .length = sizeof("--verify=") - 1u},
+  };
+  sg_effect_rule_t settings[] = {
+      rule,
+      {.id = 60103,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_LAST_SETTING_IS,
+                 .setting_value = "on",
+                 .setting_value_length = sizeof("on") - 1u,
+                 .owner_policy = explicit_shape,
+                 .operand_model = &declared_setting}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, settings, 2) == SG_OK);
+  check_with_limits(gate, "export VERIFY=off && publish_fixture --verify=on",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export VERIFY=on && publish_fixture --verify=off",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60103);
+  check_with_limits(gate, "export VERIFY=on && publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(explicit_shape);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
