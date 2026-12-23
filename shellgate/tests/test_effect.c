@@ -4262,6 +4262,74 @@ static void test_proved_launch_environment_presence(void) {
   st_policy_free(commands);
 }
 
+static void test_effective_launch_environment(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture");
+  add_command_pattern(commands, "publish_fixture --explicit");
+  add_command_pattern(commands, "publish_fixture --verify=on");
+  add_command_pattern(commands, "publish_fixture --verify=off");
+  add_command_pattern(commands, "command -- publish_fixture");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "export * *");
+  add_command_pattern(commands, "command -- export *");
+  add_command_pattern(commands, "builtin unset -v *");
+  add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "false");
+  st_policy_t *owner = command_policy("publish_fixture");
+  add_command_pattern(owner, "command -- publish_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60100,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
+                .environment_assignment = "VERIFY=on",
+                .environment_assignment_length = sizeof("VERIFY=on") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "export VERIFY=on && publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate, "publish_fixture", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60100);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(gate,
+                    "if probe; then export VERIFY=o'n'; else export "
+                    "VERIFY=\"on\"; fi && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export VERIFY=on; else export VERIFY=off; "
+                    "fi && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "unset -v VERIFY && publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && export -n VERIFY && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "export VERIFY=off && VERIFY=on publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export VERIFY=on && VERIFY=off publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && VERIFY=\"$input\" publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "export VERIFY=on && VERIFY+=x publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_launch_environment_absence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -15872,6 +15940,7 @@ int main(void) {
   test_requested_file_tree();
   test_required_explicit_environment();
   test_launch_environment_absence();
+  test_effective_launch_environment();
   test_proved_launch_environment_presence();
   test_proved_environment_literal_mismatch();
   test_pipe_environment_literal();
