@@ -5999,6 +5999,20 @@ static void quiet_option_routes(void) {
                         1, 0, false, true);
   literal_builtin_route("test", "test 'release:a' != 'release:b'",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test ! -a ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("[", "[ ! -a fallback ]", SHELL_DEP_RETURN_SUCCESS, 1,
+                        0, true, false);
+  literal_builtin_route("test", "test -n '['", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("test", "test -o braceexpand -a -z ''",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test '(' x = x ')'", SHELL_DEP_RETURN_SUCCESS,
+                        1, 0, true, false);
+  literal_builtin_route("[", "command -- [ 'work tree' = 'work tree' ]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "builtin test ready <fixture || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
 }
 
 static void quiet_option_admission(void) {
