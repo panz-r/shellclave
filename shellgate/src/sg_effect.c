@@ -3150,6 +3150,46 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                              true);
 }
 
+typedef struct {
+  uint8_t evidence; /* setting_evidence_t */
+  uint8_t subject;  /* fact_truth_t */
+} setting_projection_t;
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
+    observe_declared_setting(const shell_dep_node_t *node,
+                             const sg_effect_clause_t *clause,
+                             operand_storage_t *storage, sg_error_t *error,
+                             command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope == EFFECT_ARGV_OUTSIDE)
+    return (setting_projection_t){SETTING_UNPROVED, FACT_NO};
+  if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
+    return (setting_projection_t){
+        SETTING_UNPROVED,
+        modeled_operand_subject(node, clause, SHAPE_UNPROVED, error, subjects)};
+  if (scope == EFFECT_ARGV_INEXACT)
+    return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
+  fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
+                                           cursor.used, subjects, error);
+  if (*error != SG_OK)
+    return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
+  setting_evidence_t evidence =
+      shape == FACT_YES ? framed_setting_evidence(clause, argv, &cursor)
+                        : SETTING_UNPROVED;
+  if (evidence == SETTING_MATCH)
+    return (setting_projection_t){evidence, FACT_UNKNOWN};
+  fact_truth_t subject =
+      clause->owner_policy == model->shape_policy
+          ? shape
+          : framed_command_test(node, clause->owner_policy, argv, cursor.used,
+                                subjects, error);
+  return (setting_projection_t){evidence, subject};
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -3172,9 +3212,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
-  if (shape == FACT_YES && clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
-    proof = setting_satisfies(framed_setting_evidence(clause, argv, &cursor));
-  } else if (shape == FACT_YES) {
+  if (shape == FACT_YES) {
     shell_netstring_view_t field, root;
     bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     if (framed_modeled_tail(model, argv, &cursor, &field,
@@ -3258,8 +3296,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t value;
     switch (clause->kind) {
+    case SG_EFFECT_COMMAND_LAST_SETTING_IS: {
+      setting_projection_t projection =
+          observe_declared_setting(node, clause, storage, error, subjects);
+      value = requirement_violation(projection.subject,
+                                    setting_satisfies(projection.evidence));
+      break;
+    }
     case SG_EFFECT_COMMAND_ARGV_TAIL:
-    case SG_EFFECT_COMMAND_LAST_SETTING_IS:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;
