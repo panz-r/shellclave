@@ -2494,13 +2494,12 @@ static SHELL_NONNULL(1) uint64_t
   return origins;
 }
 
-bool shell_flow_scalar_origin_argument(
-    const shell_flow_scalar_origin_index_t *index, uint32_t owner,
-    uint32_t token, uint64_t *origins) {
-  const shell_dep_graph_t *dep = index->dep;
-  const shell_dep_node_t *node = &dep->nodes[owner];
+/* Seek once by ordinal, then disambiguate owners in the same segment.
+ * Predicate and argument records can share that ordinal. */
+static SHELL_NONNULL(1) uint16_t
+    scalar_origin_command_operation(const shell_dep_graph_t *dep,
+                                    uint32_t owner, uint32_t ordinal) {
   const shell_sair_operation_t *ops = dep->sair_operations;
-  const uint32_t ordinal = node->execution_ordinal;
   uint32_t lo = 0, hi = dep->sair_operation_count;
   while (lo < hi) {
     uint32_t mid = lo + (hi - lo) / 2u;
@@ -2513,11 +2512,24 @@ bool shell_flow_scalar_origin_argument(
    * alone, selects the argument observations. */
   for (uint32_t i = lo;
        i < dep->sair_operation_count && ops[i].before_ordinal == ordinal; ++i) {
-    if (ops[i].kind != SHELL_SAIR_COMMAND_OCCURRENCE || ops[i].index != owner)
-      continue;
+    if (ops[i].kind == SHELL_SAIR_COMMAND_OCCURRENCE && ops[i].index == owner)
+      return (uint16_t)i;
+  }
+  return UINT16_MAX;
+}
+
+bool shell_flow_scalar_origin_argument(
+    const shell_flow_scalar_origin_index_t *index, uint32_t owner,
+    uint32_t token, uint64_t *origins) {
+  const shell_dep_graph_t *dep = index->dep;
+  const shell_dep_node_t *node = &dep->nodes[owner];
+  const shell_sair_operation_t *ops = dep->sair_operations;
+  const uint32_t ordinal = node->execution_ordinal;
+  uint16_t end = scalar_origin_command_operation(dep, owner, ordinal);
+  if (end != UINT16_MAX) {
     const shell_dep_cmd_t *cmd = &node->cmd;
-    uint32_t first = shell_sair_observation_begin(dep, i);
-    for (uint32_t j = first; j < i; ++j) {
+    uint32_t first = shell_sair_observation_begin(dep, end);
+    for (uint32_t j = first; j < end; ++j) {
       const shell_sair_operation_t *op = &ops[j];
       if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
           op->value_kind != SHELL_SAIR_VALUE_EXACT ||
@@ -2527,7 +2539,6 @@ bool shell_flow_scalar_origin_argument(
       *origins = scalar_origin_argument_reads(index, j, ordinal);
       return true;
     }
-    break;
   }
   return false;
 }
