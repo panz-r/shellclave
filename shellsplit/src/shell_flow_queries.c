@@ -2317,6 +2317,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                     shell_flow_scalar_origin_index_t *out) {
   out->dep = dep;
   out->events = events;
+  out->copied_variables = 0;
   out->name_count = 0;
   memset(out->names, 0, sizeof out->names);
   memset(out->offsets, 0, sizeof out->offsets);
@@ -2337,7 +2338,8 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
   uint16_t next[SHELL_MAX_GROUPS];
   memcpy(next, out->offsets, sizeof next);
   uint64_t current[SHELL_MAX_GROUPS] = {0};
-  for (uint32_t i = 0; i < dep->sair_operation_count; ++i) {
+  uint32_t remaining = dep->scalar_assignment_count;
+  for (uint32_t i = 0; remaining; ++i) {
     const shell_sair_operation_t *op = &dep->sair_operations[i];
     if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT)
       continue;
@@ -2349,6 +2351,9 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     for (uint64_t left = direct; left; left &= left - 1u)
       inherited |= current[shell_ctz64(left)];
     current[v] = inherited;
+    if (inherited)
+      out->copied_variables |= UINT64_C(1) << v;
+    --remaining;
     events[next[v]++] = (shell_flow_scalar_origin_event_t){
         .inherited = inherited, .assignment = (uint16_t)op->index};
   }
@@ -2357,6 +2362,9 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
 uint64_t
 shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
                                 uint64_t variable, uint32_t ordinal) {
+  /* A name with no copied version requires no binary search. */
+  if (!(index->copied_variables & variable))
+    return 0;
   unsigned v = shell_ctz64(variable);
   unsigned start = index->offsets[v];
   unsigned lo = start, hi = index->offsets[v + 1u];

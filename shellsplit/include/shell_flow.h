@@ -695,6 +695,7 @@ typedef struct {
 typedef struct {
   const shell_dep_graph_t *dep;
   const shell_flow_scalar_origin_event_t *events;
+  uint64_t copied_variables;
   const char *names[SHELL_MAX_GROUPS];
   uint32_t lengths[SHELL_MAX_GROUPS];
   uint16_t offsets[SHELL_MAX_GROUPS + 1u];
