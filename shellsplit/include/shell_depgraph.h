@@ -60,6 +60,18 @@ typedef enum {
   SHELL_DEP_LAUNCH_STDIN_ALL = (1u << 7) - 1u,
 } shell_dep_launch_stdin_t;
 
+/* Possible relations between the fd-1 and fd-2 output bindings at a
+ * modeled launch. Zero means no capture. Separate is a statement about
+ * modeled routes (including lexical pathname identity), not actual
+ * filesystem identity or utility output. An absent write route on either
+ * descriptor cannot carry shared output. */
+typedef enum {
+  SHELL_DEP_LAUNCH_OUTPUT_SHARED = 1u << 0,
+  SHELL_DEP_LAUNCH_OUTPUT_SEPARATE = 1u << 1,
+  SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN = 1u << 2,
+  SHELL_DEP_LAUNCH_OUTPUT_ALL = (1u << 3) - 1u,
+} shell_dep_launch_output_relation_t;
+
 #define SHELL_DEP_MAX_NODES 128
 #define SHELL_DEP_MAX_EDGES 256
 /* Fixed per-command token capacity, including preparation of assignment
@@ -406,6 +418,8 @@ typedef struct {
   bool capture_output_opens;
   /* Retain bounded current-shell export and external launch certificates. */
   bool capture_launch_env;
+  /* Retain the fd-1/fd-2 relation from the same post-setup route journal. */
+  bool capture_launch_output_relation;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -415,6 +429,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0, /* cwd_buf_size: use default 16384 */
     NULL,
     0,
+    false,
     false,
     false,
     false,
@@ -853,6 +868,8 @@ typedef struct {
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
   uint8_t launch_stdin_routes;
+  /* Relation between modeled write bindings, not observed writes. */
+  uint8_t launch_output_relation;
   /* A certified if-list or case-flow marker. Zero means no marker. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and

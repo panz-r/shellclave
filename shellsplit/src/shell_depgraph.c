@@ -4950,6 +4950,7 @@ typedef struct {
   const uint32_t *owner_assignment_stop;
   bool effects_active;
   bool capture_launch_fds, capture_launch_stdin, capture_output_opens;
+  bool capture_launch_output_relation;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -19598,12 +19599,73 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
   return mask;
 }
 
-static void
-dep_publish_launch_bindings(shell_dep_graph_t *graph, uint32_t owner,
-                            const shell_dep_edge_t *edges, uint32_t edge_count,
-                            const dep_route_journal_t *journal,
-                            const dep_route_state_t *state, bool files,
-                            bool stdin_routes, uint8_t *documents) {
+static bool dep_route_no_write(dep_route_kind_t kind) {
+  return kind == DEP_ROUTE_CLOSED || kind == DEP_ROUTE_ABSENT ||
+         kind == DEP_ROUTE_UNAVAILABLE;
+}
+
+static SHELL_NONNULL(1, 2) uint8_t
+    dep_launch_output_pair(const shell_dep_graph_t *graph,
+                           const shell_dep_edge_t *edges, uint32_t count,
+                           dep_fd_route_t left, dep_fd_route_t right) {
+  if (dep_route_no_write(left.kind) || dep_route_no_write(right.kind))
+    return SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
+  bool left_pipe =
+      left.kind == DEP_ROUTE_PIPE_OUTPUT && !dep_route_foreign(left, 0);
+  bool right_pipe =
+      right.kind == DEP_ROUTE_PIPE_OUTPUT && !dep_route_foreign(right, 0);
+  if (left_pipe && right_pipe)
+    return left.value == right.value ? SHELL_DEP_LAUNCH_OUTPUT_SHARED
+                                     : SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
+  if (left.kind == DEP_ROUTE_INHERITED && right.kind == DEP_ROUTE_INHERITED &&
+      left.value == right.value && left.value <= 2u)
+    return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
+
+  const shell_dep_node_t *lhs =
+      left.kind == DEP_ROUTE_DOC
+          ? dep_launch_route_document(graph, edges, count, left)
+          : NULL;
+  const shell_dep_node_t *rhs =
+      right.kind == DEP_ROUTE_DOC
+          ? dep_launch_route_document(graph, edges, count, right)
+          : NULL;
+  if (lhs && lhs == rhs)
+    return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
+  return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
+}
+
+/* Compare alternatives within the same post-setup root. A product within
+ * an already widened FD set can add uncertainty, never turn a mixed
+ * separation into a proof. Do not compare sinks from different roots. */
+static SHELL_NONNULL(1, 2, 4) uint8_t
+    dep_launch_output_at_root(const shell_dep_graph_t *graph,
+                              const shell_dep_edge_t *edges, uint32_t count,
+                              const dep_route_journal_t *journal,
+                              uint32_t root) {
+  dep_route_set_t data = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(1),
+                                              DEP_FD_ACCESS_WRITE);
+  dep_route_set_t diagnostics = dep_fd_raw_root_fact(
+      root, journal, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE);
+  uint8_t mask = data.truncated || diagnostics.truncated || !data.count ||
+                         !diagnostics.count
+                     ? SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN
+                     : 0;
+  for (uint32_t i = 0; i < data.count && mask != SHELL_DEP_LAUNCH_OUTPUT_ALL;
+       ++i)
+    for (uint32_t j = 0; j < diagnostics.count; ++j) {
+      mask |= dep_launch_output_pair(graph, edges, count, data.routes[i],
+                                     diagnostics.routes[j]);
+      if (mask == SHELL_DEP_LAUNCH_OUTPUT_ALL)
+        break;
+    }
+  return mask;
+}
+
+static void dep_publish_launch_bindings(
+    shell_dep_graph_t *graph, uint32_t owner, const shell_dep_edge_t *edges,
+    uint32_t edge_count, const dep_route_journal_t *journal,
+    const dep_route_state_t *state, bool files, bool stdin_routes,
+    bool output_relation, uint8_t *documents) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (!dep_launch_bindings_supported(cmd, state))
     return;
@@ -19621,15 +19683,22 @@ dep_publish_launch_bindings(shell_dep_graph_t *graph, uint32_t owner,
         comparable |= UINT32_C(1) << i;
     }
 
-  /* An auxiliary slot needs one exact identity; stdin records all possible
-   * route classes. Both projections use this same post-setup traversal. */
+  /* Auxiliary files, stdin classes and output separation all borrow this
+   * single post-setup traversal. No second descriptor table is built. */
   for (;;) {
     if (stdin_routes) {
       cmd->launch_stdin_routes |= dep_launch_stdin_at_root(
           graph, edges, edge_count, journal, root, documents);
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
-    if ((!stdin_routes && !comparable) || !dep_route_next(&it, journal, &root))
+    if (output_relation) {
+      cmd->launch_output_relation |=
+          dep_launch_output_at_root(graph, edges, edge_count, journal, root);
+      output_relation =
+          cmd->launch_output_relation != SHELL_DEP_LAUNCH_OUTPUT_ALL;
+    }
+    if ((!stdin_routes && !comparable && !output_relation) ||
+        !dep_route_next(&it, journal, &root))
       break;
     for (uint32_t todo = comparable; todo; todo &= todo - 1u) {
       unsigned i = (unsigned)shell_ctz32(todo);
@@ -19919,7 +19988,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
            ops[reached_op_count].pos < context->owner_setup_stop[owner])
       reached_op_count++;
     dep_route_state_t local_route_state = frame->event_executed[source_event];
-    if ((context->capture_launch_fds || context->capture_launch_stdin) &&
+    if ((context->capture_launch_fds || context->capture_launch_stdin ||
+         context->capture_launch_output_relation) &&
         graph->nodes[owner].type == SHELL_NODE_CMD &&
         context->owner_setup_stop[owner] == UINT32_MAX) {
       uint32_t range = node_range[owner];
@@ -19933,10 +20003,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                      pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
                      pipeline->range_successor[range] != SHELL_TYPE_PIPELINE));
       bool input = context->capture_launch_stdin && in_shell && untimed;
-      if (files || input)
+      bool output =
+          context->capture_launch_output_relation && in_shell && untimed;
+      if (files || input || output)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,
-                                    &local_route_state, files, input,
+                                    &local_route_state, files, input, output,
                                     launch_stdin_documents);
     }
     dep_mark_dynamic_process_edges(
@@ -21395,6 +21467,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
       node->cmd.launch_stdin_routes = 0;
+      node->cmd.launch_output_relation = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
       node->cmd.status_redirect_only = false;
@@ -34249,6 +34322,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .effects_active = effects_active,
       .capture_launch_fds = depth == 0 && limits->capture_launch_fds,
       .capture_launch_stdin = depth == 0 && limits->capture_launch_stdin,
+      .capture_launch_output_relation =
+          depth == 0 && limits->capture_launch_output_relation,
       .capture_output_opens = limits->capture_output_opens,
       .semantic_barrier = &locals->semantic_barrier,
       .input_unit_recovery = depth == 0,
@@ -34276,7 +34351,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     uint8_t kind = fast->groups[group].kind;
     group_exec[group].launch_bindings_supported =
         (parse_context.capture_launch_fds ||
-         parse_context.capture_launch_stdin) &&
+         parse_context.capture_launch_stdin ||
+         parse_context.capture_launch_output_relation) &&
         (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE) &&
         !group_exec[group].isolated &&
         !group_exec[group].inherited_background &&
@@ -35292,6 +35368,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.kind = range->kind;
     memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
     node->cmd.launch_stdin_routes = 0;
+    node->cmd.launch_output_relation = 0;
     node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
     node->cmd.arithmetic_expression = NULL;
     node->cmd.arithmetic_expression_length = 0;
@@ -37583,6 +37660,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       if (node->cmd.status_search_return) {
         memset(node->cmd.launch_files, 0, sizeof node->cmd.launch_files);
         node->cmd.launch_stdin_routes = 0;
+        node->cmd.launch_output_relation = 0;
       }
       if (node->cmd.status_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
@@ -52909,6 +52987,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             unsupported_wrapped_launch)))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
+                             i);
+      if ((n->cmd.launch_output_relation & ~SHELL_DEP_LAUNCH_OUTPUT_ALL) ||
+          (n->cmd.launch_output_relation &&
+           (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+            !n->cmd.token_count || !n->cmd.effective_command_known ||
+            n->cmd.backgrounded ||
+            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+            unsupported_wrapped_launch)))
+        dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
       if (n->cmd.status_redirect_only &&
           (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
