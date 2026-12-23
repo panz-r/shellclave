@@ -8982,6 +8982,79 @@ static void test_scoped_open_cleanup(void) {
        j < sizeof descriptors_unproved / sizeof *descriptors_unproved; ++j)
     check_with_limits(gate, descriptors_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4826);
+
+  sg_effect_rule_t inside = rule;
+  inside.first.path = "/project/tmp";
+  inside.first.path_length = sizeof("/project/tmp") - 1u;
+  inside.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &inside, 1) == SG_OK);
+  check_with_limits(
+      gate, ": >tmp/a >tmp/b >tmp2/a; clear_token tmp/a; clear_token tmp/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >tmp/a >tmp/b; clear_token tmp/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t outside = inside;
+  outside.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &outside, 1) == SG_OK);
+  check_with_limits(gate, ": >tmp/a >tmp2/a; clear_token tmp2/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >tmp/a >tmp2/a; clear_token tmp/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, ": >>a &>b; clear_token b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": &>>a >b; clear_token a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *private_emit = command_policy("emit private");
+  sg_effect_rule_t selected = rule;
+  selected.first.owner_policy = private_emit;
+  CHECK(sg_gate_set_effect_rules(gate, &selected, 1) == SG_OK);
+  check_with_limits(
+      gate, "emit public >a; emit private >b >c; clear_token b; clear_token c",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit private >a >b; clear_token b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4826);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(private_emit);
+
+  const char *unknown_covered[] = {"false && : >a >b", "exit 0; : >a"};
+  for (size_t j = 0; j < sizeof unknown_covered / sizeof *unknown_covered; ++j)
+    check_with_limits(gate, unknown_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *unknown_unproved[] = {": >a; clear_token \"$target\"",
+                                    ": >\"$target\"; clear_token a",
+                                    ": >a & clear_token a"};
+  for (size_t j = 0; j < sizeof unknown_unproved / sizeof *unknown_unproved;
+       ++j)
+    check_with_limits(gate, unknown_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4826);
+
+  const char uncaptured[] = ": >a; clear_token a";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof uncaptured - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t missing;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 4826 &&
+        missing.first_edge == UINT32_MAX);
+  sg_effect_rule_t invalid = inside;
+  invalid.second.path = "/project/tmp/a";
+  invalid.second.path_length = sizeof("/project/tmp/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, uncaptured, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
