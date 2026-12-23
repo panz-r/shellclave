@@ -1331,6 +1331,9 @@ typedef enum {
   SHELL_SAIR_READ_COPY = 1u,
   SHELL_SAIR_READ_COPY_IF_SET,
   SHELL_SAIR_READ_COPY_IF_NONEMPTY,
+  /* A sole fragment emits only retained scalar bytes. Its owning exact
+   * composition must be nonempty before this read contributes an origin. */
+  SHELL_SAIR_READ_COPY_IF_OUTPUT,
 } shell_sair_read_detail_t;
 
 typedef struct {

@@ -14956,7 +14956,7 @@ static void test_lowered_scalar_copy_origin(void) {
                       buffer, bytes, SG_EFFECT_MATCH, 4915);
   check_source_fields(gate,
                       "for run in one; do PRIVATE_LABEL=fixture; "
-                      "origin_fixture \"${PRIVATE_LABEL:1}\"; done",
+                      "origin_fixture \"literal:${PRIVATE_LABEL:1}\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(
       gate,

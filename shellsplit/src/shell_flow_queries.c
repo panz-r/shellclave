@@ -2291,17 +2291,23 @@ static SHELL_NONNULL(1) scalar_origin_reads_t scalar_origin_composition_reads(
     const shell_flow_scalar_origin_index_t *index, uint32_t position) {
   scalar_origin_reads_t reads = {0};
   const shell_sair_operation_t *ops = index->dep->sair_operations;
+  /* Whole-fragment reads can consume this already published output shape.
+   * Do not compare bytes or run the transform in the origin analysis. */
+  bool output = ops[position].value_kind == SHELL_SAIR_VALUE_EXACT &&
+                ops[position].value_len != 0;
   while (position && ops[position - 1u].kind == SHELL_SAIR_SCALAR_READ) {
     const shell_sair_operation_t *read = &ops[--position];
-    if (!read->detail)
+    if (!read->detail ||
+        (read->detail == SHELL_SAIR_READ_COPY_IF_OUTPUT && !output))
       continue;
     uint64_t variable =
         shell_flow_scalar_origin_bit(index, read->value, read->value_len);
-    if (read->detail == SHELL_SAIR_READ_COPY)
+    if (read->detail == SHELL_SAIR_READ_COPY ||
+        read->detail == SHELL_SAIR_READ_COPY_IF_OUTPUT)
       reads.copies |= variable;
     else if (read->detail == SHELL_SAIR_READ_COPY_IF_SET)
       reads.if_set |= variable;
-    else
+    else if (read->detail == SHELL_SAIR_READ_COPY_IF_NONEMPTY)
       reads.if_nonempty |= variable;
   }
   return reads;

@@ -30807,7 +30807,7 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
    * nevertheless has to certify the actual operator, not today's result. */
   operations[read].detail = SHELL_SAIR_READ_COPY_IF_SET;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
-  operations[read].detail = SHELL_SAIR_READ_COPY_IF_NONEMPTY + 1u;
+  operations[read].detail = SHELL_SAIR_READ_COPY_IF_OUTPUT + 1u;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
   /* A snapshot names a binding occurrence, not merely equal bytes or the
@@ -30882,6 +30882,33 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   ASSERT(original[slice_read].detail == SHELL_SAIR_READ_COPY_IF_NONEMPTY);
   operations[slice_read].detail = SHELL_SAIR_READ_COPY_IF_SET;
   graph.sair_operations = operations;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  const char retained[] = "for x in \"${KEEP#p/}\" \"L${KEEP##*}\"; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             retained, sizeof retained - 1u, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  original = graph.sair_operations;
+  memcpy(operations, original,
+         graph.sair_operation_count * sizeof(*operations));
+  uint32_t whole = UINT32_MAX, affixed = UINT32_MAX;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if (original[j].kind != SHELL_SAIR_SCALAR_READ)
+      continue;
+    if (whole == UINT32_MAX)
+      whole = j;
+    else
+      affixed = j;
+  }
+  ASSERT(whole < affixed && affixed < graph.sair_operation_count);
+  ASSERT(original[whole].detail == SHELL_SAIR_READ_COPY_IF_OUTPUT);
+  ASSERT(!original[affixed].detail);
+  graph.sair_operations = operations;
+  operations[whole].detail = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  operations[whole] = original[whole];
+  operations[affixed].detail = SHELL_SAIR_READ_COPY_IF_OUTPUT;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
   pass_count++;

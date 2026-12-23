@@ -716,7 +716,10 @@ typedef struct {
  * Default expressions contribute only when the reached binding proves
  * that the input, rather than the fallback operand, was selected. A
  * successful required expansion, an established identity transform, or
- * a slice proved to retain bytes can contribute. Failed required checks do not
+ * a slice proved to retain bytes can contribute. A nonempty exact field
+ * from a whole removal-only fragment can also contribute; a literal
+ * affix is not evidence that the fragment retained anything.
+ * Failed required checks do not
  * supply command arguments. A linked for-list observation contributes
  * before any body write.
  * Other writes clear positive evidence, not the possibility of other

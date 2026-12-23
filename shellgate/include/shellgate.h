@@ -356,7 +356,9 @@ typedef enum {
    * when a plain fragment is unquoted. Default and required expressions
    * contribute only when a known binding selects its value. Recognized
    * identity transforms and slices proved to retain bytes carry that
-   * origin. Other transforms remain unproved. A consumed exact
+   * origin. For a whole removal-only word, a nonempty exact result also
+   * proves retained bytes. Neither literal affixes nor replacement text
+   * suffice for that proof. A consumed exact
    * for-list field inherits from its earlier snapshot, not the current
    * value of its source variable in the loop body. An unmodeled write or
    * origin does not prove independence. No runtime bytes or arbitrary value

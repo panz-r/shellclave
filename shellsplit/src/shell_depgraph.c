@@ -38413,8 +38413,20 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   return dep_arithmetic_operand(word->start + start, length, parameter);
 }
 
-static SHELL_NONNULL(1, 2) uint32_t
-    dep_sair_read_detail(const shell_word_fragment_view_t *fragment,
+/* No literal bytes or other expansions can contribute to these placements.
+ * The fragment scanner already established the quote state and extent. */
+static SHELL_NONNULL(1, 2) bool dep_sair_whole_fragment(
+    const dep_token_t *word, const shell_word_fragment_view_t *fragment) {
+  return (!fragment->quote && fragment->start == 0 &&
+          fragment->after == word->len) ||
+         (fragment->quote == '"' && fragment->start == 1u &&
+          fragment->after + 1u == word->len && word->start[0] == '"' &&
+          word->start[word->len - 1u] == '"');
+}
+
+static SHELL_NONNULL(1, 2, 3) uint32_t
+    dep_sair_read_detail(const dep_token_t *word,
+                         const shell_word_fragment_view_t *fragment,
                          const dep_loop_parameter_t *parameter) {
   if (fragment->kind != SHELL_WORD_FRAGMENT_PARAMETER)
     return 0;
@@ -38423,6 +38435,11 @@ static SHELL_NONNULL(1, 2) uint32_t
     condition = SHELL_SAIR_READ_COPY_IF_SET;
   if (!condition && dep_slice_retains_nonempty(parameter))
     condition = SHELL_SAIR_READ_COPY_IF_NONEMPTY;
+  if (!condition &&
+      (parameter->op == 'S' || parameter->op == '#' || parameter->op == '%' ||
+       (parameter->op == 'R' && !parameter->replacement.replacement_length)) &&
+      dep_sair_whole_fragment(word, fragment))
+    condition = SHELL_SAIR_READ_COPY_IF_OUTPUT;
   return condition && dep_loop_parameter_name_allowed(parameter) ? condition
                                                                  : 0;
 }
@@ -38451,7 +38468,7 @@ static shell_dep_error_t dep_sair_word_reads(const char *source,
             .before_ordinal = ordinal,
             .source_offset = (uint32_t)(word->start - source + fragment.start),
             .source_length = (uint32_t)(fragment.after - fragment.start),
-            .detail = dep_sair_read_detail(&fragment, &parameter),
+            .detail = dep_sair_read_detail(word, &fragment, &parameter),
             .value = name,
             .value_len = (uint32_t)parameter.name_logical_length});
     if (status != SHELL_DEP_OK)
@@ -50559,7 +50576,7 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
     expected[count].source_offset =
         value->source_offset + (uint32_t)fragment.start;
     expected[count].source_length = (uint32_t)(fragment.after - fragment.start);
-    expected[count].detail = dep_sair_read_detail(&fragment, &parameter);
+    expected[count].detail = dep_sair_read_detail(&word, &fragment, &parameter);
     ++count;
   }
   if (composition < count)
@@ -51807,7 +51824,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok = false;
     switch (op->kind) {
     case SHELL_SAIR_SCALAR_READ:
-      ok &= !op->index && op->detail <= SHELL_SAIR_READ_COPY_IF_NONEMPTY;
+      ok &= !op->index && op->detail <= SHELL_SAIR_READ_COPY_IF_OUTPUT;
       break;
     case SHELL_SAIR_VALUE_COMPOSITION: {
       dep_sair_selector_t selector;
