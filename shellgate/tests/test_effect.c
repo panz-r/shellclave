@@ -14693,6 +14693,42 @@ static void test_declared_setting_environment_fallback(void) {
                     "if probe; then export PRIMARY=on; else export "
                     "PRIMARY=off; fi && verify_layered peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  shell_dep_limits_t uncaptured = SHELL_DEP_LIMITS_DEFAULT;
+  static const char inherited[] = "export PRIMARY=on && verify_layered peer";
+  CHECK(shell_dep_graph_parse(inherited, sizeof(inherited) - 1u, "/project",
+                              &uncaptured, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t without_env;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &without_env) ==
+        SG_OK);
+  CHECK(without_env.status == SG_EFFECT_UNKNOWN &&
+        without_env.rule_id == 60120);
+  check_with_limits(gate,
+                    "export PRIMARY=off && verify_layered peer --verify=on",
+                    &uncaptured, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[1].id = 60121;
+  pair[1].action = SG_EFFECT_REQUIRE;
+  pair[1].second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate, "PRIMARY=on verify_layered peer", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60121);
+  check(gate, "PRIMARY=off verify_layered peer --verify=on", SG_EFFECT_NO_MATCH,
+        0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t invalid = rule;
+  invalid.second.owner_policy = shape;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second.environment_precedence = "PRIMARY:PRIMARY";
+  invalid.second.environment_precedence_length = sizeof("PRIMARY:PRIMARY") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "PRIMARY=on verify_layered peer", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);
