@@ -194,4 +194,11 @@ check_return(0 FALSE "printf version >fresh-overwritten; : >fresh-overwritten >f
 check_return(0 FALSE "printf version >fresh-closed; : >fresh-closed 1>&-; [[ -e fresh-closed && ! -s fresh-closed ]]")
 check_return(0 TRUE "printf version >fresh-partial; : >fresh-partial >missing-dir/fresh-fail || :; [[ -e fresh-partial && ! -s fresh-partial ]]")
 check_return(0 FALSE "printf version >fresh-skipped; false && : >fresh-skipped 1>&-; [[ $(<fresh-skipped) == version ]]")
+
+# Independent concrete observations of setups that the policy counts.
+# Overwritten/closed opens still affect their pathname, while a branch
+# that is not taken performs no open. Do not rely on an external tracer.
+check_return(0 FALSE "printf old >budget-log; : >budget-log >budget-receipt 1>&-; [[ -e budget-log && ! -s budget-log && -e budget-receipt ]]")
+check_return(0 FALSE "if false; then : >budget-left; else : >budget-right; fi; [[ ! -e budget-left && -e budget-right ]]")
+check_return(0 TRUE ": >budget-partial >missing-dir/budget-fail || :; [[ -e budget-partial ]]")
 file(REMOVE_RECURSE "${fixture}")

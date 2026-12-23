@@ -7870,6 +7870,74 @@ static void test_retained_file_tree_effects(void) {
   st_policy_free(commands);
 }
 
+static void test_output_open_attempt_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t rule = {
+      .id = 4823,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/log",
+                .path_length = sizeof("/project/log") - 1u},
+      .action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+      .max_attempts = 1,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >log", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, ": >log >log", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4823);
+  CHECK(hit.first_edge < graph.edge_count);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4823);
+
+  const char *branch_covered[] = {"if probe; then : >log; else : >log; fi",
+                                  "false && : >log; : >log"};
+  for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
+    check_with_limits(gate, branch_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *branch_unproved[] = {": >log; : >log",
+                                   "if probe; then : >log; fi; : >log"};
+  for (size_t j = 0; j < sizeof branch_unproved / sizeof *branch_unproved; ++j)
+    check_with_limits(gate, branch_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+
+  const char *overwrite_covered[] = {": >log >receipt", ": >receipt >log"};
+  for (size_t j = 0; j < sizeof overwrite_covered / sizeof *overwrite_covered;
+       ++j)
+    check_with_limits(gate, overwrite_covered[j], &limits, SG_EFFECT_NO_MATCH,
+                      0, 0);
+
+  const char *overwrite_unproved[] = {": >log >receipt; : >log",
+                                      ": >log >receipt >log"};
+  for (size_t j = 0; j < sizeof overwrite_unproved / sizeof *overwrite_unproved;
+       ++j)
+    check_with_limits(gate, overwrite_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+
+  const char *fd_covered[] = {": >log 2>&1", ": 3>log 1>&3-", ": >log 1>&-"};
+  for (size_t j = 0; j < sizeof fd_covered / sizeof *fd_covered; ++j)
+    check_with_limits(gate, fd_covered[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *fd_unproved[] = {": >log 2>&1 >log", ": >log 1>&-; : >log"};
+  for (size_t j = 0; j < sizeof fd_unproved / sizeof *fd_unproved; ++j)
+    check_with_limits(gate, fd_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4823);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_captured_file_freshness(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -11787,6 +11855,7 @@ int main(void) {
   test_output_open_prior_success();
   test_output_open_cleanup();
   test_captured_file_freshness();
+  test_output_open_attempt_limit();
   test_fixed_builtin_prior_success();
   test_external_pipeline_prior_success();
   test_prior_success_pair_reuse();
