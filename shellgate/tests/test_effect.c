@@ -10025,6 +10025,57 @@ static void test_exact_open_verification(void) {
         missing.first_edge == UINT32_MAX);
   check_with_limits(gate, "verify_path a && : >a &", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 4832);
+
+  sg_effect_rule_t budget = rule;
+  budget.id = 4833;
+  budget.second = (sg_effect_clause_t){0};
+  budget.join = 0;
+  budget.invalidator = NULL;
+  budget.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  budget.max_attempts = 1;
+  sg_effect_rule_t combined[] = {budget, rule};
+  combined[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_with_limits(gate, "verify_path a && : &>a", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, ": &>a", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    4832);
+  check_with_limits(gate, "verify_path a && : >a >./a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY_ESCALATE, 4833);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t reverse[] = {rule, rule};
+  reverse[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  reverse[1].id = 4834;
+  reverse[1].second = (sg_effect_clause_t){0};
+  reverse[1].join = 0;
+  reverse[1].invalidator = NULL;
+  reverse[1].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  reverse[1].max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, reverse, 2) == SG_OK);
+  check_with_limits(gate, "verify_path a && : >a >b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_path a && : >a >./a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4834);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t switch_scope[] = {rule, rule, rule};
+  switch_scope[0].id = 4835;
+  switch_scope[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  switch_scope[1].id = 4836;
+  switch_scope[1].first.path = "/project";
+  switch_scope[1].first.path_length = sizeof("/project") - 1u;
+  switch_scope[1].first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  switch_scope[2].id = 4837;
+  switch_scope[2].first.path = "/project";
+  switch_scope[2].first.path_length = sizeof("/project") - 1u;
+  switch_scope[2].first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, switch_scope, 3) == SG_OK);
+  check_with_limits(gate, "verify_path a && : >a >b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4837);
+  check_with_limits(gate, "verify_path a && : >a >/elsewhere/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4836);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
