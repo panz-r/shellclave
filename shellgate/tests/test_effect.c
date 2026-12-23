@@ -7781,6 +7781,8 @@ static void test_fixed_builtin_prior_success(void) {
   add_command_pattern(commands, "true signed");
   add_command_pattern(commands, "true unsigned");
   add_command_pattern(commands, "command -- true signed");
+  add_command_pattern(commands, "test -o braceexpand");
+  add_command_pattern(commands, "test -o pipefail");
   add_command_pattern(commands, "shopt -q");
   add_command_pattern(commands, "shopt -q *");
   add_command_pattern(commands, "false");
@@ -7790,6 +7792,8 @@ static void test_fixed_builtin_prior_success(void) {
   st_policy_t *target = command_policy("deploy");
   st_policy_t *verify = command_policy("verify a");
   add_command_pattern(verify, "true");
+  add_command_pattern(verify, "test -o braceexpand");
+  add_command_pattern(verify, "test -o pipefail");
   add_command_pattern(verify, "shopt -q");
   add_command_pattern(verify, "shopt -q *");
   add_command_pattern(verify, "false");
@@ -7809,6 +7813,14 @@ static void test_fixed_builtin_prior_success(void) {
         SG_VERDICT_DENY, 479);
   check(gate, "shopt -q <fixture || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         479);
+  check(gate, "test -o braceexpand && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test -o pipefail && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test -o pipefail || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        479);
+  check(gate, "! test -o pipefail && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "test -o braceexpand <fixture || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "false && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! false && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "! true || deploy", SG_EFFECT_NO_MATCH, 0, 0);
@@ -7820,6 +7832,7 @@ static void test_fixed_builtin_prior_success(void) {
   check(gate, "false || verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check(gate, "[[ -o pipefail ]] && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false | [[ a == a ]] && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
   check(gate, "true | [[ a != a ]] || deploy", SG_EFFECT_NO_MATCH, 0, 0);
