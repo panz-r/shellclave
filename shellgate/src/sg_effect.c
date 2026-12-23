@@ -3631,91 +3631,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
-/* Verify future cleanup from the setup point, not just from the success
- * continuation. An earlier open may already have occurred before a later
- * setup error, so the failure continuation is an obligation route too.
- * A NULL flow means a matching retained open cannot establish coverage. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t setup_cleanup_witness(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    cleanup_flow_index_t *index, setup_open_index_t *opens, uint32_t *visits,
-    uint16_t *witness_out, command_subject_index_t *subjects) {
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  setup_open_targets_t targets;
-  sg_error_t error = project_setup_open_targets(
-      graph, &step->rule.first, commands, opens, subjects, &targets);
-  if (error != SG_OK)
-    return error;
-  uint16_t witness = targets.unmodeled;
-  if (witness == UINT16_MAX && targets.any) {
-    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += flow->point_count;
-    cleanup_cut_t cut;
-    error = file_cleanup_cut(graph, flow, commands, &step->rule.second, index,
-                             subjects, &cut);
-    if (error != SG_OK)
-      return error;
-    for (uint16_t j = 0; j < commands->setup_count; ++j) {
-      uint16_t at = commands->setup[j];
-      uint16_t edge = targets.by_owner[flow->points[at].owner];
-      if (edge != UINT16_MAX &&
-          cleanup_has_bypass(index, cut.bypass, at, cut.singleton)) {
-        witness = edge;
-        break;
-      }
-    }
-  }
-  *witness_out = witness;
-  return SG_OK;
-}
-
-/* Repeated exact pairs reuse reachability and witness, not rule identity or
- * rank. Charge the same graph visits even when no work is repeated. */
-typedef struct {
-  const sg_effect_clause_t *open, *cleanup;
-  uint16_t spent, witness;
-} setup_cleanup_memo_t;
-
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t eval_setup_cleanup(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    cleanup_flow_index_t *index, setup_open_index_t *opens,
-    setup_cleanup_memo_t *memo, uint32_t *visits, sg_effect_result_t *best,
-    int *rank, command_subject_index_t *subjects) {
-  if (!graph->output_opens_captured) {
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-             UINT32_MAX);
-    return SG_OK;
-  }
-  const sg_effect_clause_t *open = &step->rule.first,
-                           *clean = &step->rule.second;
-  uint16_t witness;
-  /* The install contract pins the second path to the first path. */
-  if (memo->open && same_phase_selector(open, memo->open) &&
-      clean->owner_policy == memo->cleanup->owner_policy &&
-      equal_operand_model(clean->operand_model, memo->cleanup->operand_model)) {
-    if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += memo->spent;
-    witness = memo->witness;
-  } else {
-    uint32_t before = *visits;
-    sg_error_t error = setup_cleanup_witness(step, graph, flow, commands, index,
-                                             opens, visits, &witness, subjects);
-    if (error != SG_OK)
-      return error;
-    *memo = (setup_cleanup_memo_t){open, clean, (uint16_t)(*visits - before),
-                                   witness};
-  }
-  if (witness != UINT16_MAX)
-    consider(best, rank, step, FACT_UNKNOWN, witness, UINT32_MAX,
-             graph->edges[witness].from, UINT32_MAX);
-  return SG_OK;
-}
-
 typedef struct {
   shell_flow_point_set_t roots, cuts, reached;
   bool ready;
@@ -4637,18 +4552,48 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* The canonical stream gives one setup range for every selected open.
+ * Keep the fixed-key reverse cut, including its shared postdominator
+ * fast path. Testing setup rather than successful return keeps partial
+ * setup failures among the routes that require cleanup. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    exact_open_cleanup_witness(const shell_dep_graph_t *graph,
+                               const shell_flow_graph_t *flow,
+                               const shell_flow_command_index_t *commands,
+                               const sg_effect_clause_t *clean,
+                               cleanup_flow_index_t *exits,
+                               const open_route_stream_t *stream,
+                               command_subject_index_t *subjects,
+                               uint16_t *edge_out) {
+  cleanup_cut_t cut;
+  sg_error_t error =
+      file_cleanup_cut(graph, flow, commands, clean, exits, subjects, &cut);
+  if (error != SG_OK)
+    return error;
+  *edge_out = UINT16_MAX;
+  for (uint16_t j = 0; j < commands->setup_count; ++j) {
+    uint16_t at = commands->setup[j];
+    uint16_t slot = stream->offsets[at];
+    if (slot != stream->offsets[at + 1u] &&
+        cleanup_has_bypass(exits, cut.bypass, at, cut.singleton)) {
+      *edge_out = stream->edges[slot];
+      break;
+    }
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
-    eval_scoped_open_cleanup(const sg_effect_step_t *step,
-                             const shell_dep_graph_t *graph,
-                             const shell_flow_graph_t *flow,
-                             const shell_flow_command_index_t *commands,
-                             const shell_flow_point_set_t *reached,
-                             setup_open_index_t *opens,
-                             open_route_index_t *memo,
-                             cleanup_flow_index_t *exits,
-                             flow_schedule_cache_t *schedule, uint32_t *visits,
-                             sg_effect_result_t *best, int *rank,
-                             command_subject_index_t *subjects) {
+    eval_open_cleanup(const sg_effect_step_t *step,
+                      const shell_dep_graph_t *graph,
+                      const shell_flow_graph_t *flow,
+                      const shell_flow_command_index_t *commands,
+                      const shell_flow_point_set_t *reached,
+                      setup_open_index_t *opens, open_route_index_t *memo,
+                      cleanup_flow_index_t *exits,
+                      flow_schedule_cache_t *schedule, uint32_t *visits,
+                      sg_effect_result_t *best, int *rank,
+                      command_subject_index_t *subjects) {
   if (!graph->output_opens_captured) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
@@ -4668,9 +4613,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
     *visits += flow->point_count;
     const sg_effect_clause_t *clean = &step->rule.second;
     if (!memo->cleanup || !equal_route_selector(memo->cleanup, clean)) {
-      error = scoped_open_cleanup_witness(graph, flow, commands, reached, clean,
-                                          exits, schedule, &memo->stream,
-                                          subjects, &memo->cleanup_witness);
+      error = clean->path
+                  ? exact_open_cleanup_witness(graph, flow, commands, clean,
+                                               exits, &memo->stream, subjects,
+                                               &memo->cleanup_witness)
+                  : scoped_open_cleanup_witness(
+                        graph, flow, commands, reached, clean, exits, schedule,
+                        &memo->stream, subjects, &memo->cleanup_witness);
       if (error != SG_OK)
         return error;
       memo->cleanup = clean;
@@ -5970,7 +5919,6 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   freshness.forward.ready = false;
   keyed_route_memo_t keyed_memo = {0};
   keyed_cleanup_memo_t cleanup_memo = {0};
-  setup_cleanup_memo_t setup_cleanup_memo = {0};
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.singleton_misses = 0;
@@ -6132,16 +6080,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_CLEANUP) {
       if (output_open_kind(step->rule.first.kind)) {
-        if (exact_output_scope(&step->rule.first))
-          error = eval_setup_cleanup(step, graph, modeled ? &flow : NULL,
-                                     modeled ? &commands : NULL, &cleanup_index,
-                                     &setup_opens, &setup_cleanup_memo, &visits,
-                                     &best, &rank, &subjects);
-        else
-          error = eval_scoped_open_cleanup(
-              step, graph, modeled ? &flow : NULL, modeled ? &commands : NULL,
-              &reached, &setup_opens, &open_attempts, &cleanup_index, &schedule,
-              &visits, &best, &rank, &subjects);
+        error = eval_open_cleanup(step, graph, modeled ? &flow : NULL,
+                                  modeled ? &commands : NULL, &reached,
+                                  &setup_opens, &open_attempts, &cleanup_index,
+                                  &schedule, &visits, &best, &rank, &subjects);
       } else if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
                  (modeled && !step->rule.first.path))
         error =
