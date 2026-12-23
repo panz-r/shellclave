@@ -230,4 +230,10 @@ check_return(0 FALSE "false && : >./exact-skipped; [[ ! -e exact-skipped ]]")
 # An independent attempted action after setup failure still runs.
 check_return(0 FALSE ": &>reopened; printf marker >reopened; : >./reopened 1>&-; [[ -e reopened && ! -s reopened ]]")
 check_return(0 TRUE ": >cleanup-scratch >missing-dir/failed || :; printf attempted >cleanup-attempt; [[ -e cleanup-scratch && $(<cleanup-attempt) == attempted ]]")
+# Nonappend read-write opens preserve contents; the truncating path can
+# be blocked by noclobber, so a syntax request is not a successful open.
+file(WRITE "${fixture}/mode-fixture" "old")
+check_return(0 FALSE ": <>mode-fixture; : >>mode-fixture; [[ $(<mode-fixture) == old ]]")
+check_return(0 TRUE "set -C; : >mode-fixture || :; [[ $(<mode-fixture) == old ]]")
+check_return(0 FALSE "set -C; : >|mode-fixture; [[ -e mode-fixture && ! -s mode-fixture ]]")
 file(REMOVE_RECURSE "${fixture}")

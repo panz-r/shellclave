@@ -10261,6 +10261,61 @@ static void test_exact_open_verification(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_input_truncation(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_path *");
+  add_command_pattern(commands, "emit_path");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *reader = command_policy("inspect_path *");
+  const sg_effect_operand_model_t input = {.shape_policy = reader,
+                                           .command =
+                                               OPERAND_TEXT("inspect_path"),
+                                           .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 4844,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = reader,
+                 .operand_model = &input},
+      .join = SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  const char *matches[] = {"inspect_path f >./f", "inspect_path /project/f &>f",
+                           "inspect_path f >|f 1>&-",
+                           "inspect_path f >f >receipt",
+                           "inspect_path f >f <input"};
+  for (size_t j = 0; j < sizeof matches / sizeof *matches; ++j) {
+    sg_effect_result_t hit = check_with_limits(
+        gate, matches[j], &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4844);
+    CHECK(hit.first_owner == hit.second_owner);
+    CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+    CHECK(graph.nodes[graph.edges[hit.first_edge].to].doc.path_open_mode ==
+          SHELL_DEP_PATH_OPEN_TRUNCATE);
+  }
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4844);
+  const char *nonmatches[] = {
+      "inspect_path f >>f",           "inspect_path f &>>f",
+      "inspect_path f <>f",           "inspect_path f <f",
+      "inspect_path f >other",        "false && inspect_path f >f",
+      "inspect_path f; emit_path >f", "emit_path >f; inspect_path f",
+      "inspect_path f >dir/../f",     "inspect_path f >g 2>&1"};
+  for (size_t j = 0; j < sizeof nonmatches / sizeof *nonmatches; ++j)
+    check_with_limits(gate, nonmatches[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_gate_free(gate);
+  st_policy_free(reader);
+  st_policy_free(commands);
+}
+
 static void test_output_open_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -13558,6 +13613,7 @@ int main(void) {
   test_scoped_open_verification();
   test_scoped_open_invalidation();
   test_exact_open_verification();
+  test_declared_input_truncation();
   test_output_open_cleanup();
   test_scoped_open_cleanup();
   test_captured_file_freshness();
