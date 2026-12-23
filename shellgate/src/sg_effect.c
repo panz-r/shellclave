@@ -84,6 +84,7 @@ static bool destination_kind(sg_effect_kind_t kind) {
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
+         kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS;
 }
 
@@ -296,6 +297,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
            !model->no_file.length &&
            (!model->literal_fallback.length || model->source_spelling.length);
+  }
+  if (c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    return c->owner_policy && !c->path && !c->path_length &&
+           !c->argument_marker && !c->argument_marker_length &&
+           !model->file_prefix.length && !model->operand_prefix.length &&
+           !model->no_file.length && !model->unresolved_prefix.length &&
+           !model->source_spelling.length && !model->literal_fallback.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -2562,6 +2571,63 @@ source_fields_requirement(const shell_dep_node_t *node,
 }
 
 typedef struct {
+  const shell_dep_word_value_t *value;
+  bool same;
+} source_literal_comparison_t;
+
+static SHELL_NONNULL(3) bool source_literal_byte(unsigned char byte,
+                                                 size_t offset, void *context) {
+  source_literal_comparison_t *comparison = context;
+  const shell_dep_word_value_t *value = comparison->value;
+  if (offset >= value->first_length ||
+      byte != (unsigned char)value->first[offset]) {
+    comparison->same = false;
+    return false;
+  }
+  return true;
+}
+
+/* The selected logical field, not the declared raw token position, owns
+ * the proof. Only the canonical static-argument decoder can certify its
+ * source. In the presence of a supplied expansion record, its exact bytes
+ * must still agree with the literal; policy membership alone is not origin. */
+static fact_truth_t
+source_literal_requirement(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *clause,
+                           operand_storage_t *storage, sg_error_t *error,
+                           command_subject_index_t *subjects) {
+  operand_selection_t selection;
+  if (!read_modeled_operand(
+          node, clause->operand_model, storage->data, sizeof(storage->data),
+          &selection, (sg_effect_operand_bytes_t){0}, error, subjects, true))
+    return FACT_NO;
+  fact_truth_t proof = FACT_UNKNOWN;
+  uint32_t token = selection.source_token;
+  if (token) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, subjects->arguments, token);
+    if (!value || !value->resolved) {
+      /* Successful exact-argv membership already ran the static decoder
+       * for every ordinary field. Its positive cache carries that proof. */
+      proof = FACT_YES;
+    } else if (value->count == 1u &&
+               node->cmd.token_lens[token] <= EFFECT_ARGV_CAPACITY) {
+      source_literal_comparison_t comparison = {value, true};
+      size_t decoded;
+      if (shell_word_visit_static_argument(
+              node->cmd.tokens[token], node->cmd.token_lens[token],
+              source_literal_byte, &comparison, &decoded) &&
+          comparison.same && decoded == value->first_length)
+        proof = FACT_YES;
+    }
+  }
+  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
+    return FACT_UNKNOWN;
+  return operand_requirement_violation(node, clause, selection.shape, proof,
+                                       error, subjects);
+}
+
+typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
 } argv_property_memo_t;
@@ -2574,6 +2640,8 @@ static SHELL_NONNULL(1,
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
+  if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
+    return true;
   if (a->kind == SG_EFFECT_COMMAND_WORD_FIELDS)
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields;
@@ -2595,10 +2663,19 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     memset(memo->truth, EFFECT_SUBJECT_UNTESTED, subjects->graph->node_count);
   }
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
-    fact_truth_t value =
-        clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS
-            ? source_fields_requirement(node, clause, storage, error, subjects)
-            : data_argument_requirement(node, clause, storage, error, subjects);
+    fact_truth_t value;
+    switch (clause->kind) {
+    case SG_EFFECT_COMMAND_WORD_FIELDS:
+      value = source_fields_requirement(node, clause, storage, error, subjects);
+      break;
+    case SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL:
+      value =
+          source_literal_requirement(node, clause, storage, error, subjects);
+      break;
+    default:
+      value = data_argument_requirement(node, clause, storage, error, subjects);
+      break;
+    }
     if (*error != SG_OK)
       return value;
     memo->truth[owner] = (uint8_t)value;

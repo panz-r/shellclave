@@ -322,6 +322,15 @@ typedef enum {
    * a routing and lexical pathname claim, not a byte, file-identity, or
    * downstream behavior guarantee. */
   SG_EFFECT_COMMAND_OUTPUTS_SEPARATE,
+  /* Unary REQUIRE. A declared logical argv operand must be one exact
+   * field of a literal source word, including isolated quote removal and
+   * literal escapes. Select the code-bearing (or other protected) operand
+   * through the owner and shape policies. A value obtained by variable or
+   * command expansion is not certified just because its bytes are known
+   * or equal to an allowed literal. Missing, unsupported or unresolved
+   * origin is unproved. Use the command policy to restrict the literal's
+   * content separately; this does not establish that its contents are safe. */
+  SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
 } sg_effect_kind_t;
 
 typedef struct {
