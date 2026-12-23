@@ -405,6 +405,14 @@ typedef enum {
    * bound no greater than maximum_virtual_memory_kib on all modeled routes.
    * Units are KiB under the fixed Bash contract. */
   SG_EFFECT_COMMAND_AS_SOFT_LIMIT,
+  /* Unary REQUIRE. A selected launch needs an inherited soft stack size
+   * bound no greater than maximum_stack_kib on all modeled routes.
+   * Units are KiB under the fixed Bash contract. */
+  SG_EFFECT_COMMAND_STACK_SOFT_LIMIT,
+  /* Unary REQUIRE. A selected launch needs an inherited soft data segment
+   * bound no greater than maximum_data_segment_kib on all modeled routes.
+   * Units are KiB under the fixed Bash contract. */
+  SG_EFFECT_COMMAND_DATA_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -480,6 +488,8 @@ typedef struct {
     /* Inclusive process limit for COMMAND_NPROC_SOFT_LIMIT. */
     uint32_t maximum_processes;
     uint32_t maximum_virtual_memory_kib; /* Inclusive KiB for AS. */
+    uint32_t maximum_stack_kib;          /* Inclusive KiB for STACK. */
+    uint32_t maximum_data_segment_kib;   /* Inclusive KiB for DATA. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
