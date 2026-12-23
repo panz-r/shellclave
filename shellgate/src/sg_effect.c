@@ -3207,12 +3207,20 @@ typedef struct {
 
 /* Bind one edge to each reached setup using the same scope projection as
  * unary open rules. Unknown scope or owner is still a possible target.
- * Unmodeled candidates cannot be discharged by a graph proof. */
+ * Unmodeled candidates cannot be discharged by a graph proof. Optional
+ * weights receive the number of applicable opens per setup, saturated
+ * just above the maximum policy limit. */
 static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     const shell_flow_command_index_t *phases, setup_open_index_t *opens,
-    command_subject_index_t *subjects, setup_open_targets_t *targets) {
+    command_subject_index_t *subjects, setup_open_targets_t *targets,
+    uint8_t *weights) {
   memset(targets->by_owner, 0xff, graph->node_count * sizeof(uint16_t));
+  uint8_t seen_docs[SHELL_DEP_MAX_NODES];
+  if (weights) {
+    memset(weights, 0, graph->node_count);
+    memset(seen_docs, 0, graph->node_count);
+  }
   targets->unmodeled = UINT16_MAX;
   targets->any = false;
   index_setup_opens(graph, phases, opens);
@@ -3222,12 +3230,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
     uint8_t owner = (uint8_t)edge->from;
-    if (targets->by_owner[owner] != UINT16_MAX ||
+    bool already = targets->by_owner[owner] != UINT16_MAX;
+    if ((weights ? seen_docs[edge->to] : already) ||
         (clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
          output_edge_appends(edge)) ||
         cached_open_scope(graph, opens, clause, j) == FACT_NO)
       continue;
-    if (clause->owner_policy) {
+    if (!already && clause->owner_policy) {
       sg_error_t error = SG_OK;
       fact_truth_t subject = memoized_command_test(
           subjects, &graph->nodes[owner], clause->owner_policy, &error);
@@ -3240,7 +3249,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
       targets->unmodeled = i;
       break;
     }
-    targets->by_owner[owner] = i;
+    if (!already)
+      targets->by_owner[owner] = i;
+    if (weights) {
+      /* A FILE node represents a pathname occurrence with one setup
+       * owner. Combined redirects bind two descriptors to the same
+       * occurrence, while separate redirects have distinct documents. */
+      seen_docs[edge->to] = 1;
+      if (weights[owner] <= SHELL_FLOW_MAX_ATTEMPT_LIMIT)
+        ++weights[owner];
+    }
     targets->any = true;
   }
   return SG_OK;
@@ -3288,7 +3306,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
         return SG_ERR_TRUNC;
       *visits += g->edge_count;
       sg_error_t error = project_setup_open_targets(g, target, phases, opens,
-                                                    subjects, &targets);
+                                                    subjects, &targets, NULL);
       if (error != SG_OK)
         return error;
       if (targets.unmodeled != UINT16_MAX) {
@@ -3594,7 +3612,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t setup_cleanup_witness(
   *visits += graph->edge_count;
   setup_open_targets_t targets;
   sg_error_t error = project_setup_open_targets(
-      graph, &step->rule.first, commands, opens, subjects, &targets);
+      graph, &step->rule.first, commands, opens, subjects, &targets, NULL);
   if (error != SG_OK)
     return error;
   uint16_t witness = targets.unmodeled;
