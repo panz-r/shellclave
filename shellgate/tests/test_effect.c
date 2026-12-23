@@ -4278,6 +4278,11 @@ static void test_effective_launch_environment(void) {
   add_command_pattern(commands, "command -- export *");
   add_command_pattern(commands, "builtin unset -v *");
   add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "export * * *");
+  add_command_pattern(commands, "export -n * *");
+  add_command_pattern(commands, "command -- export * *");
+  add_command_pattern(commands, "builtin unset -v * *");
+  add_command_pattern(commands, "unset -v * *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "false");
   st_policy_t *owner = command_policy("publish_fixture");
@@ -4353,6 +4358,57 @@ static void test_effective_launch_environment(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export VERIFY=on && { probe; publish_fixture; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export VERIFY=off OTHER=yes VERIFY=o'n' && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on OTHER=yes VERIFY=off && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "if probe; then export OTHER=yes VERIFY=o'n'; else "
+                    "export VERIFY=\"on\" OTHER=other; fi && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export VERIFY=on OTHER=one; else "
+                    "export OTHER=two VERIFY=off; fi && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "export OTHER=yes VERIFY=on && unset -v OTHER VERIFY && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "export VERIFY=on OTHER=yes && export -n OTHER VERIFY && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "command -- export OTHER=yes VERIFY=on && command -- publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on OTHER=yes && builtin unset -v OTHER "
+                    "VERIFY && command -- publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on OTHER=yes && VERIFY=off publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on OTHER=yes && VERIFY=$input publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  shell_dep_limits_t no_env_capture = limits;
+  no_env_capture.capture_launch_env = false;
+  static const char uncaptured[] =
+      "export OTHER=yes VERIFY=on && publish_fixture";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof(uncaptured) - 1u, "/project",
+                              &no_env_capture, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t uncaptured_effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &uncaptured_effect) == SG_OK);
+  CHECK(uncaptured_effect.status == SG_EFFECT_UNKNOWN &&
+        uncaptured_effect.verdict == SG_VERDICT_DENY &&
+        uncaptured_effect.rule_id == 60100);
+  check_with_limits(gate,
+                    "export OTHER=yes VERIFY=on && VERIFY=on publish_fixture",
+                    &no_env_capture, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t empty = rule;
   empty.first.environment_assignment = "VERIFY=";
   empty.first.environment_assignment_length = sizeof("VERIFY=") - 1u;
