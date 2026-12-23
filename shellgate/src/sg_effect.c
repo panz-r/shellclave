@@ -4246,9 +4246,95 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
 }
 
 typedef struct {
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint16_t edges[SHELL_DEP_MAX_NODES];
+  uint8_t labels[SHELL_DEP_MAX_NODES];
+  uint16_t count, unproved;
+} open_attempt_stream_t;
+
+/* A FILE node identifies an open occurrence and its one setup owner.
+ * This retains one entry for a combined redirect, but separate entries
+ * when distinct redirects normalize to the same lexical key. */
+static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
+    setup_open_index_t *opens, command_subject_index_t *subjects,
+    open_attempt_stream_t *stream) {
+  stream->count = 0;
+  stream->unproved = UINT16_MAX;
+  index_setup_opens(graph, phases, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  route_keys_t keys;
+  route_keys_init(&keys);
+  uint8_t seen[SHELL_DEP_MAX_NODES] = {0}, counts[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
+  uint8_t source_labels[SHELL_DEP_MAX_NODES];
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    uint16_t i = opens->edges[j];
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (seen[edge->to])
+      continue;
+    seen[edge->to] = 1;
+    effect_file_key_t key;
+    key.length = FILE_KEY_UNREAD;
+    fact_truth_t path = setup_open_matches(graph, opens, clause, j, &key);
+    if (path == FACT_NO)
+      continue;
+    fact_truth_t owner = memoized_command_test(
+        subjects, &graph->nodes[edge->from], clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (owner == FACT_NO)
+      continue;
+    if (opens->phase_truth[j] != FACT_YES || path == FACT_UNKNOWN) {
+      stream->unproved = i;
+      return SG_OK;
+    }
+    resolve_file_key(graph, &graph->nodes[edge->to].doc, &key);
+    uint8_t label =
+        key.length == FILE_KEY_UNKNOWN
+            ? 0
+            : route_key_label(&keys, key.bytes, (uint16_t)key.length);
+    if (!label) {
+      stream->unproved = i;
+      return SG_OK;
+    }
+    uint16_t slot = stream->count++;
+    source_edges[slot] = i;
+    source_labels[slot] = label;
+    ++counts[edge->from];
+  }
+  if (!stream->count)
+    return SG_OK;
+  /* Shellsplit's setup census is in point order. Lay out one compact
+   * range at each existing point, then scatter its canonical opens. */
+  uint16_t next = 0, setup = 0;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    stream->offsets[at] = next;
+    if (setup < phases->setup_count && phases->setup[setup] == at) {
+      uint8_t owner = flow->points[at].owner;
+      cursor[owner] = next;
+      next += counts[owner];
+      ++setup;
+    }
+  }
+  stream->offsets[flow->point_count] = next;
+  for (uint16_t j = 0; j < stream->count; ++j) {
+    uint16_t i = source_edges[j];
+    uint16_t slot = cursor[graph->edges[i].from]++;
+    stream->edges[slot] = i;
+    stream->labels[slot] = source_labels[j];
+  }
+  return SG_OK;
+}
+
+typedef struct {
   const sg_effect_clause_t *selector;
   setup_open_targets_t targets;
   uint8_t weights[SHELL_DEP_MAX_NODES];
+  open_attempt_stream_t stream;
   uint8_t tightest_proved, known;
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
 } open_attempt_index_t;
@@ -4315,24 +4401,39 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
+  bool exact = clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
   if (!memo->selector || !same_phase_selector(memo->selector, clause)) {
     sg_error_t error =
-        project_setup_open_targets(graph, clause, commands, opens, subjects,
-                                   &memo->targets, memo->weights);
+        exact ? project_setup_open_targets(graph, clause, commands, opens,
+                                           subjects, &memo->targets,
+                                           memo->weights)
+              : project_open_attempt_stream(graph, flow, commands, clause,
+                                            opens, subjects, &memo->stream);
     if (error != SG_OK)
       return error;
     memo->selector = clause;
     memo->known = memo->tightest_proved = 0;
   }
-  uint16_t edge = memo->targets.unmodeled;
-  if (edge == UINT16_MAX && memo->targets.any) {
+  uint16_t edge = exact ? memo->targets.unmodeled : memo->stream.unproved;
+  bool any = exact ? memo->targets.any : memo->stream.count != 0;
+  if (edge == UINT16_MAX && any) {
     uint8_t limit = step->rule.max_attempts;
     if (memo->tightest_proved && limit >= memo->tightest_proved)
       return SG_OK;
     unsigned slot = limit - 1u, bit = 1u << slot;
     if (!(memo->known & bit)) {
-      memo->conflicts[slot] = exact_open_attempt_edge(flow, commands, reached,
-                                                      schedule, memo, limit);
+      if (exact)
+        memo->conflicts[slot] = exact_open_attempt_edge(flow, commands, reached,
+                                                        schedule, memo, limit);
+      else {
+        ensure_flow_schedule(flow, reached, schedule);
+        uint16_t observation = shell_flow_sparse_label_attempt_limit(
+            flow, &schedule->value, memo->stream.offsets, memo->stream.labels,
+            limit);
+        memo->conflicts[slot] = observation == SHELL_FLOW_NO_POINT
+                                    ? UINT16_MAX
+                                    : memo->stream.edges[observation];
+      }
       memo->known |= (uint8_t)bit;
     }
     edge = memo->conflicts[slot];
