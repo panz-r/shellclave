@@ -8015,6 +8015,74 @@ static void test_inherited_descriptor_soft_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_inherited_process_soft_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "ulimit *");
+  add_command_pattern(commands, "command ulimit * * *");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t limits[] = {
+      {.id = 4882,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_NPROC_SOFT_LIMIT,
+                 .maximum_processes = 512,
+                 .owner_policy = worker}},
+      {.id = 4883,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT,
+                 .maximum_open_descriptors = 64,
+                 .owner_policy = worker}},
+      {.id = 4884,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .maximum_cpu_seconds = 7,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  const char *covered[] = {
+      "ulimit -S -u 512 && worker",
+      "ulimit -u 512 && worker",
+      "command ulimit -S -u 512 && worker",
+      "! ulimit -S -u 512 || worker",
+      "ulimit -S -u 512 && { ulimit -H -u; worker; }",
+      "ulimit -S -u 512 && { ulimit -S -u 1024 <fixture || worker; }",
+      "if probe; then ulimit -S -u 256; else ulimit -S -u 512; fi && worker",
+  };
+  for (size_t j = 0; j < sizeof covered / sizeof *covered; ++j) {
+    check(gate, covered[j], SG_EFFECT_NO_MATCH, 0, 0);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+  }
+  static const char *unproved[] = {
+      "worker",
+      "ulimit -S -u 512; worker",
+      "ulimit -S -u 512 <fixture || worker",
+      "(ulimit -S -u 512); worker",
+      "ulimit -S -u 512 | :; worker",
+      "ulimit -S -u 512 && { ulimit -H -u 1024; worker; }",
+      "ulimit -S -u 512 && { ulimit -S -u unlimited; worker; }",
+      "if probe; then ulimit -S -u 512; else ulimit -S -u 1024; fi && worker",
+  };
+  for (size_t j = 0; j < sizeof unproved / sizeof *unproved; ++j)
+    check(gate, unproved[j], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4882);
+  check(gate, "ulimit -S -u 1024 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4882);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4882);
+
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_proved_launch_umask(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -15270,6 +15338,7 @@ int main(void) {
   test_proved_launch_umask();
   test_inherited_cpu_soft_limit();
   test_inherited_descriptor_soft_limit();
+  test_inherited_process_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
   test_retained_file_tree_effects();
