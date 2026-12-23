@@ -7998,6 +7998,76 @@ static void test_distinct_output_path_budget(void) {
                     SG_VERDICT_DENY, 4825);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(selected_owner);
+
+  const char *unknown_covered[] = {"exit 0; : >a >b", "false && : >a >b"};
+  for (size_t j = 0; j < sizeof unknown_covered / sizeof *unknown_covered; ++j)
+    check_with_limits(gate, unknown_covered[j], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
+
+  const char *unknown_unproved[] = {": >\"$target\" >a", ": >a & : >b"};
+  for (size_t j = 0; j < sizeof unknown_unproved / sizeof *unknown_unproved;
+       ++j)
+    check_with_limits(gate, unknown_unproved[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 4825);
+
+  const char legacy[] = ": >a >b";
+  CHECK(shell_dep_graph_parse(legacy, sizeof legacy - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t missing;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 4825 &&
+        missing.first_edge == UINT32_MAX);
+  check_with_limits(gate, legacy, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    4825);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, ": >a >b", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4825);
+
+  sg_effect_rule_t mixed[] = {rule, rule};
+  mixed[0].id = 4820;
+  mixed[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  mixed[0].max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check_with_limits(gate, ": >a >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, ": >a >b", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  CHECK(sg_gate_set_effect_rules(gate, &two, 1) == SG_OK);
+  sg_effect_result_t third =
+      check_with_limits(gate, ": >a >b >b; : >a >c", &limits, SG_EFFECT_UNKNOWN,
+                        SG_VERDICT_DENY, 4825);
+  const shell_dep_doc_t *offending =
+      &graph.nodes[graph.edges[third.first_edge].to].doc;
+  CHECK(offending->path_len == 1u && offending->path[0] == 'c');
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  enum { RULES = 5000 };
+  sg_effect_rule_t *large = malloc(RULES * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < RULES; ++j) {
+    large[j] = two;
+    large[j].id = 10000u + j;
+  }
+  large[RULES - 1u].action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, large, RULES) == SG_OK);
+  free(large);
+  check_with_limits(gate, "if probe; then : >a; else : >b; fi; : >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  check_with_limits(gate, ": >a >b >c", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 10000);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
