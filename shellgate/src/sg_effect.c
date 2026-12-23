@@ -3158,8 +3158,18 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     return FACT_UNKNOWN;
   origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
-  if (protected_parameter_kind(clause->kind) &&
-      (!(entry->checked & ORIGIN_LITERAL) || !entry->literal)) {
+  if (!(entry->checked & ORIGIN_LITERAL)) {
+    source_literal_comparison_t comparison = {value, true};
+    size_t decoded;
+    entry->literal =
+        shell_word_visit_static_argument(word, word_length, source_literal_byte,
+                                         &comparison, &decoded) &&
+        comparison.same && decoded == value->first_length;
+    entry->checked |= ORIGIN_LITERAL;
+  }
+  if (entry->literal)
+    return FACT_YES;
+  if (protected_parameter_kind(clause->kind)) {
     source_reference_match_t reference = memoized_source_reference(
         entry, word, word_length, clause->protected_parameter,
         clause->protected_parameter_length);
@@ -3184,16 +3194,7 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
       return FACT_UNKNOWN;
     }
   }
-  if (!(entry->checked & ORIGIN_LITERAL)) {
-    source_literal_comparison_t comparison = {value, true};
-    size_t decoded;
-    entry->literal =
-        shell_word_visit_static_argument(word, word_length, source_literal_byte,
-                                         &comparison, &decoded) &&
-        comparison.same && decoded == value->first_length;
-    entry->checked |= ORIGIN_LITERAL;
-  }
-  return entry->literal ? FACT_YES : FACT_UNKNOWN;
+  return FACT_UNKNOWN;
 }
 
 /* The ordinary selector already mapped the first logical field to an
