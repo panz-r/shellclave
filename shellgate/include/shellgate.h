@@ -337,8 +337,9 @@ typedef enum {
    * discharge the obligation. This is not an elapsed-time deadline,
    * process-tree CPU accounting, or an observed OS limit. */
   SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
-  /* Unary DENY_IF matches a selected exact argv field from the whole
-   * double-quoted scalar reference named by protected_parameter. REQUIRE
+  /* Unary DENY_IF matches a selected exact argv field from one complete
+   * double-quoted word of literal bytes and simple named scalar expansions
+   * that directly references protected_parameter. REQUIRE
    * additionally refuses unproved origins; a proved source literal passes.
    * Another scalar name does not prove independence from the protected
    * parameter. With REQUIRE, JOIN_OWNER and a PIPE_STDERR_TO_STDIN second

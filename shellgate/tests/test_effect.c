@@ -13125,6 +13125,9 @@ resolve_origin_fixture(const shell_expand_word_request_t *request,
   if (n == sizeof("\"x$PRIVATE_LABEL\"") - 1u &&
       !memcmp(word, "\"x$PRIVATE_LABEL\"", n))
     *argv = "8:xfixture,";
+  if (n == sizeof("\"prefix:${PRIVATE_LABEL}\"") - 1u &&
+      !memcmp(word, "\"prefix:${PRIVATE_LABEL}\"", n))
+    *argv = "14:prefix:fixture,";
   *length = strlen(*argv);
   return SHELL_EXPAND_RESOLVED;
 }
@@ -13321,7 +13324,7 @@ static void test_protected_argv_parameter(void) {
   check_source_fields(gate, literal, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, mention, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, alternate, buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
-  check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
+  check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_MATCH, 4849);
   check_source_fields(gate, "record_fixture --label $PRIVATE_LABEL", buffer,
                       bytes, SG_EFFECT_UNKNOWN, 4849);
   check(gate, "false && record_fixture --label \"$PRIVATE_LABEL\"",
@@ -13336,7 +13339,7 @@ static void test_protected_argv_parameter(void) {
   CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
   check_source_fields(gate, direct, buffer, bytes, SG_EFFECT_MATCH, 4850);
   check_source_fields(gate, alternate, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
-  check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_MATCH, 4850);
 
   sg_effect_rule_t rows[] = {proof, proof};
   rows[0].id = 4851;
@@ -13697,6 +13700,14 @@ static void test_protected_diagnostic_origin(void) {
   char *buffer = malloc(bytes);
   CHECK(buffer);
   check_source_fields(gate, routed, buffer, bytes, SG_EFFECT_MATCH, 4872);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"prefix:${PRIVATE_LABEL}\" "
+                      "2>&1 | record_diagnostics",
+                      buffer, bytes, SG_EFFECT_MATCH, 4872);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"prefix:${PRIVATE_LABEL}\" "
+                      "| record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate,
                       "diagnose_fixture --message \"${PRIVATE_LABEL}\" |& "
                       "record_diagnostics",

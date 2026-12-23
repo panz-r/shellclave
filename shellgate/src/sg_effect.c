@@ -2821,14 +2821,11 @@ source_origin_requirement(const shell_dep_node_t *node,
       size_t decoded;
       const char *word = node->cmd.tokens[token];
       size_t word_length = node->cmd.token_lens[token];
-      const char *name;
-      size_t name_length;
       if (clause->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
-          shell_word_quoted_named_parameter(word, word_length, &name,
-                                            &name_length)) {
-        if (name_length == clause->protected_parameter_length &&
-            !memcmp(name, clause->protected_parameter, name_length))
-          proof = FACT_NO;
+          shell_word_quoted_scalar_uses(word, word_length,
+                                        clause->protected_parameter,
+                                        clause->protected_parameter_length)) {
+        proof = FACT_NO;
       } else if (shell_word_visit_static_argument(word, word_length,
                                                   source_literal_byte,
                                                   &comparison, &decoded) &&
