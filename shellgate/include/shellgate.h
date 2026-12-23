@@ -364,6 +364,14 @@ typedef enum {
    * after an option terminator. No defaults, configuration or external
    * command behavior are inferred. */
   SG_EFFECT_COMMAND_LAST_SETTING_IS,
+  /* Unary REQUIRE. A selected invocation must explicitly request an
+   * absolute executable pathname strictly under the canonical lexical root
+   * in path. Use the statically selected effective command, including
+   * certified command/exec forms; a builtin or relative/bare name is not
+   * an absolute executable request. Dynamic heads, opaque wrappers and
+   * parent components cannot establish this proof. No PATH resolution,
+   * filesystem identity or executable-content verification is implied. */
+  SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

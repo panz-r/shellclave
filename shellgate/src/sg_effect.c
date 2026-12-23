@@ -127,7 +127,8 @@ static bool stdin_requirement_kind(sg_effect_kind_t kind) {
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-         kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT || cwd_kind(kind);
+         kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT ||
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -359,6 +360,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE)
+    return c->owner_policy && c->path &&
+           valid_path_components(c->path, c->path_length, true);
   if (c->kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
     return c->owner_policy && !c->path && !c->path_length &&
            c->maximum_cpu_seconds <= SHELL_DEP_CPU_LIMIT_MAX_SECONDS;
@@ -518,6 +522,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       r->second.kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT ||
+      r->second.kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
     return false;
   if (umask_kind(r->first.kind))
@@ -532,6 +537,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       r->first.kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT ||
+      r->first.kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -1592,6 +1598,23 @@ read_modeled_operand(const shell_dep_node_t *node,
   return true;
 }
 
+/* A transient resolved FILE document, never inserted into the graph.
+ * The decoded bytes are borrowed and their interpretation uses the same
+ * occurrence CWD as a shell-owned file document. */
+static SHELL_NONNULL(1, 2) shell_dep_doc_t
+    operand_file_document(const shell_dep_cmd_t *cmd, const char *value,
+                          uint32_t length) {
+  return (shell_dep_doc_t){.kind = SHELL_DOC_FILE,
+                           .path = value,
+                           .path_len = length,
+                           .cwd_offset = cmd->cwd_offset,
+                           .cwd_known = cmd->cwd_known,
+                           .cwd_absolute = cmd->cwd_absolute,
+                           .value = value,
+                           .value_len = length,
+                           .flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH};
+}
+
 static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
                             const sg_effect_operand_model_t *model,
                             bool require_proof, effect_fact_t *out,
@@ -1626,16 +1649,7 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
 
   const char *value = word + skip;
   uint32_t length = (uint32_t)(len - skip);
-  /* A transient resolved FILE document, never inserted into the graph. */
-  storage->file = (shell_dep_doc_t){.kind = SHELL_DOC_FILE,
-                                    .path = value,
-                                    .path_len = length,
-                                    .cwd_offset = cmd->cwd_offset,
-                                    .cwd_known = cmd->cwd_known,
-                                    .cwd_absolute = cmd->cwd_absolute,
-                                    .value = value,
-                                    .value_len = length,
-                                    .flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH};
+  storage->file = operand_file_document(cmd, value, length);
   out->document = &storage->file;
   out->certainty = FACT_YES;
   return true;
@@ -1723,6 +1737,37 @@ static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
   return routes & ~allowed ? FACT_UNKNOWN : FACT_YES;
 }
 
+/* Shellsplit owns wrapper selection and lexical normalization. This
+ * checks a requested path before executable lookup, not the result of it. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    executable_request_test(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause) {
+  if (!cmd->effective_command_known)
+    return FACT_UNKNOWN;
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_BUILTIN)
+    return FACT_NO;
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  if (!decode_arg(cmd, cmd->effective_command_token, word, sizeof(word),
+                  &length, NULL))
+    return FACT_UNKNOWN;
+  if (!length || word[0] != '/')
+    return FACT_NO;
+  shell_dep_doc_t request = operand_file_document(cmd, word, (uint32_t)length);
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  shell_dep_file_identity_t identity;
+  if (!resolved_effect_path(graph, &request, path, &identity) ||
+      identity.has_parent_component)
+    return FACT_UNKNOWN;
+  if (identity.requires_directory || identity.length <= clause->path_length)
+    return FACT_NO;
+  return path_in_lexical_tree(path, identity.length, clause->path,
+                              clause->path_length)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
@@ -1731,6 +1776,8 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                 c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT
                                     ? SHELL_DEP_LAUNCH_STDIN_EXPLICIT
                                     : (uint8_t)c->allowed_stdin_routes);
+  if (c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE)
+    return executable_request_test(g, cmd, c);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;
     if (relation == SHELL_DEP_LAUNCH_OUTPUT_SEPARATE)
