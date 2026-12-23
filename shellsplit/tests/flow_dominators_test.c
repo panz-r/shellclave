@@ -3865,7 +3865,7 @@ static void lowered_scalar_argument_origin(void) {
   lowered_argument_origins(
       "for run in once; do PRIVATE_LABEL=same; "
       "observe \"${PRIVATE_LABEL/a/b}\"; observe \"${PRIVATE_LABEL#q}\"; done",
-      "PRIVATE_LABEL", 2u);
+      "PRIVATE_LABEL", 3u);
   lowered_argument_origins("for run in once; do PRIVATE_LABEL=same; "
                            "observe \"literal:${PRIVATE_LABEL#\\*}\"; observe "
                            "\"${PRIVATE_LABEL#*}\"; done",
@@ -3972,6 +3972,10 @@ static void lowered_scalar_argument_origin(void) {
   lowered_argument_origins("for run in once; do A='é'; B='é'; "
                            "observe \"${A:0:1}${B:1:1}\"; done",
                            "A", 1u);
+  lowered_argument_origins("for run in once; do PRIVATE_LABEL=aba; "
+                           "observe $'tag:'\"${PRIVATE_LABEL//a/x}\"; "
+                           "observe $'tag:'\"${PRIVATE_LABEL##*}\"; done",
+                           "PRIVATE_LABEL", 1u);
 }
 
 static void lowered_default_entry_origins(void) {

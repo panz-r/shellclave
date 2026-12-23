@@ -28306,12 +28306,13 @@ static SHELL_NONNULL(1, 2) bool dep_sair_whole_fragment(
 static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_can_retain(
     const dep_token_t *word, const shell_word_fragment_view_t *fragment,
     const dep_loop_parameter_t *parameter) {
-  return fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER &&
-         (parameter->op == 'S' || parameter->op == '#' ||
-          parameter->op == '%' ||
-          (parameter->op == 'R' &&
-           !parameter->replacement.replacement_length)) &&
-         !dep_sair_whole_fragment(word, fragment);
+  if (fragment->kind != SHELL_WORD_FRAGMENT_PARAMETER)
+    return false;
+  bool removal =
+      parameter->op == 'S' || parameter->op == '#' || parameter->op == '%' ||
+      (parameter->op == 'R' && !parameter->replacement.replacement_length);
+  return removal ? !dep_sair_whole_fragment(word, fragment)
+                 : parameter->op == 'R';
 }
 
 _Static_assert(DEP_LOOP_WORD_FRAGMENT_LIMIT <= 16,

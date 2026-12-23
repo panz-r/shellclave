@@ -148,3 +148,21 @@ check_fields("<b><><xxxx><L>" [=[
   SAMPLE=aaaa
   printf '<%s>' "${SAMPLE//a/}" "${SAMPLE//a/x}" "L${SAMPLE//a/}"
 ]=])
+
+check_fields("<tag:item><item:tag><xby><tag:>" [=[
+  SAMPLE=pre:item:tail
+  printf '<%s>' "tag:${SAMPLE%:tail}" >/dev/null
+  SAMPLE=pre:item
+  printf '<%s>' "tag:${SAMPLE#pre:}"
+  SAMPLE=item:old
+  printf '<%s>' "${SAMPLE%:old}:tag"
+  SAMPLE=aba
+  printf '<%s>' x${SAMPLE//a/}y "tag:${SAMPLE##*}"
+]=])
+
+check_fields("<xbx><xxx><tag:xbx><tag:xxx>" [=[
+  SAMPLE=aba
+  printf '<%s>' "${SAMPLE//a/x}"
+  OTHER=aaa
+  printf '<%s>' "${OTHER//a/x}" "tag:${SAMPLE//a/x}" "tag:${OTHER//a/x}"
+]=])

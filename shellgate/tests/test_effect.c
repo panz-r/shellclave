@@ -14998,6 +14998,28 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in one; do PRIVATE_LABEL=aba; "
                       "origin_fixture x${PRIVATE_LABEL//a/}y; done",
                       buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=aaa; "
+                      "origin_fixture \"fixed:${PRIVATE_LABEL//a/x}\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=aba; "
+                      "origin_fixture \"${PRIVATE_LABEL//a/x}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=pre:fixture; "
+                      "COPY=\"tag:${PRIVATE_LABEL#pre:}\"; PRIVATE_LABEL=; "
+                      "origin_fixture \"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=aba; "
+                      "for ITEM in first \"tag:${PRIVATE_LABEL//a/x}\"; do "
+                      "PRIVATE_LABEL=; origin_fixture \"$ITEM\"; done; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in first second; do PRIVATE_LABEL=$run; "
+                      "origin_fixture \"tag:${PRIVATE_LABEL#first}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
   CHECK(sg_gate_set_reject_mask(gate, slice_mask) == SG_OK);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
@@ -15065,6 +15087,17 @@ static void test_lowered_scalar_copy_origin(void) {
                       "COPY=\"$PRIVATE_LABEL\"; "
                       "origin_fixture \"$COPY\" | observe_fixture; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=aba; "
+      "origin_fixture \"tag:${PRIVATE_LABEL//a/x}\" |& observe_fixture; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=aba; "
+      "origin_fixture \"tag:${PRIVATE_LABEL//a/x}\" | observe_fixture; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   /* Borrowing only the graph cannot turn a literal value in the journal
    * into the field contribution expected by the argument policy. */
   static const char lowered[] =
