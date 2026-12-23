@@ -8055,6 +8055,69 @@ static void test_captured_file_freshness(void) {
   CHECK(sg_gate_set_effect_rules(gate, &legacy, 1) == SG_OK);
   check(gate, retained, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  sg_effect_rule_t keyed = rule;
+  keyed.first.path = keyed.second.path = NULL;
+  keyed.first.path_length = keyed.second.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &keyed, 1) == SG_OK);
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &missing_capture) == SG_OK &&
+        missing_capture.status == SG_EFFECT_UNKNOWN &&
+        missing_capture.rule_id == 4822);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble artifact && { : >artifact 1>&-; submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  CHECK(sg_gate_set_effect_rules(gate, &keyed, 1) == SG_OK);
+  const char both_keys[] =
+      "assemble artifact && assemble other && "
+      "{ : >artifact 1>&-; submit other; submit artifact; }";
+  sg_effect_result_t key_hit = check_with_limits(
+      gate, both_keys, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  const shell_dep_cmd_t *bad_key = &graph.nodes[key_hit.first_owner].cmd;
+  CHECK(bad_key->token_lens[1] == sizeof("artifact") - 1u &&
+        !memcmp(bad_key->tokens[1], "artifact", sizeof("artifact") - 1u));
+  check_with_limits(gate,
+                    "assemble artifact && assemble other && "
+                    "{ : >artifact 1>&-; submit other; assemble artifact && "
+                    "submit artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  st_policy_t *revise = command_policy("revise *");
+  const sg_effect_operand_model_t writer_model = {
+      .shape_policy = revise, .command = OPERAND_TEXT("revise"), .argument = 1};
+  const sg_effect_clause_t writer = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = revise,
+                                     .operand_model = &writer_model};
+  sg_effect_rule_t declared = rule;
+  declared.invalidator = &writer;
+  CHECK(sg_gate_set_effect_rules(gate, &declared, 1) == SG_OK);
+  check_with_limits(
+      gate, "assemble artifact && { revise artifact; submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(gate,
+                    "assemble artifact && { revise other; submit artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble artifact && { revise artifact; assemble artifact "
+                    "&& submit artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(revise);
+
+  const char detached[] =
+      "assemble artifact && { : >artifact 1>&- & submit artifact; }";
+  CHECK(shell_dep_graph_parse(detached, sizeof detached - 1u, "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check_with_limits(gate, detached, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    4822);
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);
