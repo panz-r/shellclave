@@ -15020,6 +15020,21 @@ static void test_lowered_scalar_copy_origin(void) {
                       "for run in first second; do PRIVATE_LABEL=$run; "
                       "origin_fixture \"tag:${PRIVATE_LABEL#first}\"; done",
                       buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY:-fallback}:${COPY:1}\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; COPY=; "
+      "origin_fixture \"${COPY:-same}:${COPY:1}\"; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=same; COPY=; "
+                      "origin_fixture \"${COPY:-same}\"; COPY=$PRIVATE_LABEL; "
+                      "origin_fixture \"${COPY:-same}\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
   CHECK(sg_gate_set_reject_mask(gate, slice_mask) == SG_OK);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
@@ -15097,6 +15112,17 @@ static void test_lowered_scalar_copy_origin(void) {
       gate,
       "for run in one; do PRIVATE_LABEL=aba; "
       "origin_fixture \"tag:${PRIVATE_LABEL//a/x}\" | observe_fixture; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=aba; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY:-same}\" |& observe_fixture; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=aba; COPY=$PRIVATE_LABEL; "
+      "origin_fixture \"${COPY:-same}\" | observe_fixture; done",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   /* Borrowing only the graph cannot turn a literal value in the journal
    * into the field contribution expected by the argument policy. */
