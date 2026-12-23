@@ -90,7 +90,6 @@ typedef struct shell_test_program {
   bool active, proven_error, uncertain, bracket;
   bool admission_error; /* Source-wide proof, retained across refreshes. */
   bool clean_options;   /* Same executor assumption on each grammar refresh. */
-  bool has_option_queries;
   /* Optional SAIR-only comparator for operands backed by retained immutable
    * storage. Temporary decoded literals and abstract projections are not
    * included in immutable_words. Ordinary compiled programs leave it NULL. */
@@ -159,14 +158,14 @@ void shell_test_forget_condition_presence(shell_test_program_t *program)
 bool shell_test_is_pure_scalar(const shell_test_program_t *program)
     SHELL_NONNULL(1);
 enum {
-  SHELL_TEST_STATIC_OPTION_WORDS = 16,
-  SHELL_TEST_STATIC_OPTION_BYTES = 4096
+  SHELL_TEST_STATIC_RETURN_WORDS = 16,
+  SHELL_TEST_STATIC_RETURN_BYTES = 4096
 };
 /* Return an exact Boolean bit for an entirely static bounded argv of known
- * option leaves and Boolean joins. Zero means no raw-return certificate.
+ * scalar predicates and Boolean joins. Zero means no raw-return certificate.
  * The program must still describe the original words, before any refresh for
  * substituted arguments. */
-unsigned shell_test_static_option_result(const shell_test_program_t *program)
+unsigned shell_test_literal_return(const shell_test_program_t *program)
     SHELL_NONNULL(1);
 /* Numeric operand slots of an already admitted concrete grammar. */
 uint64_t shell_test_numeric_operand_mask(const shell_test_program_t *program)

@@ -5975,6 +5975,30 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
   literal_builtin_route("[", "[[ a == a ]] | [ -o noglob ]",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test ! -o braceexpand",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("[", "[ ! -o braceexpand ]", SHELL_DEP_RETURN_SUCCESS,
+                        1, 0, true, false);
+  literal_builtin_route("test", "test -n '-o'", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("test", "test -o braceexpand -a -n label",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test", SHELL_DEP_RETURN_FAILURE, 1, 0, false,
+                        true);
+  literal_builtin_route("[", "[ ]", SHELL_DEP_RETURN_FAILURE, 1, 0, false,
+                        true);
+  literal_builtin_route("test", "test ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("[", "[ -n '' ]", SHELL_DEP_RETURN_FAILURE, 1, 0, false,
+                        true);
+  literal_builtin_route("test", "test -z ''", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("test", "test 'release ready' = 'release ready'",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "test 'a*' == 'ab'", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("test", "test 'release:a' != 'release:b'",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
 }
 
 static void quiet_option_admission(void) {
@@ -6053,11 +6077,7 @@ static void fixed_return_omissions(void) {
       ("test -o braceexpand -a -o braceexpand -a -o braceexpand -a -o "
        "braceexpand -a -o braceexpand -a -o braceexpand"),
       "test -o braceexpand -a -o nounset",
-      "test -o braceexpand -a -n label",
-      "test -n '-o'",
       "test -o \"$OPTION\"",
-      "[ ! -o braceexpand ]",
-      "test ! -o braceexpand",
       "./true",
       "command -v true",
       "builtin nonexistent",

@@ -191,7 +191,6 @@ static SHELL_NONNULL(1) uint16_t primary(shell_test_program_t *p, size_t op,
     SHELL_NUMERIC_COMPARISONS(NUMERIC_PRIMARY)
 #undef NUMERIC_PRIMARY
   } else if (is_word(p, op, "-o")) {
-    p->has_option_queries = true;
     kind = test_option_operation(&p->words[left], p->clean_options);
   } else if (is_word(p, op, "-v")) {
     kind = TEST_PRESENT;
@@ -449,7 +448,6 @@ bool shell_test_refresh(shell_test_program_t *program) {
   program->count = 0;
   program->proven_error = program->admission_error;
   program->uncertain = false;
-  program->has_option_queries = false;
   if (count)
     memset(program->operand_roles, 0, count * sizeof(*program->operand_roles));
   if (count)
@@ -3111,20 +3109,19 @@ unsigned shell_test_evaluate(const shell_test_program_t *program,
   return evaluate(program, lookup, context, results, 0, NULL, NULL);
 }
 
-static unsigned static_option_lookup(const char *name, size_t length,
-                                     void *context) {
+static unsigned literal_test_lookup(const char *name, size_t length,
+                                    void *context) {
   (void)name;
   (void)length;
   (void)context;
   return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
 }
 
-unsigned shell_test_static_option_result(const shell_test_program_t *program) {
-  if (!program->has_option_queries || program->uncertain ||
-      program->proven_error ||
-      program->word_count > SHELL_TEST_STATIC_OPTION_WORDS)
+unsigned shell_test_literal_return(const shell_test_program_t *program) {
+  if (program->uncertain || program->proven_error ||
+      program->word_count > SHELL_TEST_STATIC_RETURN_WORDS)
     return 0;
-  size_t remaining = SHELL_TEST_STATIC_OPTION_BYTES;
+  size_t remaining = SHELL_TEST_STATIC_RETURN_BYTES;
   for (uint16_t i = 0; i < program->word_count; ++i) {
     const shell_test_value_t *word = &program->words[i];
     if (!word->known || word->length > remaining)
@@ -3133,6 +3130,12 @@ unsigned shell_test_static_option_result(const shell_test_program_t *program) {
   }
   for (uint16_t i = 0; i < program->count; ++i) {
     switch (program->nodes[i].operation) {
+    case TEST_FALSE:
+    case TEST_TRUE:
+    case TEST_NONEMPTY:
+    case TEST_EMPTY:
+    case TEST_EQUAL:
+    case TEST_NOT_EQUAL:
     case TEST_OPTION_FALSE:
     case TEST_OPTION_TRUE:
     case TEST_NOT:
@@ -3144,8 +3147,7 @@ unsigned shell_test_static_option_result(const shell_test_program_t *program) {
     }
   }
   unsigned unused = 0;
-  unsigned outcome =
-      shell_test_evaluate(program, static_option_lookup, &unused);
+  unsigned outcome = shell_test_evaluate(program, literal_test_lookup, &unused);
   return outcome == SHELL_TEST_FALSE || outcome == SHELL_TEST_TRUE ? outcome
                                                                    : 0;
 }
