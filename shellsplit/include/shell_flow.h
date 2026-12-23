@@ -912,6 +912,19 @@ uint16_t shell_flow_sparse_label_attempt_limit(
     const uint16_t *offsets, const uint8_t *labels, uint8_t limit)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Same sparse layout and result index as sparse_label_attempt_limit,
+ * but bound the count of distinct labels per walk. Repeated observations
+ * of one label count once. Unrelated paths do not share their key sets.
+ * Use limit 1 or 2 and a schedule for the unchanged graph's full closure
+ * from start. Nonzero labels are in 1..253. No heap storage or graph
+ * expansion; the dense and sparse forms use the same route summaries. */
+uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
+                                          const shell_flow_schedule_t *schedule,
+                                          uint16_t start,
+                                          const uint16_t *offsets,
+                                          const uint8_t *labels, uint8_t limit)
+    SHELL_NONNULL(1, 2, 4, 5);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full

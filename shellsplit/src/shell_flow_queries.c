@@ -1289,15 +1289,26 @@ static inline SHELL_NONNULL(1, 4, 5, 6) void flow_budget_two_successors(
   }
 }
 
-static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool flow_label_two_step(
-    const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
-    shell_budget_two_t *in, shell_flow_point_set_t *seen,
-    flow_scheduled_work_t *work) {
+static inline SHELL_NONNULL(1, 2) uint16_t
+    flow_two_visit_range(shell_budget_two_t *history, const uint8_t *labels,
+                         const uint16_t *offsets, uint16_t point) {
+  flow_observation_range_t span = flow_observation_range(offsets, point);
+  for (uint16_t k = span.first; k < span.end; ++k)
+    if (!shell_budget_two_visit(history, labels[k]))
+      return k;
+  return SHELL_FLOW_NO_POINT;
+}
+
+static inline SHELL_NONNULL(1, 3, 5, 6, 7) uint16_t
+    flow_label_two_step(const shell_flow_graph_t *graph, uint16_t id,
+                        const uint8_t *labels, const uint16_t *offsets,
+                        shell_budget_two_t *in, shell_flow_point_set_t *seen,
+                        flow_scheduled_work_t *work) {
   shell_budget_two_t history = in[id];
-  if (!shell_budget_two_visit(&history, labels[id]))
-    return false;
-  flow_budget_two_successors(graph, id, history, in, seen, work, NULL);
-  return true;
+  uint16_t witness = flow_two_visit_range(&history, labels, offsets, id);
+  if (witness == SHELL_FLOW_NO_POINT)
+    flow_budget_two_successors(graph, id, history, in, seen, work, NULL);
+  return witness;
 }
 
 uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
@@ -1312,23 +1323,27 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
   flow_scheduled_work_start(&work, graph->point_count, start, NULL);
   while (work.work.count) {
     uint16_t id = flow_label_pop(&work.work);
-    if (!flow_label_two_step(graph, id, labels, in, &seen, &work))
-      return id;
+    uint16_t witness =
+        flow_label_two_step(graph, id, labels, NULL, in, &seen, &work);
+    if (witness != SHELL_FLOW_NO_POINT)
+      return witness;
   }
   return SHELL_FLOW_NO_POINT;
 }
 
-uint16_t
-shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
-                                        const shell_flow_order_t *order,
-                                        const uint8_t *labels) {
+static inline SHELL_NONNULL(1, 2, 3) uint16_t
+    flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
+                                      const shell_flow_order_t *order,
+                                      const uint8_t *labels,
+                                      const uint16_t *offsets) {
   shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t id = order->points[j];
     shell_budget_two_t history = in[id];
-    if (!shell_budget_two_visit(&history, labels[id]))
-      return id;
+    uint16_t witness = flow_two_visit_range(&history, labels, offsets, id);
+    if (witness != SHELL_FLOW_NO_POINT)
+      return witness;
     /* Every nonempty history supplies a singleton subset, including
      * histories already containing a pair. */
     if (!history.singles.a)
@@ -1338,6 +1353,13 @@ shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
       shell_budget_two_merge(&in[next.points[e]], history);
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t
+shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
+                                        const shell_flow_order_t *order,
+                                        const uint8_t *labels) {
+  return flow_label_third_distinct_ordered(graph, order, labels, NULL);
 }
 
 static inline SHELL_NONNULL(1, 2, 4, 5, 6) bool flow_budget_two_sparse(
@@ -1368,9 +1390,11 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6) bool flow_budget_two_sparse(
   return true;
 }
 
-uint16_t shell_flow_label_third_distinct_components(
-    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
-    uint16_t start, const uint8_t *labels) {
+static inline SHELL_NONNULL(1, 2, 4) uint16_t
+    flow_label_third_distinct_components(const shell_flow_graph_t *graph,
+                                         const shell_flow_components_t *index,
+                                         uint16_t start, const uint8_t *labels,
+                                         const uint16_t *offsets) {
   shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
   shell_flow_point_set_t seen;
@@ -1381,7 +1405,7 @@ uint16_t shell_flow_label_third_distinct_components(
   while (flow_scheduled_ready(&work)) {
     shell_budget_two_t pair_exit;
     flow_budget_component_t component =
-        flow_budget_project_component(&work, labels, NULL, in, &pair_exit);
+        flow_budget_project_component(&work, labels, offsets, in, &pair_exit);
     uint16_t witness;
     if (component.count &&
         flow_budget_two_sparse(graph, &work, component, in, &seen, &witness,
@@ -1392,11 +1416,39 @@ uint16_t shell_flow_label_third_distinct_components(
     }
     do {
       uint16_t at = flow_label_pop(&work.work);
-      if (!flow_label_two_step(graph, at, labels, in, &seen, &work))
-        return at;
+      witness =
+          flow_label_two_step(graph, at, labels, offsets, in, &seen, &work);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
     } while (work.work.count);
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_third_distinct_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    uint16_t start, const uint8_t *labels) {
+  return flow_label_third_distinct_components(graph, index, start, labels,
+                                              NULL);
+}
+
+uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
+                                          const shell_flow_schedule_t *schedule,
+                                          uint16_t start,
+                                          const uint16_t *offsets,
+                                          const uint8_t *labels,
+                                          uint8_t limit) {
+  if (limit == 1)
+    return schedule->acyclic
+               ? flow_label_conflict_ordered(graph, &schedule->order, labels,
+                                             offsets)
+               : flow_label_conflict_work(graph, &schedule->components, start,
+                                          labels, offsets);
+  return schedule->acyclic
+             ? flow_label_third_distinct_ordered(graph, &schedule->order,
+                                                 labels, offsets)
+             : flow_label_third_distinct_components(
+                   graph, &schedule->components, start, labels, offsets);
 }
 
 /* Small label universes keep the single-plane fast path. For wide
