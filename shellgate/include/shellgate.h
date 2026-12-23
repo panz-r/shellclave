@@ -385,6 +385,10 @@ typedef enum {
    * targets use the invocation CWD. Unknown paths or parent components do
    * not pass. This does not prove traversal behavior or file containment. */
   SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+  /* Only with REQUIRE_DISJOINT_BACKGROUND_OUTPUTS. The admitted direct
+   * shape declares all fields from a fixed logical argument index to the
+   * end as file operands. No prefixes, sentinels, or from_end selection. */
+  SG_EFFECT_COMMAND_FILE_TAIL,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -766,8 +770,10 @@ typedef enum {
    * establish actual file contents, open success or filesystem identity. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
-  /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand
-   * per selected background-marked simple command. Require distinct
+  /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand;
+   * COMMAND_FILE_TAIL declares a nonempty output set per selected
+   * background-marked simple command. Repeated paths within one owner
+   * do not conflict. Require distinct
    * absolute lexical identities across distinct represented owners.
    * At most one possible owner is vacuously disjoint. With two or more,
    * unresolved paths (including parent components) cannot prove

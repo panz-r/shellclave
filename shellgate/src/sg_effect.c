@@ -95,7 +95,8 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
 
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_KEY || argv_property_kind(kind);
+         kind == SG_EFFECT_COMMAND_KEY || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         argv_property_kind(kind);
 }
 
 static bool pipe_kind(sg_effect_kind_t kind) {
@@ -299,14 +300,17 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->operand_model->unresolved_prefix.length;
   if (c->peer_policy)
     return false;
-  if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE) {
+  if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+      c->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     const sg_effect_operand_model_t *model = c->operand_model;
-    return c->owner_policy && c->path &&
-           valid_path_components(c->path, c->path_length, true) &&
-           !model->from_end && !model->file_prefix.length &&
-           !model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length && !model->source_spelling.length &&
-           !model->literal_fallback.length;
+    bool path_ok =
+        c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
+            ? c->path && valid_path_components(c->path, c->path_length, true)
+            : !c->path && !c->path_length;
+    return c->owner_policy && path_ok && !model->from_end &&
+           !model->file_prefix.length && !model->operand_prefix.length &&
+           !model->no_file.length && !model->unresolved_prefix.length &&
+           !model->source_spelling.length && !model->literal_fallback.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -494,6 +498,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    return false;
+  if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    return r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS &&
+           unary_effect_rule(r);
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -4832,6 +4841,45 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return FACT_YES;
 }
 
+/* YES initializes a nonempty tail borrowing argv. NO excludes the owner;
+ * UNKNOWN keeps it as a possible owner with an unproved output set. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    background_select_tail(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *selector,
+                           operand_storage_t *storage,
+                           command_subject_index_t *subjects,
+                           unsigned char argv[EFFECT_ARGV_CAPACITY],
+                           path_tail_t *tail, sg_error_t *error) {
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  effect_argv_cursor_t cursor = {0};
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope == EFFECT_ARGV_OUTSIDE)
+    return FACT_NO;
+  if (scope != EFFECT_ARGV_EXACT)
+    return FACT_UNKNOWN;
+  fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
+                                           cursor.used, subjects, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  fact_truth_t selected =
+      selector->owner_policy == model->shape_policy
+          ? shape
+          : framed_command_test(node, selector->owner_policy, argv, cursor.used,
+                                subjects, error);
+  if (selected == FACT_NO)
+    return FACT_NO;
+  shell_netstring_view_t field;
+  if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES ||
+      !framed_modeled_tail(model, argv, &cursor, &field))
+    return FACT_UNKNOWN;
+  path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
+  return FACT_YES;
+}
+
+/* This is deliberately a represented-scope check. The foreground CFG
+ * cannot certify async admission or ordering. Reuse its lexical identity
+ * interner without building a conflicting model of background lifetimes. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     background_output_conflict(const shell_dep_graph_t *graph,
                                const sg_effect_clause_t *selector,
@@ -4842,6 +4890,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
+  bool multiple = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   uint32_t first_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX;
   *memo = (background_output_memo_t){.selector = selector};
@@ -4856,18 +4905,43 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
       continue;
     fact_truth_t selection;
     bool unresolved;
-    const shell_dep_doc_t *doc;
-    selection = selected_file_operand(graph, (uint8_t)owner, selector, &storage,
-                                      &doc, &error, subjects);
-    if (error != SG_OK)
-      return error;
-    fact_truth_t conflict =
-        selection == FACT_YES
-            ? background_record_path(graph, doc, owner, &paths, memo)
-            : FACT_UNKNOWN;
-    if (conflict == FACT_YES)
-      return SG_OK;
-    unresolved = conflict == FACT_UNKNOWN;
+    if (multiple) {
+      unsigned char argv[EFFECT_ARGV_CAPACITY];
+      path_tail_t tail;
+      selection = background_select_tail(node, selector, &storage, subjects,
+                                         argv, &tail, &error);
+      if (error != SG_OK)
+        return error;
+      unresolved = selection == FACT_UNKNOWN;
+      if (selection == FACT_YES) {
+        shell_dep_doc_t doc;
+        fact_truth_t field;
+        while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+          if (++*visits > SG_EFFECT_MAX_VISITS)
+            return SG_ERR_TRUNC;
+          fact_truth_t conflict =
+              field == FACT_YES
+                  ? background_record_path(graph, &doc, owner, &paths, memo)
+                  : FACT_UNKNOWN;
+          if (conflict == FACT_YES)
+            return SG_OK;
+          unresolved |= conflict == FACT_UNKNOWN;
+        }
+      }
+    } else {
+      const shell_dep_doc_t *doc;
+      selection = selected_file_operand(graph, (uint8_t)owner, selector,
+                                        &storage, &doc, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      fact_truth_t conflict =
+          selection == FACT_YES
+              ? background_record_path(graph, doc, owner, &paths, memo)
+              : FACT_UNKNOWN;
+      if (conflict == FACT_YES)
+        return SG_OK;
+      unresolved = conflict == FACT_UNKNOWN;
+    }
     if (selection == FACT_NO)
       continue;
     if (memo->conflict == FACT_NO && first_owner != UINT32_MAX &&
