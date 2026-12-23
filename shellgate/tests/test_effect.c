@@ -14076,6 +14076,43 @@ static void test_protected_argv_parameter(void) {
   check_source_fields(
       gate, "record_fixture --label \"$A$B$C$D$E$F$G$H${PRIVATE_LABEL}\"",
       buffer, bytes, SG_EFFECT_MATCH, 4849);
+  st_policy_t *two_operands = command_policy("record_fixture --pair * *");
+  sg_effect_operand_model_t first_field = model, second_field = model;
+  first_field.shape_policy = second_field.shape_policy = two_operands;
+  second_field.argument = 3;
+  sg_effect_rule_t two_rules[] = {proof, proof};
+  two_rules[0].id = 60600;
+  two_rules[0].first.owner_policy = two_operands;
+  two_rules[0].first.operand_model = &first_field;
+  two_rules[1] = two_rules[0];
+  two_rules[1].id = 60601;
+  two_rules[1].first.operand_model = &second_field;
+  CHECK(sg_gate_set_effect_rules(gate, two_rules, 2) == SG_OK);
+  check_source_fields(
+      gate, "record_fixture --pair \"$OTHER_LABEL\" \"$PRIVATE_LABEL\"", buffer,
+      bytes, SG_EFFECT_MATCH, 60601);
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  st_policy_free(two_operands);
+  enum { many_count = 5000 };
+  sg_effect_rule_t *many = malloc(many_count * sizeof(*many));
+  CHECK(many);
+  static const char *const other_names[] = {"UNRELATED_A", "UNRELATED_B",
+                                            "UNRELATED_C"};
+  for (size_t j = 0; j < many_count; ++j) {
+    many[j] = proof;
+    many[j].id = 63000u + j;
+    many[j].first.protected_parameter = other_names[j % 3u];
+    many[j].first.protected_parameter_length =
+        strlen(many[j].first.protected_parameter);
+  }
+  many[many_count - 1].first.protected_parameter = "PRIVATE_LABEL";
+  many[many_count - 1].first.protected_parameter_length =
+      sizeof("PRIVATE_LABEL") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, many_count) == SG_OK);
+  free(many);
+  check_source_fields(gate,
+                      "record_fixture --label literal\"$PRIVATE_LABEL\"tail",
+                      buffer, bytes, SG_EFFECT_MATCH, 63000u + many_count - 1u);
   CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
   strict.first.protected_parameter = "9INVALID";
   strict.first.protected_parameter_length = sizeof("9INVALID") - 1u;

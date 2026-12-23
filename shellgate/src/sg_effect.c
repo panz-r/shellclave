@@ -1475,7 +1475,19 @@ static fact_truth_t command_test(const shell_dep_node_t *node,
 
 enum { EFFECT_SUBJECT_UNTESTED = 3 };
 
+typedef enum {
+  ORIGIN_OPERAND_UNTESTED,
+  ORIGIN_OPERAND_OUTSIDE,
+  ORIGIN_OPERAND_CANDIDATE,
+} origin_operand_status_t;
+
 typedef struct {
+  uint8_t status, shape, token;
+} origin_operand_t;
+
+typedef struct {
+  const sg_effect_operand_model_t *model;
+  origin_operand_t selected[SHELL_DEP_MAX_NODES];
   shell_word_reference_set_t owners[SHELL_DEP_MAX_NODES];
   uint8_t token[SHELL_DEP_MAX_NODES];
   uint8_t status[SHELL_DEP_MAX_NODES];
@@ -2974,6 +2986,37 @@ static SHELL_NONNULL(1, 2, 4) source_reference_match_t
   return SOURCE_REFERENCE_OTHER;
 }
 
+/* Share the selected logical field independently of the protected name.
+ * Different models re-project the operand; different names do not reframe
+ * the command or re-decode the field mapping. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
+    memoized_origin_operand(const shell_dep_node_t *node,
+                            const sg_effect_operand_model_t *model,
+                            operand_storage_t *storage, sg_error_t *error,
+                            command_subject_index_t *subjects) {
+  source_reference_memo_t *memo = subjects->source_references;
+  if (memo->model != model &&
+      (!memo->model || !equal_operand_model(memo->model, model))) {
+    memo->model = model;
+    memset(memo->selected, 0,
+           subjects->graph->node_count * sizeof(*memo->selected));
+  }
+  size_t owner = (size_t)(node - subjects->graph->nodes);
+  origin_operand_t observation = memo->selected[owner];
+  if (observation.status)
+    return observation;
+  operand_selection_t selection;
+  bool candidate = read_modeled_operand(
+      node, model, storage->data, sizeof(storage->data), &selection,
+      (sg_effect_operand_bytes_t){0}, error, subjects, true);
+  observation = (origin_operand_t){
+      candidate ? ORIGIN_OPERAND_CANDIDATE : ORIGIN_OPERAND_OUTSIDE,
+      (uint8_t)selection.shape, (uint8_t)selection.source_token};
+  if (*error == SG_OK)
+    memo->selected[owner] = observation;
+  return observation;
+}
+
 /* The selected logical field, not the declared raw token position, owns
  * the proof. Only the canonical static-argument decoder can certify its
  * source. In the presence of a supplied expansion record, its exact bytes
@@ -2986,13 +3029,12 @@ source_origin_requirement(const shell_dep_node_t *node,
                           const sg_effect_clause_t *clause,
                           operand_storage_t *storage, sg_error_t *error,
                           command_subject_index_t *subjects) {
-  operand_selection_t selection;
-  if (!read_modeled_operand(
-          node, clause->operand_model, storage->data, sizeof(storage->data),
-          &selection, (sg_effect_operand_bytes_t){0}, error, subjects, true))
+  origin_operand_t observation = memoized_origin_operand(
+      node, clause->operand_model, storage, error, subjects);
+  if (observation.status == ORIGIN_OPERAND_OUTSIDE)
     return FACT_NO;
   fact_truth_t proof = FACT_UNKNOWN;
-  uint32_t token = selection.source_token;
+  uint32_t token = observation.token;
   if (token) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, subjects->arguments, token);
@@ -3025,8 +3067,8 @@ source_origin_requirement(const shell_dep_node_t *node,
   }
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
-  return operand_requirement_violation(node, clause, selection.shape, proof,
-                                       error, subjects);
+  return operand_requirement_violation(
+      node, clause, (operand_shape_t)observation.shape, proof, error, subjects);
 }
 
 typedef enum {
@@ -7468,6 +7510,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     env_prefix.inherited_lru[j] = (uint8_t)j;
   }
   source_reference_memo_t origin_references;
+  origin_references.model = NULL;
   if (plan->source_references)
     memset(origin_references.token, 0, graph->node_count);
   command_subject_index_t subjects = {.graph = graph,
