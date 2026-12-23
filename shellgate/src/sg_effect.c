@@ -100,12 +100,22 @@ static bool destination_kind(sg_effect_kind_t kind) {
 }
 
 static bool protected_parameter_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER;
+  return kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
+}
+
+static bool literal_source_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL;
+}
+
+static bool source_tail_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL ||
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
-         kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
+  return kind == SG_EFFECT_COMMAND_ARG_IS_DATA || literal_source_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
@@ -413,18 +423,18 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !model->no_file.length &&
            (!model->literal_fallback.length || model->source_spelling.length);
   }
-  if (c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
-      protected_parameter_kind(c->kind)) {
+  if (literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) {
     const sg_effect_operand_model_t *model = c->operand_model;
     bool valid_selector =
-        c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL
+        literal_source_kind(c->kind)
             ? !c->path && !c->path_length
             : valid_environment_name(c->protected_parameter,
                                      c->protected_parameter_length);
-    return c->owner_policy && valid_selector && !model->file_prefix.length &&
-           !model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length && !model->source_spelling.length &&
-           !model->literal_fallback.length;
+    return c->owner_policy && valid_selector &&
+           (!source_tail_kind(c->kind) || !model->from_end) &&
+           !model->file_prefix.length && !model->operand_prefix.length &&
+           !model->no_file.length && !model->unresolved_prefix.length &&
+           !model->source_spelling.length && !model->literal_fallback.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -839,7 +849,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
   if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
-      protected_parameter_kind(rule->first.kind))
+      protected_parameter_kind(rule->first.kind) ||
+      source_tail_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -2530,6 +2541,9 @@ static SHELL_NONNULL(2) fact_truth_t
                                                              : FACT_NO;
 }
 
+_Static_assert(SHELL_DEP_MAX_NODES < SHELL_FLOW_NO_OWNER,
+               "effect owner bounds must not collide with the cursor sentinel");
+
 #define EFFECT_OWNER_END UINT32_MAX
 #define EFFECT_OWNER_LIMIT (UINT32_MAX - 1u)
 
@@ -3081,6 +3095,31 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
              : FACT_UNKNOWN;
 }
 
+/* The ordinary selector already mapped the first logical field to an
+ * original token. Following contributing tokens need no second argv
+ * framing. A selected multi-field word is unproved even when only some
+ * of its fields are in the suffix. */
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
+    origin_tail_proof(const shell_dep_node_t *node, uint32_t first,
+                      const sg_effect_clause_t *clause,
+                      command_subject_index_t *subjects) {
+  if (!first)
+    return FACT_UNKNOWN;
+  fact_truth_t proof = FACT_YES;
+  for (uint32_t token = first; token < node->cmd.token_count; ++token) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, subjects->arguments, token);
+    if (!shell_command_certified_field_count(value))
+      continue;
+    fact_truth_t next = origin_word_proof(node, token, clause, subjects);
+    if (next == FACT_NO)
+      return FACT_NO;
+    if (next < proof)
+      proof = next;
+  }
+  return proof;
+}
+
 /* Only a selection from the admitted direct shape owns a source proof.
  * Policy membership alone is not origin. */
 static fact_truth_t
@@ -3095,7 +3134,9 @@ source_origin_requirement(const shell_dep_node_t *node,
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t proof =
-      origin_word_proof(node, observation.token, clause, subjects);
+      source_tail_kind(clause->kind)
+          ? origin_tail_proof(node, observation.token, clause, subjects)
+          : origin_word_proof(node, observation.token, clause, subjects);
   return operand_requirement_violation(
       node, clause, (operand_shape_t)observation.shape, proof, error, subjects);
 }
@@ -3397,7 +3438,7 @@ static SHELL_NONNULL(1,
     return equal_operand_bytes(
         (sg_effect_operand_bytes_t){a->path, a->path_length},
         (sg_effect_operand_bytes_t){b->path, b->path_length});
-  if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
+  if (literal_source_kind(a->kind))
     return true;
   if (protected_parameter_kind(a->kind))
     return equal_operand_bytes(
@@ -3443,6 +3484,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       break;
     case SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL:
     case SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER:
+    case SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL:
+    case SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER:
       value = source_origin_requirement(node, clause, storage, error, subjects);
       break;
     default:
@@ -3587,7 +3630,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   sg_error_t error = SG_OK;
   for (;;) {
     uint32_t owner =
-        next_effect_owner(reachable, graph->node_count, &next, visits);
+        reachable && (protected_parameter_kind(clause->kind) ||
+                      source_tail_kind(clause->kind))
+            ? charge_effect_owner(
+                  shell_flow_command_next_possible(reachable, (uint8_t)next,
+                                                   (uint8_t)graph->node_count),
+                  graph->node_count, &next, visits)
+            : next_effect_owner(reachable, graph->node_count, &next, visits);
     if (owner == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (owner == EFFECT_OWNER_END)

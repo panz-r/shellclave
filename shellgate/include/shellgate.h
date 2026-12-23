@@ -440,6 +440,16 @@ typedef enum {
    * shadow inherited facts. Retained graphs need capture_launch_env for
    * inherited facts; this is a declared convention, not a utility model. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE,
+  /* Like ARG_SOURCE_LITERAL, for every contributed logical field from
+   * the model's fixed argument index through argv's end. The suffix must
+   * be nonempty. The admitted shape declares the suffix's role. */
+  SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL,
+  /* Like ARG_NO_PROTECTED_PARAMETER, over a nonempty logical argv suffix.
+   * Any proved reference violates the requirement; an unknown word does
+   * not hide another word's proof. Erased words contribute no fields.
+   * With the diagnostic pipe join, the shape declares the whole suffix
+   * relevant to diagnostics. Neither form infers transitive value flow. */
+  SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -539,8 +549,8 @@ typedef struct {
     /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX
      * and COMMAND_ENV_ABSENT. */
     const char *environment_name;
-    /* Exact Bash identifier, copied at install for ARG_NO_PROTECTED_PARAMETER.
-     */
+    /* Exact Bash identifier, copied at install for the protected-parameter
+     * source predicates. */
     const char *protected_parameter;
     /* Colon-separated distinct Bash identifiers, highest priority first.
      * EFFECTIVE_PRECEDENCE appends '=' and the required nonempty value.
