@@ -4570,6 +4570,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       file_cleanup_cut(graph, flow, commands, clean, exits, subjects, &cut);
   if (error != SG_OK)
     return error;
+  if (stream->only_setup != SHELL_FLOW_NO_POINT) {
+    *edge_out =
+        cleanup_has_bypass(exits, cut.bypass, stream->only_setup, cut.singleton)
+            ? stream->edges[0]
+            : UINT16_MAX;
+    return SG_OK;
+  }
   *edge_out = UINT16_MAX;
   for (uint16_t j = 0; j < commands->setup_count; ++j) {
     uint16_t at = commands->setup[j];
