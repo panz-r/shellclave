@@ -2299,6 +2299,12 @@ static SHELL_NONNULL(1) scalar_origin_reads_t scalar_origin_composition_reads(
   }
   return reads;
 }
+static inline uint64_t scalar_origin_selected_reads(scalar_origin_reads_t reads,
+                                                    uint64_t set,
+                                                    uint64_t nonempty) {
+  return reads.copies | (reads.if_set & set) | (reads.if_nonempty & nonempty);
+}
+
 static SHELL_NONNULL(2) uint64_t
     scalar_origin_expand(uint64_t direct, const uint64_t *current) {
   uint64_t inherited = direct;
@@ -2309,6 +2315,10 @@ static SHELL_NONNULL(2) uint64_t
 
 enum { SCALAR_ORIGIN_SET = 1u, SCALAR_ORIGIN_NONEMPTY = 2u };
 
+static inline unsigned scalar_origin_exact_state(bool set, uint32_t length) {
+  return set ? SCALAR_ORIGIN_SET | (length ? SCALAR_ORIGIN_NONEMPTY : 0u) : 0u;
+}
+
 /* These are lower bounds on the retained entry fact, not guesses about
  * unspecified variables. An excluded literal is not a value length. */
 static SHELL_NONNULL(1) unsigned scalar_origin_entry_state(
@@ -2318,9 +2328,7 @@ static SHELL_NONNULL(1) unsigned scalar_origin_entry_state(
   const shell_dep_entry_scalar_t *entry = &dep->entry_scalars[variable];
   switch (shell_dep_scalar_fact_category(entry->kind)) {
   case SHELL_DEP_SCALAR_EXACT:
-    return entry->value ? SCALAR_ORIGIN_SET |
-                              (entry->value_len ? SCALAR_ORIGIN_NONEMPTY : 0u)
-                        : 0;
+    return scalar_origin_exact_state(entry->value != NULL, entry->value_len);
   case SHELL_DEP_SCALAR_PRESENT:
     return SCALAR_ORIGIN_SET;
   case SHELL_DEP_SCALAR_NONEMPTY:
@@ -2376,8 +2384,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     const shell_sair_operation_t *op = &dep->sair_operations[i];
     if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->detail) {
       scalar_origin_reads_t reads = scalar_origin_composition_reads(out, i);
-      uint64_t direct =
-          reads.copies | (reads.if_set & set) | (reads.if_nonempty & nonempty);
+      uint64_t direct = scalar_origin_selected_reads(reads, set, nonempty);
       events[op->detail - 1u].inherited = scalar_origin_expand(direct, current);
       continue;
     }
@@ -2397,8 +2404,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
           rhs->source_length + event->name_len + 1u == op->source_length) {
         scalar_origin_reads_t reads =
             scalar_origin_composition_reads(out, i - 1u);
-        direct = reads.copies | (reads.if_set & set) |
-                 (reads.if_nonempty & nonempty);
+        direct = scalar_origin_selected_reads(reads, set, nonempty);
       }
     }
     uint64_t inherited =
@@ -2472,10 +2478,9 @@ static SHELL_NONNULL(1) uint64_t
     if (guarded & bit) {
       unsigned state =
           event
-              ? SCALAR_ORIGIN_SET |
-                    (index->dep->scalar_assignments[event->assignment].value_len
-                         ? SCALAR_ORIGIN_NONEMPTY
-                         : 0u)
+              ? scalar_origin_exact_state(
+                    true,
+                    index->dep->scalar_assignments[event->assignment].value_len)
               : scalar_origin_entry_state(index->dep, v);
       uint32_t condition = reads.if_set & bit
                                ? SHELL_SAIR_READ_COPY_IF_SET
