@@ -92,14 +92,14 @@ typedef struct {
  * Under the fixed executor’s default pipefail setting, a certified
  * synchronous pipeline of local status predicates is one continuation
  * step. Co-running predicates remain dependency owners, without invocation
- * points. At most one external command or fixed-return builtin may
+ * points. At most one external command or certified Bash builtin may
  * participate. The external command may be direct or reached through a
  * resolved command search; this does not establish executable identity.
- * A fixed-return builtin can use a resolved command or builtin wrapper.
+ * A certified Bash builtin can use a resolved command or builtin wrapper.
  * A certified ordinary test may retain literal metadata and comparison
  * observations in the run without adding another invocation or byte route.
  * The invocation and raw return precede the head's composite status. An
- * external command can return either status.
+ * external command or certified either-result test can return either status.
  * If its return determines the tail result, distinct composite points retain
  * that correlation. Both invocation kinds may have literal arguments and
  * certified pathname opens on numbered descriptors 0 through 9, including

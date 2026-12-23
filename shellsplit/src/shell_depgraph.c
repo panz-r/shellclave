@@ -14212,10 +14212,10 @@ static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
   return true;
 }
 
-/* A wrapped fixed return still needs literal arguments and admitted
+/* A wrapped builtin return still needs literal arguments and admitted
  * physical setup. Reuse the effective lookup certificate and the same
  * argument check as the direct external shape. */
-static SHELL_NONNULL(1) bool dep_pipeline_fixed_shape(
+static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
     const shell_dep_cmd_t *cmd) {
   return (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT
               ? dep_pipeline_direct_argv(cmd)
@@ -15629,8 +15629,8 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
       (uint8_t)(SHELL_DEP_PIPE_STATUS_MIDDLE + status);
 }
 
-/* Private candidate values otherwise use the fixed-return vocabulary.
- * An opaque external invocation cannot supply either fixed return. */
+/* Private candidate values otherwise use the builtin-return vocabulary.
+ * An opaque external invocation does not certify a Bash builtin result. */
 enum { DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1 };
 
 /* A synchronous run belongs to one source scope. A failed stage recipe
@@ -15667,10 +15667,10 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t candidate =
       context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
   bool external = candidate == DEP_PIPE_EXTERNAL_CANDIDATE;
-  uint8_t fixed = external ? SHELL_DEP_RETURN_UNPROVED : candidate;
+  uint8_t builtin_return = external ? SHELL_DEP_RETURN_UNPROVED : candidate;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
-  bool invokes = external || fixed != SHELL_DEP_RETURN_UNPROVED;
+  bool invokes = external || builtin_return != SHELL_DEP_RETURN_UNPROVED;
   bool setup = cmd->status_file_redirections;
   uint8_t stage = raw | (setup ? SHELL_STATUS_FAILURE : 0);
   uint8_t observed = context->event_static_status[event];
@@ -15678,6 +15678,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t completed =
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
+      (builtin_return == SHELL_DEP_RETURN_EITHER &&
+       raw != SHELL_STATUS_EITHER) ||
       ((invokes || setup) && run->observable_member) ||
       (cmd->has_redirections && !setup) || !raw ||
       (raw & ~SHELL_STATUS_EITHER) ||
@@ -15691,7 +15693,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->observable_member |= invokes || setup;
   if (invokes) {
     run->invoked_owner = (uint8_t)owner;
-    run->invoked_return = fixed;
+    run->invoked_return = builtin_return;
   }
   run->owners[run->count++] = (uint8_t)owner;
   run->last = stage;
@@ -37163,9 +37165,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin) {
         uint8_t certificate = command_resume->builtin_return;
         outcomes = dep_builtin_outcomes(certificate);
-        if (certificate &&
-            (!in_pipeline || certificate != SHELL_DEP_RETURN_EITHER) &&
-            !depth && !expansion_outcomes &&
+        if (certificate && !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_transfer(&node->cmd) &&
             exec_analysis.kind == DEP_EXEC_NONE) {
@@ -37174,7 +37174,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   ? command == 0 &&
                         (tokens->count == node->cmd.token_count ||
                          node->cmd.status_file_redirections) &&
-                        dep_pipeline_fixed_shape(&node->cmd)
+                        dep_pipeline_builtin_shape(&node->cmd)
                   : !cwd_isolated && dep_builtin_return_wrapper(
                                          node->cmd.effective_command_wrapper);
           if (bounded_return) {
@@ -46310,7 +46310,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   if (node->execution_ordinal || cmd->status_shell_exit ||
       !dep_foreground_transfer(cmd) ||
       !(cmd->status_pipeline
-            ? dep_pipeline_fixed_shape(cmd)
+            ? dep_pipeline_builtin_shape(cmd)
             : dep_builtin_return_wrapper(cmd->effective_command_wrapper)) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS ||

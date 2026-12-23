@@ -235,10 +235,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         model->stages[head_id].flags |= CONTROL_SETUP;
       if (invokes) {
         uint8_t kind = CONTROL_PIPE_INDEPENDENT_RETURN;
-        if (node->cmd.status_builtin_return)
-          kind = node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS
-                     ? CONTROL_PIPE_FIXED_SUCCESS
-                     : CONTROL_PIPE_FIXED_FAILURE;
+        if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS)
+          kind = CONTROL_PIPE_FIXED_SUCCESS;
+        else if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_FAILURE)
+          kind = CONTROL_PIPE_FIXED_FAILURE;
         else if (shell_dep_pipeline_tail(pipe))
           kind = node->cmd.pipeline_negated ? CONTROL_PIPE_TAIL_INVERTED
                                             : CONTROL_PIPE_TAIL_RETURN;

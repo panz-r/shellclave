@@ -6138,6 +6138,42 @@ static void quiet_option_routes(void) {
                         true, true);
   literal_builtin_route("test", "command -- test -o nounset",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "test -e present | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+}
+
+static void paired_test_tail_returns(void) {
+  static const char *const scripts[] = {
+      "[[ x == x ]] | test -e present",
+      "! [[ x == x ]] | test -e present",
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  for (size_t t = 0; t < sizeof scripts / sizeof scripts[0]; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    unsigned returns = 0;
+    for (uint16_t i = 0; i < flow.point_count; ++i) {
+      const shell_flow_point_t *point = &flow.points[i];
+      if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+          point->kind != SHELL_FLOW_RETURN_FAILURE)
+        continue;
+      CHECK(graph.nodes[point->owner].cmd.status_builtin_return ==
+            SHELL_DEP_RETURN_EITHER);
+      shell_flow_point_set_t reached;
+      shell_flow_forward_index(&flow, i, &reached);
+      bool success = (point->kind == SHELL_FLOW_RETURN_SUCCESS) != (t != 0u);
+      CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+            success);
+      CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) !=
+            success);
+      ++returns;
+    }
+    CHECK(returns == 2u);
+  }
 }
 
 static void literal_return_preserves_file_observation(void) {
@@ -6177,7 +6213,6 @@ static void literal_metadata_unmodeled(void) {
   static const char *const scripts[] = {
       "C=stage test -e present -o -n fallback | [[ x == x ]]",
       "test -e \"$name\" -o -n fallback | [[ x == x ]]",
-      "test -e present | [[ x == x ]]",
       "test -e present -o -n fallback | test label",
       "test \"$a\" -ef \"$b\"",
       "test -f \"$name\"",
@@ -10061,6 +10096,7 @@ int main(void) {
   fixed_builtin_points();
   quiet_option_routes();
   literal_return_preserves_file_observation();
+  paired_test_tail_returns();
   literal_metadata_unmodeled();
   quiet_option_admission();
   numeric_umask_facts();

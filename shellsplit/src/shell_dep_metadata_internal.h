@@ -168,8 +168,8 @@ static inline SHELL_NONNULL(1) bool shell_dep_pipeline_invocation(
          cmd->status_pipeline <= SHELL_DEP_PIPE_STATUS_EITHER;
 }
 
-/* Only a completed run can establish an external invocation. An exact
- * builtin return identifies the other admitted kind of invoked stage. */
+/* Only a completed run can establish an external invocation. A certified
+ * builtin return, exact or either, retains its distinct invocation kind. */
 static inline SHELL_NONNULL(1) bool shell_dep_pipeline_external_return(
     const shell_dep_cmd_t *cmd) {
   return !cmd->status_builtin_return && shell_dep_pipeline_invocation(cmd);
