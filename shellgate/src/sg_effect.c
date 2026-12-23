@@ -1510,10 +1510,11 @@ enum { ORIGIN_WORD_SLOTS = SHELL_DEP_MAX_NODES };
 
 typedef struct {
   shell_word_reference_set_t set;
+  uint64_t inherited;
   uint8_t owner, token, status, checked, literal;
 } origin_word_entry_t;
 
-enum { ORIGIN_REFERENCES = 1u, ORIGIN_LITERAL = 2u };
+enum { ORIGIN_REFERENCES = 1u, ORIGIN_LITERAL = 2u, ORIGIN_INHERITED = 4u };
 
 typedef struct {
   const sg_effect_operand_model_t *model;
@@ -3062,7 +3063,8 @@ static SHELL_NONNULL(1, 2, 3) bool scalar_origin_prepare(
 }
 
 /* Only a complete set of ordinary scalar reads enters the copy model.
- */
+ * Cache the positive result once per parser word and occurrence, not per
+ * protected spelling, logical selector or downstream byte route. */
 static SHELL_NONNULL(1, 2, 3, 5) bool inherited_source_reference(
     const shell_flow_scalar_origin_index_t *index, origin_word_entry_t *entry,
     const char *word, uint32_t ordinal, const sg_effect_clause_t *clause) {
@@ -3072,15 +3074,19 @@ static SHELL_NONNULL(1, 2, 3, 5) bool inherited_source_reference(
       index, clause->protected_parameter, clause->protected_parameter_length);
   if (!protected_bit)
     return false;
-  uint64_t inherited = 0;
-  for (uint8_t i = 0; i < entry->set.count; ++i) {
-    shell_word_reference_span_t ref = entry->set.spans[i];
-    uint64_t variable =
-        shell_flow_scalar_origin_bit(index, word + ref.offset, ref.length);
-    if (variable)
-      inherited |= shell_flow_scalar_origin_before(index, variable, ordinal);
+  if (!(entry->checked & ORIGIN_INHERITED)) {
+    uint64_t inherited = 0;
+    for (uint8_t i = 0; i < entry->set.count; ++i) {
+      shell_word_reference_span_t ref = entry->set.spans[i];
+      uint64_t variable =
+          shell_flow_scalar_origin_bit(index, word + ref.offset, ref.length);
+      if (variable)
+        inherited |= shell_flow_scalar_origin_before(index, variable, ordinal);
+    }
+    entry->inherited = inherited;
+    entry->checked |= ORIGIN_INHERITED;
   }
-  return (inherited & protected_bit) != 0;
+  return (entry->inherited & protected_bit) != 0;
 }
 
 /* Share the selected logical field independently of the protected name.
