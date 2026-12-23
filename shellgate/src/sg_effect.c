@@ -405,9 +405,10 @@ static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
          (!a.length || !memcmp(a.data, b.data, a.length));
 }
 
-static bool file_operand_pair_requirement(sg_effect_action_t action) {
+static bool operand_pair_requirement(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
-         action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT;
+         action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
+         action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -484,6 +485,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
+  if (operand_pair_requirement(r->action)) {
+    sg_effect_kind_t kind = r->action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS
+                                ? SG_EFFECT_COMMAND_KEY
+                                : SG_EFFECT_COMMAND_FILE_OPERAND;
+    return r->join == SG_EFFECT_JOIN_OPERANDS && r->first.kind == kind &&
+           r->second.kind == kind && !r->first.path && !r->second.path &&
+           r->first.owner_policy == r->second.owner_policy &&
+           valid_clause(&r->second) &&
+           equal_operand_bytes(r->first.operand_model->command,
+                               r->second.operand_model->command);
+  }
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
@@ -569,13 +581,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
             (!r->first.path && !r->second.path));
-  if (file_operand_pair_requirement(r->action))
-    return r->join == SG_EFFECT_JOIN_OPERANDS && first_operand &&
-           second_operand && !r->first.path && !r->second.path &&
-           r->first.owner_policy == r->second.owner_policy &&
-           valid_clause(&r->second) &&
-           equal_operand_bytes(r->first.operand_model->command,
-                               r->second.operand_model->command);
   if (r->join & SG_EFFECT_JOIN_OPERANDS)
     return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
            valid_clause(&r->second) &&
@@ -677,7 +682,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (file_operand_pair_requirement(rule->action))
+  if (operand_pair_requirement(rule->action))
     return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
@@ -3411,6 +3416,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   return FACT_YES;
 }
 
+/* The roles share one declared command subject. Compare the projected
+ * bytes (not lexical paths); the two declarations must select different
+ * logical fields even when their source spellings differ. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    key_operand_relation_violation(const shell_dep_node_t *node,
+                                   const sg_effect_rule_t *rule,
+                                   operand_storage_t *first,
+                                   operand_storage_t *second, sg_error_t *error,
+                                   command_subject_index_t *subjects) {
+  sg_effect_operand_bytes_t a, b;
+  uint32_t left, right;
+  fact_truth_t selected = selected_command_key(node, &rule->first, first, &a,
+                                               error, subjects, &left);
+  if (selected != FACT_YES)
+    return selected;
+  if (selected_command_key(node, &rule->second, second, &b, error, subjects,
+                           &right) != FACT_YES)
+    return FACT_UNKNOWN;
+  return left != right && equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
+}
+
 /* Both operand projections are owned by the current invocation. Check
  * the actual decoded slots, not the declaration's direction or address. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
@@ -3421,7 +3447,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                       bool *decided, command_subject_index_t *subjects) {
   operand_storage_t first, second;
   sg_error_t error = SG_OK;
-  bool require = file_operand_pair_requirement(step->rule.action);
+  bool require = operand_pair_requirement(step->rule.action);
+  bool keys = step->rule.action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -3430,46 +3457,47 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       return SG_ERR_TRUNC;
     if (owner == EFFECT_OWNER_END)
       return SG_OK;
-    effect_fact_t a, b;
-    bool projected = project_clause(graph, owner, &step->rule.first, &a, &first,
-                                    &error, subjects);
-    if (error != SG_OK)
-      return error;
-    if (!projected || (!require && a.certainty != FACT_YES))
-      continue;
-    projected = project_clause(graph, owner, &step->rule.second, &b, &second,
-                               &error, subjects);
-    if (error != SG_OK)
-      return error;
-    if (require) {
-      fact_truth_t violation = file_operand_relation_violation(
-          graph, &step->rule, &a, projected ? &b : NULL, subjects, &error);
+    fact_truth_t violation;
+    if (keys) {
+      violation = key_operand_relation_violation(
+          &graph->nodes[owner], &step->rule, &first, &second, &error, subjects);
+    } else {
+      effect_fact_t a, b;
+      bool projected = project_clause(graph, owner, &step->rule.first, &a,
+                                      &first, &error, subjects);
       if (error != SG_OK)
         return error;
-      if (!reachable && violation == FACT_YES)
-        violation = FACT_UNKNOWN;
-      consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
-               owner);
-      if (violation == FACT_YES) {
-        *decided = true;
-        return SG_OK;
+      if (!projected || (!require && a.certainty != FACT_YES))
+        continue;
+      projected = project_clause(graph, owner, &step->rule.second, &b, &second,
+                                 &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (require) {
+        violation = file_operand_relation_violation(
+            graph, &step->rule, &a, projected ? &b : NULL, subjects, &error);
+      } else {
+        effect_file_key_t ka, kb;
+        ka.length = kb.length = FILE_KEY_UNREAD;
+        if (!projected || b.certainty != FACT_YES ||
+            a.operand_slot == b.operand_slot ||
+            join_test(graph, step->rule.join, &a, &b, &ka, &kb) != FACT_YES)
+          continue;
+        violation =
+            clause_test(graph, &step->rule.first, &a, &ka, &error, subjects);
+        if (violation == FACT_YES)
+          violation =
+              clause_test(graph, &step->rule.second, &b, &kb, &error, subjects);
+        if (violation != FACT_YES)
+          violation = FACT_NO;
       }
-      continue;
     }
-    effect_file_key_t ka, kb;
-    ka.length = kb.length = FILE_KEY_UNREAD;
-    if (!projected || b.certainty != FACT_YES ||
-        a.operand_slot == b.operand_slot ||
-        join_test(graph, step->rule.join, &a, &b, &ka, &kb) != FACT_YES)
-      continue;
-    fact_truth_t match =
-        clause_test(graph, &step->rule.first, &a, &ka, &error, subjects);
-    if (match == FACT_YES)
-      match = clause_test(graph, &step->rule.second, &b, &kb, &error, subjects);
     if (error != SG_OK)
       return error;
-    if (match == FACT_YES) {
-      consider(best, rank, step, match, UINT32_MAX, UINT32_MAX, owner, owner);
+    if (require && !reachable && violation == FACT_YES)
+      violation = FACT_UNKNOWN;
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner, owner);
+    if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
     }

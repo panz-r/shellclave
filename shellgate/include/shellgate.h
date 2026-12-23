@@ -488,7 +488,7 @@ typedef enum {
   /* Two represented occurrences anywhere in this graph. Not a claim that
    * they share a feasible runtime path. Exclusive of the keyed join flags. */
   SG_EFFECT_JOIN_SCOPE = 1u << 3,
-  /* DENY_IF or a file-operand pair requirement, with two
+  /* DENY_IF or a same-invocation pair requirement. With two
    * COMMAND_FILE_OPERAND clauses. Join distinct
    * resolved argv slots of the same invocation in one command census.
    * May be combined with JOIN_FILE to match equal lexical identities. */
@@ -752,6 +752,14 @@ typedef enum {
    * establish containment. The command policy must independently restrict
    * admissible roots. No filesystem or child-scope guarantee. */
   SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
+
+  /* JOIN_OPERANDS only. Two COMMAND_KEY roles name the same command and
+   * borrow the same owner policy. Require separate logical fields and
+   * exact equality of the nonempty selected keys after stripping each
+   * declared prefix. Unknown keys cannot pass. This can bind a declared
+   * lock key to a declared update key, but does not assert lock ownership,
+   * acquisition, or filesystem identity. */
+  SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS,
 
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
