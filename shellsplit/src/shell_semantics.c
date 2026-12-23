@@ -305,6 +305,71 @@ static const struct {
 _Static_assert(sizeof(set_options) / sizeof(set_options[0]) < 32,
                "set option names must fit their selector mask");
 
+static const struct {
+  const char *name;
+  uint8_t clean_state;
+} shopt_options[] = {
+    {"array_expand_once", SHELL_BASH_OPTION_UNKNOWN},
+    {"assoc_expand_once", SHELL_BASH_OPTION_UNKNOWN},
+    {"autocd", SHELL_BASH_OPTION_UNKNOWN},
+    {"bash_source_fullpath", SHELL_BASH_OPTION_UNKNOWN},
+    {"cdable_vars", SHELL_BASH_OPTION_UNKNOWN},
+    {"cdspell", SHELL_BASH_OPTION_UNKNOWN},
+    {"checkhash", SHELL_BASH_OPTION_UNKNOWN},
+    {"checkjobs", SHELL_BASH_OPTION_UNKNOWN},
+    {"checkwinsize", SHELL_BASH_OPTION_UNKNOWN},
+    {"cmdhist", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat31", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat32", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat40", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat41", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat42", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat43", SHELL_BASH_OPTION_UNKNOWN},
+    {"compat44", SHELL_BASH_OPTION_UNKNOWN},
+    {"complete_fullquote", SHELL_BASH_OPTION_UNKNOWN},
+    {"direxpand", SHELL_BASH_OPTION_UNKNOWN},
+    {"dirspell", SHELL_BASH_OPTION_UNKNOWN},
+    {"dotglob", SHELL_BASH_OPTION_UNKNOWN},
+    {"execfail", SHELL_BASH_OPTION_UNKNOWN},
+    {"expand_aliases", SHELL_BASH_OPTION_UNKNOWN},
+    {"extdebug", SHELL_BASH_OPTION_UNKNOWN},
+    {"extglob", SHELL_BASH_OPTION_UNKNOWN},
+    {"extquote", SHELL_BASH_OPTION_UNKNOWN},
+    {"failglob", SHELL_BASH_OPTION_OFF},
+    {"force_fignore", SHELL_BASH_OPTION_UNKNOWN},
+    {"globasciiranges", SHELL_BASH_OPTION_UNKNOWN},
+    {"globskipdots", SHELL_BASH_OPTION_UNKNOWN},
+    {"globstar", SHELL_BASH_OPTION_UNKNOWN},
+    {"gnu_errfmt", SHELL_BASH_OPTION_UNKNOWN},
+    {"histappend", SHELL_BASH_OPTION_UNKNOWN},
+    {"histreedit", SHELL_BASH_OPTION_UNKNOWN},
+    {"histverify", SHELL_BASH_OPTION_UNKNOWN},
+    {"hostcomplete", SHELL_BASH_OPTION_UNKNOWN},
+    {"huponexit", SHELL_BASH_OPTION_UNKNOWN},
+    {"inherit_errexit", SHELL_BASH_OPTION_UNKNOWN},
+    {"interactive_comments", SHELL_BASH_OPTION_UNKNOWN},
+    {"lastpipe", SHELL_BASH_OPTION_UNKNOWN},
+    {"lithist", SHELL_BASH_OPTION_UNKNOWN},
+    {"localvar_inherit", SHELL_BASH_OPTION_UNKNOWN},
+    {"localvar_unset", SHELL_BASH_OPTION_UNKNOWN},
+    {"login_shell", SHELL_BASH_OPTION_UNKNOWN},
+    {"mailwarn", SHELL_BASH_OPTION_UNKNOWN},
+    {"no_empty_cmd_completion", SHELL_BASH_OPTION_UNKNOWN},
+    {"nocaseglob", SHELL_BASH_OPTION_UNKNOWN},
+    {"nocasematch", SHELL_BASH_OPTION_OFF},
+    {"noexpand_translation", SHELL_BASH_OPTION_UNKNOWN},
+    {"nullglob", SHELL_BASH_OPTION_OFF},
+    {"patsub_replacement", SHELL_BASH_OPTION_UNKNOWN},
+    {"progcomp", SHELL_BASH_OPTION_UNKNOWN},
+    {"progcomp_alias", SHELL_BASH_OPTION_UNKNOWN},
+    {"promptvars", SHELL_BASH_OPTION_UNKNOWN},
+    {"restricted_shell", SHELL_BASH_OPTION_UNKNOWN},
+    {"shift_verbose", SHELL_BASH_OPTION_UNKNOWN},
+    {"sourcepath", SHELL_BASH_OPTION_UNKNOWN},
+    {"varredir_close", SHELL_BASH_OPTION_UNKNOWN},
+    {"xpg_echo", SHELL_BASH_OPTION_UNKNOWN},
+};
+
 static SHELL_NONNULL(1) shell_bash_option_state_t
     set_option_state(const char *name, size_t length) {
   for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); ++i)
@@ -314,92 +379,18 @@ static SHELL_NONNULL(1) shell_bash_option_state_t
   return SHELL_BASH_OPTION_INVALID;
 }
 
-bool shell_bash_set_option_name(const char *name, size_t length) {
-  return set_option_state(name, length) != SHELL_BASH_OPTION_INVALID;
-}
-
-bool shell_bash_executor_option_off(const char *name, size_t length,
-                                    bool set_namespace) {
-  if (set_namespace)
-    return set_option_state(name, length) == SHELL_BASH_OPTION_OFF;
-  static const char *const names[] = {"failglob", "nocasematch", "nullglob"};
-  for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
-    if (length == strlen(names[i]) && !memcmp(name, names[i], length))
-      return true;
-  return false;
-}
-
-bool shell_bash_shopt_name(const char *name, size_t length) {
-  static const char *const names[] = {"array_expand_once",
-                                      "assoc_expand_once",
-                                      "autocd",
-                                      "bash_source_fullpath",
-                                      "cdable_vars",
-                                      "cdspell",
-                                      "checkhash",
-                                      "checkjobs",
-                                      "checkwinsize",
-                                      "cmdhist",
-                                      "compat31",
-                                      "compat32",
-                                      "compat40",
-                                      "compat41",
-                                      "compat42",
-                                      "compat43",
-                                      "compat44",
-                                      "complete_fullquote",
-                                      "direxpand",
-                                      "dirspell",
-                                      "dotglob",
-                                      "execfail",
-                                      "expand_aliases",
-                                      "extdebug",
-                                      "extglob",
-                                      "extquote",
-                                      "failglob",
-                                      "force_fignore",
-                                      "globasciiranges",
-                                      "globskipdots",
-                                      "globstar",
-                                      "gnu_errfmt",
-                                      "histappend",
-                                      "histreedit",
-                                      "histverify",
-                                      "hostcomplete",
-                                      "huponexit",
-                                      "inherit_errexit",
-                                      "interactive_comments",
-                                      "lastpipe",
-                                      "lithist",
-                                      "localvar_inherit",
-                                      "localvar_unset",
-                                      "login_shell",
-                                      "mailwarn",
-                                      "no_empty_cmd_completion",
-                                      "nocaseglob",
-                                      "nocasematch",
-                                      "noexpand_translation",
-                                      "nullglob",
-                                      "patsub_replacement",
-                                      "progcomp",
-                                      "progcomp_alias",
-                                      "promptvars",
-                                      "restricted_shell",
-                                      "shift_verbose",
-                                      "sourcepath",
-                                      "varredir_close",
-                                      "xpg_echo"};
-  if (!length)
-    return false;
-  size_t low = 0, high = sizeof(names) / sizeof(names[0]);
+static SHELL_NONNULL(1) shell_bash_option_state_t
+    shopt_option_state(const char *name, size_t length) {
+  size_t low = 0, high = sizeof(shopt_options) / sizeof(shopt_options[0]);
   while (low < high) {
     size_t mid = low + (high - low) / 2;
-    size_t width = strlen(names[mid]);
+    const char *candidate = shopt_options[mid].name;
+    size_t width = strlen(candidate);
     size_t common = length < width ? length : width;
-    int order = memcmp(name, names[mid], common);
+    int order = memcmp(name, candidate, common);
     if (!order) {
       if (length == width)
-        return true;
+        return shopt_options[mid].clean_state;
       order = length < width ? -1 : 1;
     }
     if (order < 0)
@@ -407,7 +398,23 @@ bool shell_bash_shopt_name(const char *name, size_t length) {
     else
       low = mid + 1;
   }
-  return false;
+  return SHELL_BASH_OPTION_INVALID;
+}
+
+bool shell_bash_set_option_name(const char *name, size_t length) {
+  return set_option_state(name, length) != SHELL_BASH_OPTION_INVALID;
+}
+
+bool shell_bash_shopt_name(const char *name, size_t length) {
+  return length &&
+         shopt_option_state(name, length) != SHELL_BASH_OPTION_INVALID;
+}
+
+bool shell_bash_executor_option_off(const char *name, size_t length,
+                                    bool set_namespace) {
+  return (set_namespace
+              ? set_option_state(name, length)
+              : shopt_option_state(name, length)) == SHELL_BASH_OPTION_OFF;
 }
 
 static SHELL_NONNULL(2) bool static_set_option_emit(unsigned char byte,
