@@ -480,7 +480,8 @@ typedef enum {
   /* Two represented occurrences anywhere in this graph. Not a claim that
    * they share a feasible runtime path. Exclusive of the keyed join flags. */
   SG_EFFECT_JOIN_SCOPE = 1u << 3,
-  /* DENY_IF only, with two COMMAND_FILE_OPERAND clauses. Join distinct
+  /* DENY_IF or REQUIRE_DISTINCT_FILE_OPERANDS, with two
+   * COMMAND_FILE_OPERAND clauses. Join distinct
    * resolved argv slots of the same invocation in one command census.
    * May be combined with JOIN_FILE to match equal lexical identities. */
   SG_EFFECT_JOIN_OPERANDS = 1u << 4,
@@ -726,6 +727,14 @@ typedef enum {
    * does not establish simultaneous execution, complete write sets,
    * process lifetime, or runtime file identity. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS,
+
+  /* JOIN_OPERANDS only. Two path-free COMMAND_FILE_OPERAND declarations
+   * name the same command and borrow the same owner policy. Its selected
+   * invocations require distinct resolved argv slots and distinct absolute
+   * lexical identities. Missing shapes, fields or absolute path evidence,
+   * and identities containing parent components, cannot prove compliance.
+   * This neither resolves aliases on disk nor verifies effects of a tool. */
+  SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS,
 
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.

@@ -393,6 +393,12 @@ static SHELL_NONNULL(1) bool exact_output_scope(
   return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
 }
 
+static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
+                                sg_effect_operand_bytes_t b) {
+  return a.length == b.length &&
+         (!a.length || !memcmp(a.data, b.data, a.length));
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
@@ -552,6 +558,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
             (!r->first.path && !r->second.path));
+  if (r->action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS)
+    return r->join == SG_EFFECT_JOIN_OPERANDS && first_operand &&
+           second_operand && !r->first.path && !r->second.path &&
+           r->first.owner_policy == r->second.owner_policy &&
+           valid_clause(&r->second) &&
+           equal_operand_bytes(r->first.operand_model->command,
+                               r->second.operand_model->command);
   if (r->join & SG_EFFECT_JOIN_OPERANDS)
     return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
            valid_clause(&r->second) &&
@@ -613,12 +626,6 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->unresolved_prefix.length;
 }
 
-static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
-                                sg_effect_operand_bytes_t b) {
-  return a.length == b.length &&
-         (!a.length || !memcmp(a.data, b.data, a.length));
-}
-
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
     const sg_effect_operand_model_t *a, const sg_effect_operand_model_t *b) {
   return a == b ||
@@ -659,6 +666,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
+  if (rule->action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS)
+    return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
     return SG_FLOW_UNARY_COMMAND;
@@ -3245,29 +3254,82 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+/* A positive requirement must not confuse an unknown field with a
+ * proved different one. Both models have one command subject, but their
+ * independently declared shapes still have to supply the two fields. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    distinct_file_operand_violation(const shell_dep_graph_t *graph,
+                                    const sg_effect_rule_t *rule,
+                                    const effect_fact_t *first,
+                                    const effect_fact_t *second,
+                                    command_subject_index_t *subjects,
+                                    sg_error_t *error) {
+  fact_truth_t proof = FACT_UNKNOWN;
+  if (first->certainty == FACT_YES && second && second->certainty == FACT_YES) {
+    if (first->operand_slot == second->operand_slot) {
+      proof = FACT_NO;
+    } else {
+      effect_file_key_t a, b;
+      a.length = b.length = FILE_KEY_UNREAD;
+      fact_truth_t same =
+          join_test(graph, SG_EFFECT_JOIN_FILE, first, second, &a, &b);
+      if (same != FACT_UNKNOWN && !a.has_parent_component &&
+          !b.has_parent_component)
+        proof = same == FACT_YES ? FACT_NO : FACT_YES;
+    }
+  }
+  if (proof == FACT_YES)
+    return FACT_NO;
+  fact_truth_t subject = modeled_operand_subject(
+      &graph->nodes[first->owner], &rule->first, first->shape, error, subjects);
+  return requirement_violation(subject, proof);
+}
+
 /* Both operand projections are owned by the current invocation. Check
  * the actual decoded slots, not the declaration's direction or address. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_operand_pair(const sg_effect_step_t *step,
-                      const shell_dep_graph_t *graph, uint32_t *visits,
-                      sg_effect_result_t *best, int *rank, bool *decided,
-                      command_subject_index_t *subjects) {
+                      const shell_dep_graph_t *graph,
+                      const shell_flow_command_index_t *reachable,
+                      uint32_t *visits, sg_effect_result_t *best, int *rank,
+                      bool *decided, command_subject_index_t *subjects) {
   operand_storage_t first, second;
   sg_error_t error = SG_OK;
-  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
+  bool require = step->rule.action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(reachable, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
     effect_fact_t a, b;
     bool projected = project_clause(graph, owner, &step->rule.first, &a, &first,
                                     &error, subjects);
     if (error != SG_OK)
       return error;
-    if (!projected || a.certainty != FACT_YES)
+    if (!projected || (!require && a.certainty != FACT_YES))
       continue;
     projected = project_clause(graph, owner, &step->rule.second, &b, &second,
                                &error, subjects);
     if (error != SG_OK)
       return error;
+    if (require) {
+      fact_truth_t violation = distinct_file_operand_violation(
+          graph, &step->rule, &a, projected ? &b : NULL, subjects, &error);
+      if (error != SG_OK)
+        return error;
+      if (!reachable && violation == FACT_YES)
+        violation = FACT_UNKNOWN;
+      consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+               owner);
+      if (violation == FACT_YES) {
+        *decided = true;
+        return SG_OK;
+      }
+      continue;
+    }
     effect_file_key_t ka, kb;
     ka.length = kb.length = FILE_KEY_UNREAD;
     if (!projected || b.certainty != FACT_YES ||
@@ -3286,7 +3348,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       return SG_OK;
     }
   }
-  return SG_OK;
 }
 
 /* A cut walk depends on the borrowed verifier, not the target. Preserve
@@ -6470,6 +6531,17 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
+    if (step->rule.join & SG_EFFECT_JOIN_OPERANDS) {
+      bool decided = false;
+      error =
+          eval_operand_pair(step, graph, queries && modeled ? &commands : NULL,
+                            &visits, &best, &rank, &decided, &subjects);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
+    }
     if (queries & SG_FLOW_UNARY_COMMAND) {
       if (step->rule.first.kind == SG_EFFECT_COMMAND_CPU_SOFT_LIMIT &&
           modeled && !cpu_indexed) {
@@ -6513,16 +6585,6 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       consider(&best, &rank, step, background_outputs.conflict, UINT32_MAX,
                UINT32_MAX, background_outputs.first, background_outputs.second);
       if (background_outputs.conflict == FACT_YES)
-        break;
-      continue;
-    }
-    if (step->rule.join & SG_EFFECT_JOIN_OPERANDS) {
-      bool decided = false;
-      error = eval_operand_pair(step, graph, &visits, &best, &rank, &decided,
-                                &subjects);
-      if (error != SG_OK)
-        return error;
-      if (decided)
         break;
       continue;
     }
