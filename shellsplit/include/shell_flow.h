@@ -482,6 +482,14 @@ static inline SHELL_NONNULL(1) shell_flow_invocation_status_t
 uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
                                         uint8_t start) SHELL_NONNULL(1);
 
+/* Like next_invoked, but suppress only certified-unreached invocations.
+ * Unmodeled owners are returned for the caller to interpret. limit is the
+ * exclusive end of the dependency owner's domain (at most MAX_NODES).
+ * Return NO_OWNER on exhaustion. No second owner set is materialized. */
+uint8_t
+shell_flow_command_next_possible(const shell_flow_command_index_t *index,
+                                 uint8_t start, uint8_t limit) SHELL_NONNULL(1);
+
 /* Replace out with direct pipeline invocation owners whose reached raw
  * failure can produce a successful completion of that same pipeline.
  * dep and graph are the unchanged result pair from successful flow

@@ -280,25 +280,43 @@ bool shell_flow_project_owners(const shell_flow_graph_t *graph,
   return any;
 }
 
+/* When anchors is supplied, unnamed bits are unmodeled, not absent.
+ * The reached bitmap is authoritative for all named invocation anchors. */
 static inline SHELL_NONNULL(1) uint8_t
-    flow_owner_next(const uint8_t *bits, uint8_t start) {
+    flow_owner_next(const uint8_t *bits, const uint8_t *anchors, uint8_t start,
+                    uint8_t limit) {
+  if (start >= limit)
+    return SHELL_FLOW_NO_OWNER;
   unsigned byte = start / 8u, bit = start % 8u;
-  for (; byte < sizeof(((shell_flow_owner_set_t *)0)->bits); ++byte, bit = 0) {
-    unsigned candidate = (unsigned)bits[byte] & (0xffu << bit);
-    if (candidate)
-      return (uint8_t)(byte * 8u + shell_ctz32(candidate));
+  unsigned last = (limit - 1u) / 8u;
+  for (; byte <= last; ++byte, bit = 0) {
+    unsigned candidate = bits[byte];
+    if (anchors)
+      candidate |= (uint8_t)~anchors[byte];
+    candidate &= 0xffu << bit;
+    if (candidate) {
+      unsigned owner = byte * 8u + shell_ctz32(candidate);
+      return owner < limit ? (uint8_t)owner : SHELL_FLOW_NO_OWNER;
+    }
   }
   return SHELL_FLOW_NO_OWNER;
 }
 
 uint8_t shell_flow_owner_next(const shell_flow_owner_set_t *set,
                               uint8_t start) {
-  return flow_owner_next(set->bits, start);
+  return flow_owner_next(set->bits, NULL, start, SHELL_DEP_MAX_NODES);
 }
 
 uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
                                         uint8_t start) {
-  return flow_owner_next(index->invoked, start);
+  return flow_owner_next(index->invoked, NULL, start, SHELL_DEP_MAX_NODES);
+}
+
+uint8_t
+shell_flow_command_next_possible(const shell_flow_command_index_t *index,
+                                 uint8_t start, uint8_t limit) {
+  return flow_owner_next(index->invoked, index->invocation_anchors, start,
+                         limit);
 }
 
 /* For raw returns the only edge reaches this member's pipeline

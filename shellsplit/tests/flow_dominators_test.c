@@ -3580,6 +3580,9 @@ static void command_phase_index(void) {
       "probe && exit 0 || fallback",
       "case a in b) skipped;; a) selected;; esac; finish",
       "if probe; then { verify && inspect; }; else fallback; fi",
+      "step_a; step_b; step_c; step_d; step_e; step_f; step_g; "
+      "step_h; step_i; step_j; step_k; step_l; step_m; step_n; "
+      "step_o; step_p; step_q; step_r; step_s",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
@@ -3637,6 +3640,20 @@ static void command_phase_index(void) {
               (invoked[i]             ? SHELL_FLOW_INVOCATION_REACHED
                : invocation_anchor[i] ? SHELL_FLOW_INVOCATION_UNREACHED
                                       : SHELL_FLOW_INVOCATION_UNMODELED));
+      }
+      /* Read the expected candidates from the independent point scan.
+       * Include endpoints without invocation points and every clipped limit. */
+      for (uint8_t limit = 0; limit <= dep.node_count; ++limit) {
+        uint8_t expected = SHELL_FLOW_NO_OWNER;
+        CHECK(shell_flow_command_next_possible(&result, limit, limit) ==
+              expected);
+        for (uint8_t before = limit; before; --before) {
+          uint8_t owner = before - 1u;
+          if (!invocation_anchor[owner] || invoked[owner])
+            expected = owner;
+          CHECK(shell_flow_command_next_possible(&result, owner, limit) ==
+                expected);
+        }
       }
       uint8_t next = SHELL_FLOW_NO_OWNER;
       for (uint16_t limit = dep.node_count; limit <= SHELL_DEP_MAX_NODES;
