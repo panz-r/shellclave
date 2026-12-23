@@ -99,13 +99,17 @@ static bool destination_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_DESTINATION_IS;
 }
 
+static bool protected_parameter_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER;
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
          kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
+         protected_parameter_kind(kind) ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
 }
@@ -410,7 +414,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            (!model->literal_fallback.length || model->source_spelling.length);
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
-      c->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER) {
+      protected_parameter_kind(c->kind)) {
     const sg_effect_operand_model_t *model = c->operand_model;
     bool valid_selector =
         c->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL
@@ -523,7 +527,7 @@ static bool operand_pair_requirement(sg_effect_action_t action) {
 }
 
 static bool diagnostic_origin_rule(const sg_effect_rule_t *rule) {
-  return rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
+  return protected_parameter_kind(rule->first.kind) &&
          rule->action == SG_EFFECT_REQUIRE &&
          rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN &&
          rule->join == SG_EFFECT_JOIN_OWNER;
@@ -650,7 +654,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (diagnostic_origin_rule(r))
     return !r->second.owner_policy && r->second.peer_policy &&
            valid_clause(&r->second);
-  if (r->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
+  if (protected_parameter_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
@@ -835,7 +839,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
   if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
-      rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
+      protected_parameter_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -1054,8 +1058,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
-    plan->source_references |=
-        step->rule.first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER;
+    plan->source_references |= protected_parameter_kind(step->rule.first.kind);
     if (file_requirement_kind(step->rule.first.kind)) {
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
@@ -3017,13 +3020,44 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
   return observation;
 }
 
-/* The selected logical field, not the declared raw token position, owns
- * the proof. Only the canonical static-argument decoder can certify its
- * source. In the presence of a supplied expansion record, its exact bytes
- * must still agree with the literal; policy membership alone is not origin.
- * A named-parameter prohibition also recognizes a definite reference to the
- * selected name. Unknown bindings/other dynamic origins are not certified
- * clear, and evaluating the name never requires comparing its value. */
+/* This proof is about a parser word contributing one exact field, not
+ * about an argv position or apparent equality to a run-time secret. */
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
+    origin_word_proof(const shell_dep_node_t *node, uint32_t token,
+                      const sg_effect_clause_t *clause,
+                      command_subject_index_t *subjects) {
+  if (!token)
+    return FACT_UNKNOWN;
+  const shell_dep_word_value_t *value =
+      shell_command_argument_value(node, subjects->arguments, token);
+  /* Positive exact-argv membership already certified the static words. */
+  if (!value || !value->resolved)
+    return FACT_YES;
+  size_t word_length = node->cmd.token_lens[token];
+  if (value->count != 1u || word_length > EFFECT_ARGV_CAPACITY)
+    return FACT_UNKNOWN;
+  const char *word = node->cmd.tokens[token];
+  source_reference_match_t reference =
+      protected_parameter_kind(clause->kind)
+          ? memoized_source_reference(subjects, node, token,
+                                      clause->protected_parameter,
+                                      clause->protected_parameter_length)
+          : SOURCE_REFERENCE_NOT_CLASSIFIED;
+  if (reference == SOURCE_REFERENCE_MATCH)
+    return FACT_NO;
+  if (reference != SOURCE_REFERENCE_NOT_CLASSIFIED)
+    return FACT_UNKNOWN;
+  source_literal_comparison_t comparison = {value, true};
+  size_t decoded;
+  return shell_word_visit_static_argument(
+             word, word_length, source_literal_byte, &comparison, &decoded) &&
+                 comparison.same && decoded == value->first_length
+             ? FACT_YES
+             : FACT_UNKNOWN;
+}
+
+/* Only a selection from the admitted direct shape owns a source proof.
+ * Policy membership alone is not origin. */
 static fact_truth_t
 source_origin_requirement(const shell_dep_node_t *node,
                           const sg_effect_clause_t *clause,
@@ -3033,40 +3067,10 @@ source_origin_requirement(const shell_dep_node_t *node,
       node, clause->operand_model, storage, error, subjects);
   if (observation.status == ORIGIN_OPERAND_OUTSIDE)
     return FACT_NO;
-  fact_truth_t proof = FACT_UNKNOWN;
-  uint32_t token = observation.token;
-  if (token) {
-    const shell_dep_word_value_t *value =
-        shell_command_argument_value(node, subjects->arguments, token);
-    if (!value || !value->resolved) {
-      /* Successful exact-argv membership already ran the static decoder
-       * for every ordinary field. Its positive cache carries that proof. */
-      proof = FACT_YES;
-    } else if (value->count == 1u &&
-               node->cmd.token_lens[token] <= EFFECT_ARGV_CAPACITY) {
-      source_literal_comparison_t comparison = {value, true};
-      size_t decoded;
-      const char *word = node->cmd.tokens[token];
-      size_t word_length = node->cmd.token_lens[token];
-      source_reference_match_t reference =
-          clause->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER
-              ? memoized_source_reference(subjects, node, token,
-                                          clause->protected_parameter,
-                                          clause->protected_parameter_length)
-              : SOURCE_REFERENCE_NOT_CLASSIFIED;
-      if (reference == SOURCE_REFERENCE_MATCH) {
-        proof = FACT_NO;
-      } else if (reference == SOURCE_REFERENCE_NOT_CLASSIFIED &&
-                 shell_word_visit_static_argument(word, word_length,
-                                                  source_literal_byte,
-                                                  &comparison, &decoded) &&
-                 comparison.same && decoded == value->first_length) {
-        proof = FACT_YES;
-      }
-    }
-  }
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
+  fact_truth_t proof =
+      origin_word_proof(node, observation.token, clause, subjects);
   return operand_requirement_violation(
       node, clause, (operand_shape_t)observation.shape, proof, error, subjects);
 }
@@ -3370,7 +3374,7 @@ static SHELL_NONNULL(1,
         (sg_effect_operand_bytes_t){b->path, b->path_length});
   if (a->kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL)
     return true;
-  if (a->kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
+  if (protected_parameter_kind(a->kind))
     return equal_operand_bytes(
         (sg_effect_operand_bytes_t){a->protected_parameter,
                                     a->protected_parameter_length},
