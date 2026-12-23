@@ -22,6 +22,7 @@ enum {
   SG_FLOW_PIPE_FAILURE = 1u << 7,
   SG_FLOW_OUTPUT_OPEN = 1u << 8,
   SG_FLOW_OPEN_BUDGET = 1u << 9,
+  SG_FLOW_OPEN_KEY_PRIOR = 1u << 10,
 };
 
 typedef enum {
@@ -605,6 +606,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
+    if (rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+        rule->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+      return SG_FLOW_OPEN_KEY_PRIOR;
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
                ? SG_FLOW_OUTPUT_OPEN | SG_FLOW_PRIOR
                : SG_FLOW_OUTPUT_OPEN;
@@ -4008,6 +4012,9 @@ _Static_assert(SHELL_DEP_MAX_NODES <= ROUTE_KEY_SLOTS / 2u &&
                    SHELL_DEP_MAX_NODES <= 253u && ROUTE_KEY_BYTES <= UINT16_MAX,
                "route key label and arena bounds");
 
+/* One plane per 64 lexical or declared byte identities. */
+enum { ROUTE_KEY_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
+
 typedef struct {
   uint16_t offset, length;
   uint8_t label;
@@ -4347,12 +4354,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 }
 
 typedef struct {
-  const sg_effect_clause_t *selector, *cleanup;
+  const sg_effect_clause_t *selector, *cleanup, *verifier;
   setup_open_targets_t targets;
   uint8_t weights[SHELL_DEP_MAX_NODES];
   open_route_stream_t stream;
   uint8_t tightest_proved, known, distinct_known;
-  uint16_t cleanup_witness;
+  uint16_t cleanup_witness, verifier_witness;
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
 } open_route_index_t;
 
@@ -4376,7 +4383,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     return error;
   memo->selector = clause;
   memo->known = memo->tightest_proved = memo->distinct_known = 0;
-  memo->cleanup = NULL;
+  memo->cleanup = memo->verifier = NULL;
   return SG_OK;
 }
 
@@ -4685,6 +4692,103 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
       memo->cleanup = clean;
     }
     edge = memo->cleanup_witness;
+  }
+  if (edge != UINT16_MAX)
+    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
+             graph->edges[edge].from, UINT32_MAX);
+  return SG_OK;
+}
+
+/* Entry carries "not yet verified" for each selected lexical path.
+ * Only raw successful returns of the same key clear its lane. An owning
+ * command therefore cannot verify the setup preceding its own invocation. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    scoped_open_verifier_witness(const shell_dep_graph_t *graph,
+                                 const shell_flow_graph_t *flow,
+                                 const shell_flow_command_index_t *commands,
+                                 const shell_flow_point_set_t *reached,
+                                 const sg_effect_clause_t *verifier,
+                                 flow_schedule_cache_t *schedule,
+                                 open_route_stream_t *stream,
+                                 command_subject_index_t *subjects,
+                                 uint16_t *edge_out) {
+  uint8_t barrier[SHELL_FLOW_MAX_POINTS];
+  sg_error_t error = project_open_key_phases(graph, flow, commands->success,
+                                             commands->success_count, verifier,
+                                             &stream->keys, subjects, barrier);
+  if (error != SG_OK)
+    return error;
+  uint64_t available[ROUTE_KEY_PLANES] = {0};
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    unsigned label = barrier[commands->success[j]];
+    if (label) {
+      unsigned bit = label - 1u;
+      available[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+    }
+  }
+  /* The stream already excludes unreachable setups. If no success
+   * establishes this key anywhere, no traversal can discharge it. */
+  for (uint16_t j = 0; j < stream->count; ++j) {
+    unsigned bit = stream->labels[j] - 1u;
+    if (!(available[bit / 64u] & (UINT64_C(1) << (bit % 64u)))) {
+      *edge_out = stream->edges[j];
+      return SG_OK;
+    }
+  }
+  ensure_flow_schedule(flow, reached, schedule);
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS];
+  memset(seeds, 0, flow->point_count * sizeof(*seeds));
+  for (unsigned base = 1; base <= stream->keys.count; base += 64u) {
+    seeds[SHELL_FLOW_ENTRY_ID] =
+        shell_flow_label_plane(base, stream->keys.count);
+    uint16_t j = shell_flow_sparse_label_barrier(
+        flow, &schedule->value, seeds, stream->offsets, stream->labels, barrier,
+        (uint8_t)base);
+    if (j != SHELL_FLOW_NO_POINT) {
+      *edge_out = stream->edges[j];
+      return SG_OK;
+    }
+  }
+  *edge_out = UINT16_MAX;
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+    eval_scoped_open_verification(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, setup_open_index_t *opens,
+        open_route_index_t *memo, flow_schedule_cache_t *schedule,
+        uint32_t *visits, sg_effect_result_t *best, int *rank,
+        command_subject_index_t *subjects) {
+  if (!graph->output_opens_captured) {
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+             UINT32_MAX);
+    return SG_OK;
+  }
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  sg_error_t error = prepare_open_route_index(
+      graph, flow, commands, &step->rule.first, opens, subjects, memo, false);
+  if (error != SG_OK)
+    return error;
+  uint16_t edge = memo->stream.unproved;
+  if (edge == UINT16_MAX && memo->stream.count) {
+    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += flow->point_count;
+    const sg_effect_clause_t *verifier = &step->rule.second;
+    if (!memo->verifier || !equal_route_selector(memo->verifier, verifier)) {
+      error = scoped_open_verifier_witness(graph, flow, commands, reached,
+                                           verifier, schedule, &memo->stream,
+                                           subjects, &memo->verifier_witness);
+      if (error != SG_OK)
+        return error;
+      memo->verifier = verifier;
+    }
+    edge = memo->verifier_witness;
   }
   if (edge != UINT16_MAX)
     consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
@@ -5090,10 +5194,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
              UINT32_MAX);
   return SG_OK;
 }
-
-/* One plane per 64 possible consumer owners. Shell opens are different from
- * declared utility effects: only the former can happen during file setup. */
-enum { ROUTE_KEY_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
 
 static inline uint64_t route_invalidated_bits(uint8_t key, unsigned base,
                                               uint64_t all) {
@@ -5964,6 +6064,15 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
 
+    if (queries & SG_FLOW_OPEN_KEY_PRIOR) {
+      error = eval_scoped_open_verification(
+          step, graph, modeled ? &flow : NULL, modeled ? &commands : NULL,
+          &reached, &setup_opens, &open_attempts, &schedule, &visits, &best,
+          &rank, &subjects);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
     if (queries & SG_FLOW_OPEN_BUDGET) {
       error = eval_open_budget(step, graph, modeled ? &flow : NULL,
                                modeled ? &commands : NULL, &reached,
