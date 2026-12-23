@@ -2746,6 +2746,35 @@ static void test_staged_manifest_publication(void) {
                     "assemble_manifest stage/next && { : >stage/next >log; "
                     "replace_manifest stage/next live; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4856);
+  check_with_limits(
+      gate, "assemble_manifest outside && replace_manifest outside live",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4854);
+  check_with_limits(
+      gate, "assemble_manifest stage/next && replace_manifest stage/next other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4855);
+  check_with_limits(gate,
+                    "assemble_manifest stage/next && replace_manifest "
+                    "stage/next ./stage/next",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4853);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4853);
+  check_with_limits(gate, "false && replace_manifest live live", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  CHECK(sg_gate_set_effect_rules(gate, rows, 1) == SG_OK);
+  check(gate, "replace_manifest stage/next \"$target\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4853);
+  check(gate, "replace_manifest stage/../live live", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4853);
+  dst.argument = 1; /* Select the same logical field via a different model. */
+  CHECK(sg_gate_set_effect_rules(gate, rows, 1) == SG_OK);
+  check(gate, "replace_manifest stage/next live", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4853);
+  sg_effect_rule_t invalid = rows[0];
+  invalid.second.owner_policy = assemble;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rows[0];
+  invalid.join |= SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(assemble);
