@@ -45,6 +45,18 @@ transfer_status=$?
 set -e
 [[ $transfer_status == 1 ]]
 [[ $(read_child "$1") == x:off && $LOCKED_FIXTURE == old && $LAST_FIXTURE == done ]]
+# Check launch inputs only. The setting precedence remains a declaration
+# of the policy, not knowledge about any external program.
+unset -v PRIMARY_FIXTURE
+export FALLBACK_FIXTURE=on
+read_ordered_child() {
+  "$1" --noprofile --norc -p -c 'printf "%s" "${PRIMARY_FIXTURE:-${FALLBACK_FIXTURE-}}"'
+}
+[[ $(read_ordered_child "$1") == on ]]
+export PRIMARY_FIXTURE=off
+[[ $(read_ordered_child "$1") == off ]]
+[[ $(PRIMARY_FIXTURE='' read_ordered_child "$1") == on ]]
+[[ $(PRIMARY_FIXTURE=local read_ordered_child "$1") == local ]]
 export -n VERIFY
 [[ $(read_child "$1") == : ]]
 ]=]
