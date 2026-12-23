@@ -15131,6 +15131,30 @@ static void test_dynamic_for_list_origin(void) {
                       "for ITEM in same \"$PRIVATE_LABEL\"; do "
                       "origin_fixture \"$ITEM\"; done; done",
                       buffer, bytes, SG_EFFECT_MATCH, 4917);
+  enum { SNAPSHOT_RULES = 5000 };
+  sg_effect_rule_t *many = malloc(SNAPSHOT_RULES * sizeof *many);
+  char (*names)[18] = malloc(SNAPSHOT_RULES * sizeof *names);
+  CHECK(many && names);
+  for (unsigned j = 0; j < SNAPSHOT_RULES; ++j) {
+    int length = snprintf(names[j], sizeof names[j], "SNAP_%u", j);
+    CHECK(length > 0 && (size_t)length < sizeof names[j]);
+    many[j] = rule;
+    many[j].id = 18000 + j;
+    many[j].first.protected_parameter = names[j];
+    many[j].first.protected_parameter_length = (size_t)length;
+  }
+  many[SNAPSHOT_RULES - 1u].first.protected_parameter = "PRIVATE_LABEL";
+  many[SNAPSHOT_RULES - 1u].first.protected_parameter_length =
+      sizeof("PRIVATE_LABEL") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, SNAPSHOT_RULES) == SG_OK);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=same; COPY=\"$PRIVATE_LABEL\"; "
+      "for ITEM in first \"$COPY\"; do COPY=same; "
+      "origin_fixture \"$ITEM\"; done; done",
+      buffer, bytes, SG_EFFECT_MATCH, 18000 + SNAPSHOT_RULES - 1u);
+  free(names);
+  free(many);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);
