@@ -4304,6 +4304,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   if (clause->path)
     prepare_open_scope(opens, clause);
   route_keys_init(&stream->keys);
+  bool exact = exact_output_scope(clause);
+  uint8_t fixed_label = 0;
   uint8_t seen[SHELL_DEP_MAX_NODES] = {0}, counts[SHELL_DEP_MAX_NODES] = {0};
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
@@ -4325,15 +4327,25 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       return error;
     if (owner == FACT_NO)
       continue;
-    if (opens->phase_truth[j] != FACT_YES || path == FACT_UNKNOWN) {
+    if (opens->phase_truth[j] != FACT_YES || (!exact && path == FACT_UNKNOWN)) {
       stream->unproved = i;
       return SG_OK;
     }
-    resolve_file_key(graph, &graph->nodes[edge->to].doc, &key);
-    uint8_t label =
-        key.length == FILE_KEY_UNKNOWN
-            ? 0
-            : route_key_label(&stream->keys, key.bytes, (uint16_t)key.length);
+    uint8_t label;
+    if (exact) {
+      /* A possible matching open is an obligation on the rule's one key,
+       * not a claim that its actual pathname is known. Intern lazily, once. */
+      if (!fixed_label)
+        fixed_label = route_key_label(&stream->keys, clause->path,
+                                      (uint16_t)clause->path_length);
+      label = fixed_label;
+    } else {
+      resolve_file_key(graph, &graph->nodes[edge->to].doc, &key);
+      label =
+          key.length == FILE_KEY_UNKNOWN
+              ? 0
+              : route_key_label(&stream->keys, key.bytes, (uint16_t)key.length);
+    }
     if (!label) {
       stream->unproved = i;
       return SG_OK;
