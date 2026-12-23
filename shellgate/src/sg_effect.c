@@ -4247,7 +4247,7 @@ typedef struct {
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint16_t edges[SHELL_DEP_MAX_NODES];
   uint8_t labels[SHELL_DEP_MAX_NODES];
-  uint16_t count, unproved;
+  uint16_t count, unproved, only_setup;
 } open_attempt_stream_t;
 
 /* A FILE node identifies an open occurrence and its one setup owner.
@@ -4309,12 +4309,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
   /* Shellsplit's setup census is in point order. Lay out one compact
    * range at each existing point, then scatter its canonical opens. */
   uint16_t next = 0, setup = 0;
+  stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     stream->offsets[at] = next;
     if (setup < phases->setup_count && phases->setup[setup] == at) {
       uint8_t owner = flow->points[at].owner;
       cursor[owner] = next;
-      next += counts[owner];
+      if (counts[owner]) {
+        if (!next)
+          stream->only_setup = at;
+        else
+          stream->only_setup = SHELL_FLOW_NO_POINT;
+        next += counts[owner];
+      }
       ++setup;
     }
   }
@@ -4377,6 +4384,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
              : memo->targets.by_owner[flow->points[crossing].owner];
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+    scoped_open_attempt_edge(const shell_flow_graph_t *flow,
+                             const shell_flow_point_set_t *reached,
+                             flow_schedule_cache_t *schedule,
+                             const open_attempt_stream_t *stream,
+                             uint8_t limit) {
+  if (stream->only_setup != SHELL_FLOW_NO_POINT) {
+    uint8_t attempts[SHELL_DEP_MAX_NODES + 1u] = {0};
+    for (uint16_t i = 0; i < stream->count; ++i)
+      if (++attempts[stream->labels[i]] > limit)
+        return stream->edges[i];
+    return route_point_can_repeat(flow, reached, schedule, stream->only_setup)
+               ? stream->edges[0]
+               : UINT16_MAX;
+  }
+  ensure_flow_schedule(flow, reached, schedule);
+  uint16_t observation = shell_flow_sparse_label_attempt_limit(
+      flow, &schedule->value, stream->offsets, stream->labels, limit);
+  return observation == SHELL_FLOW_NO_POINT ? UINT16_MAX
+                                            : stream->edges[observation];
+}
+
 /* Return the selected captured open that crosses the modeled bound.
  * Cache the result by selector and cap, not by the outcome or rule ID. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
@@ -4423,15 +4452,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       if (exact)
         memo->conflicts[slot] = exact_open_attempt_edge(flow, commands, reached,
                                                         schedule, memo, limit);
-      else {
-        ensure_flow_schedule(flow, reached, schedule);
-        uint16_t observation = shell_flow_sparse_label_attempt_limit(
-            flow, &schedule->value, memo->stream.offsets, memo->stream.labels,
-            limit);
-        memo->conflicts[slot] = observation == SHELL_FLOW_NO_POINT
-                                    ? UINT16_MAX
-                                    : memo->stream.edges[observation];
-      }
+      else
+        memo->conflicts[slot] = scoped_open_attempt_edge(
+            flow, reached, schedule, &memo->stream, limit);
       memo->known |= (uint8_t)bit;
     }
     edge = memo->conflicts[slot];
