@@ -67,3 +67,13 @@ check_fields("<same:early><later:early>" [=[
     COPY=late
   done
 ]=])
+
+# These admitted spellings preserve one exact field. The alternate word
+# yields coincident bytes but does not expand the named scalar's contents.
+check_fields("<pre:same><next:same><same><fallback>" [=[
+  PRIVATE_LABEL=same
+  COPY=$PRIVATE_LABEL
+  MIX=next:"${PRIVATE_\
+LABEL}"
+  printf '<%s>' pre:"$COPY" "$MIX" "${PRIVATE_LABEL:+same}" "${UNSET:-fallback}"
+]=])

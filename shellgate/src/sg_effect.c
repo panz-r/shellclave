@@ -1514,7 +1514,12 @@ typedef struct {
   uint8_t owner, token, status, checked, literal;
 } origin_word_entry_t;
 
-enum { ORIGIN_REFERENCES = 1u, ORIGIN_LITERAL = 2u, ORIGIN_INHERITED = 4u };
+enum {
+  ORIGIN_REFERENCES = 1u,
+  ORIGIN_LITERAL = 2u,
+  ORIGIN_JOURNAL_CHECKED = 4u,
+  ORIGIN_JOURNAL_PRESENT = 8u,
+};
 
 typedef struct {
   const sg_effect_operand_model_t *model;
@@ -3061,50 +3066,21 @@ static SHELL_NONNULL(1, 2, 3) bool scalar_origin_prepare(
   return true;
 }
 
-typedef struct {
-  const shell_flow_scalar_origin_index_t *index;
-  uint64_t names;
-} argument_origin_reads_t;
-
-static SHELL_NONNULL(1, 3) void argument_origin_read(const char *name,
-                                                     size_t length, void *ctx) {
-  argument_origin_reads_t *reads = ctx;
-  reads->names |= shell_flow_scalar_origin_bit(reads->index, name, length);
-}
-
-/* Every visit is to the same complete reference alphabet. Common short
- * words use their existing spans; wide words use the canonical visitor once.
- * Cache the projected union per source word and execution occurrence. */
-static SHELL_NONNULL(1, 2, 3, 6, 7) bool inherited_source_reference(
-    const shell_flow_scalar_origin_index_t *index, origin_word_entry_t *entry,
-    const char *word, size_t bytes, uint32_t ordinal,
-    const sg_effect_clause_t *clause, bool *modeled) {
-  uint64_t protected_bit = shell_flow_scalar_origin_bit(
-      index, clause->protected_parameter, clause->protected_parameter_length);
-  if (!protected_bit)
-    return false;
-  if (!(entry->checked & ORIGIN_INHERITED)) {
-    argument_origin_reads_t reads = {index, 0};
-    if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW) {
-      if (!shell_word_visit_quoted_references(word, bytes, argument_origin_read,
-                                              &reads))
-        return false;
-    } else {
-      for (uint8_t i = 0; i < entry->set.count; ++i) {
-        shell_word_reference_span_t ref = entry->set.spans[i];
-        argument_origin_read(word + ref.offset, ref.length, &reads);
-      }
-    }
-    uint64_t inherited = reads.names;
-    for (uint64_t names = reads.names; names; names &= names - 1u) {
-      uint64_t one = names & (UINT64_C(0) - names);
-      inherited |= shell_flow_scalar_origin_before(index, one, ordinal);
-    }
-    entry->inherited = inherited;
-    entry->checked |= ORIGIN_INHERITED;
+/* The exact lowered word has a single authoritative observation. Cache its
+ * projection in the existing occurrence entry; do not make a per-rule table. */
+static SHELL_NONNULL(1, 3, 4, 5) bool journal_origin_proof(
+    origin_word_entry_t *entry, uint32_t token, const shell_dep_node_t *node,
+    command_subject_index_t *subjects, sg_error_t *error) {
+  if (!(entry->checked & ORIGIN_JOURNAL_CHECKED)) {
+    entry->checked |= ORIGIN_JOURNAL_CHECKED;
+    scalar_origin_context_t *origins = subjects->scalar_origins;
+    if (origins && scalar_origin_prepare(origins, subjects->graph, error) &&
+        shell_flow_scalar_origin_argument(
+            &origins->index, (uint32_t)(node - subjects->graph->nodes), token,
+            &entry->inherited))
+      entry->checked |= ORIGIN_JOURNAL_PRESENT;
   }
-  *modeled = true;
-  return (entry->inherited & protected_bit) != 0;
+  return (entry->checked & ORIGIN_JOURNAL_PRESENT) != 0;
 }
 
 /* Share the selected logical field independently of the protected name.
@@ -3175,25 +3151,19 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
         clause->protected_parameter_length);
     if (reference == SOURCE_REFERENCE_MATCH)
       return FACT_NO;
-    if (reference == SOURCE_REFERENCE_OTHER ||
-        reference == SOURCE_REFERENCE_OVERFLOW) {
-      scalar_origin_context_t *origins = subjects->scalar_origins;
-      bool modeled = false;
-      if (origins && scalar_origin_prepare(origins, subjects->graph, error) &&
-          inherited_source_reference(&origins->index, entry, word, word_length,
-                                     node->execution_ordinal, clause, &modeled))
-        return FACT_NO;
-      /* An unindexed spelling can still be a direct reference in a wide
-       * word (or this source may have no lowered scalar history at all). */
-      if (!modeled && reference == SOURCE_REFERENCE_OVERFLOW &&
-          *error == SG_OK &&
-          shell_word_quoted_scalar_uses(word, word_length,
-                                        clause->protected_parameter,
-                                        clause->protected_parameter_length))
-        return FACT_NO;
-      return FACT_UNKNOWN;
+    if (journal_origin_proof(entry, token, node, subjects, error)) {
+      uint64_t protected_bit = shell_flow_scalar_origin_bit(
+          &subjects->scalar_origins->index, clause->protected_parameter,
+          clause->protected_parameter_length);
+      return entry->inherited & protected_bit ? FACT_NO : FACT_UNKNOWN;
     }
+    if (reference == SOURCE_REFERENCE_OVERFLOW && *error == SG_OK &&
+        shell_word_quoted_scalar_uses(word, word_length,
+                                      clause->protected_parameter,
+                                      clause->protected_parameter_length))
+      return FACT_NO;
   }
+
   return FACT_UNKNOWN;
 }
 

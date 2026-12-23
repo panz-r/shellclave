@@ -14911,6 +14911,19 @@ static void test_lowered_scalar_copy_origin(void) {
                       "COPY=\"${PRIVATE_LABEL:-fallback}\"; "
                       "origin_fixture \"$COPY\"; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture pre:\"$COPY\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; COPY=fixture; "
+                      "origin_fixture pre:\"$COPY\"; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
+                      "origin_fixture $PRIVATE_LABEL; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
   sg_effect_rule_t strict = rule;
   strict.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
@@ -14957,6 +14970,12 @@ static void test_lowered_scalar_copy_origin(void) {
   CHECK(result.effect.first_edge != UINT32_MAX);
   check_source_fields(gate,
                       "for run in one; do PRIVATE_LABEL=fixture; "
+                      "COPY=$PRIVATE_LABEL; "
+                      "origin_fixture pre:\"$COPY\" |& observe_fixture; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(gate,
+                      "for run in one; do PRIVATE_LABEL=fixture; "
                       "COPY=\"$PRIVATE_LABEL\"; "
                       "origin_fixture \"$COPY\" | observe_fixture; done",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
@@ -14991,6 +15010,11 @@ static void test_lowered_scalar_copy_origin(void) {
   CHECK(sg_gate_set_effect_rules(gate, many, COPY_RULES) == SG_OK);
   check_source_fields(gate, lowered, buffer, bytes, SG_EFFECT_MATCH,
                       12000 + COPY_RULES - 1u);
+  check_source_fields(
+      gate,
+      "for run in one; do PRIVATE_LABEL=fixture; COPY=$PRIVATE_LABEL; "
+      "origin_fixture $COPY; done",
+      buffer, bytes, SG_EFFECT_MATCH, 12000 + COPY_RULES - 1u);
   free(names);
   free(many);
   static const char repeated[] =

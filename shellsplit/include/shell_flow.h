@@ -710,13 +710,11 @@ typedef struct {
  * must not overlap. Storage is linear in reached assignments, with bounded
  * per-variable scratch and no journal-sized auxiliary table. The journal
  * already represents selected branches and reached iterations in execution
- * order; this is not a join across unresolved control flow. Exact ordinary
- * double-quoted copies and literal compositions of those reads establish
- * inherited names. A linked one-field for-list observation can also inherit
- * from a whole bare parameter. Other writes clear
- * positive evidence, not the possibility of other origins. This inspects
- * recorded assignment spans, without reparsing the script or comparing
- * runtime values. */
+ * order; this is not a join across unresolved control flow. Ordinary
+ * byte-copy occurrences are read from the validated word observations.
+ * A linked for-list observation contributes before any body write.
+ * Other writes clear positive evidence, not the possibility of other
+ * origins. No second source interpretation or runtime byte comparison. */
 void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                     shell_flow_scalar_origin_event_t *events,
                                     shell_flow_scalar_origin_index_t *out)

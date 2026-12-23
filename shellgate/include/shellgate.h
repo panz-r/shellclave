@@ -351,8 +351,9 @@ typedef enum {
    * admitted when the selected source word contributes a single exact
    * field. Unsupported fragments and other dynamic origins stay unproved.
    * In completed bounded scalar lowering with exact argument evidence, the
-   * shared assignment journal can also prove ancestry through ordinary
-   * double-quoted copies and literal compositions of those reads. A consumed
+   * shared journal can also prove ancestry through ordinary copied fragments
+   * in modeled assignments and through exact resolved argument words, even
+   * when a plain fragment is unquoted. A consumed
    * exact for-list field inherits from its earlier snapshot, not the current
    * value of its source variable in the loop body. An unmodeled write or
    * origin does not prove independence. No runtime bytes or arbitrary value
