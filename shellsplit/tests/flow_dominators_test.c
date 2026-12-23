@@ -4168,6 +4168,75 @@ static void origin_view_no_history_for_direct_name(void) {
 #endif
 }
 
+static void origin_view_owner_reset(void) {
+  static const char source[] =
+      "for run in once; do KEY=; observe \"${KEY:-same}\" \"${KEY:-same}\"; "
+      "KEY=same; observe \"${KEY:-same}\" \"${KEY:-same}\"; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  shell_flow_scalar_origin_event_t events[3];
+  CHECK(graph.scalar_assignment_count == 3u);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t bit = shell_flow_scalar_origin_bit(&index, "KEY", 3u);
+  unsigned seen = 0;
+  shell_flow_scalar_origin_view_t view;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  for (uint32_t owner = 0; owner < graph.node_count; ++owner) {
+    if (graph.nodes[owner].type != SHELL_NODE_CMD)
+      continue;
+    shell_flow_scalar_origin_open(&index, owner, &view);
+    for (uint32_t t = 1; t <= 2; ++t) {
+      uint64_t bits;
+      CHECK(shell_flow_scalar_origin_view_argument(&index, &view, t, &bits));
+      CHECK(bits == (seen ? bit : 0));
+    }
+    ++seen;
+  }
+  CHECK(seen == 2);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH) == 2u);
+#endif
+}
+
+static void origin_view_collision(void) {
+  static const char source[] =
+      "for run in once; do A=a; B=b; C=c; D=d; E=; "
+      "observe \"${A:-x}\" \"${E:-x}\" \"${A:-x}\"; done";
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  uint32_t owner = 0;
+  while (owner < graph.node_count && graph.nodes[owner].type != SHELL_NODE_CMD)
+    ++owner;
+  CHECK(owner < graph.node_count);
+  shell_flow_scalar_origin_event_t events[6];
+  CHECK(graph.scalar_assignment_count == 6u);
+  shell_flow_scalar_origin_index_t index;
+  shell_flow_scalar_origin_build(&graph, events, &index);
+  uint64_t a = shell_flow_scalar_origin_bit(&index, "A", 1u);
+  uint64_t e = shell_flow_scalar_origin_bit(&index, "E", 1u);
+  CHECK(e == a << SHELL_FLOW_SCALAR_ORIGIN_HISTORY_CELLS);
+  shell_flow_scalar_origin_view_t view;
+  shell_flow_scalar_origin_open(&index, owner, &view);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  for (uint32_t t = 1; t <= 3; ++t) {
+    uint64_t bits;
+    CHECK(shell_flow_scalar_origin_view_argument(&index, &view, t, &bits));
+    CHECK(bits == (t == 2 ? 0u : a));
+  }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH) == 3u);
+#endif
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -9597,6 +9666,8 @@ int main(void) {
   lowered_required_entry_only_origin();
   scalar_origin_view_order();
   scalar_origin_view_scan_budget();
+  origin_view_collision();
+  origin_view_owner_reset();
   origin_view_no_history_for_direct_name();
   owner_phase_projection();
   exit_bitmap_boundary();
