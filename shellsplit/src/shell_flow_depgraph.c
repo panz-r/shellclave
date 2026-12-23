@@ -159,6 +159,8 @@ enum {
   CONTROL_COMPARE_OWNER = 1u << 0,
   CONTROL_COMPARE_LEFT = 1u << 1,
   CONTROL_COMPARE_RIGHT = 1u << 2,
+  CONTROL_COMPARE_LITERAL_OWNER = 1u << 3,
+  CONTROL_COMPARE_UNCERTAIN_SIDE = 1u << 4,
   CONTROL_COMPARE_COMPLETE =
       CONTROL_COMPARE_OWNER | CONTROL_COMPARE_LEFT | CONTROL_COMPARE_RIGHT,
 };
@@ -329,16 +331,19 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         control_literal_test_document(to))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
+      const control_stage_t *owner = &model->stages[e->from];
+      bool literal_owner = control_literal_test_owner(owner->kind);
       if (from->type != SHELL_NODE_CMD ||
-          !shell_flow_is_status_recipe(model->stages[e->from].kind) ||
+          (!literal_owner && !shell_flow_is_status_recipe(owner->kind)) ||
           to->type != SHELL_NODE_FILE_COMPARISON ||
-          (!(model->stages[e->from].flags & CONTROL_AGGREGATE) &&
+          (!literal_owner && !(owner->flags & CONTROL_AGGREGATE) &&
            to->file_comparison.predicates !=
                shell_dep_conditional_file_comparison(
                    from->cmd.conditional_predicate)) ||
           (comparisons[e->to] & CONTROL_COMPARE_OWNER))
         return false;
-      comparisons[e->to] |= CONTROL_COMPARE_OWNER;
+      comparisons[e->to] |= CONTROL_COMPARE_OWNER |
+                            (literal_owner ? CONTROL_COMPARE_LITERAL_OWNER : 0);
       continue;
     }
     if (e->type == SHELL_EDGE_FILE_LEFT || e->type == SHELL_EDGE_FILE_RIGHT) {
@@ -348,7 +353,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           to->type != SHELL_NODE_DOC || to->doc.kind != SHELL_DOC_FILE ||
           (comparisons[e->from] & side))
         return false;
-      comparisons[e->from] |= side;
+      /* The operand link can precede its owner. Retain the framing and
+       * pathname classification in the same byte, independent of edge order. */
+      comparisons[e->from] |= side | (!control_literal_test_document(to)
+                                          ? CONTROL_COMPARE_UNCERTAIN_SIDE
+                                          : 0);
       continue;
     }
     /* Direct external prefix assignment is command setup, not another
@@ -451,7 +460,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t case_tail[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
     if (g->nodes[i].type == SHELL_NODE_FILE_COMPARISON &&
-        comparisons[i] != CONTROL_COMPARE_COMPLETE)
+        ((comparisons[i] & CONTROL_COMPARE_COMPLETE) !=
+             CONTROL_COMPARE_COMPLETE ||
+         (comparisons[i] &
+          (CONTROL_COMPARE_LITERAL_OWNER | CONTROL_COMPARE_UNCERTAIN_SIDE)) ==
+             (CONTROL_COMPARE_LITERAL_OWNER | CONTROL_COMPARE_UNCERTAIN_SIDE)))
       return false;
     if (stage[i] != CONTROL_STAGE) {
       if (stage[i] == CONTROL_PIPE_MEMBER) {

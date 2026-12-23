@@ -81,9 +81,9 @@ typedef struct {
  * predicates, direct invocations and statically wrapped fixed-return
  * builtins can use the same local copies, closes and moves as pipeline
  * stages, following a compatible static open or literal input.
- * Ordinary test invocations can retain literal unary metadata observations
- * without adding an open, a byte read or a separate predicate point.
- * A standalone external invocation through a resolved command search
+ * Ordinary test invocations can retain literal metadata observations and
+ * comparisons without adding an open, a byte read or a separate predicate
+ * point. A standalone external invocation through a resolved command search
  * requires literal argv and supported local setup. It can return either
  * status after invocation; a setup failure takes the separate failure route.
  * The search does not certify tool identity or external command semantics.

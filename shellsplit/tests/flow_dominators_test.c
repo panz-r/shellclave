@@ -5880,25 +5880,6 @@ static void literal_builtin_route(const char *builtin, const char *source,
   CHECK(matches == 1u);
 }
 
-/* Metadata observations can keep the complete CFG outside the admitted slice
- * even when one command's raw return is known. Test those facts separately. */
-static void literal_builtin_raw_without_flow(const char *source, uint8_t raw) {
-  static shell_dep_graph_t graph;
-  shell_flow_graph_t flow;
-  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
-                                        NULL, &graph) == SHELL_DEP_OK);
-  CHECK(shell_dep_graph_validate(&graph).valid);
-  unsigned commands = 0;
-  for (uint32_t i = 0; i < graph.node_count; ++i) {
-    if (graph.nodes[i].type != SHELL_NODE_CMD)
-      continue;
-    CHECK(graph.nodes[i].cmd.status_builtin_return == raw);
-    ++commands;
-  }
-  CHECK(commands == 1u);
-  CHECK(!shell_flow_graph_build(&graph, &flow));
-}
-
 static void quiet_option_routes(void) {
   literal_builtin_route("shopt", "shopt -q", SHELL_DEP_RETURN_SUCCESS, 1, 0,
                         true, false);
@@ -6072,6 +6053,16 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
   literal_builtin_route("test", "! test -e present -o -n fallback && next",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
+  literal_builtin_route("test", "test a -ef b", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+                        true, true);
+  literal_builtin_route("test", "test a -nt b", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+                        true, true);
+  literal_builtin_route("test", "test a -ot b", SHELL_DEP_RETURN_UNPROVED, 1, 0,
+                        true, true);
+  literal_builtin_route("test", "test a -nt b -o -n fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "! test present -ef '' && next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
 }
 
 static void literal_return_preserves_file_observation(void) {
@@ -6095,10 +6086,10 @@ static void literal_return_preserves_file_observation(void) {
     }
   }
   CHECK(retained);
-  literal_builtin_raw_without_flow("test present -ef ''",
-                                   SHELL_DEP_RETURN_FAILURE);
-  literal_builtin_raw_without_flow("[ '' -nt present ]",
-                                   SHELL_DEP_RETURN_FAILURE);
+  literal_builtin_route("test", "test present -ef ''", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("[", "[ '' -nt present ]", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
   literal_builtin_route("test", "test -t -1", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
   literal_builtin_route("[", "[ -t 2147483648 ]", SHELL_DEP_RETURN_FAILURE, 1,
