@@ -1324,9 +1324,14 @@ typedef enum {
   SHELL_SAIR_TRANSFER_CONTINUE,
 } shell_sair_transfer_kind_t;
 
-/* SCALAR_READ detail: the modeled expansion contributes the ordinary scalar
- * unchanged. Zero records a read but does not attribute bytes to it. */
-enum { SHELL_SAIR_READ_COPY = 1u };
+/* SCALAR_READ detail describes when an ordinary expansion supplies the
+ * scalar unchanged. Zero records a read with no copy certificate. The
+ * conditional kinds still require proof of the binding at the observation. */
+typedef enum {
+  SHELL_SAIR_READ_COPY = 1u,
+  SHELL_SAIR_READ_COPY_IF_SET,
+  SHELL_SAIR_READ_COPY_IF_NONEMPTY,
+} shell_sair_read_detail_t;
 
 typedef struct {
   shell_sair_operation_kind_t kind;
@@ -1340,8 +1345,8 @@ typedef struct {
    * BRANCH_SELECTION: selected list start; LOOP_TRANSFER: owning loop
    * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
-   * are zero except SCALAR_READ detail (SHELL_SAIR_READ_COPY on a plain
-   * ordinary parameter expansion). SCALAR_READ uses value/value_len for the
+   * are zero except SCALAR_READ detail (shell_sair_read_detail_t or zero).
+   * SCALAR_READ uses value/value_len for the
    * logical name, not contents; predicate reads mirror graph ENV_READ and
    * never carry copy evidence.
    * VALUE_COMPOSITION records the derived value or its precision. Its

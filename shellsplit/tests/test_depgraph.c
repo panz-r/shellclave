@@ -30748,8 +30748,9 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
   const shell_dep_entry_scalar_t fact = {
       .name = "KEEP", .name_len = 4, .value = "p/keep", .value_len = 6};
-  const char source[] = "for x in a b c d; do for y in \"$KEEP\" \"p/$x\"; "
-                        "do :; done; done";
+  const char source[] =
+      "for x in a b c d; do for y in \"${KEEP:-fallback}\" \"p/$x\"; "
+      "do :; done; done";
   shell_dep_graph_t graph;
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
@@ -30777,12 +30778,16 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
   ASSERT(shell_dep_graph_validate(&graph).valid);
-  ASSERT(original[read].detail == SHELL_SAIR_READ_COPY);
+  ASSERT(original[read].detail == SHELL_SAIR_READ_COPY_IF_NONEMPTY);
   operations[read] = original[read];
   operations[read].detail = 0;
   graph.sair_operations = operations;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
-  operations[read].detail = SHELL_SAIR_READ_COPY + 1u;
+  /* Both guards happen to copy this nonempty entry. The observation
+   * nevertheless has to certify the actual operator, not today's result. */
+  operations[read].detail = SHELL_SAIR_READ_COPY_IF_SET;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  operations[read].detail = SHELL_SAIR_READ_COPY_IF_NONEMPTY + 1u;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
   /* A snapshot names a binding occurrence, not merely equal bytes or the

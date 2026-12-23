@@ -6,6 +6,22 @@
 
 #include <string.h>
 
+/* Ordinary scalar selection opcodes are normalized once by the lowerer.
+ * Both the value evaluator and the history consumer use this relation. */
+static inline uint32_t shell_sair_scalar_copy_condition(char op) {
+  return !op         ? SHELL_SAIR_READ_COPY
+         : op == '-' ? SHELL_SAIR_READ_COPY_IF_SET
+         : op == 'D' ? SHELL_SAIR_READ_COPY_IF_NONEMPTY
+                     : 0;
+}
+
+static inline bool shell_sair_scalar_read_copies(uint32_t condition, bool set,
+                                                 bool nonempty) {
+  return condition == SHELL_SAIR_READ_COPY ||
+         (condition == SHELL_SAIR_READ_COPY_IF_SET && set) ||
+         (condition == SHELL_SAIR_READ_COPY_IF_NONEMPTY && nonempty);
+}
+
 /* The observations preceding an operation are stored contiguously. */
 static inline SHELL_NONNULL(1) uint32_t
     shell_sair_observation_begin(const shell_dep_graph_t *g, uint32_t i) {

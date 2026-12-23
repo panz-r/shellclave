@@ -27769,25 +27769,29 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     char *decimal, dep_scalar_bounds_cache_t *cache) {
   char op = parameter->op;
+  uint32_t condition = shell_sair_scalar_copy_condition(op);
+  if (condition >= SHELL_SAIR_READ_COPY_IF_SET) {
+    if (!shell_sair_scalar_read_copies(condition, *value != NULL,
+                                       *length != 0)) {
+      *value = parameter->operand;
+      *length = parameter->operand_length;
+    }
+    return true;
+  }
   if (!*value) {
     /* A proved-unset fact differs from an unknown binding. Direct expansion
      * and transforms of unset values are not admitted (nounset contract). */
-    if (op == '-' || op == 'D') {
-      *value = parameter->operand;
-      *length = parameter->operand_length;
-    } else if (op == '+' || op == 'A') {
-      *value = "";
-      *length = 0;
-    } else {
+    if (op != '+' && op != 'A')
       return false;
-    }
+    *value = "";
+    *length = 0;
     return true;
   }
   /* Error operators are identity only when the error branch is impossible.
    * Never evaluate a diagnostic or model an abort as an empty value. */
   if (op == 'E' && !*length)
     return false;
-  if (op == '+' || (op == 'A' && *length) || (op == 'D' && !*length)) {
+  if (op == '+' || (op == 'A' && *length)) {
     *value = parameter->operand;
     *length = parameter->operand_length;
   } else if (op == 'A' ||
@@ -38402,10 +38406,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
 static SHELL_NONNULL(1, 2) uint32_t
     dep_sair_read_detail(const shell_word_fragment_view_t *fragment,
                          const dep_loop_parameter_t *parameter) {
-  return fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER && !parameter->op &&
-                 dep_loop_parameter_name_allowed(parameter)
-             ? SHELL_SAIR_READ_COPY
-             : 0;
+  if (fragment->kind != SHELL_WORD_FRAGMENT_PARAMETER)
+    return 0;
+  uint32_t condition = shell_sair_scalar_copy_condition(parameter->op);
+  return condition && dep_loop_parameter_name_allowed(parameter) ? condition
+                                                                 : 0;
 }
 
 static shell_dep_error_t dep_sair_word_reads(const char *source,
@@ -51783,7 +51788,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok = false;
     switch (op->kind) {
     case SHELL_SAIR_SCALAR_READ:
-      ok &= !op->index && op->detail <= SHELL_SAIR_READ_COPY;
+      ok &= !op->index && op->detail <= SHELL_SAIR_READ_COPY_IF_NONEMPTY;
       break;
     case SHELL_SAIR_VALUE_COMPOSITION: {
       dep_sair_selector_t selector;
