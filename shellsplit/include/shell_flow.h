@@ -570,8 +570,10 @@ void shell_flow_umask_index_build_scheduled(
     shell_flow_umask_setup_index_t *setup) SHELL_NONNULL(1, 2, 3, 5);
 
 /* Bounds are in the selected resource's units plus one: seconds for CPU,
- * counts for NOFILE/NPROC, and KiB for byte-size resources. Unknown upper
- * is UINT32_MAX; both fields zero mean the owner has no reached invocation. */
+ * counts for NOFILE/NPROC, and KiB for byte-size resources, including the
+ * 1024-byte CORE/FSIZE blocks of the fixed non-POSIX Bash contract. Unknown
+ * upper is UINT32_MAX; both fields zero mean the owner has no reached
+ * invocation. */
 typedef struct {
   uint32_t lower, upper;
 } shell_flow_soft_limit_range_t;

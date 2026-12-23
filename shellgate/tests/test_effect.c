@@ -8195,6 +8195,16 @@ static void test_inherited_data_soft_limit(void) {
                              "-d");
 }
 
+static void test_inherited_core_soft_limit(void) {
+  check_inherited_size_limit(SG_EFFECT_COMMAND_CORE_SOFT_LIMIT, 32, 60003,
+                             "-c");
+}
+
+static void test_inherited_fsize_soft_limit(void) {
+  check_inherited_size_limit(SG_EFFECT_COMMAND_FSIZE_SOFT_LIMIT, 256, 60004,
+                             "-f");
+}
+
 static void test_proved_launch_umask(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -15835,6 +15845,8 @@ int main(void) {
   test_inherited_cpu_soft_limit();
   test_inherited_descriptor_soft_limit();
   test_inherited_process_soft_limit();
+  test_inherited_fsize_soft_limit();
+  test_inherited_core_soft_limit();
   test_inherited_data_soft_limit();
   test_inherited_stack_soft_limit();
   test_inherited_as_soft_limit();
