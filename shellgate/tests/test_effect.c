@@ -4549,6 +4549,42 @@ static void test_effective_environment_precedence(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60110);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "export PRIMARY=off FALLBACK=off && PRIMARY=on publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PRIMARY=off FALLBACK=on && PRIMARY='' publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PRIMARY=on FALLBACK=on && PRIMARY=$value publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  check_with_limits(
+      gate, "export PRIMARY=on FALLBACK=on && PRIMARY+=x publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  check_with_limits(gate,
+                    "if probe; then export PRIMARY=o'n'; else export "
+                    "PRIMARY=\"on\"; fi && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export PRIMARY=on; else export "
+                    "PRIMARY=off; fi && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  check_with_limits(gate, "false && publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export PRIMARY=on <fixture || publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  shell_dep_limits_t uncaptured = limits;
+  uncaptured.capture_launch_env = false;
+  static const char inherited_source[] = "export PRIMARY=on && publish_fixture";
+  CHECK(shell_dep_graph_parse(inherited_source, sizeof(inherited_source) - 1u,
+                              "/project", &uncaptured, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t uncaptured_result;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &uncaptured_result) == SG_OK);
+  CHECK(uncaptured_result.status == SG_EFFECT_UNKNOWN &&
+        uncaptured_result.rule_id == 60110);
+  check_with_limits(gate, "PRIMARY=on publish_fixture", &uncaptured,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
