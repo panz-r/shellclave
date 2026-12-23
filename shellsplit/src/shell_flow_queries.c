@@ -958,24 +958,34 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
   }
 }
 
+_Static_assert(SHELL_FLOW_SOFT_LIMIT_COUNT <= 32, "resource seed mask");
+
+uint32_t
+shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
+                                const shell_flow_graph_t *graph,
+                                const shell_flow_command_index_t *commands) {
+  uint32_t seeds = 0;
+  for (uint16_t i = 0; i < commands->success_count; ++i) {
+    uint8_t owner = graph->points[commands->success[i]].owner;
+    shell_dep_soft_limit_transfer_t effect =
+        dep->nodes[owner].cmd.status_soft_limit;
+    if (effect.value != SHELL_DEP_SOFT_LIMIT_NONE &&
+        effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN)
+      seeds |= UINT32_C(1) << effect.resource;
+  }
+  return seeds;
+}
+
 void shell_flow_soft_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
     shell_flow_soft_limit_resource_t resource,
     shell_flow_soft_limit_index_t *out) {
   memset(out->launch, 0, dep->node_count * sizeof(out->launch[0]));
   const shell_flow_soft_limit_range_t unknown = {1,
                                                  SHELL_DEP_SOFT_LIMIT_UNKNOWN};
-  uint16_t i = 0;
-  for (; i < commands->success_count; ++i) {
-    uint8_t owner = graph->points[commands->success[i]].owner;
-    uint32_t transfer = flow_soft_limit_transfer(dep, owner, resource);
-    if (transfer != SHELL_DEP_SOFT_LIMIT_NONE &&
-        transfer != SHELL_DEP_SOFT_LIMIT_UNKNOWN)
-      break;
-  }
-  if (i == commands->success_count) {
+  if (!(seeds & (UINT32_C(1) << resource))) {
     for (uint16_t j = 0; j < commands->invocation_count; ++j)
       out->launch[graph->points[commands->invocation[j]].owner] = unknown;
     return;
@@ -1006,8 +1016,10 @@ void shell_flow_cpu_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, shell_flow_cpu_limit_index_t *out) {
-  shell_flow_soft_limit_index_build(dep, graph, commands, schedule,
-                                    SHELL_FLOW_SOFT_LIMIT_CPU, out);
+  shell_flow_soft_limit_index_build(
+      dep, graph, commands, schedule,
+      shell_flow_soft_limit_seed_mask(dep, graph, commands),
+      SHELL_FLOW_SOFT_LIMIT_CPU, out);
 }
 
 /* Zero is the unreached meet identity, not proof of absence. Invocation

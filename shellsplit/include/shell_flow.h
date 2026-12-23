@@ -582,16 +582,25 @@ typedef struct {
   shell_flow_soft_limit_range_t launch[SHELL_DEP_MAX_NODES];
 } shell_flow_soft_limit_index_t;
 
+/* A bit indexed by the resource enum marks a reachable raw success
+ * whose finite transfer can establish a bound. Compute once per shared
+ * entry closure. A missing bit means every reached launch stays unknown
+ * for that resource, not that it is absent or unconstrained at runtime. */
+uint32_t shell_flow_soft_limit_seed_mask(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands) SHELL_NONNULL(1, 2, 3);
+
 /* Schedule and command phases are the same entry closure of graph.
+ * seeds is the seed mask from the same dep, graph and command phases.
  * resource selects one resource (not COUNT). Entry is unknown. A single
  * literal setter's raw success establishes a value; its raw failure keeps
  * the prior bound. An opaque invocation can change it even on failure. */
 void shell_flow_soft_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
     shell_flow_soft_limit_resource_t resource,
-    shell_flow_soft_limit_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
+    shell_flow_soft_limit_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 7);
 
 /* Original CPU-only entry point retains the same transfer semantics. */
 typedef shell_flow_soft_limit_range_t shell_flow_cpu_limit_range_t;

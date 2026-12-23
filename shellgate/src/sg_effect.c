@@ -6988,7 +6988,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   uint16_t umask_clear[2];
   shell_flow_umask_index_t umask;
   shell_flow_soft_limit_index_t soft_limits[SHELL_FLOW_SOFT_LIMIT_COUNT];
-  bool limit_indexed[SHELL_FLOW_SOFT_LIMIT_COUNT] = {0};
+  uint32_t limit_indexed = 0, limit_seeds = 0;
+  bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
   setup_open_index_t setup_opens;
   setup_opens.ready = false;
@@ -7272,17 +7273,28 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       if (modeled && soft_limit_kind(step->rule.first.kind)) {
         shell_flow_soft_limit_resource_t resource =
             soft_limit_resource(step->rule.first.kind);
-        if (!limit_indexed[resource]) {
-          if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+        if (!limit_seeds_checked) {
+          if (commands.success_count > SG_EFFECT_MAX_VISITS - visits)
             return SG_ERR_TRUNC;
-          visits += flow.point_count;
-          ensure_flow_schedule(&flow, &reached, &schedule);
-          shell_flow_soft_limit_index_build(graph, &flow, &commands,
-                                            &schedule.value, resource,
-                                            &soft_limits[resource]);
-          limit_indexed[resource] = true;
+          visits += commands.success_count;
+          limit_seeds =
+              shell_flow_soft_limit_seed_mask(graph, &flow, &commands);
+          limit_seeds_checked = true;
         }
-        limit_index = &soft_limits[resource];
+        uint32_t bit = UINT32_C(1) << resource;
+        if (limit_seeds & bit) {
+          if (!(limit_indexed & bit)) {
+            if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+              return SG_ERR_TRUNC;
+            visits += flow.point_count;
+            ensure_flow_schedule(&flow, &reached, &schedule);
+            shell_flow_soft_limit_index_build(graph, &flow, &commands,
+                                              &schedule.value, limit_seeds,
+                                              resource, &soft_limits[resource]);
+            limit_indexed |= bit;
+          }
+          limit_index = &soft_limits[resource];
+        }
       }
       bool decided = false;
       error = eval_required_command(
