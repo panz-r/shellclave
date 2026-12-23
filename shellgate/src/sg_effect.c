@@ -366,6 +366,11 @@ static bool fresh_file_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
 }
 
+static SHELL_NONNULL(1) bool exact_output_scope(
+    const sg_effect_clause_t *clause) {
+  return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
@@ -4252,24 +4257,23 @@ typedef struct {
   uint16_t edges[SHELL_DEP_MAX_NODES];
   uint8_t labels[SHELL_DEP_MAX_NODES];
   uint16_t count, unproved, only_setup;
-  uint8_t key_count;
-} open_attempt_stream_t;
+  route_keys_t keys;
+} open_route_stream_t;
 
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
-static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
+static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
     setup_open_index_t *opens, command_subject_index_t *subjects,
-    open_attempt_stream_t *stream) {
+    open_route_stream_t *stream) {
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
-  route_keys_t keys;
-  route_keys_init(&keys);
+  route_keys_init(&stream->keys);
   uint8_t seen[SHELL_DEP_MAX_NODES] = {0}, counts[SHELL_DEP_MAX_NODES] = {0};
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
@@ -4299,7 +4303,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
     uint8_t label =
         key.length == FILE_KEY_UNKNOWN
             ? 0
-            : route_key_label(&keys, key.bytes, (uint16_t)key.length);
+            : route_key_label(&stream->keys, key.bytes, (uint16_t)key.length);
     if (!label) {
       stream->unproved = i;
       return SG_OK;
@@ -4309,7 +4313,6 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
     source_labels[slot] = label;
     ++counts[edge->from];
   }
-  stream->key_count = keys.count;
   if (!stream->count)
     return SG_OK;
   /* Shellsplit's setup census is in point order. Lay out one compact
@@ -4342,13 +4345,38 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_attempt_stream(
 }
 
 typedef struct {
-  const sg_effect_clause_t *selector;
+  const sg_effect_clause_t *selector, *cleanup;
   setup_open_targets_t targets;
   uint8_t weights[SHELL_DEP_MAX_NODES];
-  open_attempt_stream_t stream;
+  open_route_stream_t stream;
   uint8_t tightest_proved, known, distinct_known;
+  uint16_t cleanup_witness;
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
-} open_attempt_index_t;
+} open_route_index_t;
+
+/* Budget and cleanup rules that select the same immutable open scope share
+ * the occurrences and path interning. Only a selector change invalidates
+ * results based on those labels. */
+static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const sg_effect_clause_t *clause, setup_open_index_t *opens,
+    command_subject_index_t *subjects, open_route_index_t *memo, bool exact) {
+  if (memo->selector && same_phase_selector(memo->selector, clause))
+    return SG_OK;
+  sg_error_t error =
+      exact
+          ? project_setup_open_targets(graph, clause, commands, opens, subjects,
+                                       &memo->targets, memo->weights)
+          : project_open_route_stream(graph, flow, commands, clause, opens,
+                                      subjects, &memo->stream);
+  if (error != SG_OK)
+    return error;
+  memo->selector = clause;
+  memo->known = memo->tightest_proved = memo->distinct_known = 0;
+  memo->cleanup = NULL;
+  return SG_OK;
+}
 
 /* Keep the singleton and weighted fast paths for fixed identities. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
@@ -4356,7 +4384,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
                             const shell_flow_command_index_t *commands,
                             const shell_flow_point_set_t *reached,
                             flow_schedule_cache_t *schedule,
-                            const open_attempt_index_t *memo, uint8_t limit) {
+                            const open_route_index_t *memo, uint8_t limit) {
   uint16_t crossing = SHELL_FLOW_NO_POINT, only = SHELL_FLOW_NO_POINT;
   bool multiple = false;
   uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
@@ -4394,8 +4422,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     scoped_open_attempt_edge(const shell_flow_graph_t *flow,
                              const shell_flow_point_set_t *reached,
                              flow_schedule_cache_t *schedule,
-                             const open_attempt_stream_t *stream,
-                             uint8_t limit) {
+                             const open_route_stream_t *stream, uint8_t limit) {
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
     uint8_t attempts[SHELL_DEP_MAX_NODES + 1u] = {0};
     for (uint16_t i = 0; i < stream->count; ++i)
@@ -4420,7 +4447,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      const shell_flow_graph_t *flow,
                      const shell_flow_command_index_t *commands,
                      const shell_flow_point_set_t *reached,
-                     setup_open_index_t *opens, open_attempt_index_t *memo,
+                     setup_open_index_t *opens, open_route_index_t *memo,
                      flow_schedule_cache_t *schedule, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
@@ -4434,26 +4461,18 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
-  bool exact = clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
-  if (!memo->selector || !same_phase_selector(memo->selector, clause)) {
-    sg_error_t error =
-        exact ? project_setup_open_targets(graph, clause, commands, opens,
-                                           subjects, &memo->targets,
-                                           memo->weights)
-              : project_open_attempt_stream(graph, flow, commands, clause,
-                                            opens, subjects, &memo->stream);
-    if (error != SG_OK)
-      return error;
-    memo->selector = clause;
-    memo->known = memo->tightest_proved = memo->distinct_known = 0;
-  }
+  bool exact = exact_output_scope(clause);
+  sg_error_t error = prepare_open_route_index(graph, flow, commands, clause,
+                                              opens, subjects, memo, exact);
+  if (error != SG_OK)
+    return error;
   uint16_t edge = exact ? memo->targets.unmodeled : memo->stream.unproved;
   bool any = exact ? memo->targets.any : memo->stream.count != 0;
   if (edge == UINT16_MAX && any &&
       step->rule.action != SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) {
     uint8_t cap =
         step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ? 1u : 2u;
-    if (!exact && memo->stream.key_count > cap) {
+    if (!exact && memo->stream.keys.count > cap) {
       unsigned slot = cap - 1u, bit = 1u << slot;
       if (!(memo->distinct_known & bit)) {
         ensure_flow_schedule(flow, reached, schedule);
@@ -5749,7 +5768,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipes.direct_stdin_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
-  open_attempt_index_t open_attempts;
+  open_route_index_t open_attempts;
   open_attempts.selector = NULL;
   flow_schedule_cache_t schedule;
   schedule.ready = false;
