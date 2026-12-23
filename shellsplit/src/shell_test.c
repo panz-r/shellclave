@@ -3133,6 +3133,7 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
 #define LITERAL_NUMERIC(kind, spelling) case TEST_NUMERIC_##kind:
       SHELL_NUMERIC_COMPARISONS(LITERAL_NUMERIC)
 #undef LITERAL_NUMERIC
+    case TEST_OPTION_QUERY:
     case TEST_FALSE:
     case TEST_TRUE:
     case TEST_NONEMPTY:

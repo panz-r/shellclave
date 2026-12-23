@@ -6023,6 +6023,14 @@ static void quiet_option_routes(void) {
                         true, false);
   literal_builtin_route("test", "test 2 -gt 3", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
+  literal_builtin_route("test", "test -o braceexpand -o -o nounset",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("[", "[ -o pipefail -a -o nounset ]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test -o pipefail -o -o nounset",
+                        SHELL_DEP_RETURN_UNPROVED, 1, 0, true, true);
+  literal_builtin_route("test", "test -o nounset -o -o braceexpand",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
 }
 
 static void quiet_option_admission(void) {
