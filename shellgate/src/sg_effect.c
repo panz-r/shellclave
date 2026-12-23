@@ -3457,6 +3457,37 @@ static SHELL_NONNULL(3) void prepare_env_presence(
   index->presence_ready = true;
 }
 
+typedef enum {
+  LAUNCH_VALUE_UNKNOWN,
+  LAUNCH_VALUE_ABSENT,
+  LAUNCH_VALUE_LITERAL,
+} launch_value_state_t;
+
+/* A local assignment shadows inheritance even when its value is opaque.
+ * Borrow inherited bytes, or decode a local literal into caller storage. */
+static SHELL_NONNULL(4, 5) launch_value_state_t
+    launch_env_literal(const shell_dep_doc_t *local,
+                       const env_inherited_entry_t *inherited, uint8_t owner,
+                       char storage[SG_EFFECT_MAX_OPERAND_TEXT],
+                       sg_effect_operand_bytes_t *out) {
+  if (local) {
+    if (!shell_dep_doc_write_literal_prefix(
+            local, storage, SG_EFFECT_MAX_OPERAND_TEXT, &out->length))
+      return LAUNCH_VALUE_UNKNOWN;
+    out->data = storage;
+    return LAUNCH_VALUE_LITERAL;
+  }
+  if (!inherited)
+    return LAUNCH_VALUE_UNKNOWN;
+  if (shell_flow_env_known_value(&inherited->values, owner, &out->data,
+                                 &out->length))
+    return LAUNCH_VALUE_LITERAL;
+  return shell_flow_env_value_presence(&inherited->values, owner) ==
+                 SHELL_FLOW_ENV_ABSENT
+             ? LAUNCH_VALUE_ABSENT
+             : LAUNCH_VALUE_UNKNOWN;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -3513,24 +3544,17 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_env(
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
     } else {
-      const shell_dep_doc_t *local = index->latest[0][i];
-      if (local || !inherited) {
-        predicate = literal_prefix_test(local, value, value_length);
-      } else {
-        const char *actual;
-        size_t length;
-        if (shell_flow_env_known_value(&inherited->values, (uint8_t)i, &actual,
-                                       &length))
-          predicate = length == value_length && !memcmp(actual, value, length)
-                          ? FACT_YES
-                          : FACT_NO;
-        else
-          predicate =
-              shell_flow_env_value_presence(&inherited->values, (uint8_t)i) ==
-                      SHELL_FLOW_ENV_ABSENT
-                  ? FACT_NO
-                  : FACT_UNKNOWN;
-      }
+      char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+      sg_effect_operand_bytes_t actual;
+      launch_value_state_t state = launch_env_literal(
+          index->latest[0][i], inherited, (uint8_t)i, storage, &actual);
+      predicate =
+          state == LAUNCH_VALUE_UNKNOWN  ? FACT_UNKNOWN
+          : state == LAUNCH_VALUE_ABSENT ? FACT_NO
+          : equal_operand_bytes(
+                actual, (sg_effect_operand_bytes_t){value, value_length})
+              ? FACT_YES
+              : FACT_NO;
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
