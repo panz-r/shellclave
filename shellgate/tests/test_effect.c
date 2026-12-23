@@ -10261,6 +10261,75 @@ static void test_exact_open_verification(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_diagnostic_separation(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_json");
+  add_command_pattern(commands, "receive");
+  add_command_pattern(commands, "other");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *producer = command_policy("emit_json");
+  sg_effect_rule_t rule = {.id = 4845,
+                           .outcome = SG_VERDICT_DENY,
+                           .action = SG_EFFECT_REQUIRE,
+                           .first = {.kind = SG_EFFECT_COMMAND_OUTPUTS_SEPARATE,
+                                     .owner_policy = producer}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_relation = true;
+  const char *split[] = {"emit_json >data 2>diag",
+                         "emit_json >data 2>&1 >next",
+                         "emit_json 2>diag | receive",
+                         "emit_json 2>&-",
+                         "{ emit_json; } >data 2>diag",
+                         "false && emit_json",
+                         "other >data 2>&1"};
+  for (size_t j = 0; j < sizeof split / sizeof *split; ++j)
+    check_with_limits(gate, split[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char *shared[] = {"emit_json >data 2>&1", "emit_json >data 2>./data",
+                          "emit_json 2>&1 | receive",
+                          "emit_json 2>diag |& receive",
+                          "{ emit_json; } &>data"};
+  for (size_t j = 0; j < sizeof shared / sizeof *shared; ++j) {
+    sg_effect_result_t hit = check_with_limits(
+        gate, shared[j], &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4845);
+    CHECK(hit.first_owner < graph.node_count && hit.first_edge == UINT32_MAX);
+    CHECK(graph.nodes[hit.first_owner].cmd.launch_output_relation ==
+          SHELL_DEP_LAUNCH_OUTPUT_SHARED);
+  }
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4845);
+  /* An uncaptured launch in an unsupported graph is not proof of
+   * unreachable setup. Keep the missing evidence distinct from the
+   * modeled short-circuit above. */
+  check_with_limits(gate, "false && emit_json 2>&1", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "emit_json", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "emit_json 2>/dev/stdout | receive", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
+  const char nocapture[] = "emit_json 2>diag | receive";
+  CHECK(shell_dep_graph_parse(nocapture, sizeof nocapture - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t omitted;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &omitted) ==
+        SG_OK);
+  CHECK(omitted.status == SG_EFFECT_UNKNOWN && omitted.rule_id == 4845);
+  check_with_limits(gate, nocapture, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "emit_json 2>&1", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4845);
+  sg_gate_free(gate);
+  st_policy_free(producer);
+  st_policy_free(commands);
+}
+
 static void test_declared_input_truncation(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -13661,6 +13730,7 @@ int main(void) {
   test_scoped_open_invalidation();
   test_exact_open_verification();
   test_declared_input_truncation();
+  test_declared_diagnostic_separation();
   test_output_open_cleanup();
   test_scoped_open_cleanup();
   test_captured_file_freshness();

@@ -121,7 +121,7 @@ static bool stdin_requirement_kind(sg_effect_kind_t kind) {
  * by Shellsplit's dependency projection. */
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
-         cwd_kind(kind);
+         kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -331,7 +331,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->allowed_stdin_routes &&
            !(c->allowed_stdin_routes & ~SHELL_DEP_LAUNCH_STDIN_EXPLICIT);
   if (c->kind == SG_EFFECT_INHERITED_STDIN ||
-      c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+      c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+      c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
     return c->owner_policy && !c->path && !c->path_length;
   if (!file_kind(c->kind))
     return false;
@@ -448,13 +449,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
-      stdin_requirement_kind(r->second.kind) || umask_kind(r->second.kind) ||
-      argv_property_kind(r->second.kind))
+      stdin_requirement_kind(r->second.kind) ||
+      r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+      umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
     return false;
   if (umask_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -861,6 +864,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (stdin_requirement_kind(step->rule.first.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
@@ -1620,6 +1625,14 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                 c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT
                                     ? SHELL_DEP_LAUNCH_STDIN_EXPLICIT
                                     : (uint8_t)c->allowed_stdin_routes);
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
+    uint8_t relation = cmd->launch_output_relation;
+    if (relation == SHELL_DEP_LAUNCH_OUTPUT_SEPARATE)
+      return FACT_YES;
+    if (relation == SHELL_DEP_LAUNCH_OUTPUT_SHARED)
+      return FACT_NO;
+    return FACT_UNKNOWN;
+  }
   if (c->kind == SG_EFFECT_ASYNC_COMMAND)
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))

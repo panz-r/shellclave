@@ -314,6 +314,14 @@ typedef enum {
    * proof-only match is made. Neither a successful open nor filesystem
    * identity is established. */
   SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
+  /* Unary REQUIRE with an owner policy. Every modeled launch must keep
+   * stdout and stderr on separate write routes (or have no writable
+   * binding on one of them). Shared sink is a violation; mixed routes,
+   * distinct inherited descriptors, or unavailable capture are unproved.
+   * For retained graphs, request capture_launch_output_relation. This is
+   * a routing and lexical pathname claim, not a byte, file-identity, or
+   * downstream behavior guarantee. */
+  SG_EFFECT_COMMAND_OUTPUTS_SEPARATE,
 } sg_effect_kind_t;
 
 typedef struct {
