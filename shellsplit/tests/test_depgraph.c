@@ -30777,6 +30777,62 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   graph.sair_operations = original;
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* A snapshot names a binding occurrence, not merely equal bytes or the
+   * same lexical list word in a different visit. */
+  uint32_t first = UINT32_MAX, last = UINT32_MAX, links = 0;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &original[i];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION || !op->detail)
+      continue;
+    ASSERT(op->detail <= graph.scalar_assignment_count);
+    const shell_dep_scalar_assignment_t *binding =
+        &graph.scalar_assignments[op->detail - 1u];
+    ASSERT(binding->name_len == 1 && binding->name[0] == 'y');
+    ASSERT(op->before_ordinal <= binding->before_ordinal);
+    if (op->value_len == 6 && !memcmp(op->value, "p/keep", 6)) {
+      if (first == UINT32_MAX)
+        first = i;
+      last = i;
+    }
+    ++links;
+  }
+  ASSERT(links == 8 && first < last && last < graph.sair_operation_count);
+  ASSERT(original[first].detail != original[last].detail);
+  memcpy(operations, original,
+         graph.sair_operation_count * sizeof(*operations));
+  graph.sair_operations = operations;
+  operations[first].detail = original[last].detail;
+  operations[last].detail = original[first].detail;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  operations[first].detail = 0;
+  operations[last].detail = original[last].detail;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  operations[first].detail = graph.scalar_assignment_count + 1u;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  const char stopped[] = "for x in \"$KEEP\" \"$KEEP\"; do :; break; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             stopped, sizeof stopped - 1u, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t unused = UINT32_MAX, used = 0;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &graph.sair_operations[i];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      if (op->detail)
+        used = op->detail;
+      else
+        unused = i;
+    }
+  }
+  ASSERT(used == 1 && unused < graph.sair_operation_count);
+  original = graph.sair_operations;
+  memcpy(operations, original,
+         graph.sair_operation_count * sizeof(*operations));
+  operations[unused].detail = used;
+  graph.sair_operations = operations;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
   pass_count++;
 }
 

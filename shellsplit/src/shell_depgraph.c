@@ -38798,7 +38798,7 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
 static SHELL_NONNULL(1, 3) shell_dep_error_t
     dep_loop_bind(dep_loop_lowering_t *script, uint32_t variable,
                   const shell_dep_for_binding_t *value, size_t start,
-                  size_t length) {
+                  size_t length, uint32_t snapshot) {
   if (script->assignment_count == SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT)
     return SHELL_DEP_EUNMODELED;
   dep_loop_variable_t *binding = &script->variables[variable];
@@ -38818,8 +38818,9 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       .before_ordinal = (uint32_t)script->segment_count + 1};
   script->assignment_values[assignment] = value;
   return dep_sair_plan_op(script, SHELL_SAIR_SCALAR_ASSIGNMENT, start, length,
-                          (uint32_t)assignment, 0, SHELL_SAIR_VALUE_EXACT,
-                          value->word.first, value->word.first_length);
+                          (uint32_t)assignment, snapshot,
+                          SHELL_SAIR_VALUE_EXACT, value->word.first,
+                          value->word.first_length);
 }
 
 /* Skip expansion syntax before checking the surrounding literal bytes.
@@ -38928,7 +38929,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       return status;
   }
   status = dep_loop_bind(script, variable, binding,
-                         word->start - script->source, word->len);
+                         word->start - script->source, word->len, 0);
   if (status == SHELL_DEP_OK)
     script->readonly[variable] = readonly;
   return status;
@@ -42602,7 +42603,11 @@ typedef struct dep_loop_lower_frame {
       dep_loop_transfer_t tail_transfer;
     } list;
     struct {
-      size_t owner, body_index, iteration, count, assignments_before;
+      size_t owner, body_index, iteration, count;
+      union {
+        size_t assignments_before; /* Progress guard for while/until. */
+        size_t for_snapshot;       /* Next planned list observation. */
+      };
       dep_sair_case_path_t case_path;
       dep_loop_variable_view_t case_variables; /* Retest discovery only. */
       bool case_snapshot;
@@ -42906,6 +42911,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             break;
           }
           if (!span->literal) {
+            top->as.compound.for_snapshot = script->operation_count;
             for (size_t j = 0; j < count; ++j) {
               const shell_dep_for_binding_t *value = &list->values[j];
               status = dep_sair_plan_value(script, value->source_start,
@@ -43054,10 +43060,20 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           status = SHELL_DEP_EPARSE;
           goto fail;
         }
-        status =
-            dep_loop_bind(script, top->as.compound.variable,
-                          &list->values[top->as.compound.iteration],
-                          span->name_start, span->name_end - span->name_start);
+        uint32_t snapshot = 0;
+        if (!span->literal) {
+          size_t i = top->as.compound.for_snapshot;
+          /* The planner emitted all exact values before the first binding,
+           * in list order, each preceded only by its scalar observations. */
+          while (script->operations[i].kind == SHELL_SAIR_SCALAR_READ)
+            ++i;
+          top->as.compound.for_snapshot = i + 1u;
+          snapshot = (uint32_t)(i + 1u);
+        }
+        status = dep_loop_bind(script, top->as.compound.variable,
+                               &list->values[top->as.compound.iteration],
+                               span->name_start,
+                               span->name_end - span->name_start, snapshot);
         if (status != SHELL_DEP_OK)
           goto fail;
         script->next_span = top->as.compound.body_index;
@@ -43494,7 +43510,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_analyze_reached_segments(dep_loop_segment_analysis_t *build) {
   dep_loop_lowering_t *script = build->script;
   for (size_t i = 0; i < script->operation_count; ++i) {
-    const shell_sair_operation_t *op = &script->operations[i];
+    shell_sair_operation_t *op = &script->operations[i];
     shell_dep_error_t status;
     if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
       status = dep_loop_analyze_and_append_segment(
@@ -43507,7 +43523,19 @@ static SHELL_NONNULL(1) shell_dep_error_t
         script->variables[variable].kind = SHELL_DEP_SCALAR_EXACT;
         script->variables[variable].exclusion = NULL;
       }
-      status = dep_sair_push(build->operations, &build->operation_count, *op);
+      shell_sair_operation_t published = *op;
+      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op->detail) {
+        uint32_t snapshot = script->operations[op->detail - 1u].detail;
+        build->operations[snapshot - 1u].detail = op->index + 1u;
+        published.detail = 0;
+      }
+      status =
+          dep_sair_push(build->operations, &build->operation_count, published);
+      /* Segment expansion inserts further observations. The private plan
+       * slot is retired here; use its detail field to relocate future
+       * assignment links without allocating a second journal map. */
+      if (status == SHELL_DEP_OK && op->kind == SHELL_SAIR_VALUE_COMPOSITION)
+        op->detail = (uint32_t)build->operation_count;
     }
     if (status != SHELL_DEP_OK)
       return status;
@@ -50657,7 +50685,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_loop_complete(
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
     const shell_dep_graph_t *g, const shell_loop_span_t *owner,
-    dep_sair_loop_state_t *state, const shell_dep_scalar_assignment_t *event) {
+    dep_sair_loop_state_t *state, const shell_dep_scalar_assignment_t *event,
+    uint32_t binding) {
   if (state->broken || ++state->visits > DEP_SCRIPT_UNROLL_LIMIT)
     return false;
   if (owner->literal) {
@@ -50683,7 +50712,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
     return false;
   const shell_sair_operation_t *value =
       &g->sair_operations[state->snapshot_next++];
-  return value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+  return value->detail == binding &&
+         value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
          value->value_kind == SHELL_SAIR_VALUE_EXACT &&
          value->value_len == event->value_len &&
          shell_test_span_equal(value->value, event->value, event->value_len);
@@ -51648,6 +51678,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   } transfer_owners[8] = {0};
   uint32_t assignment_offset = 0, assignment_length = 0;
   size_t assignment_owner = span_count;
+  uint32_t linked_values = 0, linked_bindings = 0;
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   uint64_t claimed[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
@@ -51770,7 +51801,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           break;
         }
       }
-      ok &= !op->index && !op->detail &&
+      linked_values += op->detail != 0;
+      ok &= !op->index &&
+            (!op->detail || (context == SHELL_SOURCE_WORD_FOR_LIST &&
+                             op->detail <= graph->scalar_assignment_count)) &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
             (context == SHELL_SOURCE_WORD_CASE ||
              dep_sair_validate_value(graph->sair_source, op, &variable_view,
@@ -51886,10 +51920,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         } else {
           ok &= first == i;
         }
-        if (!ok || !dep_sair_loop_assignment(graph, loop, state, event)) {
+        if (!ok ||
+            !dep_sair_loop_assignment(graph, loop, state, event, assignment)) {
           ok = false;
           break;
         }
+        linked_bindings += !loop->literal;
       }
       uint32_t variable = event->variable_index;
       dep_sair_invalidate_proofs(value_cache, variable);
@@ -52271,8 +52307,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   }
   if (commands != command_count ||
       assignment != graph->scalar_assignment_count || seen_case != case_graph ||
-      seen_abstract_case != abstract_case || shell_source_work_exhausted() ||
-      shell_source_structural_exhausted() || shell_source_scratch_exhausted())
+      linked_values != linked_bindings || seen_abstract_case != abstract_case ||
+      shell_source_work_exhausted() || shell_source_structural_exhausted() ||
+      shell_source_scratch_exhausted())
     dep_validation_error(result, "incomplete SAIR operation sequence");
 finish:
   shell_source_workspace_end(&scope);

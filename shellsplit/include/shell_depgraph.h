@@ -1338,7 +1338,10 @@ typedef struct {
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
    * are zero. SCALAR_READ uses value/value_len for the logical name (not
    * its contents); reads of predicates mirror their graph ENV_READ inventory.
-   * VALUE_COMPOSITION records the derived value or its precision only;
+   * VALUE_COMPOSITION records the derived value or its precision. Its
+   * detail is one plus the assignment index for a consumed dynamic for-list
+   * snapshot, otherwise zero. The observation precedes the binding;
+   * neither the observed bytes nor the scalar state are duplicated.
    * PRESENT denotes one known-cardinality value with unknown bytes (possibly
    * empty), NONEMPTY adds a proof that its length is positive. */
   uint32_t index, detail;
