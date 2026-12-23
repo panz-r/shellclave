@@ -270,42 +270,60 @@ static const struct {
   /* NULL means that this flag has no named -o/+o spelling. */
   const char *name;
   unsigned char short_option;
+  uint8_t clean_state;
 } set_options[] = {
-    {"posix", 0},       {"allexport", 'a'}, {"braceexpand", 'B'},
-    {"emacs", 0},       {"errexit", 'e'},   {"errtrace", 'E'},
-    {"functrace", 'T'}, {"hashall", 'h'},   {"histexpand", 'H'},
-    {"history", 0},     {"ignoreeof", 0},   {"interactive-comments", 0},
-    {"keyword", 'k'},   {"monitor", 'm'},   {"noclobber", 'C'},
-    {"noexec", 'n'},    {"noglob", 'f'},    {"nolog", 0},
-    {"notify", 'b'},    {"nounset", 'u'},   {"onecmd", 't'},
-    {"physical", 'P'},  {"pipefail", 0},    {"privileged", 'p'},
-    {"verbose", 'v'},   {"vi", 0},          {"xtrace", 'x'},
-    {NULL, 'r'},
+    {"posix", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"allexport", 'a', SHELL_BASH_OPTION_UNKNOWN},
+    {"braceexpand", 'B', SHELL_BASH_OPTION_UNKNOWN},
+    {"emacs", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"errexit", 'e', SHELL_BASH_OPTION_UNKNOWN},
+    {"errtrace", 'E', SHELL_BASH_OPTION_UNKNOWN},
+    {"functrace", 'T', SHELL_BASH_OPTION_UNKNOWN},
+    {"hashall", 'h', SHELL_BASH_OPTION_UNKNOWN},
+    {"histexpand", 'H', SHELL_BASH_OPTION_UNKNOWN},
+    {"history", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"ignoreeof", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"interactive-comments", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"keyword", 'k', SHELL_BASH_OPTION_UNKNOWN},
+    {"monitor", 'm', SHELL_BASH_OPTION_UNKNOWN},
+    {"noclobber", 'C', SHELL_BASH_OPTION_UNKNOWN},
+    {"noexec", 'n', SHELL_BASH_OPTION_UNKNOWN},
+    {"noglob", 'f', SHELL_BASH_OPTION_OFF},
+    {"nolog", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"notify", 'b', SHELL_BASH_OPTION_UNKNOWN},
+    {"nounset", 'u', SHELL_BASH_OPTION_UNKNOWN},
+    {"onecmd", 't', SHELL_BASH_OPTION_UNKNOWN},
+    {"physical", 'P', SHELL_BASH_OPTION_UNKNOWN},
+    {"pipefail", 0, SHELL_BASH_OPTION_OFF},
+    {"privileged", 'p', SHELL_BASH_OPTION_UNKNOWN},
+    {"verbose", 'v', SHELL_BASH_OPTION_UNKNOWN},
+    {"vi", 0, SHELL_BASH_OPTION_UNKNOWN},
+    {"xtrace", 'x', SHELL_BASH_OPTION_UNKNOWN},
+    {NULL, 'r', SHELL_BASH_OPTION_UNKNOWN},
 };
 
 _Static_assert(sizeof(set_options) / sizeof(set_options[0]) < 32,
                "set option names must fit their selector mask");
 
-bool shell_bash_set_option_name(const char *name, size_t length) {
-  for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); i++)
+static SHELL_NONNULL(1) shell_bash_option_state_t
+    set_option_state(const char *name, size_t length) {
+  for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); ++i)
     if (set_options[i].name && strlen(set_options[i].name) == length &&
         !memcmp(set_options[i].name, name, length))
-      return true;
-  return false;
+      return set_options[i].clean_state;
+  return SHELL_BASH_OPTION_INVALID;
+}
+
+bool shell_bash_set_option_name(const char *name, size_t length) {
+  return set_option_state(name, length) != SHELL_BASH_OPTION_INVALID;
 }
 
 bool shell_bash_executor_option_off(const char *name, size_t length,
                                     bool set_namespace) {
-  /* Do not turn the clean executor description into an implicit test on
-   * every registered option. The following bits are explicit premises of
-   * the dependency and pipeline models. */
-  static const char *const off_set[] = {"noglob", "pipefail"};
-  static const char *const off_shopt[] = {"failglob", "nocasematch",
-                                          "nullglob"};
-  const char *const *names = set_namespace ? off_set : off_shopt;
-  size_t count = set_namespace ? sizeof off_set / sizeof *off_set
-                               : sizeof off_shopt / sizeof *off_shopt;
-  for (size_t i = 0; i < count; ++i)
+  if (set_namespace)
+    return set_option_state(name, length) == SHELL_BASH_OPTION_OFF;
+  static const char *const names[] = {"failglob", "nocasematch", "nullglob"};
+  for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
     if (length == strlen(names[i]) && !memcmp(name, names[i], length))
       return true;
   return false;

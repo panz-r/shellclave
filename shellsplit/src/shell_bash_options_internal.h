@@ -7,6 +7,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+typedef enum {
+  SHELL_BASH_OPTION_INVALID,
+  SHELL_BASH_OPTION_UNKNOWN,
+  SHELL_BASH_OPTION_OFF,
+  SHELL_BASH_OPTION_ON
+} shell_bash_option_state_t;
+
 /* Whether name[0..length) is an option name of `set -o` (`bash -o` and
  * `bash +o` take the same names). name may hold any bytes. */
 bool shell_bash_set_option_name(const char *name, size_t length)
