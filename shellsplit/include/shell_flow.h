@@ -889,6 +889,16 @@ uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
                                         const uint8_t *labels, uint8_t limit)
     SHELL_NONNULL(1, 2, 3);
 
+/* As above, with weights[point] concrete occurrences of that point's
+ * label. A zero weight or zero label contributes nothing. weights is an
+ * immutable point_count-byte array; the schedule and limit contracts are
+ * unchanged. Multiple occurrences may cross the bound at one graph point.
+ * An observed positive weight in a reached cycle is repeatable. */
+uint16_t shell_flow_weighted_label_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint8_t *labels, const uint8_t *weights, uint8_t limit)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full

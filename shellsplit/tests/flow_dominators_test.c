@@ -8349,7 +8349,8 @@ enum { ATTEMPT_ORACLE_POINTS = 36 };
 
 static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
                                    uint16_t root, const uint8_t *labels,
-                                   uint8_t limit, bool *witness) {
+                                   uint8_t limit, bool *witness,
+                                   const uint8_t *weights) {
   enum { COUNTS = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u };
   for (uint8_t key = 1; key <= 3; ++key) {
     struct pair {
@@ -8362,7 +8363,8 @@ static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
     seen[root][0] = true;
     for (unsigned j = 0; j < end; ++j) {
       uint16_t at = queue[j].point;
-      unsigned count = queue[j].count + (labels[at] == key);
+      unsigned count = queue[j].count +
+                       (labels[at] == key ? (weights ? weights[at] : 1u) : 0u);
       if (count > limit) {
         witness[at] = true;
         /* A later point can also witness the bound. Count saturation keeps
@@ -8384,14 +8386,16 @@ static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
 static void bounded_occurrence_product_oracle(void) {
 
   uint32_t random_state = UINT32_C(0xb35202e1);
+  uint32_t weight_state = UINT32_C(0xb6785a91);
   unsigned acyclic = 0, cyclic = 0;
   for (unsigned sample = 0; sample < 2400; ++sample) {
     shell_flow_graph_t graph = {.point_count = 1u + next_random(&random_state) %
                                                         ATTEMPT_ORACLE_POINTS};
     uint16_t n = graph.point_count;
-    uint8_t labels[ATTEMPT_ORACLE_POINTS];
+    uint8_t labels[ATTEMPT_ORACLE_POINTS], weights[ATTEMPT_ORACLE_POINTS];
     for (uint16_t at = 0; at < n; ++at) {
       labels[at] = (uint8_t)(next_random(&random_state) % 4u);
+      weights[at] = (uint8_t)(next_random(&weight_state) % 13u);
       unsigned count = next_random(&random_state) % 3u;
       unsigned lo = sample % 2u ? 0u : (unsigned)at + 1u;
       if (lo == n)
@@ -8411,10 +8415,18 @@ static void bounded_occurrence_product_oracle(void) {
     cyclic += !schedule.acyclic;
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
-      bounded_attempt_oracle(&graph, root, labels, limit, witness);
+      bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL);
       uint16_t got =
           shell_flow_label_attempt_limit(&graph, &schedule, labels, limit);
       bool expected = false;
+      for (uint16_t at = 0; at < n; ++at)
+        expected |= witness[at];
+      CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);
+      memset(witness, 0, sizeof witness);
+      bounded_attempt_oracle(&graph, root, labels, limit, witness, weights);
+      got = shell_flow_weighted_label_attempt_limit(&graph, &schedule, labels,
+                                                    weights, limit);
+      expected = false;
       for (uint16_t at = 0; at < n; ++at)
         expected |= witness[at];
       CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);

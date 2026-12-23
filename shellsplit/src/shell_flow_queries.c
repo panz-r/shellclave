@@ -1589,9 +1589,15 @@ typedef struct {
 } flow_repeat_lanes_t;
 
 static inline SHELL_NONNULL(1) void flow_repeat_register(
-    flow_repeat_lanes_t *labels, uint8_t label, uint8_t threshold) {
-  if (label && !labels->lane[label] && ++labels->seen[label] == threshold)
-    labels->lane[label] = (uint8_t)++labels->count;
+    flow_repeat_lanes_t *labels, uint8_t label, unsigned threshold,
+    unsigned weight) {
+  if (label && !labels->lane[label]) {
+    unsigned possible = labels->seen[label] + weight;
+    if (possible >= threshold)
+      labels->lane[label] = (uint8_t)++labels->count;
+    else
+      labels->seen[label] = (uint8_t)possible;
+  }
 }
 
 /* Plane k records a path with at least k+1 occurrences for each
@@ -1599,14 +1605,19 @@ static inline SHELL_NONNULL(1) void flow_repeat_register(
  * Joining alternate paths uses OR, never addition. */
 static inline SHELL_NONNULL(1) bool flow_repeat_advance(uint64_t *history,
                                                         unsigned limit,
-                                                        uint64_t own) {
-  if (!own)
+                                                        uint64_t own,
+                                                        unsigned weight) {
+  if (!own || !weight)
     return true;
-  if (history[limit - 1u] & own)
+  if (weight > limit || (history[limit - weight] & own))
     return false;
-  for (unsigned k = limit - 1u; k; --k)
-    history[k] |= history[k - 1u] & own;
-  history[0] |= own;
+  unsigned k = limit;
+  while (k > weight) {
+    --k;
+    history[k] |= history[k - weight] & own;
+  }
+  while (k)
+    history[--k] |= own;
   return true;
 }
 
@@ -1623,10 +1634,13 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
     flow_occurrences_ordered(const shell_flow_graph_t *graph,
                              const shell_flow_order_t *order,
                              const uint8_t *labels, unsigned limit,
-                             uint64_t *histories) {
+                             uint64_t *histories, const uint8_t *weights) {
   flow_repeat_lanes_t lanes = {0};
-  for (uint16_t j = 0; j < order->count; ++j)
-    flow_repeat_register(&lanes, labels[order->points[j]], limit + 1u);
+  for (uint16_t j = 0; j < order->count; ++j) {
+    uint16_t at = order->points[j];
+    flow_repeat_register(&lanes, labels[at], limit + 1u,
+                         weights ? weights[at] : 1u);
+  }
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
     memset(histories, 0,
            (size_t)graph->point_count * limit * sizeof(*histories));
@@ -1634,7 +1648,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
       uint16_t id = order->points[j];
       uint64_t *history = histories + (size_t)id * limit;
       uint64_t own = shell_flow_label_bit(lanes.lane[labels[id]], base);
-      if (!flow_repeat_advance(history, limit, own))
+      if (!flow_repeat_advance(history, limit, own, weights ? weights[id] : 1u))
         return id;
       if (!history[0])
         continue;
@@ -1651,16 +1665,19 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
     flow_occurrences_components(const shell_flow_graph_t *graph,
                                 const shell_flow_components_t *index,
                                 const uint8_t *labels, unsigned limit,
-                                uint64_t *histories) {
+                                uint64_t *histories, const uint8_t *weights) {
   flow_repeat_lanes_t lanes = {0};
   for (uint16_t c = 0; c < index->count; ++c) {
     if (shell_flow_component_is_cyclic(index, c)) {
-      for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j)
-        if (labels[index->points[j]])
-          return index->points[j];
+      for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j) {
+        uint16_t at = index->points[j];
+        if (labels[at] && (!weights || weights[at]))
+          return at;
+      }
     } else {
-      flow_repeat_register(&lanes, labels[index->points[index->offsets[c]]],
-                           limit + 1u);
+      uint16_t at = index->points[index->offsets[c]];
+      flow_repeat_register(&lanes, labels[at], limit + 1u,
+                           weights ? weights[at] : 1u);
     }
   }
 
@@ -1673,7 +1690,8 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
       uint16_t end = index->offsets[i], point = index->points[first_point];
       uint64_t *history = histories + (size_t)c * limit;
       uint64_t own = shell_flow_label_bit(lanes.lane[labels[point]], base);
-      if (!flow_repeat_advance(history, limit, own))
+      if (!flow_repeat_advance(history, limit, own,
+                               weights ? weights[point] : 1u))
         return point;
       if (!history[0])
         continue;
@@ -1695,7 +1713,7 @@ uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
                                          const shell_flow_order_t *order,
                                          const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
-  return flow_occurrences_ordered(graph, order, labels, 1, histories);
+  return flow_occurrences_ordered(graph, order, labels, 1, histories, NULL);
 }
 
 uint16_t
@@ -1703,7 +1721,7 @@ shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
                                    const shell_flow_components_t *index,
                                    const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
-  return flow_occurrences_components(graph, index, labels, 1, histories);
+  return flow_occurrences_components(graph, index, labels, 1, histories, NULL);
 }
 
 uint16_t
@@ -1711,26 +1729,27 @@ shell_flow_label_third_occurrence_ordered(const shell_flow_graph_t *graph,
                                           const shell_flow_order_t *order,
                                           const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
-  return flow_occurrences_ordered(graph, order, labels, 2, histories);
+  return flow_occurrences_ordered(graph, order, labels, 2, histories, NULL);
 }
 
 uint16_t shell_flow_label_third_occurrence_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
-  return flow_occurrences_components(graph, index, labels, 2, histories);
+  return flow_occurrences_components(graph, index, labels, 2, histories, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
     flow_occurrences_wider(const shell_flow_graph_t *graph,
                            const shell_flow_schedule_t *schedule,
-                           const uint8_t *labels, uint8_t limit) {
+                           const uint8_t *labels, uint8_t limit,
+                           const uint8_t *weights) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   if (schedule->acyclic)
     return flow_occurrences_ordered(graph, &schedule->order, labels, limit,
-                                    histories);
+                                    histories, weights);
   return flow_occurrences_components(graph, &schedule->components, labels,
-                                     limit, histories);
+                                     limit, histories, weights);
 }
 
 uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
@@ -1748,8 +1767,14 @@ uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
                              : shell_flow_label_third_occurrence_components(
                                    graph, &schedule->components, labels);
   default:
-    return flow_occurrences_wider(graph, schedule, labels, limit);
+    return flow_occurrences_wider(graph, schedule, labels, limit, NULL);
   }
+}
+
+uint16_t shell_flow_weighted_label_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint8_t *labels, const uint8_t *weights, uint8_t limit) {
+  return flow_occurrences_wider(graph, schedule, labels, limit, weights);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
