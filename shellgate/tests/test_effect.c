@@ -4622,6 +4622,25 @@ static void test_effective_environment_precedence(void) {
       "unset -v PRIMARY FALLBACK THIRD && export LAST=on && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 61000u + many_count - 1u);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *invalid[] = {"PRIMARY=on",         "PRIMARY:=on",
+                           "PRIMARY:PRIMARY=on", "1PRIMARY:FALLBACK=on",
+                           "A:B:C:D:E=on",       "PRIMARY:FALLBACK",
+                           "PRIMARY:FALLBACK="};
+  sg_effect_rule_t edited = rule;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    edited.first.environment_precedence = invalid[i];
+    edited.first.environment_precedence_length = strlen(invalid[i]);
+    CHECK(sg_gate_set_effect_rules(gate, &edited, 1) == SG_ERR_INVALID);
+  }
+  check_with_limits(gate, "PRIMARY=off publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60110);
+  char copied[] = "PRIMARY:FALLBACK=urn:a=b";
+  edited.first.environment_precedence = copied;
+  edited.first.environment_precedence_length = sizeof(copied) - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &edited, 1) == SG_OK);
+  memset(copied, 0, sizeof copied);
+  check_with_limits(gate, "PRIMARY=urn:a=b publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
