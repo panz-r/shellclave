@@ -14993,10 +14993,12 @@ static void test_protected_diagnostic_origin(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("diagnose_fixture --message *");
+  add_command_pattern(commands, "diagnose_fixture --message * *");
   add_command_pattern(commands, "record_diagnostics");
   add_command_pattern(commands, "inspect_diagnostics");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *producer = command_policy("diagnose_fixture --message *");
+  add_command_pattern(producer, "diagnose_fixture --message * *");
   st_policy_t *sink = command_policy("record_diagnostics");
   sg_effect_operand_model_t model = {
       .shape_policy = producer,
@@ -15088,6 +15090,26 @@ static void test_protected_diagnostic_origin(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_source_fields(gate, routed, buffer, bytes, SG_EFFECT_MATCH, 4872);
 
+  /* The same route and shape may declare a wider diagnostic suffix.
+   * The original single-field selector still ignores the later word. */
+  const char trailing[] =
+      "diagnose_fixture --message literal \"$PRIVATE_LABEL\" |& "
+      "record_diagnostics";
+  check_source_fields(gate, trailing, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t tail = rule;
+  tail.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
+  tail.id = 4914;
+  CHECK(sg_gate_set_effect_rules(gate, &tail, 1) == SG_OK);
+  check_source_fields(gate, trailing, buffer, bytes, SG_EFFECT_MATCH, 4914);
+  check_source_fields(gate,
+                      "diagnose_fixture --message literal \"$PRIVATE_LABEL\" | "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "diagnose_fixture --message literal \"$PRIVATE_LABEL\" |& "
+      "inspect_diagnostics",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);
