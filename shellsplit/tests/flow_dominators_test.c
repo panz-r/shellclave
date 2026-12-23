@@ -5910,6 +5910,61 @@ static void quiet_option_routes(void) {
   literal_builtin_route("shopt",
                         "shopt -q fixture_not_an_option globasciiranges",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "command -- shopt -qo pipefail && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "builtin shopt -q -- nocasematch && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "! shopt -q nullglob && next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt",
+                        "if shopt -q nullglob; then first; else next; fi",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -q <fixture || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt", "shopt -q <fixture && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt", "shopt -q failglob <fixture && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
+  literal_builtin_route("shopt", "shopt -q nullglob | [[ a == a ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("shopt", "[[ a == a ]] | shopt -q failglob",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+}
+
+static void quiet_option_admission(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    shell_dep_error_t status;
+  } blocked[] = {
+      {"shopt -s nullglob", SHELL_DEP_EUNMODELED},
+      {"command -- shopt -u failglob", SHELL_DEP_EUNMODELED},
+      {"shopt -q \"$OPTION\"", SHELL_DEP_EPARSE},
+      {"shopt -q n*", SHELL_DEP_EPARSE},
+  };
+  for (size_t i = 0; i < sizeof blocked / sizeof *blocked; ++i)
+    CHECK(shellsplit_test_dep_graph_parse(blocked[i].source,
+                                          strlen(blocked[i].source), "/project",
+                                          NULL, &dep) == blocked[i].status);
+
+  const char source[] = "shopt -q -o pipefail; shopt -q";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  unsigned seen = 0;
+  for (uint32_t j = 0; j < dep.node_count; ++j) {
+    if (dep.nodes[j].type != SHELL_NODE_CMD)
+      continue;
+    shell_dep_cmd_t *cmd = &dep.nodes[j].cmd;
+    uint8_t raw = cmd->status_builtin_return;
+    CHECK(raw == (seen ? SHELL_DEP_RETURN_SUCCESS : SHELL_DEP_RETURN_FAILURE));
+    cmd->status_builtin_return =
+        seen ? SHELL_DEP_RETURN_FAILURE : SHELL_DEP_RETURN_SUCCESS;
+    CHECK(!shell_dep_graph_validate(&dep).valid);
+    cmd->status_builtin_return = raw;
+    ++seen;
+  }
+  CHECK(seen == 2 && shell_dep_graph_validate(&dep).valid);
 }
 
 static void fixed_builtin_skips(void) {
@@ -9729,6 +9784,7 @@ int main(void) {
   occurrence_planes();
   fixed_builtin_points();
   quiet_option_routes();
+  quiet_option_admission();
   numeric_umask_facts();
   joined_umask_facts();
   umask_setup_outcomes();
