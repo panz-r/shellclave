@@ -3261,22 +3261,13 @@ static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
              : cached_open_scope_key(graph, opens, clause, slot, key);
 }
 
-/* Bind one edge to each reached setup using the same scope projection as
- * unary open rules. Unknown scope or owner is still a possible target.
- * Unmodeled candidates cannot be discharged by a graph proof. Optional
- * weights receive the number of applicable opens per setup, saturated
- * just above the maximum policy limit. */
+/* Legacy unkeyed phase queries need only one representative edge per
+ * reached owner. The route stream owns occurrence counting. */
 static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     const shell_flow_command_index_t *phases, setup_open_index_t *opens,
-    command_subject_index_t *subjects, setup_open_targets_t *targets,
-    uint8_t *weights) {
+    command_subject_index_t *subjects, setup_open_targets_t *targets) {
   memset(targets->by_owner, 0xff, graph->node_count * sizeof(uint16_t));
-  uint8_t seen_docs[SHELL_DEP_MAX_NODES];
-  if (weights) {
-    memset(weights, 0, graph->node_count);
-    memset(seen_docs, 0, graph->node_count);
-  }
   targets->unmodeled = UINT16_MAX;
   targets->any = false;
   index_setup_opens(graph, phases, opens);
@@ -3286,11 +3277,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
     uint8_t owner = (uint8_t)edge->from;
-    bool already = targets->by_owner[owner] != UINT16_MAX;
-    if ((weights ? seen_docs[edge->to] : already) ||
+    if (targets->by_owner[owner] != UINT16_MAX ||
         setup_open_matches(graph, opens, clause, j, NULL) == FACT_NO)
       continue;
-    if (!already && clause->owner_policy) {
+    if (clause->owner_policy) {
       sg_error_t error = SG_OK;
       fact_truth_t subject = memoized_command_test(
           subjects, &graph->nodes[owner], clause->owner_policy, &error);
@@ -3303,16 +3293,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
       targets->unmodeled = i;
       break;
     }
-    if (!already)
-      targets->by_owner[owner] = i;
-    if (weights) {
-      /* A FILE node represents a pathname occurrence with one setup
-       * owner. Combined redirects bind two descriptors to the same
-       * occurrence, while separate redirects have distinct documents. */
-      seen_docs[edge->to] = 1;
-      if (weights[owner] <= SHELL_FLOW_MAX_ATTEMPT_LIMIT)
-        ++weights[owner];
-    }
+    targets->by_owner[owner] = i;
     targets->any = true;
   }
   return SG_OK;
@@ -3360,7 +3341,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
         return SG_ERR_TRUNC;
       *visits += g->edge_count;
       sg_error_t error = project_setup_open_targets(g, target, phases, opens,
-                                                    subjects, &targets, NULL);
+                                                    subjects, &targets);
       if (error != SG_OK)
         return error;
       if (targets.unmodeled != UINT16_MAX) {
@@ -3666,7 +3647,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t setup_cleanup_witness(
   *visits += graph->edge_count;
   setup_open_targets_t targets;
   sg_error_t error = project_setup_open_targets(
-      graph, &step->rule.first, commands, opens, subjects, &targets, NULL);
+      graph, &step->rule.first, commands, opens, subjects, &targets);
   if (error != SG_OK)
     return error;
   uint16_t witness = targets.unmodeled;
@@ -4388,76 +4369,30 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 
 typedef struct {
   const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator;
-  setup_open_targets_t targets;
-  uint8_t weights[SHELL_DEP_MAX_NODES];
   open_route_stream_t stream;
   uint8_t tightest_proved, known, distinct_known;
   uint16_t cleanup_witness, verifier_witness;
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
 } open_route_index_t;
 
-/* Budget and cleanup rules that select the same immutable open scope share
+/* Rules that select the same immutable open scope share
  * the occurrences and path interning. Only a selector change invalidates
  * results based on those labels. */
 static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const sg_effect_clause_t *clause, setup_open_index_t *opens,
-    command_subject_index_t *subjects, open_route_index_t *memo, bool exact) {
+    command_subject_index_t *subjects, open_route_index_t *memo) {
   if (memo->selector && same_phase_selector(memo->selector, clause))
     return SG_OK;
-  sg_error_t error =
-      exact
-          ? project_setup_open_targets(graph, clause, commands, opens, subjects,
-                                       &memo->targets, memo->weights)
-          : project_open_route_stream(graph, flow, commands, clause, opens,
-                                      subjects, &memo->stream);
+  sg_error_t error = project_open_route_stream(graph, flow, commands, clause,
+                                               opens, subjects, &memo->stream);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
   memo->known = memo->tightest_proved = memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
-}
-
-/* Keep the singleton and weighted fast paths for fixed identities. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
-    exact_open_attempt_edge(const shell_flow_graph_t *flow,
-                            const shell_flow_command_index_t *commands,
-                            const shell_flow_point_set_t *reached,
-                            flow_schedule_cache_t *schedule,
-                            const open_route_index_t *memo, uint8_t limit) {
-  uint16_t crossing = SHELL_FLOW_NO_POINT, only = SHELL_FLOW_NO_POINT;
-  bool multiple = false;
-  uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
-  memset(weights, 0, flow->point_count);
-  memset(labels, 0, flow->point_count);
-  for (uint16_t j = 0; j < commands->setup_count; ++j) {
-    uint16_t at = commands->setup[j];
-    unsigned count = memo->weights[flow->points[at].owner];
-    if (!count)
-      continue;
-    if (count > limit) {
-      crossing = at;
-      break;
-    }
-    multiple |= only != SHELL_FLOW_NO_POINT;
-    only = at;
-    weights[at] = (uint8_t)count;
-    labels[at] = 1;
-  }
-  if (crossing == SHELL_FLOW_NO_POINT) {
-    if (multiple) {
-      ensure_flow_schedule(flow, reached, schedule);
-      crossing = shell_flow_weighted_label_attempt_limit(
-          flow, &schedule->value, labels, weights, limit);
-    } else if (route_point_can_repeat(flow, reached, schedule, only)) {
-      crossing = only;
-    }
-  }
-  return crossing == SHELL_FLOW_NO_POINT
-             ? UINT16_MAX
-             : memo->targets.by_owner[flow->points[crossing].owner];
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t
@@ -4503,18 +4438,17 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
-  bool exact = exact_output_scope(clause);
   sg_error_t error = prepare_open_route_index(graph, flow, commands, clause,
-                                              opens, subjects, memo, exact);
+                                              opens, subjects, memo);
   if (error != SG_OK)
     return error;
-  uint16_t edge = exact ? memo->targets.unmodeled : memo->stream.unproved;
-  bool any = exact ? memo->targets.any : memo->stream.count != 0;
+  uint16_t edge = memo->stream.unproved;
+  bool any = memo->stream.count != 0;
   if (edge == UINT16_MAX && any &&
       step->rule.action != SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) {
     uint8_t cap =
         step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ? 1u : 2u;
-    if (!exact && memo->stream.keys.count > cap) {
+    if (memo->stream.keys.count > cap) {
       unsigned slot = cap - 1u, bit = 1u << slot;
       if (!(memo->distinct_known & bit)) {
         ensure_flow_schedule(flow, reached, schedule);
@@ -4533,12 +4467,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       return SG_OK;
     unsigned slot = limit - 1u, bit = 1u << slot;
     if (!(memo->known & bit)) {
-      if (exact)
-        memo->conflicts[slot] = exact_open_attempt_edge(flow, commands, reached,
-                                                        schedule, memo, limit);
-      else
-        memo->conflicts[slot] = scoped_open_attempt_edge(
-            flow, reached, schedule, &memo->stream, limit);
+      memo->conflicts[slot] = scoped_open_attempt_edge(flow, reached, schedule,
+                                                       &memo->stream, limit);
       memo->known |= (uint8_t)bit;
     }
     edge = memo->conflicts[slot];
@@ -4725,7 +4655,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, &step->rule.first, opens, subjects, memo, false);
+      graph, flow, commands, &step->rule.first, opens, subjects, memo);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -4839,7 +4769,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, &step->rule.first, opens, subjects, memo, false);
+      graph, flow, commands, &step->rule.first, opens, subjects, memo);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
