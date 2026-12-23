@@ -13185,6 +13185,8 @@ typedef struct {
   bool sign;
   bool signed_digits;
   bool suffix_seen;
+  bool overflow;
+  uint32_t amount;
 } dep_ulimit_numeric_t;
 
 static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
@@ -13199,8 +13201,55 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
     value->suffix_seen = true;
     value->signed_digits &= shell_ascii_digit(byte) != 0;
   }
-  value->invalid |= !shell_ascii_digit(byte);
+  if (!shell_ascii_digit(byte)) {
+    value->invalid = true;
+  } else if (!value->invalid && !value->overflow) {
+    uint32_t digit = (uint32_t)(byte - '0');
+    if (value->amount > (SHELL_DEP_CPU_LIMIT_MAX_SECONDS - digit) / 10u)
+      value->overflow = true;
+    else
+      value->amount = value->amount * 10u + digit;
+  }
   return true;
+}
+
+/* The narrow typed setter is a single CPU resource, with optional -S.
+ * Bash's default setter affects both soft and hard limits; in either form
+ * a successful call establishes the soft value. Select no bundled,
+ * computed, multiple or nondecimal forms. Those may still mutate state. */
+static SHELL_NONNULL(1) uint32_t
+    dep_ulimit_cpu_soft_limit(const dep_token_list_t *tokens,
+                              uint32_t command) {
+  const dep_token_t *words[4];
+  unsigned count = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    if (count == sizeof words / sizeof *words)
+      return SHELL_DEP_CPU_LIMIT_UNKNOWN;
+    words[count++] = &tokens->tokens[i];
+  }
+  if (!count || (count == 1 && dep_token_static_equals(words[0], "-a")))
+    return SHELL_DEP_CPU_LIMIT_NONE;
+  bool soft = dep_token_static_equals(words[0], "-S");
+  bool hard = dep_token_static_equals(words[0], "-H");
+  unsigned mode = soft || hard ? 1u : 0u;
+  if (mode == count || !dep_token_static_equals(words[mode], "-t"))
+    return SHELL_DEP_CPU_LIMIT_UNKNOWN;
+  if (count == mode + 1u)
+    return SHELL_DEP_CPU_LIMIT_NONE;
+  if (count != mode + 2u)
+    return SHELL_DEP_CPU_LIMIT_UNKNOWN;
+  dep_ulimit_numeric_t amount = {0};
+  const dep_token_t *value = words[mode + 1u];
+  if (!shell_source_visit_static_argument(value->start, value->len,
+                                          dep_ulimit_numeric_byte, &amount) ||
+      !amount.numeric)
+    return SHELL_DEP_CPU_LIMIT_UNKNOWN;
+  if (amount.invalid)
+    return SHELL_DEP_CPU_LIMIT_NONE;
+  return hard || amount.overflow ? SHELL_DEP_CPU_LIMIT_UNKNOWN
+                                 : amount.amount + 1u;
 }
 
 /* A single resource's digit-leading amount must be entirely decimal.
@@ -21499,6 +21548,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
+      node->cmd.status_cpu_soft_limit = SHELL_DEP_CPU_LIMIT_NONE;
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
       if (node_offset) {
@@ -35460,6 +35510,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
     node->cmd.status_search_return = false;
     node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
+    node->cmd.status_cpu_soft_limit = SHELL_DEP_CPU_LIMIT_NONE;
     node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
     node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
     node->cmd.conditional_expression = NULL;
@@ -36851,6 +36902,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
           execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE)
         node->cmd.status_env = dep_environment_stage(&node->cmd);
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "ulimit") && !depth &&
+          !cwd_isolated &&
+          execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
+          execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          exec_analysis.kind == DEP_EXEC_NONE &&
+          dep_foreground_transfer(&node->cmd) &&
+          dep_builtin_return_wrapper(node->cmd.effective_command_wrapper))
+        node->cmd.status_cpu_soft_limit =
+            dep_ulimit_cpu_soft_limit(tokens, effective_command);
       bool umask = effective_builtin &&
                    dep_token_static_equals(effective_builtin, "umask");
       dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
@@ -37692,6 +37754,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
+      node->cmd.status_cpu_soft_limit = SHELL_DEP_CPU_LIMIT_NONE;
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       if (node->cmd.effective_command_known &&
           node->cmd.effective_command_token >= node->cmd.token_count) {
@@ -45921,6 +45984,24 @@ static SHELL_NONNULL(1) bool dep_validation_umask(
              dep_umask_mode(&argv, cmd->effective_command_token).transition;
 }
 
+static SHELL_NONNULL(1) bool dep_validation_cpu_soft_limit(
+    const shell_dep_node_t *node) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  dep_token_list_t argv;
+  return !node->execution_ordinal && !cmd->status_pipeline &&
+         !cmd->status_shell_exit &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+         dep_foreground_transfer(cmd) &&
+         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+         cmd->effective_command_token < cmd->token_count &&
+         cmd->token_count <= SHELL_DEP_MAX_TOKENS &&
+         dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+         dep_token_static_equals(&argv.tokens[cmd->effective_command_token],
+                                 "ulimit") &&
+         cmd->status_cpu_soft_limit ==
+             dep_ulimit_cpu_soft_limit(&argv, cmd->effective_command_token);
+}
+
 /* Check the positive transfer certificate at the external graph boundary.
  * Imported and lowered commands have no certificate to validate. */
 static SHELL_NONNULL(1) bool dep_validation_shell_exit(
@@ -53029,6 +53110,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            !n->cmd.has_redirections || !n->cmd.status_file_redirections))
         dep_validation_error(&r, "CMD node %u: inconsistent redirect-only fact",
                              i);
+      if (n->cmd.status_cpu_soft_limit && !dep_validation_cpu_soft_limit(n))
+        dep_validation_error(&r, "CMD node %u: invalid CPU limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))
         dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
       if (n->cmd.status_env &&
