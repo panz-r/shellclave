@@ -3307,7 +3307,8 @@ static void source_conditional_truth_resource_cutoffs(void) {
       shell_conditional_value_t unknown[2] = {0};
       bool truth = !inputs[i].truth;
       bool known = shell_conditional_evaluate(
-          source, &condition.nodes[condition.root].primary, unknown, &truth);
+          source, &condition.nodes[condition.root].primary, unknown, &truth,
+          SHELL_BASH_OPTION_UNSPECIFIED);
       finished = shell_source_resource_error() == SHELL_OK;
       CHECK(known == finished);
       CHECK(truth == (finished ? inputs[i].truth : !inputs[i].truth));
@@ -3345,12 +3346,14 @@ static void source_resolved_conditional_cutoffs(void) {
     shell_source_work_limit(4);
     bool truth = i != 0;
     CHECK(!shell_conditional_evaluate(
-        source, &condition.nodes[condition.root].primary, values, &truth));
+        source, &condition.nodes[condition.root].primary, values, &truth,
+        SHELL_BASH_OPTION_UNSPECIFIED));
     CHECK(truth == (i != 0) && shell_source_work_exhausted());
     CHECK(shell_source_scratch_mark() == mark);
     shell_source_limits_restore(saved);
     CHECK(shell_conditional_evaluate(
-        source, &condition.nodes[condition.root].primary, values, &truth));
+        source, &condition.nodes[condition.root].primary, values, &truth,
+        SHELL_BASH_OPTION_UNSPECIFIED));
     CHECK(truth == (i == 0) && shell_source_resource_error() == SHELL_OK);
     CHECK(shell_source_scratch_mark() == mark);
     shell_source_operation_end();
@@ -3645,7 +3648,8 @@ static void source_test_program_resource_cutoffs(void) {
       shell_source_limits_t saved = shell_source_limits_save();
       shell_source_work_limit(budget);
       shell_test_program_t program;
-      bool ok = shell_test_compile_conditional(source, &condition, &program);
+      bool ok = shell_test_compile_conditional(source, &condition, &program,
+                                               SHELL_BASH_OPTION_UNSPECIFIED);
       finished = shell_source_resource_error() == SHELL_OK;
       CHECK(ok == finished);
       if (!finished) {
@@ -3653,7 +3657,8 @@ static void source_test_program_resource_cutoffs(void) {
               !program.count);
         CHECK(shell_source_scratch_mark() == mark);
         shell_source_limits_restore(saved);
-        CHECK(shell_test_compile_conditional(source, &condition, &program));
+        CHECK(shell_test_compile_conditional(source, &condition, &program,
+                                             SHELL_BASH_OPTION_UNSPECIFIED));
       }
       CHECK(program.active && program.count == condition.count &&
             program.root == condition.root);
@@ -6196,7 +6201,8 @@ static void source_composed_pattern_members(void) {
     shell_conditional_value_t operands[2] = {0};
     bool truth = false;
     bool known = shell_conditional_evaluate(
-        source, &condition.nodes[condition.root].primary, operands, &truth);
+        source, &condition.nodes[condition.root].primary, operands, &truth,
+        SHELL_BASH_OPTION_UNSPECIFIED);
     CHECK(known == cases[i].known);
     if (known)
       CHECK(truth == cases[i].truth);
@@ -6235,9 +6241,9 @@ static void source_conditional_locale_proofs(void) {
     size_t mark = shell_source_scratch_mark();
     for (unsigned initial = 0; initial < 2; ++initial) {
       bool truth = initial != 0;
-      CHECK(shell_conditional_evaluate(source,
-                                       &condition.nodes[condition.root].primary,
-                                       unknown, &truth) == inputs[i].known);
+      CHECK(shell_conditional_evaluate(
+                source, &condition.nodes[condition.root].primary, unknown,
+                &truth, SHELL_BASH_OPTION_UNSPECIFIED) == inputs[i].known);
       CHECK(truth == (inputs[i].known ? inputs[i].truth : initial != 0));
       CHECK(shell_source_scratch_mark() == mark);
       CHECK(shell_source_resource_error() == SHELL_OK);

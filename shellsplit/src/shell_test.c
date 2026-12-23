@@ -524,7 +524,8 @@ void shell_test_set_condition_result(shell_test_program_t *program,
 
 bool shell_test_compile_conditional(const char *source,
                                     const shell_conditional_t *condition,
-                                    shell_test_program_t *program) {
+                                    shell_test_program_t *program,
+                                    shell_bash_option_domain_t option_domain) {
   size_t mark = shell_source_scratch_mark();
   *program = (shell_test_program_t){.count = condition->count,
                                     .word_count = condition->count,
@@ -560,8 +561,8 @@ bool shell_test_compile_conditional(const char *source,
     } else {
       shell_conditional_value_t unknown[2] = {0};
       bool truth = false;
-      bool known =
-          shell_conditional_evaluate(source, &node->primary, unknown, &truth);
+      bool known = shell_conditional_evaluate(source, &node->primary, unknown,
+                                              &truth, option_domain);
       /* Unknown runtime truth is a legitimate leaf; a resource-failed
        * evaluation is not a successfully compiled conditional program. */
       if (shell_source_resource_error() != SHELL_OK)

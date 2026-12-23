@@ -9653,7 +9653,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
         if (!source->test)
           return SHELL_DEP_EWORKSPACE;
         if (!shell_test_compile_conditional(context->cmd, &condition,
-                                            source->test))
+                                            source->test,
+                                            SHELL_BASH_OPTION_UNSPECIFIED))
           return SHELL_DEP_EPARSE;
       }
     }
@@ -40571,7 +40572,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     const shell_dep_word_value_t *v = entry->value;
     values[k] = (shell_conditional_value_t){v->first, v->first_length, true};
   }
-  return shell_conditional_evaluate(loop->source, primary, values, truth)
+  return shell_conditional_evaluate(loop->source, primary, values, truth,
+                                    SHELL_BASH_OPTION_UNSPECIFIED)
              ? SHELL_DEP_OK
              : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
@@ -47160,7 +47162,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
       return false;
   }
   shell_conditional_value_t values[2] = {{0}, {0}};
-  bool known = shell_conditional_evaluate(source, &primary, values, truth);
+  bool known = shell_conditional_evaluate(source, &primary, values, truth,
+                                          SHELL_BASH_OPTION_UNSPECIFIED);
   *total = known || shell_conditional_file(primary.predicate) ||
            (primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
             primary.predicate <= SHELL_CONDITIONAL_FILE_SAME) ||
@@ -48880,7 +48883,8 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, left + right);
-  bool known = shell_conditional_evaluate(source, &primary, values, &truth);
+  bool known = shell_conditional_evaluate(source, &primary, values, &truth,
+                                          SHELL_BASH_OPTION_UNSPECIFIED);
   /* A decoded literal terminal descriptor, option name or positional index
    * can be unknown because its state belongs to the executor. A definite
    * result in that case is not a proof from the retained expression. Dynamic

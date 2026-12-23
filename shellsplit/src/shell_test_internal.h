@@ -135,7 +135,8 @@ void shell_test_prove_error(shell_test_program_t *program) SHELL_NONNULL(1);
  * resource failure the output is cleared and new scratch is released. */
 bool shell_test_compile_conditional(const char *source,
                                     const shell_conditional_t *condition,
-                                    shell_test_program_t *program)
+                                    shell_test_program_t *program,
+                                    shell_bash_option_domain_t option_domain)
     SHELL_NONNULL(1, 2, 3);
 /* index identifies a primary in a compiled conditional program. Presence
  * leaves retain their state lookup; other primaries install captured truth. */

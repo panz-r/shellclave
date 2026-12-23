@@ -5500,7 +5500,8 @@ static void conditional_check_bracket_patterns(void) {
         shell_source_work_limit(budget);
         bool truth = !match;
         bool known = shell_conditional_evaluate(
-            expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+            expression, &parsed.nodes[parsed.root].primary, captured, &truth,
+            SHELL_BASH_OPTION_UNSPECIFIED);
         bool limited = shell_source_work_exhausted();
         shell_source_operation_end();
         CHECK(known ? !limited && truth == (match != 0)
@@ -5723,7 +5724,8 @@ static void conditional_check_unclosed_set_tail(void) {
         shell_source_work_limit(budget);
         bool truth = !match;
         bool known = shell_conditional_evaluate(
-            expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+            expression, &parsed.nodes[parsed.root].primary, captured, &truth,
+            SHELL_BASH_OPTION_UNSPECIFIED);
         bool limited = shell_source_work_exhausted();
         shell_source_operation_end();
         CHECK(known ? !limited && truth == (match != 0)
@@ -5872,7 +5874,8 @@ static void conditional_check_utf8_outer_literals(void) {
       shell_source_work_limit(budget);
       bool truth = !match;
       bool known = shell_conditional_evaluate(
-          expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+          expression, &parsed.nodes[parsed.root].primary, captured, &truth,
+          SHELL_BASH_OPTION_UNSPECIFIED);
       bool limited = shell_source_work_exhausted();
       shell_source_operation_end();
       CHECK(known ? !limited && truth == (match != 0)
@@ -6025,7 +6028,8 @@ static void conditional_check_locale_set(const char *pattern,
       shell_source_work_limit(budget);
       bool truth = true;
       bool known = shell_conditional_evaluate(
-          expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+          expression, &parsed.nodes[parsed.root].primary, captured, &truth,
+          SHELL_BASH_OPTION_UNSPECIFIED);
       bool limited = shell_source_work_exhausted();
       shell_source_operation_end();
       CHECK(known ? !limited && !possible && !truth : truth);

@@ -2,6 +2,7 @@
 #define SHELL_CONDITIONAL_INTERNAL_H
 
 #include "shell_arithmetic_internal.h"
+#include "shell_bash_options_internal.h"
 #include "shell_contract.h"
 #include "shell_file_predicate_internal.h"
 #include "shell_numeric_predicate_internal.h"
@@ -577,10 +578,13 @@ typedef struct {
  * (ranges, character classes and single-symbol or named equivalence classes)
  * and sets containing literal UTF-8 members use unconstrained character
  * atoms as an upper bound and establish only impossible matches.
+ * The option domain establishes only its explicit shell-option premises.
  * Never executes expansion or allocates a heap. */
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,
                                 const shell_conditional_value_t values[2],
-                                bool *truth) SHELL_NONNULL(1, 2, 3, 4);
+                                bool *truth,
+                                shell_bash_option_domain_t option_domain)
+    SHELL_NONNULL(1, 2, 3, 4);
 
 #endif

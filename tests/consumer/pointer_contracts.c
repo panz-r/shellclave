@@ -620,22 +620,26 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   shell_conditional_primary_t condition = {0};
   shell_conditional_value_t values[2] = {0};
   bool truth;
-  (void)shell_conditional_evaluate(NULL, &condition, values, &truth);
+  (void)shell_conditional_evaluate(NULL, &condition, values, &truth,
+                                   SHELL_BASH_OPTION_UNSPECIFIED);
 #elif TEST_BAD == 213
   shell_conditional_primary_t condition = {0};
   shell_conditional_value_t values[2] = {0};
   bool truth;
-  (void)shell_conditional_evaluate("x", NULL, values, &truth);
+  (void)shell_conditional_evaluate("x", NULL, values, &truth,
+                                   SHELL_BASH_OPTION_UNSPECIFIED);
 #elif TEST_BAD == 214
   shell_conditional_primary_t condition = {0};
   shell_conditional_value_t values[2] = {0};
   bool truth;
-  (void)shell_conditional_evaluate("x", &condition, NULL, &truth);
+  (void)shell_conditional_evaluate("x", &condition, NULL, &truth,
+                                   SHELL_BASH_OPTION_UNSPECIFIED);
 #elif TEST_BAD == 215
   shell_conditional_primary_t condition = {0};
   shell_conditional_value_t values[2] = {0};
   bool truth;
-  (void)shell_conditional_evaluate("x", &condition, values, NULL);
+  (void)shell_conditional_evaluate("x", &condition, values, NULL,
+                                   SHELL_BASH_OPTION_UNSPECIFIED);
 #elif TEST_BAD == 216
   (void)shell_token_regions(NULL, true);
 #elif TEST_BAD == 217

@@ -968,7 +968,8 @@ static SHELL_NONNULL(2) bool compare_byte(unsigned char byte, void *context) {
 
 static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     const char *source, const shell_conditional_primary_t *condition,
-    const shell_conditional_value_t values[2], bool *truth) {
+    const shell_conditional_value_t values[2], bool *truth,
+    shell_bash_option_domain_t option_domain) {
   if (shell_conditional_numeric(condition->predicate)) {
     shell_arithmetic_scalar_result_t operands[2];
     for (unsigned i = 0; i < 2; ++i) {
@@ -1028,13 +1029,15 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
       value = decoded;
     }
     if (condition->predicate == SHELL_CONDITIONAL_OPTION_SET) {
-      /* Bash tests only the set -o namespace, not shopt. Never infer the
-       * enabled state of an existing option from the analyzer process. */
-      bool exists = length && shell_bash_set_option_name(value, length);
+      /* Bash tests only the set -o namespace, not shopt. A valid option
+       * outside the admitted executor premises remains unknown. */
+      shell_bash_option_state_t state =
+          length ? shell_bash_option_state(value, length, true, option_domain)
+                 : SHELL_BASH_OPTION_INVALID;
       shell_source_scratch_release(mark);
-      if (exists)
+      if (state == SHELL_BASH_OPTION_UNKNOWN)
         return false;
-      *truth = condition->negated;
+      *truth = (state == SHELL_BASH_OPTION_ON) != condition->negated;
       return true;
     }
     shell_test_number_t number = {0};
@@ -1186,10 +1189,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,
                                 const shell_conditional_value_t values[2],
-                                bool *truth) {
+                                bool *truth,
+                                shell_bash_option_domain_t option_domain) {
   bool value;
   if (shell_source_resource_error() != SHELL_OK ||
-      !conditional_evaluate(source, condition, values, &value) ||
+      !conditional_evaluate(source, condition, values, &value, option_domain) ||
       shell_source_resource_error() != SHELL_OK)
     return false;
   *truth = value;
