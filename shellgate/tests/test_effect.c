@@ -9972,6 +9972,59 @@ static void test_exact_open_verification(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "verify_path nested/../a && : >/project/a", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4832);
+
+  check_with_limits(
+      gate, "if probe; then verify_path a; else verify_path ./a; fi && : >a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "if probe; then verify_path a; else true; fi && : >a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4832);
+
+  check_with_limits(gate, "! verify_path a || : >a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! verify_path a && : >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
+
+  check_with_limits(gate, "verify_path a >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
+  check_with_limits(gate, "verify_path a && { probe; } >a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ verify_path a; } >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
+
+  st_policy_t *emit = command_policy("emit receipt");
+  sg_effect_rule_t nonappend = rule;
+  nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
+  nonappend.first.owner_policy = emit;
+  CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
+  check_with_limits(gate, "emit receipt >>a; emit scratch >a; emit receipt >b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit receipt &>a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(emit);
+
+  check_with_limits(gate, "verify_path a && { change_path ./a; : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4832);
+  check_with_limits(gate,
+                    "verify_path a && { change_path /elsewhere/a; : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  check_with_limits(gate, "verify_path a && { change_path \"$target\"; : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4832);
+  check_with_limits(gate, "change_path \"$target\"; verify_path a && : >a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char retained[] = "verify_path a && : >a";
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  sg_effect_result_t missing;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
+        SG_OK);
+  CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 4832 &&
+        missing.first_edge == UINT32_MAX);
+  check_with_limits(gate, "verify_path a && : >a &", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4832);
   sg_gate_free(gate);
   st_policy_free(change);
   st_policy_free(verify);
