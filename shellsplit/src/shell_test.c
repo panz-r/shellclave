@@ -3134,6 +3134,14 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
       SHELL_NUMERIC_COMPARISONS(LITERAL_NUMERIC)
 #undef LITERAL_NUMERIC
     case TEST_OPTION_QUERY:
+#define LITERAL_FILE(kind, name, ordinal, spelling, alias)                     \
+  case TEST_FILE_##kind:
+      SHELL_FILE_PREDICATES(LITERAL_FILE)
+#undef LITERAL_FILE
+#define LITERAL_FILE_COMPARISON(kind, name, ordinal, spelling)                 \
+  case TEST_FILE_##kind:
+      SHELL_FILE_COMPARISONS(LITERAL_FILE_COMPARISON)
+#undef LITERAL_FILE_COMPARISON
     case TEST_FALSE:
     case TEST_TRUE:
     case TEST_NONEMPTY:
