@@ -12878,6 +12878,41 @@ static void test_protected_argv_parameter(void) {
   check_source_fields(gate, "record_fixture --other \"$PRIVATE_LABEL\"", buffer,
                       bytes, SG_EFFECT_NO_MATCH, 0);
 
+  protected[0] = 'P';
+  sg_effect_rule_t proof = strict;
+  proof.action = SG_EFFECT_DENY_IF;
+  proof.id = 4850;
+  CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
+  check_source_fields(gate, direct, buffer, bytes, SG_EFFECT_MATCH, 4850);
+  check_source_fields(gate, alternate, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+
+  sg_effect_rule_t rows[] = {proof, proof};
+  rows[0].id = 4851;
+  rows[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  rows[0].first.protected_parameter = "OTHER_LABEL";
+  rows[0].first.protected_parameter_length = sizeof("OTHER_LABEL") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check_source_fields(gate, direct, buffer, bytes, SG_EFFECT_MATCH, 4850);
+  CHECK(sg_gate_evaluate(gate, alternate, strlen(alternate), buffer, bytes,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH);
+  CHECK(result.effect.verdict == SG_VERDICT_DENY_ESCALATE);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4851);
+
+  strict.first.protected_parameter = "9INVALID";
+  strict.first.protected_parameter_length = sizeof("9INVALID") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_ERR_INVALID);
+  check_source_fields(gate, direct, buffer, bytes, SG_EFFECT_MATCH, 4850);
+  strict.first.protected_parameter = protected;
+  strict.first.protected_parameter_length = sizeof(protected) - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  CHECK(shell_dep_graph_parse(direct, sizeof(direct) - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t retained;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN && retained.rule_id == 4849);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
