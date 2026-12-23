@@ -95,3 +95,23 @@ check_fields("<first><kept>" [=[
     SAMPLE=
   done
 ]=])
+
+# Successful required operators copy their input. The unset-only check
+# admits the empty string; the null-sensitive check requires more.
+check_fields("<><same><same><ame><sa>" [=[
+  COPY=
+  printf '<%s>' "${COPY?required}"
+  COPY=same
+  printf '<%s>' "${COPY:?required}" "${COPY:0}" "${COPY:1}" "${COPY:0:2}"
+]=])
+check_fields("<same><same><same><><same><samb>" [=[
+  COPY=same
+  printf '<%s>' "${COPY#}" "${COPY#*}" "${COPY%**}" "${COPY%%*}" "${COPY/a/a}" "${COPY/e/b}"
+]=])
+check_fields("<first><kept>" [=[
+  SAMPLE=kept
+  for SAMPLE in first "${SAMPLE:?required}"; do
+    printf '<%s>' "${SAMPLE:0}"
+    SAMPLE=
+  done
+]=])
