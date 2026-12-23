@@ -2532,7 +2532,7 @@ void shell_flow_scalar_origin_open(
                        ? UINT16_MAX
                        : (uint16_t)shell_sair_observation_begin(dep, end);
   *view = (shell_flow_scalar_origin_view_t){
-      .first = first, .end = end, .owner = (uint8_t)owner};
+      .first = first, .end = end, .cursor = first, .owner = (uint8_t)owner};
 }
 
 bool shell_flow_scalar_origin_view_argument(
@@ -2541,13 +2541,21 @@ bool shell_flow_scalar_origin_view_argument(
   const shell_dep_graph_t *dep = index->dep;
   const shell_dep_node_t *node = &dep->nodes[view->owner];
   const shell_dep_cmd_t *cmd = &node->cmd;
-  for (uint32_t j = view->first; j < view->end; ++j) {
+  /* Validated command observations put argv words in lexical token order
+   * before redirection and predicate records. Only a hit advances the
+   * borrowed cursor; a literal or unmodeled word must not hide a later hit. */
+  uint32_t start = view->first;
+  if (view->last_token && token >= view->last_token)
+    start = view->cursor + (token > view->last_token);
+  for (uint32_t j = start; j < view->end; ++j) {
     const shell_sair_operation_t *op = &dep->sair_operations[j];
     if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
         op->value_kind != SHELL_SAIR_VALUE_EXACT ||
         op->source_length != cmd->token_lens[token] ||
         dep->sair_source + op->source_offset != cmd->tokens[token])
       continue;
+    view->cursor = (uint16_t)j;
+    view->last_token = (uint8_t)token;
     *origins = scalar_origin_argument_reads(index, j, node->execution_ordinal);
     return true;
   }

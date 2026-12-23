@@ -746,8 +746,8 @@ shell_flow_scalar_origin_before(const shell_flow_scalar_origin_index_t *index,
  * directory. owner is a command node in the graph borrowed by index. The
  * initialized view must be used with that same immutable index and graph. */
 typedef struct {
-  uint16_t first, end;
-  uint8_t owner;
+  uint16_t first, end, cursor;
+  uint8_t owner, last_token;
 } shell_flow_scalar_origin_view_t;
 
 void shell_flow_scalar_origin_open(
@@ -756,7 +756,9 @@ void shell_flow_scalar_origin_open(
 
 /* Query a lexical non-command token in the view's command. The caller has
  * verified that it contributes one field. False leaves origins untouched
- * (no exact observation); true replaces origins, which may be zero. */
+ * (no exact observation); true replaces origins, which may be zero. The
+ * private cursor advances for in-order queries and restarts for earlier
+ * tokens. Do not share a mutable view across concurrent evaluations. */
 bool shell_flow_scalar_origin_view_argument(
     const shell_flow_scalar_origin_index_t *index,
     shell_flow_scalar_origin_view_t *view, uint32_t token, uint64_t *origins)

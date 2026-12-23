@@ -4004,6 +4004,16 @@ static void scalar_origin_view_order(void) {
   uint64_t mask = UINT64_MAX;
   CHECK(shell_flow_scalar_origin_view_argument(&index, &view, 3, &mask));
   CHECK(mask == last);
+  CHECK(!shell_flow_scalar_origin_view_argument(&index, &view, 2, &mask));
+  CHECK(mask == last);
+  CHECK(shell_flow_scalar_origin_view_argument(&index, &view, 1, &mask));
+  CHECK(mask == first);
+  CHECK(!shell_flow_scalar_origin_view_argument(&index, &view, 2, &mask));
+  CHECK(mask == first);
+  CHECK(shell_flow_scalar_origin_view_argument(&index, &view, 3, &mask));
+  CHECK(mask == last);
+  CHECK(shell_flow_scalar_origin_view_argument(&index, &view, 3, &mask));
+  CHECK(mask == last);
 }
 
 static void command_phase_index(void) {
