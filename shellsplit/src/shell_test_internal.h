@@ -89,6 +89,7 @@ typedef struct shell_test_program {
   uint16_t count, root, word_count;
   bool active, proven_error, uncertain, bracket;
   bool admission_error; /* Source-wide proof, retained across refreshes. */
+  bool clean_options;   /* Same executor assumption on each grammar refresh. */
   /* Optional SAIR-only comparator for operands backed by retained immutable
    * storage. Temporary decoded literals and abstract projections are not
    * included in immutable_words. Ordinary compiled programs leave it NULL. */
@@ -120,7 +121,9 @@ bool shell_test_prepare_value(const char *source, size_t length,
  * final, statically established ] before applying Bash argument-count rules.
  * Failed compilation clears the output and releases its new scratch. */
 bool shell_test_compile(shell_test_value_t *words, size_t count, bool bracket,
-                        shell_test_program_t *program) SHELL_NONNULL(4);
+                        shell_test_program_t *program,
+                        shell_bash_option_domain_t option_domain)
+    SHELL_NONNULL(4);
 /* Refresh a program produced by shell_test_compile in its reserved storage
  * after prepared values change. Call before body snapshots read it; words
  * retain their source-token map. Returns false when a traversal frame or

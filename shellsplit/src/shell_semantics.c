@@ -23,6 +23,7 @@ static SHELL_NONNULL(1) bool arithmetic_has_unsupported_semantics(
 static _Thread_local shell_semantic_variable_observer_t
     semantic_variable_observer;
 static _Thread_local shell_semantic_test_observer_t semantic_test_observer;
+static _Thread_local shell_bash_option_domain_t semantic_option_domain;
 static _Thread_local bool semantic_inventory_truncated;
 static _Thread_local shell_semantic_token_observer_t semantic_token_observer;
 static _Thread_local shell_semantic_read_fd_observer_t
@@ -794,7 +795,7 @@ static SHELL_NONNULL(1, 2) bool semantic_finish_test(
       goto failed;
   shell_test_program_t program;
   if (!shell_test_compile(words, state->test_word_count, state->test.bracket,
-                          &program))
+                          &program, semantic_option_domain))
     goto failed;
   if (state->test.count > 4 && state->test.phase == SHELL_TEST_ERROR &&
       !state->test.alternatives.active)

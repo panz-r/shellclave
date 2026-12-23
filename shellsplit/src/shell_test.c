@@ -495,12 +495,15 @@ static SHELL_NONNULL(1) bool test_compile_abort(shell_test_program_t *program,
 }
 
 bool shell_test_compile(shell_test_value_t *words, size_t count, bool bracket,
-                        shell_test_program_t *program) {
+                        shell_test_program_t *program,
+                        shell_bash_option_domain_t option_domain) {
   size_t mark = shell_source_scratch_mark();
-  *program = (shell_test_program_t){.words = words,
-                                    .word_count = (uint16_t)count,
-                                    .active = true,
-                                    .bracket = bracket};
+  *program = (shell_test_program_t){
+      .words = words,
+      .word_count = (uint16_t)count,
+      .active = true,
+      .bracket = bracket,
+      .clean_options = option_domain == SHELL_BASH_OPTION_CLEAN_DEPENDENCY};
   /* Each term consumes source words once; successful operators add at most
    * one combining node per word. Definite errors propagate without wrapping
    * or replay. Two extra nodes cover terminal and uncertain-result roots. */

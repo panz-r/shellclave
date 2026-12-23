@@ -30749,7 +30749,8 @@ TEST(exact_predicate_comparison_work) {
     b[sizeof(b) - 1] = j == 3 ? 'b' : 'a';
     shell_test_set_value(&words[0], a, sizeof(a));
     shell_test_set_value(&words[2], j == 1 ? a : b, sizeof(b));
-    ASSERT(shell_test_compile(words, 3, false, &program));
+    ASSERT(shell_test_compile(words, 3, false, &program,
+                              SHELL_BASH_OPTION_UNSPECIFIED));
     shell_source_work_limit(j == 3 ? sizeof(a) + 32 : 100);
     unsigned truth =
         shell_test_evaluate(&program, exact_comparison_test_lookup, &program);

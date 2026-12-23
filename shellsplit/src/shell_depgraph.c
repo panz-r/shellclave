@@ -30693,7 +30693,7 @@ static SHELL_NONNULL(1, 3) bool dep_compile_test_program(
     }
   }
   if (shell_test_compile(words, count - 1, dep_token_static_equals(tokens, "["),
-                         program))
+                         program, SHELL_BASH_OPTION_CLEAN_DEPENDENCY))
     return true;
 failed:
   shell_source_scratch_release(mark);
@@ -46775,7 +46775,8 @@ dep_prepare_test_observations(const shell_dep_graph_t *graph,
     words[i].token = first + i;
   }
   shell_test_program_t program;
-  if (prepared && shell_test_compile(words, count, bracket, &program)) {
+  if (prepared && shell_test_compile(words, count, bracket, &program,
+                                     SHELL_BASH_OPTION_CLEAN_DEPENDENCY)) {
     shell_test_observe_comparisons(&program, dep_index_test_comparison,
                                    inventory);
     shell_test_observe_files(&program, dep_index_test_file, inventory);
@@ -56223,10 +56224,12 @@ bool shellsplit_test_stream_inventory_cutoff_contract(void) {
   shell_test_program_t program, other_program;
   if (!shell_test_prepare_value(source + 5, 2, &values[0]) ||
       !shell_test_prepare_value(source + 8, 1, &values[1]) ||
-      !shell_test_compile(values, 2, false, &program) ||
+      !shell_test_compile(values, 2, false, &program,
+                          SHELL_BASH_OPTION_CLEAN_DEPENDENCY) ||
       !shell_test_prepare_value(source + 16, 2, &other_values[0]) ||
       !shell_test_prepare_value(source + 19, 1, &other_values[1]) ||
-      !shell_test_compile(other_values, 2, false, &other_program) ||
+      !shell_test_compile(other_values, 2, false, &other_program,
+                          SHELL_BASH_OPTION_CLEAN_DEPENDENCY) ||
       !dep_record_fd_import_use(s, 0, fd, DEP_FD_ACCESS_WRITE, route) ||
       !dep_record_retained_stream_use(s, DEP_RETAIN_CAPTURE, 0, fd,
                                       DEP_FD_ACCESS_WRITE, 1) ||

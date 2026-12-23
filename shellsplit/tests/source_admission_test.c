@@ -3611,14 +3611,16 @@ static void source_test_program_resource_cutoffs(void) {
     shell_source_limits_t saved = shell_source_limits_save();
     shell_source_work_limit(budget);
     shell_test_program_t program;
-    bool ok = shell_test_compile(NULL, 0, false, &program);
+    bool ok = shell_test_compile(NULL, 0, false, &program,
+                                 SHELL_BASH_OPTION_UNSPECIFIED);
     finished = shell_source_resource_error() == SHELL_OK;
     CHECK(ok == finished);
     if (!finished) {
       CHECK(!program.active && !program.nodes && !program.count);
       CHECK(shell_source_scratch_mark() == mark);
       shell_source_limits_restore(saved);
-      CHECK(shell_test_compile(NULL, 0, false, &program));
+      CHECK(shell_test_compile(NULL, 0, false, &program,
+                               SHELL_BASH_OPTION_UNSPECIFIED));
     }
     CHECK(program.active && program.count == 1 && program.root == 0);
     shell_source_operation_end();
@@ -3709,7 +3711,8 @@ static void source_test_refresh_transactions(void) {
   }
   shell_test_program_t program, fresh;
   unsigned calls = 0;
-  CHECK(shell_test_compile(words, 5, false, &program));
+  CHECK(shell_test_compile(words, 5, false, &program,
+                           SHELL_BASH_OPTION_UNSPECIFIED));
   CHECK(program.proven_error && program.uncertain);
   CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
         SHELL_TEST_ERROR_RESULT);
@@ -3717,7 +3720,8 @@ static void source_test_refresh_transactions(void) {
   CHECK(shell_test_set_value(&words[3], "-a", 2));
   CHECK(shell_test_set_value(&words[4], "q", 1));
   CHECK(shell_test_refresh(&program));
-  CHECK(shell_test_compile(words, 5, false, &fresh));
+  CHECK(shell_test_compile(words, 5, false, &fresh,
+                           SHELL_BASH_OPTION_UNSPECIFIED));
   CHECK(!program.proven_error && !program.uncertain);
   CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
         SHELL_TEST_FALSE);
@@ -3739,7 +3743,8 @@ static void source_test_refresh_transactions(void) {
   SHELL_SOURCE_OPERATION_BEGIN(other_storage, invalid, sizeof invalid - 1);
   for (size_t i = 0; i < 5; ++i)
     CHECK(shell_test_prepare_value(invalid + 5 + i * 2, 1, &words[i]));
-  CHECK(shell_test_compile(words, 5, false, &program));
+  CHECK(shell_test_compile(words, 5, false, &program,
+                           SHELL_BASH_OPTION_UNSPECIFIED));
   shell_test_prove_error(&program);
   CHECK(shell_test_refresh(&program));
   CHECK(program.proven_error);
@@ -3877,7 +3882,8 @@ static void source_test_proof_failures(void) {
   CHECK(shell_test_prepare_value(expression, 2, &values[0]));
   CHECK(shell_test_prepare_value(expression + 3, 1, &values[1]));
   shell_test_program_t program;
-  CHECK(shell_test_compile(values, 2, false, &program));
+  CHECK(shell_test_compile(values, 2, false, &program,
+                           SHELL_BASH_OPTION_UNSPECIFIED));
   shell_source_limits_t saved = shell_source_limits_save();
   shell_source_work_limit(0);
   unsigned calls = 0;
@@ -3901,7 +3907,8 @@ static void source_test_proof_failures(void) {
   for (unsigned i = 0; i < 5; ++i)
     CHECK(shell_test_prepare_value(presence + offsets[i], lengths[i],
                                    &operands[i]));
-  CHECK(shell_test_compile(operands, 5, false, &program));
+  CHECK(shell_test_compile(operands, 5, false, &program,
+                           SHELL_BASH_OPTION_UNSPECIFIED));
   saved = shell_source_limits_save();
   calls = 0;
   CHECK(shell_test_evaluate(&program, source_failed_test_lookup, &calls) ==
@@ -4079,7 +4086,8 @@ static void source_test_observer_failures(void) {
                                      &values[count++]));
     }
     shell_test_program_t program;
-    CHECK(shell_test_compile(values, count, false, &program));
+    CHECK(shell_test_compile(values, count, false, &program,
+                             SHELL_BASH_OPTION_UNSPECIFIED));
     CHECK(program.uncertain == (kind == 5));
     shell_source_limits_t saved = shell_source_limits_save();
     for (unsigned run = 0; run < 3; ++run) {
@@ -5676,14 +5684,16 @@ static void source_test_chart_resource_cutoffs(void) {
     shell_source_limits_t saved = shell_source_limits_save();
     shell_source_work_limit(budget);
     shell_test_program_t program;
-    bool ok = shell_test_compile(values, 5, false, &program);
+    bool ok = shell_test_compile(values, 5, false, &program,
+                                 SHELL_BASH_OPTION_UNSPECIFIED);
     finished = shell_source_resource_error() == SHELL_OK;
     CHECK(ok == finished);
     if (!finished) {
       CHECK(!program.active && !program.nodes && !program.words);
       CHECK(shell_source_scratch_mark() == mark);
       shell_source_limits_restore(saved);
-      CHECK(shell_test_compile(values, 5, false, &program));
+      CHECK(shell_test_compile(values, 5, false, &program,
+                               SHELL_BASH_OPTION_UNSPECIFIED));
     }
     CHECK(program.active && program.uncertain);
     shell_source_workspace_end(&ws);

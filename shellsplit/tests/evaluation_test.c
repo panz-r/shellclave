@@ -7718,7 +7718,8 @@ static void presence_check_test_operator_bytes(void) {
     for (size_t j = 0; j < cases[i].count; j++)
       shell_test_set_value(&values[j], cases[i].words[j], cases[i].lengths[j]);
     shell_test_program_t p = {0};
-    bool ok = shell_test_compile(values, cases[i].count, false, &p) &&
+    bool ok = shell_test_compile(values, cases[i].count, false, &p,
+                                 SHELL_BASH_OPTION_UNSPECIFIED) &&
               shell_test_evaluate(&p, unexpected_test_lookup, &p) ==
                   cases[i].expected;
     shell_source_operation_end();
@@ -7745,7 +7746,8 @@ static void presence_check_prepared_test_values(void) {
         CHECK(shell_test_prepare_value(operands[word], strlen(operands[word]),
                                        &words[word]));
       shell_test_program_t program;
-      CHECK(shell_test_compile(words, count, bracket, &program));
+      CHECK(shell_test_compile(words, count, bracket, &program,
+                               SHELL_BASH_OPTION_UNSPECIFIED));
       /* Captured values can change operator roles as well as string truth.
        * Refresh in reserved storage, preserving global counted dispatch. */
       if (values[value]) {
@@ -7857,8 +7859,10 @@ static void presence_check_projected_test_alternatives(void) {
                                  strlen(values[v]));
         }
         shell_test_program_t abstract, concrete;
-        CHECK(shell_test_compile(abstract_words, count, bracket, &abstract));
-        CHECK(shell_test_compile(concrete_words, count, bracket, &concrete));
+        CHECK(shell_test_compile(abstract_words, count, bracket, &abstract,
+                                 SHELL_BASH_OPTION_UNSPECIFIED));
+        CHECK(shell_test_compile(concrete_words, count, bracket, &concrete,
+                                 SHELL_BASH_OPTION_UNSPECIFIED));
         unsigned result =
             shell_test_evaluate(&concrete, unknown_test_lookup, &concrete);
         if (result & (SHELL_TEST_FALSE | SHELL_TEST_TRUE)) {
@@ -7923,7 +7927,8 @@ static void presence_check_projected_test_alternatives(void) {
   for (unsigned i = 0; i < 6; ++i)
     CHECK(shell_test_prepare_value(source[i], strlen(source[i]), &words[i]));
   shell_test_program_t program;
-  CHECK(!shell_test_compile(words, 6, false, &program));
+  CHECK(!shell_test_compile(words, 6, false, &program,
+                            SHELL_BASH_OPTION_UNSPECIFIED));
   CHECK(shell_source_scratch_exhausted());
   shell_source_workspace_end(&previous);
   shell_source_operation_end();
@@ -8009,13 +8014,15 @@ static void presence_check_chained_group_progress(void) {
         CHECK(shell_test_prepare_value(word, strlen(word), &words[i]));
       }
       shell_test_program_t exact;
-      CHECK(shell_test_compile(words, count, bracket, &exact));
+      CHECK(shell_test_compile(words, count, bracket, &exact,
+                               SHELL_BASH_OPTION_UNSPECIFIED));
       CHECK(exact.count <= count * 2 + 2);
       CHECK(shell_test_evaluate(&exact, unknown_test_lookup, &exact) ==
             SHELL_TEST_ERROR_RESULT);
       CHECK(shell_test_prepare_value("\"$op\"", 5, &words[dynamic]));
       shell_test_program_t captured;
-      CHECK(shell_test_compile(words, count, bracket, &captured));
+      CHECK(shell_test_compile(words, count, bracket, &captured,
+                               SHELL_BASH_OPTION_UNSPECIFIED));
       CHECK(captured.count <= count * 2 + 2);
       shell_test_set_value(&words[dynamic], "=", 1);
       CHECK(shell_test_refresh(&captured));
