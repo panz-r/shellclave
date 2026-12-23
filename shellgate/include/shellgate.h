@@ -480,7 +480,7 @@ typedef enum {
   /* Two represented occurrences anywhere in this graph. Not a claim that
    * they share a feasible runtime path. Exclusive of the keyed join flags. */
   SG_EFFECT_JOIN_SCOPE = 1u << 3,
-  /* DENY_IF or REQUIRE_DISTINCT_FILE_OPERANDS, with two
+  /* DENY_IF or a file-operand pair requirement, with two
    * COMMAND_FILE_OPERAND clauses. Join distinct
    * resolved argv slots of the same invocation in one command census.
    * May be combined with JOIN_FILE to match equal lexical identities. */
@@ -735,6 +735,15 @@ typedef enum {
    * and identities containing parent components, cannot prove compliance.
    * This neither resolves aliases on disk nor verifies effects of a tool. */
   SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS,
+
+  /* Same selectors and JOIN_OPERANDS as REQUIRE_DISTINCT_FILE_OPERANDS,
+   * but first is the requested target and second is its workspace root.
+   * Require a strict lexical descendant, not the root itself. Both paths
+   * are interpreted in the selected command's modeled CWD; a prefix is
+   * not a component match. Unknown paths or parent components do not
+   * establish containment. The command policy must independently restrict
+   * admissible roots. No filesystem or child-scope guarantee. */
+  SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
 
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.

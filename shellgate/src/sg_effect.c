@@ -399,6 +399,11 @@ static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
          (!a.length || !memcmp(a.data, b.data, a.length));
 }
 
+static bool file_operand_pair_requirement(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
+         action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
@@ -558,7 +563,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
             (!r->first.path && !r->second.path));
-  if (r->action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS)
+  if (file_operand_pair_requirement(r->action))
     return r->join == SG_EFFECT_JOIN_OPERANDS && first_operand &&
            second_operand && !r->first.path && !r->second.path &&
            r->first.owner_policy == r->second.owner_policy &&
@@ -666,7 +671,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (rule->action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS)
+  if (file_operand_pair_requirement(rule->action))
     return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER)
@@ -1081,6 +1086,18 @@ static SHELL_NONNULL(1, 3) void resolve_file_key(const shell_dep_graph_t *graph,
   key->has_parent_component = identity.has_parent_component;
 }
 
+/* Both operands are normalized absolute paths without parent components.
+ * The filesystem is not consulted. The canonical slash root has no next
+ * separator to check. */
+static SHELL_NONNULL(1, 3) bool path_in_lexical_tree(const char *path,
+                                                     size_t length,
+                                                     const char *root,
+                                                     size_t root_length) {
+  return length >= root_length && !memcmp(path, root, root_length) &&
+         (length == root_length || root_length == 1 ||
+          path[root_length] == '/');
+}
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     test_file_identity(const char *path, size_t length, bool parent,
                        const sg_effect_clause_t *c) {
@@ -1090,9 +1107,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (mode != SG_EFFECT_PATH_EXACT) {
     if (parent)
       return FACT_UNKNOWN;
-    size_t root = c->path_length;
-    bool inside = length >= root && !memcmp(path, c->path, root) &&
-                  (length == root || root == 1 || path[root] == '/');
+    bool inside = path_in_lexical_tree(path, length, c->path, c->path_length);
     return inside == (mode == SG_EFFECT_PATH_IN_TREE) ? FACT_YES : FACT_NO;
   }
   return length == c->path_length && !memcmp(path, c->path, length) ? FACT_YES
@@ -3258,7 +3273,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
  * proved different one. Both models have one command subject, but their
  * independently declared shapes still have to supply the two fields. */
 static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
-    distinct_file_operand_violation(const shell_dep_graph_t *graph,
+    file_operand_relation_violation(const shell_dep_graph_t *graph,
                                     const sg_effect_rule_t *rule,
                                     const effect_fact_t *first,
                                     const effect_fact_t *second,
@@ -3271,11 +3286,19 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
     } else {
       effect_file_key_t a, b;
       a.length = b.length = FILE_KEY_UNREAD;
-      fact_truth_t same =
-          join_test(graph, SG_EFFECT_JOIN_FILE, first, second, &a, &b);
-      if (same != FACT_UNKNOWN && !a.has_parent_component &&
-          !b.has_parent_component)
-        proof = same == FACT_YES ? FACT_NO : FACT_YES;
+      resolve_file_key(graph, first->document, &a);
+      resolve_file_key(graph, second->document, &b);
+      if (a.length != FILE_KEY_UNKNOWN && b.length != FILE_KEY_UNKNOWN &&
+          !a.has_parent_component && !b.has_parent_component) {
+        bool acceptable =
+            rule->action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT
+                ? a.length > b.length &&
+                      path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length)
+                : !equal_operand_bytes(
+                      (sg_effect_operand_bytes_t){a.bytes, a.length},
+                      (sg_effect_operand_bytes_t){b.bytes, b.length});
+        proof = acceptable ? FACT_YES : FACT_NO;
+      }
     }
   }
   if (proof == FACT_YES)
@@ -3295,7 +3318,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                       bool *decided, command_subject_index_t *subjects) {
   operand_storage_t first, second;
   sg_error_t error = SG_OK;
-  bool require = step->rule.action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS;
+  bool require = file_operand_pair_requirement(step->rule.action);
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -3316,7 +3339,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (error != SG_OK)
       return error;
     if (require) {
-      fact_truth_t violation = distinct_file_operand_violation(
+      fact_truth_t violation = file_operand_relation_violation(
           graph, &step->rule, &a, projected ? &b : NULL, subjects, &error);
       if (error != SG_OK)
         return error;
