@@ -9132,6 +9132,7 @@ static void test_output_open_cleanup(void) {
   add_command_pattern(commands, ":");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "exec /app/worker");
+  add_command_pattern(commands, "verify_path *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *clean = command_policy("clear_token *");
   const sg_effect_operand_model_t cleanup = {.shape_policy = clean,
@@ -9447,6 +9448,68 @@ static void test_output_open_cleanup(void) {
                     ": &>scratch; clear_token scratch; : >./scratch 1>&-; "
                     "clear_token scratch",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  st_policy_t *verify = command_policy("verify_path *");
+  const sg_effect_operand_model_t verifier = {.shape_policy = verify,
+                                              .command =
+                                                  OPERAND_TEXT("verify_path"),
+                                              .argument = 1};
+  sg_effect_rule_t joint[] = {inferred, inferred, inferred};
+  joint[0].id = 4841;
+  joint[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  joint[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  joint[0].join = 0;
+  joint[0].second = (sg_effect_clause_t){0};
+  joint[0].max_attempts = 1;
+  joint[1].id = 4842;
+  joint[1].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  joint[1].second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                         .owner_policy = verify,
+                                         .operand_model = &verifier};
+  CHECK(sg_gate_set_effect_rules(gate, joint, 3) == SG_OK);
+  check_with_limits(
+      gate, "verify_path scratch && { : &>scratch; clear_token scratch; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "verify_path scratch && { : >scratch >./scratch; clear_token scratch; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY_ESCALATE, 4841);
+  check_with_limits(gate, "verify_path scratch && : &>scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  check_with_limits(gate, ": &>scratch; clear_token scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4842);
+  CHECK(sg_gate_set_effect_rules(gate, &inferred, 1) == SG_OK);
+  st_policy_free(verify);
+
+  char owned_path[] = "/project/scratch";
+  char repeated_path[] = "/project/scratch";
+  sg_effect_rule_t copied[] = {inferred, rule};
+  copied[0].id = 4843;
+  copied[0].first.path = owned_path;
+  copied[1].first.path = owned_path;
+  copied[1].second.path = repeated_path;
+  copied[1].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, copied, 2) == SG_OK);
+  owned_path[1] = 'x';
+  repeated_path[1] = 'y';
+  check_with_limits(gate, ": >scratch; clear_token scratch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >scratch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY_ESCALATE, 4821);
+  CHECK(sg_gate_set_effect_rules(gate, &inferred, 1) == SG_OK);
+
+  CHECK(shell_dep_graph_parse(stale, sizeof stale - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.output_opens_captured);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &unproved_capture) == SG_OK);
+  CHECK(unproved_capture.status == SG_EFFECT_UNKNOWN &&
+        unproved_capture.rule_id == 4821 &&
+        unproved_capture.first_edge == UINT32_MAX);
+  check_with_limits(gate, "emit row >scratch & clear_token scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
+  check_with_limits(gate, "emit row >other & clear_token scratch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
