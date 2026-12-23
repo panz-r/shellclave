@@ -25,3 +25,14 @@ check_fields("<--><-data><tail>" [=[fields='-- -data'; printf '<%s>' $fields tai
 check_fields("<-- -data><tail>" [=[fields='-- -data'; printf '<%s>' "$fields" tail]=])
 check_fields("<--><-data><tail>" [=[fields=; printf '<%s>' -- $fields -data tail]=])
 check_fields("<--><><-data><tail>" [=[fields=; printf '<%s>' -- "$fields" -data tail]=])
+
+# A tail starts in argv, not at a lexical index. Verify that a split
+# word crosses that boundary and that a later empty unquoted word vanishes.
+check_fields("<right><last>" [=[
+  pair='left right'; erase=; set -- -- $pair $erase last
+  shift 2; printf '<%s>' "$@"
+]=])
+check_fields("<literal><pre:fixture><>" [=[
+  label=fixture; erase=; set -- -- "$erase" literal "pre:${label}" ""
+  shift 2; printf '<%s>' "$@"
+]=])

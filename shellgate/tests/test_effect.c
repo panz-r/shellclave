@@ -13755,6 +13755,10 @@ resolve_origin_fixture(const shell_expand_word_request_t *request,
   if (n == sizeof("--message=\"${PRIVATE_LABEL}\"") - 1u &&
       !memcmp(word, "--message=\"${PRIVATE_LABEL}\"", n))
     *argv = "17:--message=fixture,";
+  if (n == sizeof("$ERASE") - 1u && !memcmp(word, "$ERASE", n))
+    *argv = "";
+  if (n == sizeof("$PAIR") - 1u && !memcmp(word, "$PAIR", n))
+    *argv = "4:left,5:right,";
   *length = strlen(*argv);
   return SHELL_EXPAND_RESOLVED;
 }
@@ -14905,6 +14909,42 @@ static void test_declared_argument_origin_tail(void) {
   check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_UNKNOWN, 4912);
   check_source_fields(gate, "origin_fixture -- ''", buffer, bytes,
                       SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "origin_fixture -- $ERASE literal $ERASE", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "origin_fixture -- $ERASE", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, 4912);
+  check_source_fields(gate, "origin_fixture -- $PAIR", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, 4912);
+  model.argument = 3; /* Start within a token contributing two fields. */
+  CHECK(sg_gate_set_effect_rules(gate, &literal, 1) == SG_OK);
+  check_source_fields(gate, "origin_fixture -- $PAIR end", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, 4912);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "origin_fixture -- $PAIR \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
+  sg_effect_operand_model_t invalid_model = model;
+  sg_effect_rule_t invalid = rule;
+  invalid.first.operand_model = &invalid_model;
+  invalid_model.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid_model.from_end = false;
+  invalid_model.operand_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--label=");
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid_model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  invalid.first.protected_parameter = "not-a-name";
+  invalid.first.protected_parameter_length = sizeof("not-a-name") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_source_fields(gate, "origin_fixture -- $PAIR \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
+  model.argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "false && origin_fixture -- first \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "false || origin_fixture -- first \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(commands);
