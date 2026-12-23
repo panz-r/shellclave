@@ -925,6 +925,19 @@ uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
                                           const uint8_t *labels, uint8_t limit)
     SHELL_NONNULL(1, 2, 4, 5);
 
+/* Sparse observation layout as sparse_label_attempt_limit. Return the
+ * observation index whose label can reach a modeled exit without a matching
+ * stop, or NO_POINT. stop is a point_count-byte array (zero is no stop).
+ * Nonzero observation and stop labels are in 1..label_count. Exits and
+ * schedule refer to the unchanged graph and the intended forward closure.
+ * Supply its reverse graph when cyclic; reverse is unused and may be NULL
+ * for an acyclic schedule. A matching stop cuts at its own point. */
+uint16_t shell_flow_sparse_label_exit_bypass(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint8_t *stop,
+    uint8_t label_count) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full

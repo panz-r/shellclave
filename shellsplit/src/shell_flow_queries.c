@@ -1475,12 +1475,29 @@ static SHELL_NONNULL(2, 4) void flow_exit_planes(
   }
 }
 
-uint16_t shell_flow_label_exit_bypass_ordered(
-    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
-    const shell_flow_point_set_t *exits, const uint8_t *observe,
-    const uint8_t *stop, uint8_t label_count) {
+/* Sparse observations share the existing reverse label transfer. Return
+ * the crossing slot so callers can distinguish effects at the same point. */
+static inline SHELL_NONNULL(1) uint16_t
+    flow_matching_observation(const uint8_t *observe, const uint16_t *offsets,
+                              uint16_t point, uint64_t routes, unsigned base) {
+  if (!routes)
+    return SHELL_FLOW_NO_POINT;
+  flow_observation_range_t span = flow_observation_range(offsets, point);
+  for (uint16_t j = span.first; j < span.end; ++j)
+    if (routes & shell_flow_label_bit(observe[j], base))
+      return j;
+  return SHELL_FLOW_NO_POINT;
+}
+
+static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    flow_label_exit_ordered(const shell_flow_graph_t *graph,
+                            const shell_flow_order_t *order,
+                            const shell_flow_point_set_t *exits,
+                            const uint8_t *observe, const uint8_t *stop,
+                            uint8_t label_count, const uint16_t *offsets) {
   uint64_t planes[FLOW_EXIT_PLANES];
-  flow_exit_planes(graph->point_count, observe, label_count, planes);
+  flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
+                   observe, label_count, planes);
   for (unsigned base = 1; base <= label_count; base += 64u) {
     uint64_t exits_mask = planes[(base - 1u) / 64u];
     if (!exits_mask)
@@ -1497,23 +1514,37 @@ uint16_t shell_flow_label_exit_bypass_ordered(
           routes |= before[next.points[e]];
       }
       routes &= ~shell_flow_label_bit(stop[id], base);
-      if (routes & shell_flow_label_bit(observe[id], base))
-        return id;
+      uint16_t witness =
+          flow_matching_observation(observe, offsets, id, routes, base);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
       before[id] = routes;
     }
   }
   return SHELL_FLOW_NO_POINT;
 }
 
+uint16_t shell_flow_label_exit_bypass_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_point_set_t *exits, const uint8_t *observe,
+    const uint8_t *stop, uint8_t label_count) {
+  return flow_label_exit_ordered(graph, order, exits, observe, stop,
+                                 label_count, NULL);
+}
+
 /* A scheduled reverse walk excludes predecessors outside the original
  * forward closure. Without a component index all graph points participate. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
-    const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
-    const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
-    const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
+static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t
+    flow_label_exit_worklist(const shell_flow_graph_t *graph,
+                             const shell_flow_reverse_t *reverse,
+                             const shell_flow_components_t *index,
+                             const shell_flow_point_set_t *exits,
+                             const uint8_t *observe, const uint8_t *stop,
+                             uint8_t label_count, const uint16_t *offsets) {
   uint16_t n = graph->point_count;
   uint64_t planes[FLOW_EXIT_PLANES];
-  flow_exit_planes(graph->point_count, observe, label_count, planes);
+  flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
+                   observe, label_count, planes);
   for (unsigned base = 1; base <= label_count; base += 64u) {
     uint64_t exits_mask = planes[(base - 1u) / 64u];
     if (!exits_mask)
@@ -1541,8 +1572,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
     uint16_t id;
     while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
       uint64_t routes = state[id];
-      if (routes & shell_flow_label_bit(observe[id], base))
-        return id;
+      uint16_t witness =
+          flow_matching_observation(observe, offsets, id, routes, base);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
       shell_flow_adjacency_t pred = shell_flow_incoming(reverse, id);
       for (uint16_t e = 0; e < pred.count; ++e) {
         uint16_t from = pred.points[e];
@@ -1567,7 +1600,7 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       const uint8_t *stop,
                                       uint8_t label_count) {
   return flow_label_exit_worklist(graph, reverse, NULL, exits, observe, stop,
-                                  label_count);
+                                  label_count, NULL);
 }
 
 uint16_t shell_flow_label_exit_bypass_components(
@@ -1575,7 +1608,20 @@ uint16_t shell_flow_label_exit_bypass_components(
     const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
     const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
   return flow_label_exit_worklist(graph, reverse, index, exits, observe, stop,
-                                  label_count);
+                                  label_count, NULL);
+}
+
+uint16_t shell_flow_sparse_label_exit_bypass(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint8_t *stop,
+    uint8_t label_count) {
+  return schedule->acyclic
+             ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
+                                       stop, label_count, offsets)
+             : flow_label_exit_worklist(graph, reverse, &schedule->components,
+                                        exits, observe, stop, label_count,
+                                        offsets);
 }
 
 static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
