@@ -1173,6 +1173,19 @@ static SHELL_NONNULL(1, 3) bool path_in_lexical_tree(const char *path,
           path[root_length] == '/');
 }
 
+/* Both tree bounds are lexical. A parent component is not safe to
+ * collapse without filesystem identity evidence. */
+static SHELL_NONNULL(1, 4) fact_truth_t
+    file_tree_membership(const char *path, size_t length, bool parent,
+                         const char *root, size_t root_length, bool strict) {
+  if (length == FILE_KEY_UNKNOWN || parent)
+    return FACT_UNKNOWN;
+  return (!strict || length > root_length) &&
+                 path_in_lexical_tree(path, length, root, root_length)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     test_file_identity(const char *path, size_t length, bool parent,
                        const sg_effect_clause_t *c) {
@@ -1180,10 +1193,11 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     return FACT_UNKNOWN;
   sg_effect_path_match_t mode = scope_path_match(c);
   if (mode != SG_EFFECT_PATH_EXACT) {
-    if (parent)
-      return FACT_UNKNOWN;
-    bool inside = path_in_lexical_tree(path, length, c->path, c->path_length);
-    return inside == (mode == SG_EFFECT_PATH_IN_TREE) ? FACT_YES : FACT_NO;
+    fact_truth_t inside = file_tree_membership(path, length, parent, c->path,
+                                               c->path_length, false);
+    if (inside == FACT_UNKNOWN || mode == SG_EFFECT_PATH_IN_TREE)
+      return inside;
+    return inside == FACT_YES ? FACT_NO : FACT_YES;
   }
   return length == c->path_length && !memcmp(path, c->path, length) ? FACT_YES
                                                                     : FACT_NO;
@@ -2859,6 +2873,18 @@ static SHELL_NONNULL(1,
                             length - first->record_length);
 }
 
+/* Netargv framing can carry binary data, but a pathname cannot. */
+static SHELL_NONNULL(1, 2, 3) bool path_field_document(
+    const shell_dep_cmd_t *cmd, const shell_netstring_view_t *field,
+    shell_dep_doc_t *doc) {
+  if (!field->payload_length ||
+      memchr(field->payload, 0, field->payload_length))
+    return false;
+  *doc = operand_file_document(cmd, (const char *)field->payload,
+                               (uint32_t)field->payload_length);
+  return true;
+}
+
 /* Read one requested path (YES), an unproved field (UNKNOWN), or exhaustion
  * (NO). The yielded document borrows the exact operand bytes. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -2870,29 +2896,30 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     return FACT_NO;
   shell_netstring_view_t field = tail->field;
   tail->field.record = NULL;
-  /* Valid argv framing can carry binary data, but a pathname cannot. */
-  if (!field.payload_length || memchr(field.payload, 0, field.payload_length))
-    return FACT_UNKNOWN;
-  *doc = operand_file_document(cmd, (const char *)field.payload,
-                               (uint32_t)field.payload_length);
-  return FACT_YES;
+  return path_field_document(cmd, &field, doc) ? FACT_YES : FACT_UNKNOWN;
 }
 
 /* Keep scanning after an unknown to detect a definite outside request. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    requested_roots_test(const shell_dep_graph_t *graph,
-                         const shell_dep_cmd_t *cmd,
-                         const sg_effect_clause_t *clause,
-                         const shell_netstring_view_t *first, size_t length) {
+    path_tail_tree_test(const shell_dep_graph_t *graph,
+                        const shell_dep_cmd_t *cmd, const char *root,
+                        const shell_netstring_view_t *first, size_t length,
+                        size_t root_length, bool strict) {
   path_tail_t tail;
   path_tail_init(&tail, first, length);
   fact_truth_t all = FACT_YES;
   shell_dep_doc_t doc;
   fact_truth_t field;
   while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
-    fact_truth_t inside = field == FACT_YES
-                              ? cached_path_test(graph, &doc, clause, NULL)
-                              : FACT_UNKNOWN;
+    fact_truth_t inside = FACT_UNKNOWN;
+    if (field == FACT_YES) {
+      effect_file_key_t path;
+      path.length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, &doc, &path);
+      inside = file_tree_membership(path.bytes, path.length,
+                                    path.has_parent_component, root,
+                                    root_length, strict);
+    }
     if (inside == FACT_NO)
       return FACT_NO;
     if (inside == FACT_UNKNOWN)
@@ -2966,8 +2993,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       if (clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
         proof = explicit_setting_test(clause, field.record, tail);
       else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
-        proof = requested_roots_test(subjects->graph, &node->cmd, clause,
-                                     &field, tail);
+        proof = path_tail_tree_test(subjects->graph, &node->cmd, clause->path,
+                                    &field, tail, clause->path_length, false);
       else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
