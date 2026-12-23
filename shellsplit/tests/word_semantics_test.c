@@ -60,6 +60,34 @@ static bool semantics_capture_decoded_byte(unsigned char byte, size_t offset,
     }                                                                          \
   } while (0)
 
+typedef struct {
+  const char *names[3];
+  size_t lengths[3], count;
+} quoted_visit_log_t;
+
+static void collect_quoted_visit(const char *text, size_t length, void *ctx) {
+  quoted_visit_log_t *log = ctx;
+  CHECK(log->count < 3u);
+  log->names[log->count] = text;
+  log->lengths[log->count++] = length;
+}
+
+static void semantics_test_quoted_reference_visitor(void) {
+  const char valid[] = "tag\"${SECOND}:$FIRST:${SECOND}\"";
+  quoted_visit_log_t log = {0};
+  CHECK(shell_word_visit_quoted_references(valid, sizeof valid - 1u,
+                                           collect_quoted_visit, &log));
+  CHECK(log.count == 3 && log.lengths[0] == 6 && log.lengths[1] == 5 &&
+        log.lengths[2] == 6);
+  CHECK(!memcmp(log.names[0], "SECOND", 6) &&
+        !memcmp(log.names[1], "FIRST", 5) &&
+        !memcmp(log.names[2], "SECOND", 6));
+  const char invalid[] = "\"$FIRST\"$SECOND";
+  log.count = 0;
+  CHECK(!shell_word_visit_quoted_references(invalid, sizeof invalid - 1u,
+                                            collect_quoted_visit, &log));
+}
+
 static void semantics_test_quoted_scalar_provenance(void) {
   static const struct {
     const char *word;
@@ -7005,6 +7033,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_abstraction_expansion();
   semantics_test_word_fragments();
   semantics_test_quoted_scalar_provenance();
+  semantics_test_quoted_reference_visitor();
   semantics_test_composite_path_classification();
   semantics_test_composite_escaped_quote_value();
   semantics_test_mixed_quote_fragment_expansion();

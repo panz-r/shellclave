@@ -109,11 +109,6 @@ bool shell_word_quoted_named_parameter(const char *text, size_t length,
                                        const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);
 
-/* Does an isolated parser argument contain a directly quoted reference
- * to the supplied ordinary scalar name? Literal affixes and concatenated
- * quotes can surround it. Every dynamic fragment must be an ordinary
- * double-quoted named reference. No-match does not prove independence.
- * Text and name are immutable spans; no binding or value is evaluated. */
 enum { SHELL_WORD_REFERENCE_SLOTS = 8 };
 typedef struct {
   uint16_t offset, length;
@@ -137,6 +132,23 @@ shell_word_collect_quoted_references(const char *text, size_t length,
                                      shell_word_reference_set_t *out)
     SHELL_NONNULL(1, 3);
 
+typedef void (*shell_word_named_reference_visitor_t)(const char *name,
+                                                     size_t length,
+                                                     void *context);
+/* Produce borrowed ordinary scalar name spans in fragment order. Repeated
+ * references are preserved. Visitor output is provisional until the whole
+ * isolated word passes; false invalidates all its output. No re-expansion
+ * or runtime value is needed. Context is passed through unchanged. */
+bool shell_word_visit_quoted_references(
+    const char *text, size_t length,
+    shell_word_named_reference_visitor_t visitor, void *context)
+    SHELL_NONNULL(1, 3);
+
+/* Does an isolated parser argument contain a directly quoted reference
+ * to the supplied ordinary scalar name? Literal affixes and concatenated
+ * quotes can surround it. Every dynamic fragment must be an ordinary
+ * double-quoted named reference. No-match does not prove independence.
+ * Text and name are immutable spans; no binding or value is evaluated. */
 bool shell_word_quoted_scalar_uses(const char *text, size_t length,
                                    const char *name, size_t name_length)
     SHELL_NONNULL(1, 3);

@@ -229,11 +229,8 @@ bool shell_word_quoted_named_parameter(const char *text, size_t length,
          named_parameter_fragment(text + 1, length - 2, name, name_length);
 }
 
-typedef void (*named_reference_visitor_t)(const char *name, size_t length,
-                                          void *context);
-
 typedef struct {
-  named_reference_visitor_t visit;
+  shell_word_named_reference_visitor_t visit;
   void *context;
   bool unproved;
 } named_reference_scan_t;
@@ -259,9 +256,9 @@ static SHELL_NONNULL(1, 4) void visit_origin_fragment(const char *word,
 }
 
 /* Partial visitor output is not evidence unless the complete word passes. */
-static SHELL_NONNULL(1, 3) bool visit_origin_references(
-    const char *text, size_t length, named_reference_visitor_t visitor,
-    void *context) {
+bool shell_word_visit_quoted_references(
+    const char *text, size_t length,
+    shell_word_named_reference_visitor_t visitor, void *context) {
   named_reference_scan_t scan = {visitor, context, false};
   return shell_builtin_visit_origin_word(text, length, origin_ignore_literal,
                                          visit_origin_fragment, &scan) &&
@@ -285,8 +282,8 @@ static SHELL_NONNULL(1, 3) void match_origin_reference(const char *name,
 bool shell_word_quoted_scalar_uses(const char *text, size_t length,
                                    const char *name, size_t name_length) {
   named_reference_match_t match = {name, name_length, false};
-  return visit_origin_references(text, length, match_origin_reference,
-                                 &match) &&
+  return shell_word_visit_quoted_references(text, length,
+                                            match_origin_reference, &match) &&
          match.matched;
 }
 
@@ -322,8 +319,8 @@ shell_word_collect_quoted_references(const char *text, size_t length,
                                      shell_word_reference_set_t *out) {
   out->count = 0;
   reference_collection_t collect = {text, out, false};
-  if (!visit_origin_references(text, length, collect_origin_reference,
-                               &collect))
+  if (!shell_word_visit_quoted_references(text, length,
+                                          collect_origin_reference, &collect))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;
