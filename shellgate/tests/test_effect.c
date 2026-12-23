@@ -14636,6 +14636,63 @@ static void test_declared_setting_environment_fallback(void) {
         SG_VERDICT_DENY, 60120);
   check(gate, "PRIMARY=on verify_layered peer --verify= --verify=on",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on verify_layered peer --config=local",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on verify_layered peer -- --verify=on",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on command -- verify_layered peer", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60120);
+  check(gate, "PRIMARY=on verify_layered peer \"$option\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60120);
+  field_resolution_t fields = {.argv = ""};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, "PRIMARY=on verify_layered peer $fields", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = "12:--verify=off,";
+  check_source_fields(gate, "PRIMARY=on verify_layered peer $fields", buffer,
+                      bytes, SG_EFFECT_MATCH, 60120);
+  fields.argv = "14:--config=local,";
+  check_source_fields(gate, "PRIMARY=on verify_layered peer $fields", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 60120);
+  free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "export PRIMARY=on && verify_layered peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export PRIMARY=off && verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate, "unset -v PRIMARY && export FALLBACK=on && verify_layered peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export FALLBACK=on && verify_layered peer", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate, "export PRIMARY=off FALLBACK=on && PRIMARY='' verify_layered peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export PRIMARY=on FALLBACK=on && PRIMARY=$value verify_layered peer",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate, "export PRIMARY=on FALLBACK=on && PRIMARY+=x verify_layered peer",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate, "false && PRIMARY=off verify_layered peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export PRIMARY=on <fixture || verify_layered peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate,
+                    "if probe; then export PRIMARY=on; else export "
+                    "PRIMARY=o'n'; fi && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export PRIMARY=on; else export "
+                    "PRIMARY=off; fi && verify_layered peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);
