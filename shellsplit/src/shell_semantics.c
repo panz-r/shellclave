@@ -2060,7 +2060,8 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
                                   shell_semantic_variable_observer_t variable,
                                   shell_semantic_test_observer_t test,
                                   void *context,
-                                  const shell_parse_result_t *case_parse) {
+                                  const shell_parse_result_t *case_parse,
+                                  shell_bash_option_domain_t option_domain) {
   shell_semantic_token_observer_t previous = semantic_token_observer;
   shell_semantic_read_fd_observer_t previous_read = semantic_read_fd_observer;
   shell_semantic_process_observer_t previous_process =
@@ -2068,6 +2069,7 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
   shell_semantic_variable_observer_t previous_variable =
       semantic_variable_observer;
   shell_semantic_test_observer_t previous_test = semantic_test_observer;
+  shell_bash_option_domain_t previous_domain = semantic_option_domain;
   bool previous_truncated = semantic_inventory_truncated;
   void *previous_context = semantic_token_context;
   semantic_token_observer = observer;
@@ -2075,6 +2077,7 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
   semantic_process_observer = process;
   semantic_variable_observer = variable;
   semantic_test_observer = test;
+  semantic_option_domain = option_domain;
   semantic_inventory_truncated = false;
   semantic_token_context = context;
   semantic_scan_result_t scan =
@@ -2095,6 +2098,7 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
   semantic_process_observer = previous_process;
   semantic_variable_observer = previous_variable;
   semantic_test_observer = previous_test;
+  semantic_option_domain = previous_domain;
   semantic_inventory_truncated = previous_truncated;
   semantic_token_context = previous_context;
   return result;

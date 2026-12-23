@@ -34310,7 +34310,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       cmd, cmd_len, dep_record_redirect_fd_observations,
       dep_record_read_fd_observations, dep_note_nonempty_process_substitution,
       observable->tests ? dep_observe_presence : NULL,
-      observable->tests ? dep_index_test_program : NULL, observable, fast);
+      observable->tests ? dep_index_test_program : NULL, observable, fast,
+      SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
   /* Discard partial graph state even if the allocation failed before
    * semantic inspection began. */
   if (shell_source_allocation_failed())

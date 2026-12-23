@@ -2218,7 +2218,8 @@ static bool source_inspected_unsupported_semantics(const char *source,
   return shell_tokenizer_inspect_semantics(
              source, length, source_ignore_semantic_token,
              source_ignore_semantic_read, source_ignore_semantic_process, NULL,
-             NULL, &context, NULL) == SHELL_SEMANTIC_UNSUPPORTED;
+             NULL, &context, NULL,
+             SHELL_BASH_OPTION_UNSPECIFIED) == SHELL_SEMANTIC_UNSUPPORTED;
 }
 
 static void source_parse(const char *source) {
@@ -5351,7 +5352,8 @@ static void source_semantic_test_transactions(void) {
     shell_semantic_result_t result = shell_tokenizer_inspect_semantics(
         source, sizeof source - 1, source_ignore_semantic_token,
         source_ignore_semantic_read, source_ignore_semantic_process, NULL,
-        source_count_semantic_test, &observed, NULL);
+        source_count_semantic_test, &observed, NULL,
+        SHELL_BASH_OPTION_UNSPECIFIED);
     finished = result == SHELL_SEMANTIC_OK;
     if (!finished && !observed)
       CHECK(shell_source_scratch_mark() == mark);
@@ -5384,7 +5386,7 @@ static void source_semantic_resource_cutoffs(void) {
           shell_semantic_result_t result = shell_tokenizer_inspect_semantics(
               source, length, source_ignore_semantic_token,
               source_ignore_semantic_read, source_ignore_semantic_process, NULL,
-              NULL, &context, NULL);
+              NULL, &context, NULL, SHELL_BASH_OPTION_UNSPECIFIED);
           finished = shell_source_resource_error() == SHELL_OK;
           CHECK(result ==
                 (finished ? SHELL_SEMANTIC_OK : SHELL_SEMANTIC_TRUNCATED));

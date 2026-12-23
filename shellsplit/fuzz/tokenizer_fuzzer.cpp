@@ -321,7 +321,7 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
     shell_semantic_result_t inspected = shell_tokenizer_inspect_semantics(
         input, length, tokenizer_observe_semantic_token,
         tokenizer_observe_read_fd, tokenizer_observe_process, nullptr, nullptr,
-        &source_only, nullptr);
+        &source_only, nullptr, SHELL_BASH_OPTION_UNSPECIFIED);
     definitely_unsupported = inspected == SHELL_SEMANTIC_UNSUPPORTED ||
                              inspected == SHELL_SEMANTIC_UNMODELED;
     graph_unsupported = definitely_unsupported;
@@ -335,7 +335,7 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
         inspected = shell_tokenizer_inspect_semantics(
             input, length, tokenizer_observe_semantic_token,
             tokenizer_observe_read_fd, tokenizer_observe_process, nullptr,
-            nullptr, &source_only, &fast);
+            nullptr, &source_only, &fast, SHELL_BASH_OPTION_UNSPECIFIED);
         unmodeled = inspected == SHELL_SEMANTIC_UNMODELED;
         graph_unsupported =
             unmodeled || inspected == SHELL_SEMANTIC_UNSUPPORTED;

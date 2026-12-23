@@ -1,6 +1,7 @@
 #ifndef SHELL_SEMANTICS_INTERNAL_H
 #define SHELL_SEMANTICS_INTERNAL_H
 
+#include "shell_bash_options_internal.h"
 #include "shell_tokenizer_full.h"
 
 struct shell_test_program;
@@ -114,7 +115,8 @@ typedef void (*shell_semantic_test_observer_t)(
  * scratch exhaustion and scratch exhaustion before inventory truncation.
  * Exhaustion can stop the scan before it reaches an unsupported operation.
  * case_parse, when non-NULL, is unchanged metadata for this source and
- * enables case semantics. Its structural records must cover every case. */
+ * enables case semantics. Its structural records must cover every case.
+ * option_domain supplies the known state of named options to observed tests. */
 shell_semantic_result_t shell_tokenizer_inspect_semantics(
     const char *input, size_t input_length,
     shell_semantic_token_observer_t observer,
@@ -122,7 +124,8 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics(
     shell_semantic_process_observer_t process,
     shell_semantic_variable_observer_t variable,
     shell_semantic_test_observer_t test, void *context,
-    const shell_parse_result_t *case_parse) SHELL_NONNULL(1, 3, 4, 5, 8);
+    const shell_parse_result_t *case_parse,
+    shell_bash_option_domain_t option_domain) SHELL_NONNULL(1, 3, 4, 5, 8);
 
 /* Inspect an already-delimited arithmetic body for array semantics. This
  * conservative query also returns true for unsupported operations in nested

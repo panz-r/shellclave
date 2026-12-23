@@ -7234,8 +7234,8 @@ static void presence_check_observation_roles(void) {
                 presence_current, length, presence_observe_token,
                 presence_observe_read, presence_observe_process,
                 observers & 1 ? presence_observe_name : NULL,
-                observers & 2 ? presence_observe_test : NULL, &observed,
-                NULL) == SHELL_SEMANTIC_OK);
+                observers & 2 ? presence_observe_test : NULL, &observed, NULL,
+                SHELL_BASH_OPTION_UNSPECIFIED) == SHELL_SEMANTIC_OK);
       CHECK(!shell_source_scratch_exhausted());
       CHECK(observed.queries == (observers & 1 ? cases[i].queries : 0));
       CHECK(observed.programs == (observers & 2 ? cases[i].programs : 0));
@@ -7271,7 +7271,8 @@ static void presence_check_inspection_outcomes(void) {
             source, length, presence_observe_token, presence_observe_read,
             presence_observe_process,
             observers & 1 ? presence_observe_name : NULL,
-            observers & 2 ? presence_observe_test : NULL, &observed, NULL);
+            observers & 2 ? presence_observe_test : NULL, &observed, NULL,
+            SHELL_BASH_OPTION_UNSPECIFIED);
         CHECK(result == (observers && exhaust ? SHELL_SEMANTIC_EWORKSPACE
                          : unsupported        ? SHELL_SEMANTIC_UNSUPPORTED
                          : observers          ? SHELL_SEMANTIC_TRUNCATED
@@ -7298,8 +7299,8 @@ static void presence_check_inspection_outcomes(void) {
               presence_current, length, presence_observe_token,
               presence_observe_read, presence_observe_process,
               observers & 1 ? presence_observe_name : NULL,
-              observers & 2 ? presence_observe_test : NULL, &observed,
-              NULL) == SHELL_SEMANTIC_EWORKSPACE);
+              observers & 2 ? presence_observe_test : NULL, &observed, NULL,
+              SHELL_BASH_OPTION_UNSPECIFIED) == SHELL_SEMANTIC_EWORKSPACE);
     CHECK(!observed.queries && !observed.programs);
     shell_source_workspace_end(&previous);
     shell_source_operation_end();

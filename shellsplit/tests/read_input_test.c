@@ -2737,7 +2737,8 @@ static void semantic_process_inventory(void) {
     CHECK(shell_tokenizer_inspect_semantics(
               current_source, strlen(current_source), observe_process_token,
               observe_process_read, observe_process_expansion, NULL, NULL,
-              &census, NULL) == SHELL_SEMANTIC_OK);
+              &census, NULL,
+              SHELL_BASH_OPTION_UNSPECIFIED) == SHELL_SEMANTIC_OK);
     CHECK(census.count == cases[i].count);
     CHECK(census.nonempty == cases[i].nonempty);
   }
@@ -2753,7 +2754,8 @@ static void semantic_process_inventory(void) {
     shellsplit_test_alloc_fail_at(fail_at);
     shell_semantic_result_t status = shell_tokenizer_inspect_semantics(
         current_source, length, observe_process_token, observe_process_read,
-        observe_process_expansion, NULL, NULL, &census, NULL);
+        observe_process_expansion, NULL, NULL, &census, NULL,
+        SHELL_BASH_OPTION_UNSPECIFIED);
     if (!fail_at) {
       CHECK(status == SHELL_SEMANTIC_OK);
       CHECK(census.count == 1 && census.nonempty == 1);
