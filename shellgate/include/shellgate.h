@@ -1056,7 +1056,7 @@ typedef struct {
   /* Required for BOUNDED_ATTEMPTS: inclusive bound from 1 through
    * SG_EFFECT_MAX_ATTEMPTS. Ignored for other actions. */
   unsigned max_attempts;
-  /* Only command creators support this switch. Instead of cutting a
+  /* Only the two cleanup actions use this switch. Instead of cutting a
    * route at a selected cleanup invocation, cut it at that invocation's
    * raw successful return. A possible failed cleanup or setup is still
    * an uncovered route unless a later selected cleanup succeeds. This

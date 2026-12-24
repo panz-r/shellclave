@@ -10830,6 +10830,7 @@ static void test_output_open_cleanup(void) {
   add_command_pattern(commands, "emit *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true *");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, ":");
   add_command_pattern(commands, "exit 0");
@@ -11212,6 +11213,47 @@ static void test_output_open_cleanup(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4821);
   check_with_limits(gate, "emit row >other & clear_token scratch", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  /* Fixed-path and scoped open proofs use the same return-phase selector. */
+  sg_effect_rule_t strict = {
+      .id = 4825,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/scratch",
+                .path_length = sizeof("/project/scratch") - 1},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = clean,
+                 .operand_model = &cleanup},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+      .cleanup_requires_success = true,
+  };
+  sg_effect_rule_t modes[] = {strict, strict};
+  modes[0].id = strict.id - 1;
+  modes[0].cleanup_requires_success = false;
+  CHECK(sg_gate_set_effect_rules(gate, modes, 2) == SG_OK);
+  check_with_limits(gate, ": >scratch; clear_token scratch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
+  st_policy_t *always_clean = command_policy("true *");
+  const sg_effect_operand_model_t clean_success = {
+      .shape_policy = always_clean,
+      .command = OPERAND_TEXT("true"),
+      .argument = 1,
+  };
+  strict.second.owner_policy = always_clean;
+  strict.second.operand_model = &clean_success;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  check_with_limits(gate, ": >scratch; ! true scratch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  strict.first.path = NULL;
+  strict.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  check_with_limits(gate, ": >scratch >second; true scratch; true second",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >scratch >second; true scratch; true second <input",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(always_clean);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);

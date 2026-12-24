@@ -697,8 +697,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (output_open_kind(r->first.kind)) {
-    if (r->cleanup_requires_success)
-      return false;
     if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -6400,6 +6398,7 @@ typedef struct {
   open_route_stream_t stream;
   uint8_t tightest_proved, known, distinct_known;
   uint16_t cleanup_witness, verifier_witness;
+  bool cleanup_requires_success;
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
 } open_route_index_t;
 
@@ -6609,18 +6608,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     scoped_open_cleanup_witness(
         const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-        const shell_flow_command_index_t *commands,
-        const shell_flow_point_set_t *reached, const sg_effect_clause_t *clean,
-        cleanup_flow_index_t *exits, flow_schedule_cache_t *schedule,
-        open_route_stream_t *stream, command_subject_index_t *subjects,
-        uint16_t *edge_out) {
+        cleanup_stop_span_t stop, const shell_flow_point_set_t *reached,
+        const sg_effect_clause_t *clean, cleanup_flow_index_t *exits,
+        flow_schedule_cache_t *schedule, open_route_stream_t *stream,
+        command_subject_index_t *subjects, uint16_t *edge_out) {
   uint8_t stops[SHELL_FLOW_MAX_POINTS];
-  sg_error_t error = project_open_key_phases(
-      graph, flow, commands->invocation, commands->invocation_count, clean,
-      &stream->keys, subjects, stops, false);
+  sg_error_t error =
+      project_open_key_phases(graph, flow, stop.points, stop.count, clean,
+                              &stream->keys, subjects, stops, false);
   if (error != SG_OK)
     return error;
   ensure_flow_schedule(flow, reached, schedule);
@@ -6650,11 +6648,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                cleanup_flow_index_t *exits,
                                const open_route_stream_t *stream,
                                command_subject_index_t *subjects,
-                               uint16_t *edge_out) {
+                               uint16_t *edge_out, bool requires_success) {
   cleanup_cut_t cut;
   sg_error_t error =
-      file_cleanup_cut(graph, flow, cleanup_stops(commands, false), clean,
-                       exits, subjects, &cut);
+      file_cleanup_cut(graph, flow, cleanup_stops(commands, requires_success),
+                       clean, exits, subjects, &cut);
   if (error != SG_OK)
     return error;
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
@@ -6706,17 +6704,21 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
       return SG_ERR_TRUNC;
     *visits += flow->point_count;
     const sg_effect_clause_t *clean = &step->rule.second;
-    if (!memo->cleanup || !equal_route_selector(memo->cleanup, clean)) {
+    bool requires_success = step->rule.cleanup_requires_success;
+    if (!memo->cleanup || requires_success != memo->cleanup_requires_success ||
+        !equal_route_selector(memo->cleanup, clean)) {
       error = clean->path
-                  ? exact_open_cleanup_witness(graph, flow, commands, clean,
-                                               exits, &memo->stream, subjects,
-                                               &memo->cleanup_witness)
+                  ? exact_open_cleanup_witness(
+                        graph, flow, commands, clean, exits, &memo->stream,
+                        subjects, &memo->cleanup_witness, requires_success)
                   : scoped_open_cleanup_witness(
-                        graph, flow, commands, reached, clean, exits, schedule,
-                        &memo->stream, subjects, &memo->cleanup_witness);
+                        graph, flow, cleanup_stops(commands, requires_success),
+                        reached, clean, exits, schedule, &memo->stream,
+                        subjects, &memo->cleanup_witness);
       if (error != SG_OK)
         return error;
       memo->cleanup = clean;
+      memo->cleanup_requires_success = requires_success;
     }
     edge = memo->cleanup_witness;
   }
