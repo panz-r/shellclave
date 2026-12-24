@@ -7402,6 +7402,26 @@ static void expect_compound_runtime_routes(const char *source,
 }
 
 static void compound_runtime_outcomes(void) {
+  expect_compound_runtime_routes("[[ a -nt b || -f receipt ]]", 0, 0, 1, 1);
+  expect_compound_runtime_routes("[[ -t 0 && -n ready ]]", 0, 0, 0, 0);
+  expect_compound_runtime_routes("[[ a < B || -e receipt ]]", 0, 0, 1, 0);
+  expect_compound_runtime_routes("[[ -v 1 && -e receipt ]]", 0, 0, 1, 0);
+  expect_compound_runtime_routes("[[ -o nounset || -e receipt ]]", 0, 0, 1, 0);
+  expect_compound_runtime_routes("[[ ! (-e receipt && -e artifact) ]]", 0, 0, 2,
+                                 0);
+  expect_compound_runtime_routes("! [[ -e receipt || -f artifact ]] <fixture",
+                                 0, 1, 2, 0);
+  expect_compound_runtime_routes("[[ -e receipt && -f artifact ]] && next", 1,
+                                 0, 2, 0);
+  expect_compound_runtime_routes("[[ -e receipt || -f artifact ]] || next", 1,
+                                 0, 2, 0);
+  expect_compound_runtime_routes(
+      "if [[ -e receipt && -f artifact ]]; then yes; else no; fi", 2, 0, 2, 0);
+  expect_compound_runtime_routes(
+      "{ [[ -e receipt && -f artifact ]] ; } && next", 1, 0, 2, 0);
+  expect_compound_runtime_routes("[[ (-n yes || -e \"$path\") && -e receipt ]]",
+                                 0, 0, 1, 0);
+  expect_compound_runtime_routes("[[ -f receipt && 2 -gt 1 ]]", 0, 0, 1, 0);
   expect_compound_runtime_routes("[[ -e receipt && -f artifact ]]", 0, 0, 2, 0);
 }
 
