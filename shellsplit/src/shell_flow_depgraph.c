@@ -285,6 +285,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node, local_status);
+    model->scoped_state |= node->type == SHELL_NODE_CMD &&
+                           node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER &&
+                           (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL);
     has_groups |= node->type == SHELL_NODE_GROUP;
     ++model->stage_count;
   }

@@ -74,6 +74,8 @@ typedef struct {
  * establish exact state; a setup failure never runs the builtin.
  * Resolved umask invocations with a retained mutation fact may use the
  * same wrappers; an opaque mutation gives no precise mask or return status.
+ * Certified direct numeric child setters use scope ports to restore the
+ * parent's accumulated facts before its continuation.
  * Supported local tests route status, not command invocation. These
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
@@ -577,7 +579,8 @@ typedef struct {
 /* The graph must be the unchanged CFG of dep, and commands its reached
  * command phases from entry. Start with unknown umask. A known setter
  * transfers on raw success, never at setup. An opaque possible mutation
- * forgets facts at invocation. Intersect guarantees at joins, without
+ * forgets facts at invocation. A scoped return restores the guarantees
+ * saved before its child's body. Intersect guarantees at joins, without
  * enumerating concrete paths or values. An optional order is an acyclic order
  * of the entry closure. Without it, use a bounded worklist. Output must be
  * disjoint; no heap. setup can be NULL when setup facts are not requested.

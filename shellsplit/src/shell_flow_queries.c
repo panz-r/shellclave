@@ -832,7 +832,18 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
 static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     uint32_t *incoming, flow_scheduled_work_t *work) {
-  uint32_t after = flow_umask_after(dep, &graph->points[at], incoming[at]);
+  const shell_flow_point_t *point = &graph->points[at];
+  uint32_t after =
+      point->kind == SHELL_FLOW_SCOPE_RESTORE
+          ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
+          : flow_umask_after(dep, point, incoming[at]);
+  /* An already reached restore depends on the saved parent state even if
+   * a child assignment subsequently masks changes at its own exit. */
+  if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
+    for (uint16_t offset = SHELL_FLOW_SCOPE_SUCCESS_OFFSET;
+         offset <= SHELL_FLOW_SCOPE_FAILURE_OFFSET; ++offset)
+      if (incoming[at + offset] != UINT32_MAX)
+        flow_scheduled_queue(work, at + offset);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -1145,7 +1156,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     /* Neither the admitted pipeline invocation nor termination of a
      * bounded child shell transfers an export change into the parent. */
     if (shell_dep_pipeline_invocation(cmd) ||
-        shell_dep_child_exit(cmd->status_shell_exit))
+        shell_dep_child_exit(cmd->status_shell_exit) ||
+        (cmd->status_umask >= SHELL_DEP_UMASK_TRANSFER &&
+         (cmd->group_kinds & SHELL_GROUP_SUBSHELL)))
       continue;
     if (!effect) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;

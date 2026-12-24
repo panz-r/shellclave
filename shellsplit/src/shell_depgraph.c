@@ -12298,7 +12298,7 @@ static SHELL_NONNULL(1) uint32_t
 
 typedef struct {
   uint32_t transition;
-  bool bad_operand;
+  bool bad_operand, numeric;
 } dep_umask_mode_t;
 
 /* The same operand scan drives syntax error detection and the transition
@@ -12345,7 +12345,8 @@ static SHELL_NONNULL(1) dep_umask_mode_t
     if (operand.numeric)
       return (dep_umask_mode_t){
           .transition = dep_umask_transfer(operand.value, SHELL_DEP_UMASK_BITS ^
-                                                              operand.value)};
+                                                              operand.value),
+          .numeric = true};
     return (dep_umask_mode_t){
         .transition = dep_umask_symbolic_transfer(&operand.symbolic)};
   }
@@ -14255,9 +14256,10 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
          dep_pipeline_literal_arguments(cmd);
 }
 
-/* Shared admission for a scoped exit. This is a command-shape fact;
- * the status classifier separately proves its termination lane. */
-static SHELL_NONNULL(1) bool dep_child_exit_shape(const shell_dep_cmd_t *cmd) {
+/* Shared admission for a scoped builtin. Operand semantics separately
+ * establish a transfer or a termination lane. */
+static SHELL_NONNULL(1) bool dep_scoped_builtin_shape(
+    const shell_dep_cmd_t *cmd) {
   return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) && !cmd->status_pipeline &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          dep_foreground_observation(cmd) && dep_pipeline_builtin_shape(cmd);
@@ -15498,7 +15500,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
      * Unclassified local state changes cannot enter the shared schedule. */
     if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
          cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return &&
-         !cmd->status_search_return && !cmd->status_shell_exit) ||
+         !cmd->status_search_return && !cmd->status_shell_exit &&
+         !cmd->status_umask) ||
         (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
               : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
                     (cmd->kind != SHELL_COMMAND_SIMPLE &&
@@ -37306,13 +37309,18 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                    dep_token_static_equals(effective_builtin, "umask");
       dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
                                     : (dep_umask_mode_t){0};
-      if (umask && !depth && !cwd_isolated &&
-          execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
-          execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+      bool child_mask =
+          mode.numeric && command == 0 && !expansion_outcomes &&
+          tokens->count == node->cmd.token_count &&
+          !node->cmd.has_redirections &&
+          node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+          dep_scoped_builtin_shape(&node->cmd);
+      if (umask && !depth && !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           exec_analysis.kind == DEP_EXEC_NONE &&
-          dep_foreground_transfer(&node->cmd) &&
-          dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)) {
+          (child_mask ||
+           (dep_foreground_transfer(&node->cmd) &&
+            dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)))) {
         node->cmd.status_umask = mode.transition;
         if (mode.transition >= SHELL_DEP_UMASK_TRANSFER)
           outcomes = DEP_STATUS_MAY_SUCCEED;
@@ -37569,7 +37577,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                  command == 0 &&
                  (tokens->count == node->cmd.token_count ||
                   node->cmd.status_file_redirections) &&
-                 dep_child_exit_shape(&node->cmd))
+                 dep_scoped_builtin_shape(&node->cmd))
           node->cmd.status_shell_exit = dep_child_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
           uint8_t expanded = dep_expansion_status(&parse_context, source_event,
@@ -46452,18 +46460,23 @@ static SHELL_NONNULL(1) bool dep_validation_umask(
     const shell_dep_node_t *node) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   dep_token_list_t argv;
-  return !node->execution_ordinal && !cmd->status_pipeline &&
-         !cmd->status_shell_exit &&
-         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-         dep_foreground_transfer(cmd) &&
-         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
-         cmd->effective_command_token < cmd->token_count &&
-         cmd->token_count <= SHELL_DEP_MAX_TOKENS &&
-         dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-         dep_token_static_equals(&argv.tokens[cmd->effective_command_token],
-                                 "umask") &&
-         cmd->status_umask ==
-             dep_umask_mode(&argv, cmd->effective_command_token).transition;
+  bool child = cmd->group_kinds & SHELL_GROUP_SUBSHELL;
+  if (node->execution_ordinal || cmd->status_pipeline ||
+      cmd->status_shell_exit ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+      cmd->effective_command_token >= cmd->token_count ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      !(child ? (!cmd->has_redirections &&
+                 cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+                 dep_scoped_builtin_shape(cmd))
+              : (dep_foreground_transfer(cmd) &&
+                 dep_builtin_return_wrapper(cmd->effective_command_wrapper))) ||
+      !dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
+      !dep_token_static_equals(&argv.tokens[cmd->effective_command_token],
+                               "umask"))
+    return false;
+  dep_umask_mode_t mode = dep_umask_mode(&argv, cmd->effective_command_token);
+  return cmd->status_umask == mode.transition && (!child || mode.numeric);
 }
 
 static SHELL_NONNULL(1) bool dep_validation_soft_limits(
@@ -46500,7 +46513,7 @@ static SHELL_NONNULL(1) bool dep_validation_shell_exit(
   if (cmd->group_kinds & SHELL_GROUP_SUBSHELL) {
     dep_token_list_t argv;
     uint32_t target = cmd->effective_command_token;
-    return dep_child_exit_shape(cmd) &&
+    return dep_scoped_builtin_shape(cmd) &&
            dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            dep_token_static_equals(&argv.tokens[target], "exit") &&
            cmd->status_shell_exit ==

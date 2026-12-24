@@ -8152,6 +8152,9 @@ static void numeric_umask_facts(void) {
     const char *source;
     uint16_t expected;
   } cases[] = {
+      {"( umask 077; create )", 0077},
+      {"umask 022; ( umask 077 ); create", 0022},
+      {"umask 077; ( umask 000 ); create", 0077},
       {"umask 077; create", 0077},
       {"umask 000; create", 0000},
       {"umask -- '0077' && create", 0077},
@@ -8304,8 +8307,9 @@ static void symbolic_umask_branch_oracle(void) {
 static void umask_preserves_scope(void) {
   shell_flow_umask_bits_t got = last_umask("umask 077; ./umask 000; create");
   CHECK(got.set == 077 && got.clear == 0700);
+  got = last_umask("(umask 077); create");
+  CHECK(!got.set && !got.clear);
   const char *const scripts[] = {
-      "(umask 077); create",
       "umask 077 | create",
       "umask 077 & create",
       "time umask go-rwx; create",
