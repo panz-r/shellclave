@@ -893,6 +893,17 @@ uint16_t shell_flow_label_exit_bypass_components(
     const uint8_t *observe, const uint8_t *stop, uint8_t label_count)
     SHELL_NONNULL(1, 2, 3, 4, 5, 6);
 
+/* Like label_exit_bypass, but test each obligation after the stop at its
+ * own observation point. Subsequent visits to that point apply the stop.
+ * A completing observation with no continuation can still witness a
+ * zero-length path. Borrow the optional schedule for this exact closure;
+ * reverse is needed unless an acyclic schedule is provided. */
+uint16_t shell_flow_label_exit_after_stop(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint8_t *observe, const uint8_t *stop, uint8_t label_count)
+    SHELL_NONNULL(1, 4, 5, 6);
+
 /* Encode a nonzero label in a plane starting at first_label (nonzero).
  * Labels outside it have no bit. A plane may end at label 255. */
 static inline uint64_t shell_flow_label_bit(uint8_t label,

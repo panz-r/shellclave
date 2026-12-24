@@ -5718,6 +5718,25 @@ static void all_small_exit_obligations(void) {
                         stop, 2);
         CHECK(got == SHELL_FLOW_NO_POINT ? !expected
                                          : got < 3 && (expected & (1u << got)));
+        unsigned after = 0;
+        for (uint16_t p = 0; p < 3; ++p) {
+          if (!observe[p])
+            continue;
+          bool found = shell_flow_point_contains(&exits, p);
+          for (uint16_t j = 0; j < graph.points[p].successor_count; ++j)
+            found |= oracle_exit_bypass(&graph, graph.points[p].successor[j],
+                                        &exits, stop, observe[p]);
+          if (found)
+            after |= 1u << p;
+        }
+        got = shell_flow_label_exit_after_stop(&graph, NULL, &reverse, &exits,
+                                               observe, stop, 2);
+        CHECK(got == SHELL_FLOW_NO_POINT ? !after
+                                         : got < 3 && (after & (1u << got)));
+        got = shell_flow_label_exit_after_stop(&graph, &schedule, &reverse,
+                                               &exits, observe, stop, 2);
+        CHECK(got == SHELL_FLOW_NO_POINT ? !after
+                                         : got < 3 && (after & (1u << got)));
         if (order.acyclic) {
           got = shell_flow_label_exit_bypass_ordered(&graph, &order, &exits,
                                                      observe, stop, 2);

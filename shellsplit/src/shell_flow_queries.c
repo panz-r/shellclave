@@ -1781,7 +1781,8 @@ static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
                             const shell_flow_order_t *order,
                             const shell_flow_point_set_t *exits,
                             const uint8_t *observe, const uint8_t *stop,
-                            uint8_t label_count, const uint16_t *offsets) {
+                            uint8_t label_count, const uint16_t *offsets,
+                            bool after_stop) {
   uint64_t planes[FLOW_EXIT_PLANES];
   flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
                    observe, label_count, planes);
@@ -1800,12 +1801,12 @@ static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
         for (uint16_t e = 0; e < next.count; ++e)
           routes |= before[next.points[e]];
       }
-      routes &= ~shell_flow_label_bit(stop[id], base);
-      uint16_t witness =
-          flow_matching_observation(observe, offsets, id, routes, base);
+      uint64_t before_stop = routes & ~shell_flow_label_bit(stop[id], base);
+      uint16_t witness = flow_matching_observation(
+          observe, offsets, id, after_stop ? routes : before_stop, base);
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
-      before[id] = routes;
+      before[id] = before_stop;
     }
   }
   return SHELL_FLOW_NO_POINT;
@@ -1816,18 +1817,16 @@ uint16_t shell_flow_label_exit_bypass_ordered(
     const shell_flow_point_set_t *exits, const uint8_t *observe,
     const uint8_t *stop, uint8_t label_count) {
   return flow_label_exit_ordered(graph, order, exits, observe, stop,
-                                 label_count, NULL);
+                                 label_count, NULL, false);
 }
 
 /* A scheduled reverse walk excludes predecessors outside the original
  * forward closure. Without a component index all graph points participate. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t
-    flow_label_exit_worklist(const shell_flow_graph_t *graph,
-                             const shell_flow_reverse_t *reverse,
-                             const shell_flow_components_t *index,
-                             const shell_flow_point_set_t *exits,
-                             const uint8_t *observe, const uint8_t *stop,
-                             uint8_t label_count, const uint16_t *offsets) {
+static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
+    const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
+    const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
+    const uint8_t *observe, const uint8_t *stop, uint8_t label_count,
+    const uint16_t *offsets, bool after_stop) {
   uint16_t n = graph->point_count;
   uint64_t planes[FLOW_EXIT_PLANES];
   flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
@@ -1849,6 +1848,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t
         unsigned at = byte * 8u + shell_ctz32(bits);
         if (index && index->component[at] == SHELL_FLOW_NO_POINT)
           continue;
+        if (after_stop) {
+          uint16_t witness =
+              flow_matching_observation(observe, offsets, at, exits_mask, base);
+          if (witness != SHELL_FLOW_NO_POINT)
+            return witness;
+        }
         uint64_t seed = exits_mask & ~shell_flow_label_bit(stop[at], base);
         if (seed) {
           state[at] = seed;
@@ -1859,15 +1864,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t
     uint16_t id;
     while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
       uint64_t routes = state[id];
-      uint16_t witness =
-          flow_matching_observation(observe, offsets, id, routes, base);
-      if (witness != SHELL_FLOW_NO_POINT)
-        return witness;
+      if (!after_stop) {
+        uint16_t witness =
+            flow_matching_observation(observe, offsets, id, routes, base);
+        if (witness != SHELL_FLOW_NO_POINT)
+          return witness;
+      }
       shell_flow_adjacency_t pred = shell_flow_incoming(reverse, id);
       for (uint16_t e = 0; e < pred.count; ++e) {
         uint16_t from = pred.points[e];
         if (index && index->component[from] == SHELL_FLOW_NO_POINT)
           continue;
+        if (after_stop) {
+          uint16_t witness =
+              flow_matching_observation(observe, offsets, from, routes, base);
+          if (witness != SHELL_FLOW_NO_POINT)
+            return witness;
+        }
         uint64_t added =
             routes & ~state[from] & ~shell_flow_label_bit(stop[from], base);
         if (added) {
@@ -1887,7 +1900,7 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       const uint8_t *stop,
                                       uint8_t label_count) {
   return flow_label_exit_worklist(graph, reverse, NULL, exits, observe, stop,
-                                  label_count, NULL);
+                                  label_count, NULL, false);
 }
 
 uint16_t shell_flow_label_exit_bypass_components(
@@ -1895,7 +1908,7 @@ uint16_t shell_flow_label_exit_bypass_components(
     const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
     const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
   return flow_label_exit_worklist(graph, reverse, index, exits, observe, stop,
-                                  label_count, NULL);
+                                  label_count, NULL, false);
 }
 
 uint16_t shell_flow_sparse_label_exit_bypass(
@@ -1905,10 +1918,22 @@ uint16_t shell_flow_sparse_label_exit_bypass(
     uint8_t label_count) {
   return schedule->acyclic
              ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
-                                       stop, label_count, offsets)
+                                       stop, label_count, offsets, false)
              : flow_label_exit_worklist(graph, reverse, &schedule->components,
                                         exits, observe, stop, label_count,
-                                        offsets);
+                                        offsets, false);
+}
+
+uint16_t shell_flow_label_exit_after_stop(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
+  return schedule && schedule->acyclic
+             ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
+                                       stop, label_count, NULL, true)
+             : flow_label_exit_worklist(
+                   graph, reverse, schedule ? &schedule->components : NULL,
+                   exits, observe, stop, label_count, NULL, true);
 }
 
 static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
