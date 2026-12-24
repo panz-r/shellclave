@@ -587,3 +587,42 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash case status control failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( case x in x) false;& y) ;& z) exit;; esac; exit 91 )
+[[ $? == 1 ]] || exit 92
+( case x in x) true;;& y) exit 93;; x) ;;& x) exit;; esac )
+[[ $? == 0 ]] || exit 94
+( case x in x) true 2>/dev/null <'';& y) exit;; esac )
+[[ $? == 1 ]] || exit 95
+( case x in x) false | [[ -n ready ]];& y) exit;; esac; exit 96 )
+[[ $? == 0 ]] || exit 97
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash case status control failed (${status}): ${diagnostic}")
+endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( case x in x) false;& y) ;; esac; exit ) || exit 91
+( case x in x) false;;& y) ;; esac; exit )
+[[ $? == 1 ]] || exit 92
+( ( case x in x) false;& y) exit;; esac ); true ) || exit 93
+( case x in x) true && exit;& y) exit 94;; esac ) || exit 95
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash case status control failed (${status}): ${diagnostic}")
+endif()
