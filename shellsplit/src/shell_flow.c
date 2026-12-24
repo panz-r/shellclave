@@ -30,8 +30,18 @@ static SHELL_NONNULL(1) void control_link(shell_flow_graph_t *g, uint16_t from,
 
 typedef struct {
   uint16_t on_success, on_failure;
+  uint16_t child_success, child_failure;
   uint8_t head;
 } control_list_job_t;
+
+/* Same nearest child scope, different ordinary list continuation. */
+static control_list_job_t control_job(control_list_job_t scope, uint8_t head,
+                                      uint16_t yes, uint16_t no) {
+  scope.head = head;
+  scope.on_success = yes;
+  scope.on_failure = no;
+  return scope;
+}
 
 static SHELL_NONNULL(1) void control_pipeline_setup_links(
     shell_flow_graph_t *out, uint16_t at, uint16_t failed) {
@@ -174,7 +184,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   if (!shape->head)
     return !shape->stage_count;
   control_list_job_t work[SHELL_DEP_MAX_NODES];
-  work[0] = (control_list_job_t){exit_success, exit_failure, shape->head};
+  work[0] = control_job((control_list_job_t){0}, shape->head, exit_success,
+                        exit_failure);
   unsigned count = 1, scheduled = 1, emitted = 0;
   while (count) {
     control_list_job_t job = work[--count];
@@ -227,6 +238,17 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_return_status(out, stage, success, failure);
         continue;
       }
+      if (recipe.kind == CONTROL_SCOPED_EXIT) {
+        if (!job.child_success)
+          return false;
+        /* Never enter a sibling child stage after termination. The parent
+         * receives the child's status, not a builtin-return observation. */
+        control_link(out, stage,
+                     (recipe.flags & CONTROL_RETURNS_SUCCESS)
+                         ? job.child_success
+                         : job.child_failure);
+        continue;
+      }
       if (recipe.kind <= CONTROL_MUST_EXIT) {
         uint16_t invoke = stage;
         if (setup) {
@@ -268,7 +290,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           uint16_t yes = next ? b->base[next - 1u] : success;
           uint16_t no =
               next || (recipe.flags & CONTROL_TRAILING_EMPTY) ? yes : failure;
-          work[count++] = (control_list_job_t){yes, no, body};
+          work[count++] = control_job(job, body, yes, no);
         }
         if (remaining)
           return false;
@@ -302,7 +324,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           ++leaf;
           uint16_t body_failure =
               (recipe.flags & CONTROL_TRAILING_EMPTY) ? success : failure;
-          work[count++] = (control_list_job_t){success, body_failure, body};
+          work[count++] = control_job(job, body, success, body_failure);
         }
         if (remaining)
           return false;
@@ -322,7 +344,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (recipe.kind != CONTROL_IF) {
         if (++scheduled > shape->stage_count)
           return false;
-        work[count++] = (control_list_job_t){success, failure, body};
+        control_list_job_t nested = control_job(job, body, success, failure);
+        if (recipe.kind == CONTROL_SUBSHELL) {
+          nested.child_success = success;
+          nested.child_failure = failure;
+        }
+        work[count++] = nested;
         continue;
       }
       uint8_t condition = body;
@@ -334,14 +361,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if ((scheduled += 2) > shape->stage_count)
           return false;
         work[count++] =
-            (control_list_job_t){b->base[yes - 1u], otherwise, condition};
-        work[count++] = (control_list_job_t){success, failure, yes};
+            control_job(job, condition, b->base[yes - 1u], otherwise);
+        work[count++] = control_job(job, yes, success, failure);
         if (!no)
           break;
         if (!shape->tail[no - 1u]) {
           if (++scheduled > shape->stage_count)
             return false;
-          work[count++] = (control_list_job_t){success, failure, no};
+          work[count++] = control_job(job, no, success, failure);
           break;
         }
         condition = no;
@@ -407,7 +434,8 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     }
     out->points[used++] =
         (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
-    has_termination |= recipe.kind != CONTROL_RETURN;
+    has_termination |=
+        recipe.kind == CONTROL_MAY_EXIT || recipe.kind == CONTROL_MUST_EXIT;
     if (recipe.kind == CONTROL_RETURN &&
         (recipe.flags & CONTROL_RETURNS_SUCCESS))
       out->points[used++] = (shell_flow_point_t){

@@ -14158,6 +14158,19 @@ static SHELL_NONNULL(1) uint8_t
   return outcomes;
 }
 
+/* Project only fixed explicit child exits. An omitted status depends on
+ * the incoming lane; syntax or expansion failures are not bypass proofs. */
+static uint8_t dep_child_exit_class(uint8_t outcomes) {
+  switch (outcomes) {
+  case DEP_STATUS_TERMINAL_SUCCESS:
+    return SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS;
+  case DEP_STATUS_TERMINAL_FAILURE:
+    return SHELL_DEP_SHELL_EXIT_CHILD_FAILURE;
+  default:
+    return SHELL_DEP_SHELL_EXIT_NONE;
+  }
+}
+
 /* A raw return is a fact of the invocation context, whereas an exported
  * shell-state transfer must still belong to the parent execution context. */
 static SHELL_NONNULL(1) bool dep_foreground_observation(
@@ -15470,7 +15483,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
      * as ordinary invocations of the enclosing shell. */
     if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
          cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return &&
-         !cmd->status_search_return) ||
+         !cmd->status_search_return && !cmd->status_shell_exit) ||
         (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
               : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
                     (cmd->kind != SHELL_COMMAND_SIMPLE &&
@@ -37506,6 +37519,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (!depth && !cwd_isolated && dep_foreground_transfer(&node->cmd) &&
             node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
           node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
+        else if (!depth && !cwd_isolated && isolated_list && !in_pipeline &&
+                 !expansion_outcomes && command == 0 &&
+                 tokens->count == node->cmd.token_count &&
+                 !node->cmd.has_redirections &&
+                 node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+                 dep_foreground_observation(&node->cmd) &&
+                 node->cmd.effective_command_wrapper ==
+                     SHELL_DEP_COMMAND_DIRECT)
+          node->cmd.status_shell_exit = dep_child_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
           uint8_t expanded = dep_expansion_status(&parse_context, source_event,
                                                   DEP_EXPANSION_INCOMING);
@@ -46424,10 +46446,19 @@ static SHELL_NONNULL(1) bool dep_validation_shell_exit(
     const shell_dep_node_t *node) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (node->execution_ordinal || cmd->backgrounded ||
-      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS || !cmd->effective_command_known)
     return false;
+  if (cmd->group_kinds & SHELL_GROUP_SUBSHELL) {
+    dep_token_list_t argv;
+    return !cmd->status_pipeline && !cmd->has_redirections &&
+           cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+           cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_token_static_equals(&argv.tokens[0], "exit") &&
+           cmd->status_shell_exit ==
+               dep_child_exit_class(dep_analyze_exit(&argv, 0));
+  }
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
     /* The wrapper validator checks the retained target and exec options.
      * Here require the direct builtin and the conservative failure lane. */

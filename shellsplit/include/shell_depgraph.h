@@ -635,6 +635,8 @@ typedef enum {
   SHELL_DEP_SHELL_EXIT_NONE = 0,
   SHELL_DEP_SHELL_EXIT_MAY,
   SHELL_DEP_SHELL_EXIT_MUST,
+  SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS,
+  SHELL_DEP_SHELL_EXIT_CHILD_FAILURE,
 } shell_dep_shell_exit_t;
 
 /* Positive certificate for an ordinary invocation's possible raw returns.
@@ -818,6 +820,8 @@ typedef struct {
   uint16_t status_background_path_opens;
   /* Raw outcomes of a certified direct exit or exec replacement, after
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.
+   * CHILD_* ends the nearest synchronous isolated shell, not the current
+   * submission, and is not an ordinary return of the exit builtin.
    * Setup failure and inversion are separate. NONE is not proof of return. */
   uint8_t status_shell_exit;
   uint8_t status_pipeline; /* shell_dep_pipeline_status_t */

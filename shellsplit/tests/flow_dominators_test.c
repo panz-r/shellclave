@@ -1574,7 +1574,7 @@ static void explicit_exit_routes(void) {
   }
 
   static const char *isolated[] = {
-      "(exit 1) & later", "(exit 1); later",       "exit 1 | later",
+      "(exit 1) & later", "(exit); later",         "exit 1 | later",
       "exit 1 & later",   "command exit 1; later",
   };
   for (size_t t = 0; t < sizeof isolated / sizeof *isolated; ++t) {
@@ -5035,7 +5035,7 @@ static void uncertified_compounds(void) {
       "time { verify; } && deploy",
       "( [[ -n x ]] ) & deploy",
       "( [[ -n x ]] ) | true",
-      "( [[ -n x ]]; exit 0 )",
+      "( [[ -n x ]]; exit )",
       "( [[ -n x ]]; cd /project )",
       "( export KEY=x; command -- verify a )",
       "( exec /bin/true; false )",
@@ -7520,6 +7520,14 @@ static void isolated_status_route(const char *source, unsigned mask,
 }
 
 static void isolated_predicate_routes(void) {
+  isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( exit 1 || true )", SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( exit 0 ) && true", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( exit 1 ) || true", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( ! exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("! ( exit 1 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( [[ -z x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("! ( [[ -n x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("( [[ -e ready && -f artifact ]] )",

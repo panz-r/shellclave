@@ -1142,9 +1142,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     uint8_t owner = graph->points[commands->invocation[i]].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     uint16_t effect = cmd->status_env;
-    /* The certified bare pipeline invocation cannot mutate the parent's
-     * export state. Reuse the producer's pipeline certificate. */
-    if (shell_dep_pipeline_invocation(cmd))
+    /* Neither the admitted pipeline invocation nor termination of a
+     * bounded child shell transfers an export change into the parent. */
+    if (shell_dep_pipeline_invocation(cmd) ||
+        shell_dep_child_exit(cmd->status_shell_exit))
       continue;
     if (!effect) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
