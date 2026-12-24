@@ -5962,6 +5962,14 @@ static void printed_option_routes(void) {
   unproved_builtin_report("dirs \"$index\"");
   unproved_builtin_report("dirs -v -c +0");
   unproved_builtin_report("dirs -c");
+  literal_builtin_route("dirs", "dirs +0 | [[ -z ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("dirs", "command -- dirs -l", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("dirs", "builtin dirs -v >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("dirs", "( dirs -p; exit )", SHELL_DEP_RETURN_EITHER, 2,
+                        0, true, true);
   literal_builtin_route("dirs", "dirs ++0", SHELL_DEP_RETURN_EITHER, 1, 0, true,
                         true);
   literal_builtin_route("dirs", "dirs -v +0", SHELL_DEP_RETURN_EITHER, 1, 0,
