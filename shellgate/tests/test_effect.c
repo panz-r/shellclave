@@ -4479,6 +4479,31 @@ static void test_effective_launch_environment(void) {
   check_with_limits(
       gate, "unset -v VERIFY && ( export VERIFY=on ) && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "( if probe; then export VERIFY=o\"n\"; else export VERIFY=\"on\"; fi "
+      "&& publish_fixture )",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "( if probe; then export VERIFY=on; else export VERIFY=off; fi && "
+      "publish_fixture )",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "( export VERIFY=on && command -- publish_fixture )",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( export VERIFY=on && VERIFY=off publish_fixture )",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "( export VERIFY=on && VERIFY=$input publish_fixture )",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "( export VERIFY=$input && publish_fixture )",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "( export VERIFY=on && publish_fixture ) &", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "( export \"VERIFY=on\" && publish_fixture )",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "( export VERIFY='' && publish_fixture )", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   shell_dep_limits_t no_env_capture = limits;
   no_env_capture.capture_launch_env = false;
   static const char uncaptured[] =
