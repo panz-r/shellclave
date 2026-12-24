@@ -4954,7 +4954,7 @@ static void compact_group_descriptor_setups(void) {
 
 static void excluded_case_commands(void) {
   static const char *source =
-      "case build in other) if probe; then { skipped; }; else also_skipped; "
+      "case build in other) if probe; then (skipped); else also_skipped; "
       "fi;; build) verify;; esac";
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
@@ -5077,7 +5077,6 @@ static void uncertified_compounds(void) {
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
       "case \"${mode:-build}\" in build) verify;; esac && deploy",
-      "case build in build) verify;; other) (inspect);; esac && deploy",
       "case build in build) verify;; esac <\"$INPUT\" && deploy",
       "case build in build) verify;; esac 10<config && deploy",
   };
@@ -7472,6 +7471,54 @@ static void compound_runtime_coverage_limits(void) {
   expect_uncovered_compound("[[ -v setting && -e receipt ]]");
   expect_uncovered_compound("[[ -e receipt && 1/0 -eq 1 ]]");
   expect_uncovered_compound("[[ -e \"$path\" && -e receipt ]]");
+}
+
+static void isolated_status_route(const char *source, unsigned mask,
+                                  unsigned invocations, unsigned setups) {
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  bool covered = false;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    covered |= graph.nodes[i].type == SHELL_NODE_GROUP &&
+               graph.nodes[i].group.kind == SHELL_GROUP_SUBSHELL &&
+               graph.nodes[i].group.status_stage_count > 0;
+  CHECK(covered);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  if (phases.invocation_count != invocations || phases.setup_count != setups ||
+      shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) !=
+          ((mask & SHELL_STATUS_SUCCESS) != 0) ||
+      shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) !=
+          ((mask & SHELL_STATUS_FAILURE) != 0))
+    fprintf(
+        stderr,
+        "child route mismatch: %s (%u invocations, %u setups, exits %u/%u)\n",
+        source, phases.invocation_count, phases.setup_count,
+        shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID),
+        shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  CHECK(phases.invocation_count == invocations && phases.setup_count == setups);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        ((mask & SHELL_STATUS_SUCCESS) != 0));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        ((mask & SHELL_STATUS_FAILURE) != 0));
+}
+
+static void isolated_predicate_routes(void) {
+  isolated_status_route("( [[ -z x ]] )", SHELL_STATUS_FAILURE, 0, 0);
+  isolated_status_route("! ( [[ -n x ]] )", SHELL_STATUS_FAILURE, 0, 0);
+  isolated_status_route("( [[ -e ready && -f artifact ]] )",
+                        SHELL_STATUS_EITHER, 0, 0);
+  isolated_status_route("( [[ -z x ]] || [[ -n y ]] )", SHELL_STATUS_SUCCESS, 0,
+                        0);
+  isolated_status_route("( [[ -n x ]] ; [[ -z y ]] )", SHELL_STATUS_FAILURE, 0,
+                        0);
+  isolated_status_route("( [[ -n x ]] )", SHELL_STATUS_SUCCESS, 0, 0);
 }
 
 static void redirected_metadata_predicates(void) {
@@ -10433,6 +10480,7 @@ int main(void) {
   negated_predicate_file_setup();
   compound_predicate_outcomes();
   compound_runtime_outcomes();
+  isolated_predicate_routes();
   compound_runtime_coverage_limits();
   aggregate_passive_observations();
   aggregate_pipeline_boundary();

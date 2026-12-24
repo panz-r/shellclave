@@ -15371,12 +15371,17 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
   }
 }
 
+/* Braces and a bounded isolated body use the same list connectors. No
+ * shell-state transfer is inferred from that shared status representation. */
+static bool dep_status_list_group(uint8_t kind) {
+  return kind == SHELL_GROUP_BRACE || kind == SHELL_GROUP_SUBSHELL;
+}
+
 /* Certify status lists over immediate execution stages, not descendant
- * command ranges. The shared stage stream already orders compound and
- * simple stages together. A nested compound is one stage of its parent's
- * list. Braces contribute an ordinary list with no branch bridges. */
+ * command ranges. The shared stage stream orders groups and simple stages
+ * together. A nested group is one stage of its parent's list. */
 static bool dep_status_group_supported(uint8_t kind) {
-  return kind == SHELL_GROUP_IF || kind == SHELL_GROUP_BRACE;
+  return kind == SHELL_GROUP_IF || dep_status_list_group(kind);
 }
 
 static bool dep_status_group_setup_owner(int depth, uint8_t kind) {
@@ -15448,10 +15453,15 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     }
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     uint8_t pipe = cmd->status_pipeline;
-    if (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
-             : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
-                   (cmd->kind != SHELL_COMMAND_SIMPLE &&
-                    !shell_flow_local_status(cmd)))
+    /* Only the shared local status recipes participate in isolated lists.
+     * An ordinary command may terminate the child or mutate local state
+     * that this status projection cannot describe. */
+    if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+         cmd->kind == SHELL_COMMAND_SIMPLE) ||
+        (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
+              : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
+                    (cmd->kind != SHELL_COMMAND_SIMPLE &&
+                     !shell_flow_local_status(cmd))))
       eligible[g] = false;
   }
 
@@ -15489,7 +15499,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
         !compound && owner != UINT32_MAX &&
         shell_dep_pipeline_nonhead(graph->nodes[owner].cmd.status_pipeline);
     uint8_t kind = fast->groups[g].kind;
-    if (kind == SHELL_GROUP_BRACE) {
+    if (dep_status_list_group(kind)) {
       count[g] += !part;
       continue;
     }
@@ -15588,7 +15598,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
         (kind == SHELL_GROUP_CASE
              ? (dispatch->body_choices ? count[i] >= dispatch->body_choices
                                        : !count[i] && empty_case)
-             : count[i] && (kind == SHELL_GROUP_BRACE ||
+             : count[i] && (dep_status_list_group(kind) ||
                             section[i] == SHELL_DEP_IF_LIST_THEN ||
                             section[i] == SHELL_DEP_IF_LIST_ELSE));
     if (eligible[i]) {
@@ -34697,7 +34707,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
          parse_context.capture_launch_stdin ||
          parse_context.capture_launch_output_relation) &&
         (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE) &&
-        !group_exec[group].isolated &&
+        kind != SHELL_GROUP_SUBSHELL && !group_exec[group].isolated &&
         !group_exec[group].inherited_background &&
         fast->groups[group].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
         (parent == UINT16_MAX || group_exec[parent].launch_bindings_supported);
