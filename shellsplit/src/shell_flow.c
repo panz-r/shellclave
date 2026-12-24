@@ -185,6 +185,10 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
   case CONTROL_PREDICATE:
     raw = shell_flow_returning_mask(recipe.flags);
     break;
+  case CONTROL_PIPELINE:
+    return control_pipeline_status_split(recipe)
+               ? SHELL_STATUS_EITHER
+               : control_pipeline_first_status(recipe);
   case CONTROL_REDIRECT_ONLY:
     return SHELL_STATUS_EITHER;
   case CONTROL_SCOPED_EXIT:
