@@ -29,6 +29,8 @@ static SHELL_NONNULL(1) void control_link(shell_flow_graph_t *g, uint16_t from,
   point->successor[point->successor_count++] = to;
 }
 
+enum { LIST_RESUME = 1u, LIST_INVERT = 2u };
+
 typedef struct {
   uint16_t on_success, on_failure;
   uint16_t child_success, child_failure;
@@ -37,6 +39,9 @@ typedef struct {
   /* Only ordered nonempty case bodies use this continuation. */
   uint8_t remaining_arms;
   bool trailing_empty;
+  /* One-based live worklist slot to receive this list's completion.
+   * A resumption keeps the original head for ordered case linkage. */
+  uint8_t completion_slot, resume_at, resume_flags, bypass;
 } control_list_job_t;
 
 /* Same nearest child scope, different ordinary list continuation. */
@@ -47,9 +52,24 @@ static control_list_job_t control_job(control_list_job_t scope, uint8_t head,
   scope.incoming = incoming;
   scope.remaining_arms = 0;
   scope.trailing_empty = false;
+  scope.completion_slot = scope.resume_flags = 0;
   scope.on_success = yes;
   scope.on_failure = no;
   return scope;
+}
+
+/* Suspend the enclosing list below this body's jobs. Every live slot
+ * corresponds to a distinct scheduled stage, including when a stage's
+ * list is suspended rather than currently emitting. */
+static SHELL_NONNULL(1, 7) void control_defer_body(
+    control_list_job_t *work, unsigned count, control_list_job_t parent,
+    uint8_t next, uint8_t bypass, bool inverted, control_list_job_t *body) {
+  parent.resume_at = next;
+  parent.resume_flags = LIST_RESUME | (inverted ? LIST_INVERT : 0u);
+  parent.incoming = 0;
+  parent.bypass = bypass;
+  work[count] = parent;
+  body->completion_slot = (uint8_t)(count + 1u);
 }
 
 static SHELL_NONNULL(1) void control_pipeline_setup_links(
@@ -246,11 +266,18 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   while (count) {
     control_list_job_t job = work[--count];
     uint8_t incoming = job.incoming;
+    uint8_t start = job.head;
+    if (job.resume_flags & LIST_RESUME) {
+      start = job.resume_at;
+      if (job.resume_flags & LIST_INVERT)
+        incoming = shell_status_invert(incoming);
+      incoming |= job.bypass;
+    }
     uint8_t next_arm =
         job.remaining_arms ? shape->case_next_body[job.head - 1u] : 0;
     if (!!next_arm != (job.remaining_arms > 1u))
       return false;
-    for (uint8_t id = job.head; id; id = shape->next[id - 1u]) {
+    for (uint8_t id = start; id; id = shape->next[id - 1u]) {
       uint32_t i = id - 1u;
       uint16_t stage = b->base[i];
       uint8_t next = shape->next[i];
@@ -277,9 +304,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                         : connector == CONTROL_ON_FAILURE ? SHELL_STATUS_FAILURE
                                                           : SHELL_STATUS_EITHER;
       uint8_t invoked = incoming & accepts;
+      uint8_t bypass = incoming & (uint8_t)~accepts;
       if (b->observes_incoming)
-        incoming = (incoming & (uint8_t)~accepts) |
-                   (invoked ? control_ordinary_completion(recipe) : 0u);
+        incoming =
+            bypass | (invoked ? control_ordinary_completion(recipe) : 0u);
       bool setup = recipe.flags & CONTROL_SETUP;
       /* Foreground compound setup can fail before the dispatcher, so
        * its failure bypasses both the body and normal result inversion. */
@@ -447,6 +475,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           nested.child_success = success;
           nested.child_failure = failure;
         }
+        if (b->observes_incoming && recipe.kind == CONTROL_LIST) {
+          control_defer_body(work, count++, job, next,
+                             bypass |
+                                 (setup && invoked ? SHELL_STATUS_FAILURE : 0u),
+                             (recipe.flags & CONTROL_NEGATED) != 0, &nested);
+          work[count++] = nested;
+          goto next_job;
+        }
         work[count++] = nested;
         continue;
       }
@@ -484,8 +520,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
        * of this one. The existing list summary keeps both status lanes
        * of a failed setup or an unknown command but excludes actual exits. */
       job.incoming = incoming;
+      job.resume_flags = 0;
       work[count++] = job;
+    } else if (job.completion_slot) {
+      work[job.completion_slot - 1u].incoming |= incoming;
     }
+  next_job:;
   }
   return emitted == shape->stage_count;
 }
