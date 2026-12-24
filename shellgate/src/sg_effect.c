@@ -2675,7 +2675,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
 }
 
 typedef struct {
-  uint16_t edges[SHELL_DEP_MAX_EDGES], count;
+  /* Setup candidates retain graph order at the low end. Remaining file
+   * outputs grow from the high end, so no edge ID is stored twice. */
+  uint16_t edges[SHELL_DEP_MAX_EDGES], count, other_count;
   bool ready;
   const sg_effect_clause_t *scope;
   uint8_t path_truth[SHELL_DEP_MAX_EDGES];
@@ -2687,26 +2689,34 @@ typedef struct {
 
 enum { OPEN_CLASS_ANY = 1u, OPEN_CLASS_NONAPPEND = 2u };
 
-/* Both setup consumers share one census. FACT_YES means an explicit
- * output open belongs to a reached setup, not that the open succeeds.
- * A byte-only or uncertified setup is possible, not a phase proof. */
+_Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX &&
+                   SHELL_DEP_MAX_EDGES <= UINT16_MAX,
+               "file output census widths");
+
+/* Setup and freshness consumers share one demand-driven file census.
+ * FACT_YES means an explicit output open belongs to a reached setup,
+ * not that the open succeeds. Byte routes excluded from setup remain
+ * available to the separate freshness projection. */
 static SHELL_NONNULL(1, 3) void index_setup_opens(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *phases,
     setup_open_index_t *index) {
   if (index->ready)
     return;
-  index->count = 0;
+  index->count = index->other_count = 0;
   index->proved_classes = 0;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
     effect_fact_t fact;
-    if ((edge->type != SHELL_EDGE_FD_OPEN && graph->output_opens_captured) ||
-        !project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
+    if (!project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
       continue;
     uint8_t phase =
         phases ? phases->setup_status[edge->from] : SHELL_FLOW_SETUP_UNMODELED;
-    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+    if ((edge->type != SHELL_EDGE_FD_OPEN && graph->output_opens_captured) ||
+        phase == SHELL_FLOW_SETUP_UNREACHED) {
+      index->edges[SHELL_DEP_MAX_EDGES - 1u - index->other_count++] =
+          (uint16_t)i;
       continue;
+    }
     uint16_t slot = index->count++;
     index->edges[slot] = (uint16_t)i;
     bool proved =
@@ -2718,6 +2728,15 @@ static SHELL_NONNULL(1, 3) void index_setup_opens(
           (output_edge_appends(edge) ? 0u : OPEN_CLASS_NONAPPEND);
   }
   index->ready = true;
+}
+
+/* Index is populated; slot is below the sum of both disjoint counts.
+ * Use this only for set projections that do not require global edge order. */
+static inline SHELL_NONNULL(1) uint16_t
+    indexed_file_output(const setup_open_index_t *index, uint16_t slot) {
+  return index->edges[slot < index->count
+                          ? slot
+                          : SHELL_DEP_MAX_EDGES - 1u - (slot - index->count)];
 }
 
 /* Keep one lexical path's occurrence truth. The same document bytes
@@ -5279,29 +5298,6 @@ typedef struct {
   bool cuts_ready, has_success;
 } file_flow_role_t;
 
-typedef struct {
-  uint16_t edges[SHELL_DEP_MAX_EDGES];
-  uint16_t count;
-  bool ready;
-} output_census_t;
-
-_Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX &&
-                   SHELL_DEP_MAX_EDGES <= UINT16_MAX,
-               "output census widths");
-
-static SHELL_NONNULL(1, 2) void ensure_output_census(
-    const shell_dep_graph_t *graph, output_census_t *out) {
-  if (out->ready)
-    return;
-  out->count = 0;
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    effect_fact_t output;
-    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output))
-      out->edges[out->count++] = (uint16_t)i;
-  }
-  out->ready = true;
-}
-
 /* A captured pathname open needs its actual setup phase. A write route
  * by itself instead needs a general command anchor. Distinguish an
  * omitted phase from one proven unreachable. */
@@ -5322,7 +5318,7 @@ typedef struct {
   shell_flow_point_set_t clobber_roots;
   file_flow_role_t roles[2];
   forward_cut_memo_t forward;
-  output_census_t outputs;
+  setup_open_index_t *outputs; /* Borrowed shared per-evaluation census. */
   bool unanchored;
 } freshness_index_t;
 
@@ -5348,9 +5344,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   memset(&index->clobber_roots, 0, sizeof index->clobber_roots);
   shell_flow_point_insert(&index->clobber_roots, SHELL_FLOW_ENTRY_ID);
   index->unanchored = false;
-  ensure_output_census(graph, &index->outputs);
-  for (uint16_t i = 0; i < index->outputs.count; ++i) {
-    const shell_dep_edge_t *output = &graph->edges[index->outputs.edges[i]];
+  setup_open_index_t *outputs = index->outputs;
+  index_setup_opens(graph, commands, outputs);
+  uint16_t count = (uint16_t)(outputs->count + outputs->other_count);
+  for (uint16_t i = 0; i < count; ++i) {
+    const shell_dep_edge_t *output =
+        &graph->edges[indexed_file_output(outputs, i)];
     uint8_t owner = (uint8_t)output->from;
     uint8_t phase =
         freshness_output_phase(commands, output, graph->output_opens_captured);
@@ -6944,16 +6943,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
  * treatment of retained writes lacking a certified setup/invocation phase. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
-    output_census_t *census, route_keys_t *keys,
+    setup_open_index_t *census, route_keys_t *keys,
     uint64_t (*writes)[SHELL_DEP_MAX_NODES]) {
-  ensure_output_census(graph, census);
+  index_setup_opens(graph, commands, census);
   /* A single document can have both its opening edge and later byte
    * routes. Normalize it once for this evaluation's exact key table. */
   enum { DOCUMENT_UNREAD = UINT8_MAX - 1u };
   uint8_t labels[SHELL_DEP_MAX_NODES];
   memset(labels, DOCUMENT_UNREAD, sizeof labels);
-  for (uint16_t j = 0; j < census->count; ++j) {
-    const shell_dep_edge_t *item = &graph->edges[census->edges[j]];
+  uint16_t count = (uint16_t)(census->count + census->other_count);
+  for (uint16_t j = 0; j < count; ++j) {
+    const shell_dep_edge_t *item =
+        &graph->edges[indexed_file_output(census, j)];
     uint8_t phase =
         freshness_output_phase(commands, item, graph->output_opens_captured);
     if (phase == SHELL_FLOW_SETUP_UNREACHED)
@@ -7085,7 +7086,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   uint64_t writes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES] = {{0}};
-  if (!keyed_fresh_outputs(graph, commands, &index->outputs, &keys, writes)) {
+  if (!keyed_fresh_outputs(graph, commands, index->outputs, &keys, writes)) {
     witness = first;
     goto done;
   }
@@ -7722,7 +7723,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   route_labels.selector = NULL;
   freshness_index_t freshness;
   freshness.path = NULL;
-  freshness.outputs.ready = false;
+  freshness.outputs = &setup_opens;
   freshness.forward.ready = false;
   keyed_route_memo_t keyed_memo = {0};
   keyed_cleanup_memo_t cleanup_memo = {0};
