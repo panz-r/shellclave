@@ -13620,9 +13620,12 @@ static SHELL_NONNULL(1, 2) uint8_t
     if (dep_operand_free_report(tokens, command, "L"))
       return SHELL_DEP_RETURN_EITHER;
   }
-  if (dep_token_static_equals(target, "times") &&
-      dep_operand_free_report(tokens, command, ""))
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "times")) {
+    if (dep_bad_short_options(tokens, command, "", false, NULL))
+      return SHELL_DEP_RETURN_FAILURE;
+    if (dep_operand_free_report(tokens, command, ""))
+      return SHELL_DEP_RETURN_EITHER;
+  }
   return dep_exact_builtin_return(dep_static_command_status(target));
 }
 
@@ -37604,9 +37607,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             (dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
                                    NULL) ||
              dep_jobs_option_conflict(tokens, effective_command))) ||
-           (dep_token_static_equals(effective_builtin, "times") &&
-            dep_bad_short_options(tokens, effective_command, "", false,
-                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "hash") &&
             dep_bad_short_options(tokens, effective_command, "dlprt", false,
                                   "p")) ||

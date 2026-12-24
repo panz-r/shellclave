@@ -5949,6 +5949,16 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("times", "times -Q", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("times", "builtin times --help",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("times", "( command -- times -Q; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("times", "[[ -n ready ]] | times -Q",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("times", "! times -Q >receipt",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, true, false);
   literal_builtin_route("pwd", "pwd -Z", SHELL_DEP_RETURN_FAILURE, 1, 0, false,
                         true);
   literal_builtin_route("pwd", "pwd -P -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
