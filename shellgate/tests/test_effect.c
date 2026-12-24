@@ -15245,6 +15245,61 @@ static void test_declared_last_verification_marker(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_last_verification_pair(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("pair_fixture peer");
+  add_command_pattern(owner, "pair_fixture peer *");
+  add_command_pattern(owner, "pair_fixture peer * *");
+  add_command_pattern(owner, "pair_fixture peer * * * *");
+  st_policy_t *shape = command_policy("pair_fixture peer");
+  const char *selected[] = {
+      "pair_fixture peer --mode on",
+      "pair_fixture peer --mode off",
+      "pair_fixture peer --mode on --mode off",
+      "pair_fixture peer --mode off --mode on",
+      "pair_fixture peer --mode --mode",
+      "pair_fixture peer --mode",
+      "pair_fixture peer --mode ''",
+  };
+  /* Broad admitted value positions do not treat an option-looking value
+   * as a new selector. The malformed cases still cannot supply a value. */
+  add_command_pattern(shape, "pair_fixture peer --mode *");
+  add_command_pattern(shape, "pair_fixture peer --mode * --mode *");
+  add_command_pattern(shape, selected[5]);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("pair_fixture"),
+      .argument = 2,
+      .setting_option = OPERAND_TEXT("--mode"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 4917,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "on",
+                .setting_value_length = 2u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, selected[0], SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, selected[1], SG_EFFECT_MATCH, SG_VERDICT_DENY, 4917);
+  check(gate, selected[2], SG_EFFECT_MATCH, SG_VERDICT_DENY, 4917);
+  check(gate, selected[3], SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, selected[4], SG_EFFECT_MATCH, SG_VERDICT_DENY, 4917);
+  check(gate, selected[5], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4917);
+  check(gate, selected[6], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4917);
+  check(gate, "pair_fixture peer --mode=on", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4917);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_declared_setting_environment_fallback(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18086,6 +18141,7 @@ int main(void) {
   test_declared_setting_environment_fallback();
   test_declared_last_verification_setting();
   test_declared_last_verification_marker();
+  test_declared_last_verification_pair();
   test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_guarded_glob_targets();

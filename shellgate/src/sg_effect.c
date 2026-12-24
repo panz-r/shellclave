@@ -119,7 +119,8 @@ static bool source_tail_kind(sg_effect_kind_t kind) {
 
 static bool explicit_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
-         kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
+         kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
@@ -418,7 +419,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !equal_operand_bytes(accept, reject) &&
            valid_operand_bytes(fallback);
   }
-  if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
+  if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
+      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS) {
     sg_effect_operand_bytes_t value = {c->setting_value,
                                        c->setting_value_length};
     return c->owner_policy && !model->from_end &&
@@ -3339,6 +3341,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t required = {clause->setting_value,
                                         clause->setting_value_length};
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  bool separate_value = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
+  bool expect_value = false;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
@@ -3347,9 +3351,23 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE)
-      return last;
+      return expect_value ? SETTING_UNPROVED : last;
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
+    if (separate_value) {
+      if (expect_value) {
+        if (!field.payload_length)
+          return SETTING_UNPROVED;
+        last = same_operand_word(field.payload, field.payload_length, required)
+                   ? SETTING_MATCH
+                   : SETTING_MISMATCH;
+        expect_value = false;
+      } else {
+        expect_value =
+            same_operand_word(field.payload, field.payload_length, prefix);
+      }
+      continue;
+    }
     if (whole_marker) {
       if (same_operand_word(field.payload, field.payload_length, prefix))
         last = SETTING_MATCH;

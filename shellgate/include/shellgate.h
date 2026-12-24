@@ -488,6 +488,12 @@ typedef enum {
    * environment fallback; setting_value then names the required logical
    * fallback bytes. The shape owns option positions and delimiters. */
   SG_EFFECT_COMMAND_LAST_MARKER_IS,
+  /* Unary REQUIRE or explicit half of a setting-with-environment
+   * fallback. In the admitted shape, an exact setting_option argv word
+   * owns the following nonempty field. The last owned value must equal
+   * setting_value. A consumed word is data even if it equals the option.
+   * Incomplete or ambiguous representations cannot select a fallback. */
+  SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -530,6 +536,7 @@ typedef struct {
     sg_effect_operand_bytes_t file_prefix;
     sg_effect_operand_bytes_t operand_prefix;
     sg_effect_operand_bytes_t accepting_marker;
+    sg_effect_operand_bytes_t setting_option;
     /* WORD_FIELDS can name the unresolved pattern's literal result.
      * Requires source_spelling. A sole equal field does not prove a
      * match rather than literal fallback. No glob interpreter is used. */
