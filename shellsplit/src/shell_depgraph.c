@@ -13479,6 +13479,27 @@ static SHELL_NONNULL(1) bool dep_set_option_report(
          dep_builtin_no_operands(tokens, argument);
 }
 
+/* These report forms do not consume operands. Skip shell redirections
+ * via the same retained-argv scan used by the other builtin certificates.
+ * A physical pwd can write PWD in POSIX mode; do not model that option
+ * as a state-preserving report. */
+static SHELL_NONNULL(1, 3) bool dep_operand_free_report(
+    const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--"))
+      return dep_builtin_no_operands(tokens, i);
+    dep_short_options_t option = {.allowed = allowed};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_short_option_byte, &option) ||
+        option.phase != 2 || option.bad)
+      return false;
+  }
+  return true;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13495,6 +13516,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     return dep_shopt_query_return(tokens, command);
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "pwd") &&
+      dep_operand_free_report(tokens, command, "L"))
     return SHELL_DEP_RETURN_EITHER;
   return dep_exact_builtin_return(dep_static_command_status(target));
 }
@@ -46515,7 +46539,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   if (dep_token_static_equals(&target, "shopt") ||
       dep_token_static_equals(&target, "set") ||
       dep_token_static_equals(&target, "umask") ||
-      dep_token_static_equals(&target, "ulimit")) {
+      dep_token_static_equals(&target, "ulimit") ||
+      dep_token_static_equals(&target, "pwd")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==

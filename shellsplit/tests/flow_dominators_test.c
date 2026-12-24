@@ -5930,7 +5930,47 @@ static void literal_builtin_route(const char *builtin, const char *source,
   CHECK(matches == 1u);
 }
 
+/* An excluded report form can retain other dependency facts, but not a
+ * phase certificate from this grammar. */
+static void unproved_builtin_report(const char *source) {
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned commands = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type != SHELL_NODE_CMD)
+      continue;
+    ++commands;
+    CHECK(graph.nodes[i].cmd.status_builtin_return ==
+          SHELL_DEP_RETURN_UNPROVED);
+  }
+  CHECK(commands == 1u);
+}
+
 static void printed_option_routes(void) {
+  unproved_builtin_report("pwd \"$mode\"");
+  unproved_builtin_report("pwd -P");
+  literal_builtin_route("pwd", "[[ -n ready ]] | pwd -L",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("pwd", "pwd -L | [[ -z ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("pwd", "( if true; then pwd -L; else false; fi; exit )",
+                        SHELL_DEP_RETURN_EITHER, 3, 0, true, true);
+  literal_builtin_route("pwd", "( pwd -L; exit )", SHELL_DEP_RETURN_EITHER, 2,
+                        0, true, true);
+  literal_builtin_route("pwd", "command -- pwd -L >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("pwd", "builtin pwd -L", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("pwd", "pwd --", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("pwd", "pwd '-LL'", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("pwd", "pwd -L", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("pwd", "pwd", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
   literal_builtin_route("shopt", "shopt -po unsup_shell_option && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -p braceexpand",
