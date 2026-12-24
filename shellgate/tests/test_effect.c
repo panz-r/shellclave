@@ -15317,6 +15317,57 @@ static void test_declared_last_verification_pair(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_last_setting_set(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("transport_fixture peer");
+  add_command_pattern(owner, "transport_fixture peer *");
+  add_command_pattern(owner, "transport_fixture peer * *");
+  st_policy_t *shape = command_policy("transport_fixture peer");
+  add_command_pattern(shape, "transport_fixture peer *");
+  add_command_pattern(shape, "transport_fixture peer * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("transport_fixture"),
+      .argument = 2,
+      .operand_prefix = OPERAND_TEXT("--profile="),
+  };
+  char allowed[] = "6:strict,6:modern,";
+  sg_effect_rule_t rule = {
+      .id = 4918,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_SETTING_IN_SET,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = allowed,
+                .setting_value_length = sizeof(allowed) - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  allowed[2] = 'X'; /* Installed predicate owns the framed set. */
+  check(gate, "transport_fixture peer --profile=strict", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport_fixture peer --profile=old --profile=modern",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture peer --profile=modern --profile=old",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check(gate, "transport_fixture peer --profile=", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4918);
+  check(gate, "transport_fixture peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4918);
+  rule.first.setting_value = "6:strict,7:modern,";
+  rule.first.setting_value_length = sizeof("6:strict,7:modern,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.setting_value = "0:,";
+  rule.first.setting_value_length = sizeof("0:,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_declared_setting_environment_fallback(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18159,6 +18210,7 @@ int main(void) {
   test_declared_last_verification_setting();
   test_declared_last_verification_marker();
   test_declared_last_verification_pair();
+  test_declared_last_setting_set();
   test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_guarded_glob_targets();

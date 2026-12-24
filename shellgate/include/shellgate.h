@@ -494,6 +494,11 @@ typedef enum {
    * setting_value. A consumed word is data even if it equals the option.
    * Incomplete or ambiguous representations cannot select a fallback. */
   SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS,
+  /* Unary REQUIRE. Like LAST_SETTING_IS, but setting_value contains
+   * one to eight nonempty, length-framed allowed values (netstrings).
+   * Only the last explicit assignment is compared against the set.
+   * Missing, empty or ambiguous assignments cannot discharge the rule. */
+  SG_EFFECT_COMMAND_LAST_SETTING_IN_SET,
 } sg_effect_kind_t;
 
 typedef struct {

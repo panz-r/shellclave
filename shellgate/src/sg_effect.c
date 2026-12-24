@@ -120,7 +120,8 @@ static bool source_tail_kind(sg_effect_kind_t kind) {
 static bool explicit_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
-         kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS ||
+         kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET;
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
@@ -380,6 +381,30 @@ static SHELL_NONNULL(1) bool plain_file_model(
          !model->literal_fallback.length;
 }
 
+enum { EFFECT_SETTING_SET_LIMIT = 8 };
+
+static bool valid_setting_set(sg_effect_operand_bytes_t frames) {
+  if (!frames.data || !frames.length ||
+      frames.length >
+          EFFECT_SETTING_SET_LIMIT * (SG_EFFECT_MAX_OPERAND_TEXT + 5u))
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)frames.data,
+                            frames.length);
+  unsigned count = 0;
+  for (;;) {
+    shell_netstring_view_t field;
+    shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
+    if (status == SHELL_NETSTRING_DONE)
+      return count != 0;
+    if (status != SHELL_NETSTRING_OK || ++count > EFFECT_SETTING_SET_LIMIT ||
+        !field.payload_length ||
+        field.payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
+        memchr(field.payload, 0, field.payload_length))
+      return false;
+  }
+}
+
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
     return false;
@@ -418,6 +443,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            reject.length && !model->unresolved_prefix.length &&
            !equal_operand_bytes(accept, reject) &&
            valid_operand_bytes(fallback);
+  }
+  if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET) {
+    sg_effect_operand_bytes_t values = {c->setting_value,
+                                        c->setting_value_length};
+    return c->owner_policy && !model->from_end &&
+           model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length && valid_setting_set(values);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS) {
@@ -695,6 +727,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (r->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK)
     return explicit_setting_kind(r->first.kind) &&
+           r->first.kind != SG_EFFECT_COMMAND_LAST_SETTING_IN_SET &&
            r->first.setting_value_length &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
@@ -3332,13 +3365,24 @@ static fact_truth_t setting_satisfies(setting_evidence_t value) {
                                      : FACT_UNKNOWN;
 }
 
+/* Only the winning exact field needs a value comparison. The set's
+ * framing and bounded cardinality were checked at installation. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
     setting_value_evidence(const sg_effect_clause_t *clause,
                            const unsigned char *value, size_t length) {
   sg_effect_operand_bytes_t required = {clause->setting_value,
                                         clause->setting_value_length};
-  return same_operand_word(value, length, required) ? SETTING_MATCH
-                                                    : SETTING_MISMATCH;
+  if (clause->kind != SG_EFFECT_COMMAND_LAST_SETTING_IN_SET)
+    return same_operand_word(value, length, required) ? SETTING_MATCH
+                                                      : SETTING_MISMATCH;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)required.data,
+                            required.length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    if (length == field.payload_length && !memcmp(value, field.payload, length))
+      return SETTING_MATCH;
+  return SETTING_MISMATCH;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
