@@ -5949,6 +5949,16 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("caller", "caller '+'", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("caller", "caller -- bogus", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("caller", "builtin caller -Q", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("caller", "( command -- caller bogus; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("caller", "! caller -Q", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
   literal_builtin_route("type", "type -Q verifier", SHELL_DEP_RETURN_FAILURE, 1,
                         0, false, true);
   literal_builtin_route("type", "builtin type --help", SHELL_DEP_RETURN_FAILURE,
@@ -5969,6 +5979,36 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("help", "! help -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
+  literal_builtin_route("caller", "caller 0 1", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  unproved_builtin_report("caller \"$frame\"");
+  literal_builtin_route("caller", "caller -- -1", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  literal_builtin_route("caller", "caller -- -0000", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("caller", "caller -- -0001 ignored && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("caller", "builtin caller 0 extra >report",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  unproved_builtin_report("caller 0 \"$extra\"");
+  literal_builtin_route("caller", "caller -- 2", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller '  +1  '", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("caller", "caller '01'", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller 000", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller +1", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller 1", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller 0", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller --", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("caller", "caller", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
   literal_builtin_route("help", "help --type true", SHELL_DEP_RETURN_FAILURE, 1,
                         0, false, true);
   literal_builtin_route("help", "help -all", SHELL_DEP_RETURN_FAILURE, 1, 0,

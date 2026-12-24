@@ -13540,6 +13540,9 @@ static SHELL_NONNULL(1) bool dep_hash_report(const dep_token_list_t *tokens,
 static SHELL_NONNULL(1) bool dep_dirs_report(const dep_token_list_t *tokens,
                                              uint32_t command);
 
+static SHELL_NONNULL(1) uint8_t
+    dep_caller_report_return(const dep_token_list_t *tokens, uint32_t command);
+
 /* Certify exact inert word shapes after an already resolved argv boundary.
  * Expansion and filesystem setup are separate execution phases. */
 static SHELL_NONNULL(1) bool dep_static_argv_tail(
@@ -13553,6 +13556,9 @@ static SHELL_NONNULL(1) bool dep_static_argv_tail(
   }
   return true;
 }
+
+static SHELL_NONNULL(1) bool dep_caller_bad_frame(
+    const dep_token_list_t *tokens, uint32_t command);
 
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
@@ -13578,6 +13584,12 @@ static SHELL_NONNULL(1, 2) uint8_t
         dep_help_impossible_topic(tokens, command))
       return SHELL_DEP_RETURN_FAILURE;
     return dep_named_report_return(tokens, command, false);
+  }
+  if (dep_token_static_equals(target, "caller")) {
+    if (dep_caller_bad_frame(tokens, command) ||
+        dep_bad_short_options(tokens, command, "", false, NULL))
+      return SHELL_DEP_RETURN_FAILURE;
+    return dep_caller_report_return(tokens, command);
   }
   if (dep_token_static_equals(target, "dirs") &&
       dep_dirs_report(tokens, command))
@@ -13943,7 +13955,7 @@ static SHELL_NONNULL(1) bool dep_dirs_invalid_first(
 }
 
 typedef struct {
-  bool sign;
+  bool sign, negative;
   bool digits;
   bool trailing;
   bool outside_ascii;
@@ -13951,6 +13963,7 @@ typedef struct {
   bool leading_dash;
   bool invalid_prefix;
   bool invalid;
+  uint32_t significant_digits;
 } dep_caller_frame_t;
 
 static SHELL_NONNULL(2) bool dep_caller_frame_byte(unsigned char byte,
@@ -13972,8 +13985,10 @@ static SHELL_NONNULL(2) bool dep_caller_frame_byte(unsigned char byte,
   } else if (byte >= '0' && byte <= '9') {
     frame->invalid |= frame->trailing;
     frame->digits = true;
+    frame->significant_digits += frame->significant_digits != 0 || byte != '0';
   } else if ((byte == '+' || byte == '-') && !frame->digits && !frame->sign) {
     frame->sign = true;
+    frame->negative = byte == '-';
   } else {
     frame->invalid = true;
   }
@@ -14006,6 +14021,33 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
     return dep_bad_decimal_word(word, true);
   }
   return false;
+}
+
+/* A caller report does not change the stack. A negative nonzero frame
+ * fails regardless of stack contents, but signed zero still selects frame
+ * zero. Surplus static arguments cannot change the first frame selection. */
+static SHELL_NONNULL(1) uint8_t
+    dep_caller_report_return(const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
+  dep_caller_frame_t frame = {0};
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_caller_frame_byte, &frame) ||
+        (!end_options && frame.leading_dash) || frame.outside_ascii ||
+        frame.invalid || !frame.digits || frame.significant_digits > 9u ||
+        !dep_static_argv_tail(tokens, i))
+      return SHELL_DEP_RETURN_UNPROVED;
+    break;
+  }
+  return frame.negative && frame.significant_digits ? SHELL_DEP_RETURN_FAILURE
+                                                    : SHELL_DEP_RETURN_EITHER;
 }
 
 /* The default history listing validates its optional count. History's
@@ -14084,7 +14126,6 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
 
 typedef struct {
   dep_caller_frame_t payload;
-  size_t digits;
   bool seen;
   bool signed_index;
 } dep_dirs_small_index_t;
@@ -14097,8 +14138,6 @@ static SHELL_NONNULL(2) bool dep_dirs_small_index_byte(unsigned char byte,
     index->signed_index = byte == '+' || byte == '-';
     return true;
   }
-  /* Leading zeros do not consume the significant-digit bound. */
-  index->digits += shell_ascii_digit(byte) && (index->digits || byte != '0');
   return dep_caller_frame_byte(byte, &index->payload);
 }
 
@@ -14111,7 +14150,8 @@ static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
   return shell_source_visit_static_argument(
              word->start, word->len, dep_dirs_small_index_byte, &index) &&
          index.signed_index && !index.payload.outside_ascii &&
-         !index.payload.invalid && index.payload.digits && index.digits <= 9;
+         !index.payload.invalid && index.payload.digits &&
+         index.payload.significant_digits <= 9;
 }
 
 typedef struct {
@@ -37542,11 +37582,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         else if (dep_dirs_clear_only(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "caller") &&
-          (dep_caller_bad_frame(tokens, effective_command) ||
-           dep_bad_short_options(tokens, effective_command, "", false, NULL)))
-        outcomes = DEP_STATUS_MAY_FAIL;
       /* A formatless printf returns usage status before output. */
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
@@ -46620,6 +46655,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "times") ||
       dep_token_static_equals(&target, "type") ||
       dep_token_static_equals(&target, "help") ||
+      dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||
       dep_token_static_equals(&target, "hash")) {
     dep_token_list_t argv;
