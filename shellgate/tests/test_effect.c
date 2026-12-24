@@ -7348,6 +7348,10 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "if [[ -z ready ]]; then verify a; else inspect; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "( [[ -e ready ]] ) && verify a && deploy", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "( [[ -e ready ]] ) && verify a || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
   check(gate, "[[ -n ready ]] && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         121);
   check(gate, "[[ -z ready ]] && deploy", SG_EFFECT_NO_MATCH, 0, 0);

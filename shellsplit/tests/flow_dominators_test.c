@@ -5033,6 +5033,10 @@ static void uncertified_compounds(void) {
       "{ verify; } | inspect && deploy",
       "{ verify; } & deploy",
       "time { verify; } && deploy",
+      "( [[ -n x ]] ) & deploy",
+      "( [[ -n x ]] ) | true",
+      "( [[ -n x ]]; exit 0 )",
+      "( [[ -n x ]]; cd /project )",
       "(verify) && deploy",
       "command true 8<<<\"$value\" 8<<<known 0<&8 && deploy",
       "builtin true <<EOF && deploy\n$variable\nEOF\n",
@@ -7518,6 +7522,22 @@ static void isolated_predicate_routes(void) {
                         0);
   isolated_status_route("( [[ -n x ]] ; [[ -z y ]] )", SHELL_STATUS_FAILURE, 0,
                         0);
+  isolated_status_route("( [[ -e ready ]] ) <fixture", SHELL_STATUS_EITHER, 0,
+                        1);
+  isolated_status_route("! ( [[ -z x ]] ) <fixture", SHELL_STATUS_EITHER, 0, 1);
+  isolated_status_route("( [[ -e ready ]] >receipt )", SHELL_STATUS_EITHER, 0,
+                        1);
+  isolated_status_route("{ ( [[ -n x ]] ); } && next", SHELL_STATUS_EITHER, 1,
+                        0);
+  isolated_status_route("( { [[ -n x ]]; [[ -n y ]]; } ) && next",
+                        SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route(
+      "( if [[ -e ready ]]; then [[ -z x ]]; else [[ -n x ]]; fi )",
+      SHELL_STATUS_EITHER, 0, 0);
+  isolated_status_route("( [[ -n x ]] | [[ -e ready ]] )", SHELL_STATUS_EITHER,
+                        0, 0);
+  isolated_status_route("( ( [[ -e ready ]] ) )", SHELL_STATUS_EITHER, 0, 0);
+  isolated_status_route("( [[ -z x ]] ) && next", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("( [[ -n x ]] )", SHELL_STATUS_SUCCESS, 0, 0);
 }
 
