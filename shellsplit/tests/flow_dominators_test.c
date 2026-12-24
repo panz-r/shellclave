@@ -5959,6 +5959,35 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("type", "! type -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
+  unproved_builtin_report("dirs \"$index\"");
+  unproved_builtin_report("dirs -v -c +0");
+  unproved_builtin_report("dirs -c");
+  literal_builtin_route("dirs", "dirs ++0", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs -v +0", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("dirs", "dirs '+0002'", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("dirs", "dirs -2", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs +2", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs -0", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs +0", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs --", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs -v -p -l", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("dirs", "dirs -v", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs -p", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs -l", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("dirs", "dirs", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
   unproved_builtin_report("type \"$which\"");
   literal_builtin_route("type", "( type -P verify; exit )",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
@@ -7906,6 +7935,14 @@ static void read_only_umask_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
   literal_builtin_route("umask", "! umask -p | [[ x == x ]]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+}
+
+static void read_only_directory_terminator_routes(void) {
+  literal_builtin_route("dirs", "( builtin dirs -l -- -c >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("dirs", "dirs -- +2 | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  unproved_builtin_report("dirs -- \"$index\"");
 }
 
 static void read_only_limit_routes(void) {
@@ -11478,6 +11515,7 @@ int main(void) {
   printed_option_routes();
   quiet_option_routes();
   read_only_umask_routes();
+  read_only_directory_terminator_routes();
   read_only_limit_routes();
   umask_queries_preserve_child_state();
   literal_return_preserves_file_observation();

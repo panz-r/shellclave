@@ -13531,6 +13531,23 @@ static SHELL_NONNULL(1) bool dep_hash_report(const dep_token_list_t *tokens,
   return target == operands;
 }
 
+static SHELL_NONNULL(1) bool dep_dirs_report(const dep_token_list_t *tokens,
+                                             uint32_t command);
+
+/* Certify exact inert word shapes after an already resolved argv boundary.
+ * Expansion and filesystem setup are separate execution phases. */
+static SHELL_NONNULL(1) bool dep_static_argv_tail(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (shell_source_argument_has_dynamic_syntax(word->start, word->len))
+      return false;
+  }
+  return true;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13550,6 +13567,9 @@ static SHELL_NONNULL(1, 2) uint8_t
       return SHELL_DEP_RETURN_FAILURE;
     return dep_type_report_return(tokens, command);
   }
+  if (dep_token_static_equals(target, "dirs") &&
+      dep_dirs_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "hash") &&
       dep_hash_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -14013,6 +14033,12 @@ static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
   return dep_caller_frame_byte(byte, &index->frame);
 }
 
+static SHELL_NONNULL(1) bool dep_dirs_presentation(const dep_token_t *word) {
+  return dep_token_static_equals(word, "-l") ||
+         dep_token_static_equals(word, "-p") ||
+         dep_token_static_equals(word, "-v");
+}
+
 /* Presentation and clear flags do not consume operands. Bad operands
  * before the terminator fail even when -c was already seen. */
 static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
@@ -14021,10 +14047,7 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (dep_token_static_equals(word, "-c") ||
-        dep_token_static_equals(word, "-l") ||
-        dep_token_static_equals(word, "-p") ||
-        dep_token_static_equals(word, "-v"))
+    if (dep_token_static_equals(word, "-c") || dep_dirs_presentation(word))
       continue;
     if (dep_token_static_equals(word, "--"))
       return false;
@@ -14187,6 +14210,23 @@ static SHELL_NONNULL(1) bool dep_history_bad_attached_position(
   return false;
 }
 
+/* A directory stack listing does not change it. A known index still
+ * depends on runtime stack depth; do not infer a directory or success.
+ * Require complete report argv, and keep clear mode outside this slice. */
+static SHELL_NONNULL(1) bool dep_dirs_report(const dep_token_list_t *tokens,
+                                             uint32_t command) {
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--"))
+      return dep_static_argv_tail(tokens, i); /* Remaining words are ignored. */
+    if (!dep_dirs_presentation(word) && !dep_dirs_small_valid_index(word))
+      return false;
+  }
+  return true;
+}
+
 /* The clear option returns before printing the stack even with presentation
  * options. The option terminator prevents any later word reaching the scan. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -14200,10 +14240,7 @@ static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
       break;
     if (dep_token_static_equals(word, "-c"))
       clear = true;
-    else if (!dep_token_static_equals(word, "-l") &&
-             !dep_token_static_equals(word, "-p") &&
-             !dep_token_static_equals(word, "-v") &&
-             !dep_dirs_small_valid_index(word))
+    else if (!dep_dirs_presentation(word) && !dep_dirs_small_valid_index(word))
       return false;
   }
   return clear;
@@ -46577,6 +46614,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "pwd") ||
       dep_token_static_equals(&target, "times") ||
       dep_token_static_equals(&target, "type") ||
+      dep_token_static_equals(&target, "dirs") ||
       dep_token_static_equals(&target, "hash")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
