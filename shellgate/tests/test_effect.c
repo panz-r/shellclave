@@ -2968,6 +2968,36 @@ static void test_staged_manifest_publication(void) {
   invalid = rows[0];
   invalid.join |= SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t siblings = {
+      .id = 4857,
+      .action = SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = replace,
+                .operand_model = &src},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = replace,
+                 .operand_model = &dst},
+      .join = SG_EFFECT_JOIN_OPERANDS,
+  };
+  src.argument = 1;
+  src.from_end = false;
+  dst.argument = 0;
+  dst.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &siblings, 1) == SG_OK);
+  check(gate, "replace_manifest ./live.next /project/live", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "replace_manifest /next /current", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "replace_manifest stage/next stage2/live", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "replace_manifest ./live /project/live", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "replace_manifest / /current", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4857);
+  check(gate, "replace_manifest stage/../live.next live", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "replace_manifest \"$staged\" live", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4857);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(assemble);

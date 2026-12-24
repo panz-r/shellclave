@@ -634,6 +634,7 @@ static bool background_output_action(sg_effect_action_t action) {
 
 static bool operand_pair_requirement(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
+         action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS ||
          action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
          action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
 }
@@ -4797,6 +4798,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+/* Known absolute identity, with normalized slash boundaries. Include
+ * the parent separator so a spelling in /work is not one in /worker. */
+static SHELL_NONNULL(1) size_t
+    lexical_parent_span(const effect_file_key_t *key) {
+  if (key->length <= 1u)
+    return 0;
+  size_t end = key->length;
+  while (end && key->bytes[end - 1u] != '/')
+    --end;
+  return end;
+}
+
 /* A positive requirement must not confuse an unknown field with a
  * proved different one. Both models have one command subject, but their
  * independently declared shapes still have to supply the two fields. */
@@ -4825,6 +4838,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
                 : !equal_operand_bytes(
                       (sg_effect_operand_bytes_t){a.bytes, a.length},
                       (sg_effect_operand_bytes_t){b.bytes, b.length});
+        if (acceptable &&
+            rule->action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS) {
+          size_t parent = lexical_parent_span(&a);
+          acceptable = parent && parent == lexical_parent_span(&b) &&
+                       !memcmp(a.bytes, b.bytes, parent);
+        }
         proof = acceptable ? FACT_YES : FACT_NO;
       }
     }

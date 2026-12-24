@@ -1029,6 +1029,12 @@ typedef enum {
    * across alternatives use JOIN_SCOPE instead. */
   SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES,
 
+  /* Same selectors as REQUIRE_DISTINCT_FILE_OPERANDS, also require a
+   * shared lexical parent directory. The root itself has no parent.
+   * Useful for a requested staged replacement within one directory;
+   * this does not prove a rename, file type, actual identity or atomicity. */
+  SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
