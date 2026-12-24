@@ -3656,6 +3656,32 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
 }
 
 static SHELL_NONNULL(1) bool cwd_operand_uses_cdpath(const char *destination);
+static SHELL_NONNULL(1) bool cwd_root_dot_path(const char *path,
+                                               bool entry_is_root);
+
+enum { CD_ROOT_LITERAL_MAX = 64 };
+
+static SHELL_NONNULL(3) bool dep_cd_root_byte(unsigned char byte,
+                                              size_t position, void *context) {
+  if (position >= CD_ROOT_LITERAL_MAX || byte == 0)
+    return false;
+  ((char *)context)[position] = (char)byte;
+  return true;
+}
+
+/* This certificate does not resolve a symlink. The same dot-only root
+ * classifier already owns that exceptional physical CWD transfer. */
+static SHELL_NONNULL(1) bool dep_cd_absolute_root_literal(
+    const dep_token_t *path) {
+  char spelling[CD_ROOT_LITERAL_MAX + 1u];
+  size_t length;
+  if (!shell_word_visit_static_value(path->start, path->len, dep_cd_root_byte,
+                                     spelling, &length) ||
+      !length || spelling[0] != '/')
+    return false;
+  spelling[length] = '\0';
+  return cwd_root_dot_path(spelling, false);
+}
 
 static SHELL_NONNULL(3) bool dep_cd_prefix_byte(unsigned char byte,
                                                 size_t position,
@@ -3670,10 +3696,13 @@ static SHELL_NONNULL(3) bool dep_cd_prefix_byte(unsigned char byte,
  * fallback. It needs no copy of the complete argument to certify these
  * return phases: the first component decides CDPATH eligibility, while
  * the complete static-word visitor rules out expansion. */
-static uint8_t dep_cd_logical_return(dep_cd_target_t kind,
-                                     const dep_token_t *path, bool physical) {
-  if (kind != DEP_CD_OPERAND || physical)
+static uint8_t dep_cd_path_return(dep_cd_target_t kind, const dep_token_t *path,
+                                  bool physical) {
+  if (kind != DEP_CD_OPERAND)
     return SHELL_DEP_RETURN_UNPROVED;
+  if (physical)
+    return dep_cd_absolute_root_literal(path) ? SHELL_DEP_RETURN_EITHER
+                                              : SHELL_DEP_RETURN_UNPROVED;
   char prefix[4] = {0};
   size_t decoded_length;
   return shell_word_visit_static_value(path->start, path->len,
@@ -3692,7 +3721,7 @@ static SHELL_NONNULL(1) uint8_t
                   dep_cd_target_t kind, const dep_token_t *path,
                   bool physical) {
   if (kind != DEP_CD_INVALID)
-    return dep_cd_logical_return(kind, path, physical);
+    return dep_cd_path_return(kind, path, physical);
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
