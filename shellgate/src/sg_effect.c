@@ -646,6 +646,9 @@ static bool diagnostic_origin_rule(const sg_effect_rule_t *rule) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->cleanup_exits && (!creator_cleanup_action(r->action) ||
+                           (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
     return false;
@@ -5341,9 +5344,10 @@ typedef struct {
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t uncut, last_cuts, last_bypass, exit_points;
   shell_flow_dominators_t completion;
-  uint8_t singleton_misses;
+  uint8_t singleton_misses, exit_mask;
   uint16_t roots[3], root_count;
-  bool uncut_ready, last_cut_ready, reverse_ready, completion_ready;
+  bool uncut_ready, last_cut_ready, reverse_ready, completion_ready,
+      exits_ready;
 } cleanup_flow_index_t;
 
 /* A memo stores the result of an exact pair, not the policy verdict.
@@ -5396,12 +5400,38 @@ enum { CLEANUP_POSTDOM_THRESHOLD = 8 };
 
 static SHELL_NONNULL(1, 2) void ensure_cleanup_exits(
     const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
-  if (index->root_count)
+  if (index->exits_ready)
     return;
-  index->root_count = shell_flow_completion_roots(flow, index->roots);
+  uint16_t roots[3];
+  uint16_t count = shell_flow_completion_roots(flow, roots);
+  index->root_count = 0;
   index->exit_points = (shell_flow_point_set_t){0};
-  for (uint16_t j = 0; j < index->root_count; ++j)
-    shell_flow_point_insert(&index->exit_points, index->roots[j]);
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t at = roots[j];
+    unsigned bit =
+        at == SHELL_FLOW_EXIT_SUCCESS_ID   ? SG_EFFECT_CLEANUP_EXIT_SUCCESS
+        : at == SHELL_FLOW_EXIT_FAILURE_ID ? SG_EFFECT_CLEANUP_EXIT_FAILURE
+                                           : SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+    if (index->exit_mask & bit) {
+      index->roots[index->root_count++] = at;
+      shell_flow_point_insert(&index->exit_points, at);
+    }
+  }
+  index->exits_ready = true;
+}
+
+/* Incoming topology is independent of the chosen completion roots.
+ * Only their closures, cuts and answers need to be rebuilt. */
+static SHELL_NONNULL(1) bool select_cleanup_exits(cleanup_flow_index_t *index,
+                                                  uint8_t mask) {
+  mask = mask ? mask : SG_EFFECT_CLEANUP_EXIT_ALL;
+  if (index->exit_mask == mask)
+    return false;
+  index->exit_mask = mask;
+  index->exits_ready = index->uncut_ready = index->last_cut_ready =
+      index->completion_ready = false;
+  index->singleton_misses = 0;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
@@ -8177,6 +8207,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   keyed_cleanup_memo_t cleanup_memo = {0};
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
+  cleanup_index.exit_mask = SG_EFFECT_CLEANUP_EXIT_ALL;
+  cleanup_index.exits_ready = false;
   cleanup_index.singleton_misses = 0;
   cleanup_index.uncut_ready = false;
   cleanup_index.reverse_ready = false;
@@ -8346,6 +8378,17 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_CLEANUP) {
+      if (modeled) {
+        if (select_cleanup_exits(&cleanup_index, step->rule.cleanup_exits)) {
+          cleanup_memo.create = NULL;
+          open_attempts.cleanup = NULL;
+        }
+        if (step->rule.cleanup_exits) {
+          ensure_cleanup_exits(&flow, &cleanup_index);
+          if (!cleanup_index.root_count)
+            continue;
+        }
+      }
       if (output_open_kind(step->rule.first.kind)) {
         error = eval_open_cleanup(step, graph, modeled ? &flow : NULL,
                                   modeled ? &commands : NULL, &reached,

@@ -1035,6 +1035,15 @@ typedef enum {
       SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
 } sg_effect_action_t;
 
+/* Modeled completion classes for cleanup obligations. The terminated sink
+ * combines explicit exit/replacement routes without asserting their status. */
+typedef enum {
+  SG_EFFECT_CLEANUP_EXIT_SUCCESS = 1u << 0,
+  SG_EFFECT_CLEANUP_EXIT_FAILURE = 1u << 1,
+  SG_EFFECT_CLEANUP_EXIT_TERMINATED = 1u << 2,
+  SG_EFFECT_CLEANUP_EXIT_ALL = (1u << 3) - 1u,
+} sg_effect_cleanup_exit_t;
+
 typedef struct {
   uint64_t id;
   sg_effect_clause_t first, second;
@@ -1086,6 +1095,10 @@ typedef struct {
    * an uncovered route unless a later selected cleanup succeeds. This
    * proves the modeled status, not deletion or actual runtime effects. */
   bool cleanup_requires_success;
+  /* Optional subset of sg_effect_cleanup_exit_t. Zero selects all
+   * modeled completions. A normal-status-only rule intentionally does
+   * not cover explicit termination; include TERMINATED to cover it. */
+  uint8_t cleanup_exits;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

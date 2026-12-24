@@ -1789,6 +1789,36 @@ static void test_cleanup_attempt(void) {
   check(gate, "true alpha", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 169);
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
   st_policy_free(always);
+  /* A missing stop on normal failure can be ignored without also
+   * erasing it from a later rule's completion proof. */
+  sg_effect_rule_t success_exit = rule;
+  success_exit.id = 171;
+  success_exit.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  sg_effect_rule_t failure_exit = rule;
+  failure_exit.id = 172;
+  failure_exit.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  const sg_effect_rule_t exit_modes[] = {success_exit, failure_exit};
+  CHECK(sg_gate_set_effect_rules(gate, exit_modes, 2) == SG_OK);
+  check(gate, "make_token alpha && { probe && clear_token alpha; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 172);
+  CHECK(sg_gate_set_effect_rules(gate, &success_exit, 1) == SG_OK);
+  check(gate, "make_token alpha && { probe && clear_token alpha; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "make_token alpha && true", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        171);
+  check(gate, "make_token alpha && false", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t terminal_exit = rule;
+  terminal_exit.id = 173;
+  terminal_exit.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, &terminal_exit, 1) == SG_OK);
+  check(gate, "make_token alpha && true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "make_token alpha && exit 0", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        173);
+  check(gate, "make_token alpha && { clear_token alpha; exit 0; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  terminal_exit.cleanup_exits = 8;
+  CHECK(sg_gate_set_effect_rules(gate, &terminal_exit, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);
@@ -11381,6 +11411,21 @@ static void test_output_open_cleanup(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4825);
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
   st_policy_free(always_clean);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  rule.first.path = "/project/scratch";
+  rule.first.path_length = sizeof("/project/scratch") - 1u;
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = clean,
+                                     .operand_model = &cleanup};
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >scratch; false", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, ": >scratch; true", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, ": >scratch; clear_token scratch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(clean);
   st_policy_free(commands);
