@@ -9028,6 +9028,31 @@ static void test_inherited_descriptor_soft_limit(void) {
   sg_effect_rule_t invalid = rules[0];
   invalid.first.maximum_open_descriptors = UINT32_MAX;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t interval = rules[0];
+  interval.first.minimum_soft_limit = 48;
+  CHECK(sg_gate_set_effect_rules(gate, &interval, 1) == SG_OK);
+  check(gate, "ulimit -S -n 47 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4874);
+  check(gate, "ulimit -S -n 48 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -n 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -n 65 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4874);
+  check(gate,
+        "if probe; then ulimit -S -n 48; else ulimit -S -n 64; fi && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then ulimit -S -n 36; else ulimit -S -n 40; fi && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4874);
+  check(gate,
+        "if probe; then ulimit -S -n 36; else ulimit -S -n 80; fi && worker",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4874);
+  interval.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &interval, 1) == SG_OK);
+  check(gate, "ulimit -S -n 47 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4874);
+  check(gate, "ulimit -S -n 48; worker", SG_EFFECT_NO_MATCH, 0, 0);
+  interval.first.minimum_soft_limit = 65;
+  CHECK(sg_gate_set_effect_rules(gate, &interval, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

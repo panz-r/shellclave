@@ -577,7 +577,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
   if (soft_limit_kind(c->kind))
-    return c->owner_policy && !c->path && !c->path_length &&
+    return c->owner_policy && !c->path &&
+           c->minimum_soft_limit <= c->maximum_soft_limit &&
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_ROUTES)
     return c->owner_policy && !c->path && !c->path_length &&
@@ -782,10 +783,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (protected_parameter_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (soft_limit_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-      soft_limit_kind(r->first.kind) || executable_path_kind(r->first.kind) ||
-      argv_property_kind(r->first.kind))
+      executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
       r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
@@ -967,6 +970,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
   if (file_tree_requirement_kind(rule->first.kind) ||
+      soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
       source_tail_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
@@ -1106,7 +1110,10 @@ static SHELL_NONNULL(1) uint16_t
  * against the plan byte count before allocation. */
 static SHELL_NONNULL(1, 2) size_t
     compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
-  size_t text = numeric_argv_bounds(clause->kind) ? 0 : clause->path_length;
+  size_t text =
+      numeric_argv_bounds(clause->kind) || soft_limit_kind(clause->kind)
+          ? 0
+          : clause->path_length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -3963,16 +3970,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) fact_truth_t
 
 static fact_truth_t
 launch_soft_limit_test(const shell_flow_soft_limit_index_t *index,
-                       uint32_t owner, uint32_t maximum) {
+                       uint32_t owner, uint32_t minimum, uint32_t maximum) {
   if (!index)
     return FACT_UNKNOWN;
   shell_flow_soft_limit_range_t range = index->launch[owner];
-  uint32_t threshold = maximum + 1u;
+  uint32_t low = minimum + 1u, high = maximum + 1u;
   if (!range.upper)
     return FACT_UNKNOWN;
-  if (range.upper <= threshold)
+  if (range.lower >= low && range.upper <= high)
     return FACT_YES;
-  if (range.lower > threshold)
+  if (range.upper < low || range.lower > high)
     return FACT_NO;
   return FACT_UNKNOWN;
 }
@@ -4022,6 +4029,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
             ? launch_requirement_violation(
                   graph, clause, owner,
                   launch_soft_limit_test(limits, owner,
+                                         (uint32_t)clause->minimum_soft_limit,
                                          clause->maximum_soft_limit),
                   &error, subjects)
         : launch_property

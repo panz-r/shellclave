@@ -660,6 +660,11 @@ typedef struct {
     /* SIZE_MAX means no upper bound for WORD_FIELDS. */
     size_t maximum_fields;
     size_t maximum_decimal;
+    /* Inclusive lower bound for COMMAND_*_SOFT_LIMIT. Zero preserves an
+     * upper-bound-only rule. REQUIRE needs the modeled range contained
+     * in the interval; DENY_IF contributes only a proved disjoint range.
+     * This is not a measurement of current usage or kernel headroom. */
+    size_t minimum_soft_limit;
     size_t environment_assignment_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
