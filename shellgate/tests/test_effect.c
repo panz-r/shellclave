@@ -7808,6 +7808,9 @@ static void test_fixed_builtin_prior_success(void) {
   add_command_pattern(verify, "test -e present");
   add_command_pattern(verify, "test -e present -o -n fallback");
   add_command_pattern(verify, "command -- test -e present");
+  add_command_pattern(verify, "test -v 0");
+  add_command_pattern(verify, "test -v -1");
+  add_command_pattern(verify, "command -- test -v 0");
   add_command_pattern(verify, "shopt -q");
   add_command_pattern(verify, "shopt -q *");
   add_command_pattern(verify, "false");
@@ -7840,6 +7843,11 @@ static void test_fixed_builtin_prior_success(void) {
         SG_VERDICT_DENY, 479);
   check(gate, "! test ready '>' ready && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "command -- test -v 0 && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- test -v 0 <fixture || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "! test -v -1 && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        479);
   check(gate, "test ready && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "test 2 -gt 1 && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "test '' || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);

@@ -5927,6 +5927,20 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("test", "test -v 1", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
+  literal_builtin_route("test", "command -- test -v 2 || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("test", "test ! -v -2", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("[", "[ -v 0 -a -v -1 ]", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  literal_builtin_route("test", "test -v -1 -o -v 1", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("test", "command -- test -v 0 <input || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("test", "test -v -1 | [[ x == x ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("[", "! [[ x == x ]] | builtin [ -v 1 ]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("shopt", "shopt -q", SHELL_DEP_RETURN_SUCCESS, 1, 0,
                         true, false);
   literal_builtin_route("shopt", "shopt -qo --", SHELL_DEP_RETURN_SUCCESS, 1, 0,
@@ -6376,6 +6390,8 @@ static void fixed_builtin_skips(void) {
 
 static void fixed_return_omissions(void) {
   static const char *const scripts[] = {
+      "builtin test -v NAME",
+      "test -v 9223372036854775808",
       "command -- test -e \"$target\"",
       "test -e present -a malformed -eq 1",
       "builtin [ -o \"$OPTION\" ]",
@@ -6403,6 +6419,11 @@ static void fixed_return_omissions(void) {
       if (graph.nodes[i].type == SHELL_NODE_CMD)
         CHECK(!graph.nodes[i].cmd.status_builtin_return);
   }
+  const char dynamic_position[] = "command -- test -v \"$index\"";
+  /* An expanded name can be a subscript lookup, not just an index. */
+  CHECK(shellsplit_test_dep_graph_parse(
+            dynamic_position, sizeof dynamic_position - 1u, "/project", NULL,
+            &graph) == SHELL_DEP_EPARSE);
   const char resumed[] = "true \"$(false)\"";
   CHECK(shellsplit_test_dep_graph_parse(resumed, sizeof resumed - 1u,
                                         "/project", NULL,
