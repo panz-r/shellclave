@@ -10194,6 +10194,56 @@ static void test_captured_file_freshness(void) {
                     "submit artifact; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* A guard scoped away from the artifact warms the same setup census
+   * used by freshness. Both source and borrowed-graph paths must agree. */
+  sg_effect_rule_t combined[] = {
+      {.id = 4824,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_DENY_IF,
+       .first = {.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND,
+                 .path = "/project/audit",
+                 .path_length = sizeof("/project/audit") - 1u}},
+      rule,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_with_limits(gate, "assemble artifact && submit artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble artifact && submit artifact >audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4824);
+  check_with_limits(gate,
+                    "assemble artifact && { : >artifact >receipt; "
+                    "submit artifact; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(
+      gate, "assemble artifact && { : >receipt >elsewhere; submit artifact; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "assemble artifact && { : >artifact 2>&1 1>&- 2>&-; submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(gate,
+                    "assemble artifact && { : >>audit; submit artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble artifact && { : >>artifact; submit artifact; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(gate,
+                    "assemble artifact && { : >./audit; submit artifact; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4824);
+  check_with_limits(gate, "assemble artifact && submit artifact <audit",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble artifact && submit artifact <>audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4824);
+  check_with_limits(
+      gate, "assemble artifact && { : >receipt 2>&1; submit artifact; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble artifact && { : &>audit; submit artifact; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4824);
+  check_with_limits(
+      gate, "assemble artifact && { : >audit2 >artifact2; submit artifact; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Shared output-index tests are appended before these policies are freed. */
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);

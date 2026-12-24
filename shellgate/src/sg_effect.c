@@ -2680,7 +2680,7 @@ typedef struct {
   uint16_t edges[SHELL_DEP_MAX_EDGES], count, other_count;
   bool ready;
   const sg_effect_clause_t *scope;
-  uint8_t path_truth[SHELL_DEP_MAX_EDGES];
+  uint8_t path_truth[SHELL_DEP_MAX_NODES];
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
   /* Zero means no eligible witness of the indicated class can be proved. */
   uint8_t proved_classes, scope_proved_classes;
@@ -2751,7 +2751,7 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
     return;
   index->scope = clause;
   index->scope_proof_ready = false;
-  memset(index->path_truth, 0, index->count);
+  memset(index->path_truth, 0, sizeof index->path_truth);
 }
 
 /* Shared by every setup-path consumer. The cached relation belongs to the
@@ -2763,12 +2763,12 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                           effect_file_key_t *key) {
   if (!clause->path)
     return FACT_YES;
-  if (!index->path_truth[slot]) {
-    uint16_t edge = index->edges[slot];
-    const shell_dep_doc_t *doc = &graph->nodes[graph->edges[edge].to].doc;
-    index->path_truth[slot] = 1u + cached_path_test(graph, doc, clause, key);
-  }
-  return (fact_truth_t)(index->path_truth[slot] - 1u);
+  uint16_t edge = indexed_file_output(index, slot);
+  uint32_t document = graph->edges[edge].to;
+  if (!index->path_truth[document])
+    index->path_truth[document] =
+        1u + cached_path_test(graph, &graph->nodes[document].doc, clause, key);
+  return (fact_truth_t)(index->path_truth[document] - 1u);
 }
 
 static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -5346,6 +5346,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   index->unanchored = false;
   setup_open_index_t *outputs = index->outputs;
   index_setup_opens(graph, commands, outputs);
+  prepare_open_scope(outputs, clause);
   uint16_t count = (uint16_t)(outputs->count + outputs->other_count);
   for (uint16_t i = 0; i < count; ++i) {
     const shell_dep_edge_t *output =
@@ -5357,7 +5358,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       continue;
     if ((phase == SHELL_FLOW_SETUP_UNMODELED ||
          !shell_flow_owner_contains(&clobber, owner)) &&
-        path_test(graph, &graph->nodes[output->to].doc, clause) != FACT_NO) {
+        cached_open_scope(graph, outputs, clause, i) != FACT_NO) {
       shell_flow_owner_insert(&clobber, owner);
       index->unanchored |= phase == SHELL_FLOW_SETUP_UNMODELED;
     }
