@@ -15690,10 +15690,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_launch_list_scopes(
       continue;
     }
     uint32_t owner = context->group_node[i];
-    if ((context->capture_launch_stdin || context->capture_launch_fds) &&
-        owner != UINT32_MAX &&
-        (graph->nodes[owner].group.status_stage_count ||
-         graph->nodes[owner].group.status_case_empty))
+    if (owner != UINT32_MAX && (graph->nodes[owner].group.status_stage_count ||
+                                graph->nodes[owner].group.status_case_empty))
       exec->launch_scope = DEP_LAUNCH_SCOPE_CHILD;
   }
 }
@@ -20336,8 +20334,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                      pipeline->range_successor[range] != SHELL_TYPE_PIPELINE));
       bool input = context->capture_launch_stdin && untimed &&
                    (in_shell || child_launch);
-      bool output =
-          context->capture_launch_output_relation && in_shell && untimed;
+      bool output = context->capture_launch_output_relation && untimed &&
+                    (in_shell || child_launch);
       if (files || input || output)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,

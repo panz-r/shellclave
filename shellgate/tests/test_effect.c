@@ -11418,6 +11418,8 @@ static void test_declared_diagnostic_separation(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("emit_json");
   add_command_pattern(commands, "receive");
   add_command_pattern(commands, "other");
@@ -11432,6 +11434,20 @@ static void test_declared_diagnostic_separation(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_output_relation = true;
+  check_with_limits(gate, "( emit_json >data 2>diag )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( emit_json ) >data 2>diag", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( emit_json >data 2>&1 >next )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( emit_json ) >data 2>&1 >next", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( { emit_json; } ) >data 2>diag", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( emit_json 2>diag | [[ -n yes ]] )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( exit 0; emit_json >data 2>diag )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   const char *split[] = {"emit_json >data 2>diag",
                          "emit_json >data 2>&1 >next",
                          "emit_json 2>diag | receive",
@@ -11441,6 +11457,16 @@ static void test_declared_diagnostic_separation(void) {
                          "other >data 2>&1"};
   for (size_t j = 0; j < sizeof split / sizeof *split; ++j)
     check_with_limits(gate, split[j], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( emit_json >data 2>&1 )", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json ) &>data", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json ) >data 2>./data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( ( emit_json ) ) &>data", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json 2>diag |& [[ -n yes ]] )", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4845);
   const char *shared[] = {"emit_json >data 2>&1", "emit_json >data 2>./data",
                           "emit_json 2>&1 | receive",
                           "emit_json 2>diag |& receive",
@@ -11461,6 +11487,20 @@ static void test_declared_diagnostic_separation(void) {
   check_with_limits(gate, "emit_json", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 4845);
   check_with_limits(gate, "emit_json 2>/dev/stdout | receive", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json )", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json 2>/dev/stdout | [[ -n yes ]] )", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json >\"$file\" 2>diag )", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json ) | receive", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json >data 2>diag ) &", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( emit_json >data 2>diag | receive )", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "( other ) >data 2>diag; emit_json", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4845);
   const char nocapture[] = "emit_json 2>diag | receive";
   CHECK(shell_dep_graph_parse(nocapture, sizeof nocapture - 1u, "/project",

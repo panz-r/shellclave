@@ -6922,7 +6922,33 @@ static void expect_isolated_aux_state(const char *source, bool capture,
   CHECK(node->doc.path_len == 5 && !memcmp(node->doc.path, "input", 5));
 }
 
+static void expect_isolated_output_relation(const char *source, bool capture,
+                                            uint8_t expected) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_relation = capture;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  const shell_dep_cmd_t *owner = searched_worker(&graph);
+  CHECK(owner->launch_output_relation == expected);
+  CHECK(!owner->launch_stdin_routes);
+  for (unsigned i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
+    CHECK(owner->launch_files[i] == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+}
+
 static void searched_launch_bindings(void) {
+  expect_isolated_output_relation("( command -- worker ) >data 2>diag", false,
+                                  0);
+  expect_isolated_output_relation("( command -- worker ) >data 2>&1", true,
+                                  SHELL_DEP_LAUNCH_OUTPUT_SHARED);
+  expect_isolated_output_relation("( exit 0; command -- worker ) >data 2>diag",
+                                  true, 0);
+  expect_isolated_output_relation("( command -- worker ) >data 2>./data", true,
+                                  SHELL_DEP_LAUNCH_OUTPUT_SHARED);
+  expect_isolated_output_relation("( command -- worker ) >data 2>diag", true,
+                                  SHELL_DEP_LAUNCH_OUTPUT_SEPARATE);
+
   expect_isolated_aux_state("( exec 3<input; command worker )", true,
                             SHELL_DEP_LAUNCH_FILE_UNKNOWN);
   expect_isolated_aux_state("probe | ( command worker 3<input )", true,
