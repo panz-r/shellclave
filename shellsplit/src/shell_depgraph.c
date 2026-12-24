@@ -33958,14 +33958,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         }
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
-        uint32_t flag = dep_loop_next_operand(&tokens, first);
-        if (flag == tokens.count ||
-            !dep_token_static_equals(&tokens.tokens[flag], "-q"))
-          goto failed;
-        uint32_t name = dep_loop_next_operand(&tokens, flag + 1);
-        if (name == tokens.count ||
-            !dep_token_static_equals(&tokens.tokens[name], "nullglob") ||
-            dep_loop_next_operand(&tokens, name + 1) != tokens.count)
+        if (!dep_shopt_query_return(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "hash")) {
@@ -50488,13 +50481,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
   if (dep_token_static_equals(&target, "shopt")) {
-    if (cmd->token_count != 3)
-      return false;
-    dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
-    dep_token_t name = {cmd->tokens[2], cmd->token_lens[2]};
-    return flag.start && flag.len && name.start && name.len &&
-           dep_token_static_equals(&flag, "-q") &&
-           dep_token_static_equals(&name, "nullglob");
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_shopt_query_return(&argv, 0);
   }
   if (dep_token_static_equals(&target, "hash")) {
     if (cmd->token_count != 2)

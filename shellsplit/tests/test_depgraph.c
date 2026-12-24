@@ -21869,6 +21869,13 @@ TEST(lowered_loop_nullglob_query) {
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do shopt -q \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x y; do shopt -qo pipefail; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x y; do shopt -p -- nullglob >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   pass_count++;
 }
 
