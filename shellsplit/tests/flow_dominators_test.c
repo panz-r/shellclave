@@ -5949,6 +5949,45 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("type", "type -Q verifier", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  literal_builtin_route("type", "builtin type --help", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("type", "( command -- type -Z verify; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("type", "[[ -n ready ]] | type -Z verify",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("type", "! type -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
+  unproved_builtin_report("type \"$which\"");
+  literal_builtin_route("type", "type -t verify another",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("type", "type ''", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("type", "type first -P", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("type", "type -- -t", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("type", "type -all verify", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("type", "type --path verify", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("type", "type --type verify", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("type", "type '-at' verify", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("type", "type -f release", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("type", "type -a tool", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("type", "type -P tool", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("type", "type -p ./release-tool",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("type", "type -t verify", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("type", "type verifier", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
   unproved_builtin_report("hash -p /approved/tool tool");
   unproved_builtin_report("hash -rt release_tool");
   unproved_builtin_report("hash release_tool");

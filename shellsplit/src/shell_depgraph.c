@@ -12539,38 +12539,42 @@ static SHELL_NONNULL(1) bool dep_jobs_option_conflict(
   return state.conflict;
 }
 
-/* Known argument-free options do not supply a command name to look up. */
-static SHELL_NONNULL(1) bool dep_type_without_names(
-    const dep_token_list_t *tokens, uint32_t command) {
-  bool end_options = false;
+/* The same grammar certifies both name-free success and named reports.
+ * A named report never certifies what the lookup found or printed. */
+static SHELL_NONNULL(1) uint8_t
+    dep_type_report_return(const dep_token_list_t *tokens, uint32_t command) {
+  bool options = true, names = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (end_options)
-      return false;
-    if (dep_token_static_equals(word, "--")) {
-      end_options = true;
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
       continue;
     }
-    if (dep_token_static_equals(word, "-type") ||
-        dep_token_static_equals(word, "--type") ||
-        dep_token_static_equals(word, "-path") ||
-        dep_token_static_equals(word, "--path") ||
-        dep_token_static_equals(word, "-all") ||
-        dep_token_static_equals(word, "--all"))
+    if (options && (dep_token_static_equals(word, "-type") ||
+                    dep_token_static_equals(word, "--type") ||
+                    dep_token_static_equals(word, "-path") ||
+                    dep_token_static_equals(word, "--path") ||
+                    dep_token_static_equals(word, "-all") ||
+                    dep_token_static_equals(word, "--all")))
       continue;
     dep_short_options_t option = {.allowed = "afptP"};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_short_option_byte, &option) ||
-        option.phase != 2 || option.bad)
-      return false;
+                                            dep_short_option_byte, &option))
+      return SHELL_DEP_RETURN_UNPROVED;
+    if (options && option.phase == 2 && !option.bad)
+      continue;
+    if (options && (option.phase || option.double_dash))
+      return SHELL_DEP_RETURN_UNPROVED;
+    options = false;
+    names = true;
   }
-  return true;
+  return names ? SHELL_DEP_RETURN_EITHER : SHELL_DEP_RETURN_SUCCESS;
 }
 
-/* A proved empty argument list has no names for type to query; Bash returns
- * success before performing name lookup or printing a result. */
+/* The report grammars distinguish an empty argument list from one
+ * with a dynamic or extra operand. */
 static SHELL_NONNULL(1) bool dep_builtin_no_operands(
     const dep_token_list_t *tokens, uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i)
@@ -13541,9 +13545,11 @@ static SHELL_NONNULL(1, 2) uint8_t
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
-  if (dep_token_static_equals(target, "type") &&
-      dep_type_without_names(tokens, command))
-    return SHELL_DEP_RETURN_SUCCESS;
+  if (dep_token_static_equals(target, "type")) {
+    if (dep_bad_short_options(tokens, command, "afptP", true, NULL))
+      return SHELL_DEP_RETURN_FAILURE;
+    return dep_type_report_return(tokens, command);
+  }
   if (dep_token_static_equals(target, "hash") &&
       dep_hash_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -37463,9 +37469,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                              false, NULL)))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
             dep_bad_short_options(tokens, effective_command, "dms", false,
-                                  NULL)) ||
-           (dep_token_static_equals(effective_builtin, "type") &&
-            dep_bad_short_options(tokens, effective_command, "afptP", true,
                                   NULL)) ||
            (dep_token_static_equals(effective_builtin, "jobs") &&
             (dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
