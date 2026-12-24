@@ -5037,6 +5037,8 @@ static void uncertified_compounds(void) {
       "( [[ -n x ]] ) | true",
       "( [[ -n x ]]; exit 0 )",
       "( [[ -n x ]]; cd /project )",
+      "( exec /bin/true; false )",
+      "( true | false )",
       "(verify) && deploy",
       "command true 8<<<\"$value\" 8<<<known 0<&8 && deploy",
       "builtin true <<EOF && deploy\n$variable\nEOF\n",
@@ -7075,7 +7077,7 @@ static void unknown_return_controls(void) {
       {"MODE=set command true <<<data && later", false},
       {"time command true <<<data && later", false},
       {"command true <<<data & later", false},
-      {"(builtin true <<<data) && later", false},
+      {"(builtin true <<<data) && later", true},
       {"builtin umask 077 8<<<data 0<&8 && later", false},
       {"command \"$name\" && later", false},
       {"command worker \"$argument\" && later", false},
@@ -7538,6 +7540,12 @@ static void isolated_predicate_routes(void) {
                         0, 0);
   isolated_status_route("( ( [[ -e ready ]] ) )", SHELL_STATUS_EITHER, 0, 0);
   isolated_status_route("( [[ -z x ]] ) && next", SHELL_STATUS_FAILURE, 0, 0);
+  isolated_status_route("( true )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( false )", SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("! ( command -- false )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( builtin test -e ready )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( command -- test -v 1 ) && next", SHELL_STATUS_EITHER,
+                        2, 0);
   isolated_status_route("( [[ -n x ]] )", SHELL_STATUS_SUCCESS, 0, 0);
 }
 

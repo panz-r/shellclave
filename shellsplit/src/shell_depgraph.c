@@ -14158,10 +14158,18 @@ static SHELL_NONNULL(1) uint8_t
   return outcomes;
 }
 
+/* A raw return is a fact of the invocation context, whereas an exported
+ * shell-state transfer must still belong to the parent execution context. */
+static SHELL_NONNULL(1) bool dep_foreground_observation(
+    const shell_dep_cmd_t *cmd) {
+  return !cmd->backgrounded && cmd->kind == SHELL_COMMAND_SIMPLE &&
+         cmd->effective_command_known;
+}
+
 static SHELL_NONNULL(1) bool dep_foreground_transfer(
     const shell_dep_cmd_t *cmd) {
-  return !cmd->backgrounded && !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
-         cmd->kind == SHELL_COMMAND_SIMPLE && cmd->effective_command_known;
+  return dep_foreground_observation(cmd) &&
+         !(cmd->group_kinds & SHELL_GROUP_SUBSHELL);
 }
 
 /* Use the active executor's lookup contract only for the existing resolved
@@ -15453,11 +15461,11 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     }
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     uint8_t pipe = cmd->status_pipeline;
-    /* Only the shared local status recipes participate in isolated lists.
-     * An ordinary command may terminate the child or mutate local state
-     * that this status projection cannot describe. */
+    /* An isolated simple command needs a normal-return witness. In
+     * particular, do not project arbitrary builtins or child termination
+     * as ordinary invocations of the enclosing shell. */
     if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
-         cmd->kind == SHELL_COMMAND_SIMPLE) ||
+         cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return) ||
         (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
               : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
                     (cmd->kind != SHELL_COMMAND_SIMPLE &&
@@ -37168,6 +37176,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
+      bool isolated_list = node->cmd.group_kinds & SHELL_GROUP_SUBSHELL;
       if ((in_pipeline || (!cwd_isolated && command_resume->search_external)) &&
           command == 0 && !depth && !expansion_outcomes &&
           (tokens->count == node->cmd.token_count ||
@@ -37188,10 +37197,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = dep_builtin_outcomes(certificate);
         if (certificate && !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-            dep_foreground_transfer(&node->cmd) &&
+            dep_foreground_observation(&node->cmd) &&
             exec_analysis.kind == DEP_EXEC_NONE) {
           bool bounded_return =
-              in_pipeline
+              in_pipeline || isolated_list
                   ? command == 0 &&
                         (tokens->count == node->cmd.token_count ||
                          node->cmd.status_file_redirections) &&
@@ -46329,8 +46338,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
     const shell_dep_node_t *node) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (node->execution_ordinal || cmd->status_shell_exit ||
-      !dep_foreground_transfer(cmd) ||
-      !(cmd->status_pipeline
+      !dep_foreground_observation(cmd) ||
+      !(cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL)
             ? dep_pipeline_builtin_shape(cmd)
             : dep_builtin_return_wrapper(cmd->effective_command_wrapper)) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
@@ -53599,7 +53608,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid search return fact", i);
       if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
           (shell_dep_pipeline_invocation(&n->cmd) &&
-           (n->execution_ordinal || !dep_foreground_transfer(&n->cmd) ||
+           (n->execution_ordinal || !dep_foreground_observation(&n->cmd) ||
+            ((n->cmd.group_kinds & SHELL_GROUP_SUBSHELL) &&
+             !n->cmd.status_builtin_return) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (!n->cmd.status_builtin_return && !n->cmd.status_search_return &&
              !dep_validation_external_return(&n->cmd)))))
