@@ -117,10 +117,14 @@ static bool source_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
 }
 
+static bool explicit_setting_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
+         kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA || literal_source_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-         kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
+         kind == SG_EFFECT_COMMAND_ARGV_TAIL || explicit_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          protected_parameter_kind(kind) ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
@@ -274,6 +278,12 @@ static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
                      : !span.data;
 }
 
+static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
+                                sg_effect_operand_bytes_t b) {
+  return a.length == b.length &&
+         (!a.length || !memcmp(a.data, b.data, a.length));
+}
+
 static SHELL_NONNULL(1) bool valid_operand_model(
     const sg_effect_operand_model_t *m) {
   return m->shape_policy && m->command.length && (m->from_end || m->argument) &&
@@ -397,6 +407,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? c->path && valid_path_components(c->path, c->path_length, true)
             : !c->path && !c->path_length;
     return c->owner_policy && path_ok && plain_file_model(model);
+  }
+  if (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS) {
+    sg_effect_operand_bytes_t accept = model->accepting_marker;
+    sg_effect_operand_bytes_t reject = model->rejecting_marker;
+    sg_effect_operand_bytes_t fallback = {c->setting_value,
+                                          c->setting_value_length};
+    return c->owner_policy && !model->from_end && accept.length &&
+           reject.length && !model->unresolved_prefix.length &&
+           !equal_operand_bytes(accept, reject) &&
+           valid_operand_bytes(fallback);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
     sg_effect_operand_bytes_t value = {c->setting_value,
@@ -550,12 +570,6 @@ static SHELL_NONNULL(1) bool exact_output_scope(
   return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
 }
 
-static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
-                                sg_effect_operand_bytes_t b) {
-  return a.length == b.length &&
-         (!a.length || !memcmp(a.data, b.data, a.length));
-}
-
 static bool background_output_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
@@ -678,7 +692,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                                r->second.operand_model->command);
   }
   if (r->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK)
-    return r->first.kind == SG_EFFECT_COMMAND_LAST_SETTING_IS &&
+    return explicit_setting_kind(r->first.kind) &&
+           r->first.setting_value_length &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
@@ -871,7 +886,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (rule->first.kind == SG_EFFECT_COMMAND_LAST_SETTING_IS)
+  if (explicit_setting_kind(rule->first.kind))
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action))
     return SG_FLOW_UNARY_COMMAND;
@@ -3323,6 +3338,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   sg_effect_operand_bytes_t required = {clause->setting_value,
                                         clause->setting_value_length};
+  bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_evidence_t last = SETTING_ABSENT;
@@ -3333,6 +3350,14 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       return last;
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
+    if (whole_marker) {
+      if (same_operand_word(field.payload, field.payload_length, prefix))
+        last = SETTING_MATCH;
+      else if (same_operand_word(field.payload, field.payload_length,
+                                 rejecting))
+        last = SETTING_MISMATCH;
+      continue;
+    }
     if (!operand_prefix((const char *)field.payload, field.payload_length,
                         prefix))
       continue;
@@ -3674,7 +3699,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
                               command_subject_index_t *subjects) {
   const sg_effect_clause_t *old = memo->clause;
   if (old != clause &&
-      (!old || old->owner_policy != clause->owner_policy ||
+      (!old || old->kind != clause->kind ||
+       old->owner_policy != clause->owner_policy ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
        !equal_operand_bytes(
            (sg_effect_operand_bytes_t){old->setting_value,

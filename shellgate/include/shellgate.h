@@ -481,6 +481,13 @@ typedef enum {
    * lookup behavior is inferred. An opaque local assignment still shadows
    * inheritance. The policy author owns the meaning of the named variable. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
+  /* Unary REQUIRE, or the explicit half of a setting-with-environment
+   * fallback. In the admitted shape, the last exact whole argv marker
+   * wins. The operand model supplies distinct accepting_marker and
+   * rejecting_marker fields. Only their proved absence permits an
+   * environment fallback; setting_value then names the required logical
+   * fallback bytes. The shape owns option positions and delimiters. */
+  SG_EFFECT_COMMAND_LAST_MARKER_IS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -522,12 +529,16 @@ typedef struct {
   union {
     sg_effect_operand_bytes_t file_prefix;
     sg_effect_operand_bytes_t operand_prefix;
+    sg_effect_operand_bytes_t accepting_marker;
     /* WORD_FIELDS can name the unresolved pattern's literal result.
      * Requires source_spelling. A sole equal field does not prove a
      * match rather than literal fallback. No glob interpreter is used. */
     sg_effect_operand_bytes_t literal_fallback;
   };
-  sg_effect_operand_bytes_t no_file;
+  union {
+    sg_effect_operand_bytes_t no_file;
+    sg_effect_operand_bytes_t rejecting_marker;
+  };
   union {
     sg_effect_operand_bytes_t unresolved_prefix;
     /* Optional exact parser word spelling for WORD_FIELDS, without

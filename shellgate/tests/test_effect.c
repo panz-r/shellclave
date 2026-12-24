@@ -15177,6 +15177,53 @@ static void test_declared_last_verification_setting(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_last_verification_marker(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("marker_fixture peer");
+  add_command_pattern(owner, "marker_fixture peer *");
+  add_command_pattern(owner, "marker_fixture peer * *");
+  st_policy_t *shape = command_policy("marker_fixture peer");
+  const char *selected[] = {
+      "marker_fixture peer --verify",
+      "marker_fixture peer --no-verify",
+      "marker_fixture peer --verify --no-verify",
+      "marker_fixture peer --no-verify --verify",
+  };
+  for (size_t j = 0; j < sizeof selected / sizeof *selected; ++j)
+    add_command_pattern(shape, selected[j]);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("marker_fixture"),
+      .argument = 2,
+      .accepting_marker = OPERAND_TEXT("--verify"),
+      .rejecting_marker = OPERAND_TEXT("--no-verify"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 4916,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, selected[0], SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, selected[1], SG_EFFECT_MATCH, SG_VERDICT_DENY, 4916);
+  check(gate, selected[2], SG_EFFECT_MATCH, SG_VERDICT_DENY, 4916);
+  check(gate, selected[3], SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer --verification", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4916);
+  check(gate, "marker_fixture peer -- --verify", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4916);
+  check(gate, "marker_fixture peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4916);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_declared_setting_environment_fallback(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18017,6 +18064,7 @@ int main(void) {
   test_declared_lock_update_key();
   test_declared_setting_environment_fallback();
   test_declared_last_verification_setting();
+  test_declared_last_verification_marker();
   test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_guarded_glob_targets();
