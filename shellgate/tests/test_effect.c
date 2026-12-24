@@ -16681,6 +16681,37 @@ static void test_protected_diagnostic_origin(void) {
       "diagnose_fixture --message literal \"$PRIVATE_LABEL\" |& "
       "inspect_diagnostics",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t file = rule;
+  file.id = 4915;
+  file.second = (sg_effect_clause_t){.kind = SG_EFFECT_STDERR_FILE_ROUTE,
+                                     .path = "/project/log",
+                                     .path_length = sizeof("/project/log") - 1};
+  CHECK(sg_gate_set_effect_rules(gate, &file, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  CHECK(result.effect.second_owner == UINT32_MAX);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>>log",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >log 2>&1",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  /* A later open can fail while the earlier stderr route is live.
+   * A copy from conventional stdout has no such second file-open lane. */
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log 2>other",
+      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log 2>&1", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >log",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "diagnose_fixture --message \"$OTHER_LABEL\" 2>log",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4915);
+  check_source_fields(gate, "diagnose_fixture --message literal 2>log", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);

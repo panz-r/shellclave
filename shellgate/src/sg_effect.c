@@ -235,7 +235,8 @@ static bool output_open_kind(sg_effect_kind_t kind) {
 
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_FILE_OUTPUT ||
-         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND || output_open_kind(kind);
+         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND ||
+         kind == SG_EFFECT_STDERR_FILE_ROUTE || output_open_kind(kind);
 }
 
 static bool file_kind(sg_effect_kind_t kind) {
@@ -629,7 +630,8 @@ static bool operand_pair_requirement(sg_effect_action_t action) {
 static bool diagnostic_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
          rule->action == SG_EFFECT_REQUIRE &&
-         rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN &&
+         (rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN ||
+          rule->second.kind == SG_EFFECT_STDERR_FILE_ROUTE) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
 
@@ -764,7 +766,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (diagnostic_origin_rule(r))
-    return !r->second.owner_policy && r->second.peer_policy &&
+    return !r->second.owner_policy &&
+           (r->second.kind == SG_EFFECT_STDERR_FILE_ROUTE ||
+            r->second.peer_policy) &&
            valid_clause(&r->second);
   if (protected_parameter_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -1338,6 +1342,10 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
     return false;
   if (e->type == SHELL_EDGE_FD_OPEN &&
       (e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
+    return false;
+  if (kind == SG_EFFECT_STDERR_FILE_ROUTE &&
+      (e->type == SHELL_EDGE_FD_OPEN || e->source_fd != 2u ||
+       g->nodes[e->from].type != SHELL_NODE_CMD))
     return false;
   if (kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND && output_edge_appends(e))
     return false;
@@ -3827,7 +3835,9 @@ typedef struct {
   shell_dep_pipe_streams_t streams;
   uint16_t mate[SHELL_DEP_MAX_EDGES];
   uint16_t direct_stdin[SHELL_DEP_MAX_NODES];
+  uint64_t stderr_files[(SHELL_DEP_MAX_EDGES + 63u) / 64u];
   bool ready, mates_ready, direct_stdin_ready;
+  bool stderr_files_ready, has_stderr_files;
 } pipe_endpoint_index_t;
 
 static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
@@ -3835,6 +3845,40 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
   if (!pipes->ready) {
     shell_dep_pipe_streams_build(graph, &pipes->streams);
     pipes->ready = true;
+  }
+}
+
+/* Project file witnesses only when a diagnostic rule needs them. A bit
+ * marks a represented byte route, not a setup-open edge. */
+static SHELL_NONNULL(1, 2) bool diagnostic_file_prepare(
+    const shell_dep_graph_t *graph, pipe_endpoint_index_t *index) {
+  if (!index->stderr_files_ready) {
+    memset(index->stderr_files, 0, sizeof(index->stderr_files));
+    index->has_stderr_files = false;
+    for (uint32_t i = 0; i < graph->edge_count; ++i) {
+      effect_fact_t fact;
+      if (project(graph, i, SG_EFFECT_STDERR_FILE_ROUTE, &fact)) {
+        index->stderr_files[i / 64u] |= UINT64_C(1) << (i % 64u);
+        index->has_stderr_files = true;
+      }
+    }
+    index->stderr_files_ready = true;
+  }
+  return index->has_stderr_files;
+}
+
+/* next is below edge_count, which is within the bitmap capacity. */
+static SHELL_NONNULL(1) uint32_t
+    diagnostic_file_next(const pipe_endpoint_index_t *index, uint32_t next,
+                         uint32_t edge_count) {
+  uint32_t lane = next / 64u;
+  uint64_t bits = index->stderr_files[lane] & (UINT64_MAX << (next % 64u));
+  for (;;) {
+    if (bits)
+      return 64u * lane + shell_ctz64(bits);
+    if (++lane * 64u >= edge_count)
+      return edge_count;
+    bits = index->stderr_files[lane];
   }
 }
 
@@ -4468,9 +4512,9 @@ static SHELL_NONNULL(3, 4) bool pipe_visit(uint32_t edge_id,
   return true;
 }
 
-/* Retained stderr-to-stdin edges select both owners. Their presence
- * records a route, not a byte emission or proof of a launch. The producer
- * contract comes only from the declared operand shape. */
+/* Diagnostic routes select the producer and a peer command or lexical
+ * file. They do not prove launch or byte emission. The producer contract
+ * comes only from the declared operand shape. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_diagnostic_origin(const sg_effect_step_t *step,
                            const shell_dep_graph_t *graph,
@@ -4479,12 +4523,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                            command_subject_index_t *subjects,
                            argv_property_memo_t *origin, uint32_t *visits,
                            sg_effect_result_t *best, int *rank, bool *decided) {
-  pipe_endpoint_prepare(graph, pipes);
+  const sg_effect_clause_t *sink = &step->rule.second;
+  bool file = sink->kind == SG_EFFECT_STDERR_FILE_ROUTE;
+  if (file)
+    diagnostic_file_prepare(graph, pipes);
+  else
+    pipe_endpoint_prepare(graph, pipes);
   uint32_t next = 0;
   uint16_t cursor = 0;
   operand_storage_t storage;
   while (next < graph->edge_count) {
-    uint32_t id = cursor < pipes->streams.count[1]
+    uint32_t id = file ? diagnostic_file_next(pipes, next, graph->edge_count)
+                  : cursor < pipes->streams.count[1]
                       ? shell_dep_pipe_stream_edge(&pipes->streams, 1, cursor++)
                       : graph->edge_count;
     if (!pipe_visit(id, graph->edge_count, &next, visits))
@@ -4495,13 +4545,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (reachable &&
         (shell_flow_command_invocation_status(reachable, (uint8_t)edge->from) ==
              SHELL_FLOW_INVOCATION_UNREACHED ||
-         shell_flow_command_invocation_status(reachable, (uint8_t)edge->to) ==
-             SHELL_FLOW_INVOCATION_UNREACHED))
+         (!file &&
+          shell_flow_command_invocation_status(reachable, (uint8_t)edge->to) ==
+              SHELL_FLOW_INVOCATION_UNREACHED)))
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t peer =
-        memoized_command_test(subjects, &graph->nodes[edge->to],
-                              step->rule.second.peer_policy, &error);
+        file ? path_test(graph, &graph->nodes[edge->to].doc, sink)
+             : memoized_command_test(subjects, &graph->nodes[edge->to],
+                                     sink->peer_policy, &error);
     if (error != SG_OK)
       return error;
     if (peer == FACT_NO)
@@ -4516,7 +4568,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (violation == FACT_YES &&
         (graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
       violation = FACT_UNKNOWN;
-    consider(best, rank, step, violation, id, UINT32_MAX, edge->from, edge->to);
+    consider(best, rank, step, violation, id, UINT32_MAX, edge->from,
+             file ? UINT32_MAX : edge->to);
     if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -7943,6 +7996,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   pipes.ready = false;
   pipes.mates_ready = false;
   pipes.direct_stdin_ready = false;
+  pipes.stderr_files_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
   open_route_index_t open_attempts;
@@ -7972,8 +8026,14 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       break;
     uint16_t queries = step->flow_queries;
     if (queries & SG_FLOW_DIAGNOSTIC_ORIGIN) {
-      pipe_endpoint_prepare(graph, &pipes);
-      if (!pipes.streams.count[1])
+      bool has_route;
+      if (step->rule.second.kind == SG_EFFECT_STDERR_FILE_ROUTE) {
+        has_route = diagnostic_file_prepare(graph, &pipes);
+      } else {
+        pipe_endpoint_prepare(graph, &pipes);
+        has_route = pipes.streams.count[1] != 0;
+      }
+      if (!has_route)
         queries &= ~SG_FLOW_DIAGNOSTIC_ORIGIN;
     }
     if (queries && !model_checked) {

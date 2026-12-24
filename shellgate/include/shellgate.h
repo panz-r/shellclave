@@ -504,6 +504,13 @@ typedef enum {
    * operand_prefix marker. The shape owns option-versus-data roles.
    * A proved empty suffix passes; an inexact frame or shape miss does not. */
   SG_EFFECT_COMMAND_MARKER_ABSENT,
+  /* A represented fd-2 byte route to a lexical file, not a setup open.
+   * May scope the file exactly or by a lexical tree. As the second clause
+   * of a protected-parameter REQUIRE with JOIN_OWNER, select diagnostic
+   * routes of the same owner without assuming any bytes are emitted.
+   * A setup failure can retain a diagnostic byte route to an earlier
+   * binding even when the successful launch would replace it. */
+  SG_EFFECT_STDERR_FILE_ROUTE,
 } sg_effect_kind_t;
 
 typedef struct {
