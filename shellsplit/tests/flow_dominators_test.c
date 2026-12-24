@@ -6470,7 +6470,11 @@ static void fixed_return_omissions(void) {
       "C=stage umask -S | [[ x == x ]]",
       "( umask -p -- 077 )",
       "( umask \"$mode\" )",
+      "( ulimit -S -n 64 )",
+      "( ulimit -Hn64 )",
+      "( ulimit \"$query\" )",
       "( command -v umask )",
+      "( command -v ulimit )",
       "true &",
       "echo \"$(false)\"",
   };
@@ -7733,6 +7737,29 @@ static void read_only_umask_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
 }
 
+static void read_only_limit_routes(void) {
+  literal_builtin_route("ulimit", "( ulimit )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("ulimit", "( ulimit -a )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("ulimit", "( ulimit -S )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("ulimit", "( ulimit -H )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("ulimit", "( ulimit '-S' \"-t\" )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("ulimit", "( ulimit -Hn )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("ulimit", "( command -- ulimit -Sc <input )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("ulimit", "( builtin ulimit -H >report -n )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("ulimit", "ulimit -Sn | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("ulimit", "! [[ x == x ]] | ulimit -Hn",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+}
+
 static void isolated_status_route(const char *source, unsigned mask,
                                   unsigned invocations, unsigned setups) {
   static shell_dep_graph_t graph;
@@ -8261,6 +8288,13 @@ static void expect_scoped_limit(const char *source,
   CHECK(found == 1);
 }
 
+static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -S -t 7 && { ulimit -St; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( ulimit -S -n 32 && { ulimit -Hn <input || worker; } )",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
+}
+
 static void scoped_limit_uses_shared_scope_ports(void) {
   const char source[] = "( true ); ( ulimit -S -c 0 && worker ); ( true )";
   static shell_dep_graph_t graph;
@@ -8324,6 +8358,7 @@ static void scoped_umask_and_limit_share_restore_ports(void) {
 static void numeric_umask_facts(void) {
   scoped_umask_and_limit_share_restore_ports();
   scoped_limit_uses_shared_scope_ports();
+  limit_queries_preserve_launch_state();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
   expect_scoped_limit(
@@ -11002,6 +11037,7 @@ int main(void) {
   fixed_builtin_points();
   quiet_option_routes();
   read_only_umask_routes();
+  read_only_limit_routes();
   umask_queries_preserve_child_state();
   literal_return_preserves_file_observation();
   paired_test_tail_returns();

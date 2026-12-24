@@ -8601,6 +8601,11 @@ static void test_inherited_cpu_soft_limit(void) {
   check(gate,
         "ulimit -S -t 7 && { ( builtin ulimit -S -t 12 <config ); worker; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 && ( ulimit -Ht; worker )", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "( ulimit -S -t 12 && { ulimit -St <config || worker; } )",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4847);
   const char *covered[] = {
       "ulimit -S -t 7 && worker",
       "ulimit -t 7 && worker",

@@ -13361,6 +13361,37 @@ static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
   return dep_ulimit_resource_code(selector);
 }
 
+/* Read-only classification is separate from target-dependent output and
+ * status. A resource letter with following bytes can own an amount, so
+ * certify only complete literal selectors without any operand. */
+static SHELL_NONNULL(1) bool dep_ulimit_query_words(
+    const dep_token_t *const *words, unsigned count) {
+  if (!count)
+    return true;
+  if (count > 2)
+    return false;
+  const dep_token_t *first = words[0];
+  bool separate_mode = dep_token_static_equals(first, "-S") ||
+                       dep_token_static_equals(first, "-H");
+  if (count == 2)
+    return separate_mode &&
+           dep_ulimit_resource(words[1]) != SHELL_FLOW_SOFT_LIMIT_COUNT;
+  if (separate_mode || dep_token_static_equals(first, "-a") ||
+      dep_token_static_equals(first, "--"))
+    return true;
+  dep_option_query_word_t option = {0};
+  if (!shell_source_visit_static_argument(first->start, first->len,
+                                          dep_option_query_byte, &option) ||
+      option.head[0] != '-')
+    return false;
+  size_t index = option.length == 2 ? 1u : 2u;
+  return (option.length == 2 ||
+          (option.length == 3 &&
+           (option.head[1] == 'S' || option.head[1] == 'H'))) &&
+         dep_ulimit_resource_code((unsigned char)option.head[index]) !=
+             SHELL_FLOW_SOFT_LIMIT_COUNT;
+}
+
 /* Return the number of literal spans retained, or capacity + 1 when
  * the complete argument list does not fit the caller's bounded array. */
 static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
@@ -13377,6 +13408,13 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
   return count;
 }
 
+static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
+                                              uint32_t command) {
+  const dep_token_t *words[2];
+  return dep_ulimit_query_words(words,
+                                dep_ulimit_words(tokens, command, words, 2));
+}
+
 /* Only exact single-resource forms get a typed transfer. An opaque
  * invocation can partially mutate a resource, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
@@ -13389,7 +13427,7 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   unsigned count = dep_ulimit_words(tokens, command, words, 4);
   if (count > 4)
     return opaque;
-  if (!count || (count == 1 && dep_token_static_equals(words[0], "-a")))
+  if (dep_ulimit_query_words(words, count))
     return (shell_dep_soft_limit_transfer_t){0};
   bool soft = dep_token_static_equals(words[0], "-S");
   bool hard = dep_token_static_equals(words[0], "-H");
@@ -13440,6 +13478,9 @@ static SHELL_NONNULL(1, 2) uint8_t
                                    uint32_t command) {
   if (dep_token_static_equals(target, "umask") &&
       dep_umask_mode(tokens, command).query)
+    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "ulimit") &&
+      dep_ulimit_query(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   return dep_exact_builtin_return(
       dep_static_builtin_argv_status(target, tokens, command));
@@ -37318,7 +37359,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                       expansion_outcomes))))
         node->cmd.status_env = dep_environment_stage(&node->cmd);
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "ulimit") && !depth &&
+          dep_token_static_equals(effective_builtin, "ulimit") &&
+          command_resume->builtin_return != SHELL_DEP_RETURN_EITHER && !depth &&
           !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           exec_analysis.kind == DEP_EXEC_NONE) {
@@ -46474,7 +46516,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
            dep_test_builtin_return(dep_retained_test_literal_return(cmd));
   }
   if (dep_token_static_equals(&target, "shopt") ||
-      dep_token_static_equals(&target, "umask")) {
+      dep_token_static_equals(&target, "umask") ||
+      dep_token_static_equals(&target, "ulimit")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==
