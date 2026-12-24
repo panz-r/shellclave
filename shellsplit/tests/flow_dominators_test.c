@@ -5982,6 +5982,20 @@ static void printed_option_routes(void) {
   literal_builtin_route("caller", "caller 0 1", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   unproved_builtin_report("caller \"$frame\"");
+  literal_builtin_route("caller", "( ! caller 0; exit )",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("caller", "[[ -n ready ]] | caller 0",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("caller", "caller 0 | [[ -z ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("caller", "( caller 0; exit )", SHELL_DEP_RETURN_EITHER,
+                        2, 0, true, true);
+  literal_builtin_route("caller", "caller 0 >receipt", SHELL_DEP_RETURN_EITHER,
+                        1, 1, true, true);
+  literal_builtin_route("caller", "command -- caller 1",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("caller", "builtin caller 0", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
   literal_builtin_route("caller", "caller -- -1", SHELL_DEP_RETURN_FAILURE, 1,
                         0, false, true);
   literal_builtin_route("caller", "caller -- -0000", SHELL_DEP_RETURN_EITHER, 1,

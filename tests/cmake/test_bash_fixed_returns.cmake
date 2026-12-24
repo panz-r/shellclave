@@ -827,3 +827,25 @@ command -- help -s -- true >/dev/null || exit 162
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash help reports failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( caller -- 0; exit ) >/dev/null
+[[ $? == 1 ]] || exit 171
+report_frame() { builtin caller -- '+00' >/dev/null; }
+outer_frame() { report_frame; }
+outer_frame || exit 172
+report_missing_frame() { command -- caller 9 >/dev/null; }
+report_missing_frame && exit 173
+( caller 0 <''; exit ) 2>/dev/null
+[[ $? == 1 ]] || exit 174
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash caller reports failed (${status}): ${diagnostic}")
+endif()
