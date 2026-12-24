@@ -499,6 +499,11 @@ typedef enum {
    * Only the last explicit assignment is compared against the set.
    * Missing, empty or ambiguous assignments cannot discharge the rule. */
   SG_EFFECT_COMMAND_LAST_SETTING_IN_SET,
+  /* Unary REQUIRE. In the admitted direct argv shape, no exact field
+   * from operand_model->argument through the end may equal the declared
+   * operand_prefix marker. The shape owns option-versus-data roles.
+   * A proved empty suffix passes; an inexact frame or shape miss does not. */
+  SG_EFFECT_COMMAND_MARKER_ABSENT,
 } sg_effect_kind_t;
 
 typedef struct {

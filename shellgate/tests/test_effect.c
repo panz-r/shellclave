@@ -15368,6 +15368,50 @@ static void test_declared_last_setting_set(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_marker_absence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("marker_fixture peer");
+  add_command_pattern(owner, "marker_fixture peer *");
+  add_command_pattern(owner, "marker_fixture peer * *");
+  st_policy_t *shape = command_policy("marker_fixture peer");
+  add_command_pattern(shape, "marker_fixture peer --verify");
+  add_command_pattern(shape, "marker_fixture peer --no-verify");
+  add_command_pattern(shape, "marker_fixture peer --no-verify --verify");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("marker_fixture"),
+      .argument = 2,
+      .operand_prefix = OPERAND_TEXT("--no-verify"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 4919,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_MARKER_ABSENT,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "marker_fixture peer", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer --verify", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer --no-verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4919);
+  check(gate, "marker_fixture peer --no-verify --verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4919);
+  check(gate, "marker_fixture peer -- --no-verify", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4919);
+  check(gate, "marker_fixture peer $options", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4919);
+  check(gate, "false && marker_fixture peer --no-verify", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+}
+
 static void test_declared_setting_environment_fallback(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18211,6 +18255,7 @@ int main(void) {
   test_declared_last_verification_marker();
   test_declared_last_verification_pair();
   test_declared_last_setting_set();
+  test_declared_marker_absence();
   test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_guarded_glob_targets();

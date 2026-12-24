@@ -117,16 +117,17 @@ static bool source_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
 }
 
-static bool explicit_setting_kind(sg_effect_kind_t kind) {
+static bool declared_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS ||
-         kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET;
+         kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET ||
+         kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA || literal_source_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ARGV_TAIL || explicit_setting_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_ARGV_TAIL || declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          protected_parameter_kind(kind) ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
@@ -444,6 +445,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !equal_operand_bytes(accept, reject) &&
            valid_operand_bytes(fallback);
   }
+  if (c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT) {
+    return c->owner_policy && !c->path && !c->path_length && !model->from_end &&
+           model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length;
+  }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET) {
     sg_effect_operand_bytes_t values = {c->setting_value,
                                         c->setting_value_length};
@@ -726,8 +732,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                                r->second.operand_model->command);
   }
   if (r->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK)
-    return explicit_setting_kind(r->first.kind) &&
+    return declared_setting_kind(r->first.kind) &&
            r->first.kind != SG_EFFECT_COMMAND_LAST_SETTING_IN_SET &&
+           r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            r->first.setting_value_length &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
@@ -921,7 +928,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UMASK;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (explicit_setting_kind(rule->first.kind))
+  if (declared_setting_kind(rule->first.kind))
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action))
     return SG_FLOW_UNARY_COMMAND;
@@ -3392,12 +3399,13 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                           const unsigned char *frames, size_t length) {
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   bool separate_value = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool expect_value = false;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
-  setting_evidence_t last = SETTING_ABSENT;
+  setting_evidence_t last = absent_marker ? SETTING_MATCH : SETTING_ABSENT;
   const unsigned char *last_value = NULL;
   size_t last_length = 0;
   for (;;) {
@@ -3421,6 +3429,11 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         expect_value =
             same_operand_word(field.payload, field.payload_length, prefix);
       }
+      continue;
+    }
+    if (absent_marker) {
+      if (same_operand_word(field.payload, field.payload_length, prefix))
+        return SETTING_MISMATCH;
       continue;
     }
     if (whole_marker) {
@@ -3560,8 +3573,11 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
                             const unsigned char *argv,
                             const effect_argv_cursor_t *cursor) {
   size_t start = clause->operand_model->argument;
-  if (start >= cursor->fields)
-    return start == cursor->fields ? SETTING_ABSENT : SETTING_UNPROVED;
+  if (start > cursor->fields)
+    return SETTING_UNPROVED;
+  if (start == cursor->fields)
+    return clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT ? SETTING_MATCH
+                                                           : SETTING_ABSENT;
   shell_netstring_view_t first;
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
     return SETTING_UNPROVED;
