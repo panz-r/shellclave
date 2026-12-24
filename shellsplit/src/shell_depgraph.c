@@ -14329,17 +14329,21 @@ static SHELL_NONNULL(1) uint16_t
 
 static SHELL_NONNULL(1) uint16_t
     dep_environment_stage(const shell_dep_cmd_t *cmd) {
-  if (!dep_foreground_transfer(cmd) ||
+  if (!dep_foreground_observation(cmd) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
     return SHELL_DEP_ENV_OPAQUE;
   if (cmd->status_builtin_return)
     return SHELL_DEP_ENV_PRESERVE;
+  if (cmd->status_search_return)
+    return SHELL_DEP_ENV_EXTERNAL;
+  if (!dep_foreground_transfer(cmd))
+    return SHELL_DEP_ENV_OPAQUE;
   uint32_t head = cmd->effective_command_token;
   if (!dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count ||
       !cmd->tokens[head] || !cmd->token_lens[head])
     return SHELL_DEP_ENV_OPAQUE;
-  if (cmd->status_search_return || dep_direct_external(cmd))
+  if (dep_direct_external(cmd))
     return SHELL_DEP_ENV_EXTERNAL;
 
   /* Only these reached Bash builtins can establish a scalar transfer.
@@ -37220,7 +37224,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           }
         }
       }
-      if (limits->capture_launch_env && !depth && !cwd_isolated &&
+      if (limits->capture_launch_env && !depth &&
+          (!cwd_isolated ||
+           (isolated_list && (node->cmd.status_builtin_return ||
+                              node->cmd.status_search_return))) &&
           execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
           execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE)
         node->cmd.status_env = dep_environment_stage(&node->cmd);
