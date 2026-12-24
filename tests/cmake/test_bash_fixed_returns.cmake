@@ -716,3 +716,25 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash if completion failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+before=$(builtin pwd -L)
+test "$(command -- pwd '--')" = "$before" || exit 121
+test "$(pwd '-LL')" = "$before" || exit 122
+mask=$(umask)
+( pwd -L; times -- ) >/dev/null || exit 123
+test "$(umask)" = "$mask" || exit 124
+( times > /dev/null; exit ) || exit 125
+( pwd -L 2>/dev/null <''; exit )
+[[ $? == 1 ]] || exit 126
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash report reports failed (${status}): ${diagnostic}")
+endif()
