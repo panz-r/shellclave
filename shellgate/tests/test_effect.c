@@ -15295,6 +15295,23 @@ static void test_declared_last_verification_pair(void) {
   check(gate, selected[6], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4917);
   check(gate, "pair_fixture peer --mode=on", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         4917);
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = owner,
+      .environment_precedence = "VERIFY_SESSION:VERIFY_DEFAULT",
+      .environment_precedence_length =
+          sizeof("VERIFY_SESSION:VERIFY_DEFAULT") - 1u,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "VERIFY_SESSION=on pair_fixture peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "VERIFY_SESSION=on pair_fixture peer --mode", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4917);
+  check_with_limits(gate, "VERIFY_SESSION=on pair_fixture peer --mode off",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4917);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
