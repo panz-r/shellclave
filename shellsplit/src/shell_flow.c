@@ -243,7 +243,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           return false;
         /* Never enter a sibling child stage after termination. The parent
          * receives the child's status, not a builtin-return observation. */
-        control_link(out, stage,
+        uint16_t invoke = stage;
+        if (setup) {
+          control_link(out, stage, ++invoke);
+          control_link(out, stage, failure);
+        }
+        control_link(out, invoke,
                      (recipe.flags & CONTROL_RETURNS_SUCCESS)
                          ? job.child_success
                          : job.child_failure);

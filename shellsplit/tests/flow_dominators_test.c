@@ -5039,6 +5039,8 @@ static void uncertified_compounds(void) {
       "( exit \"$code\" )",
       "( exit invalid )",
       "( exit --help )",
+      "( exit 0 <\"$path\" )",
+      "( exit 0 10>fixture )",
       "( TRACK=demo builtin exit 0 )",
       "( exit 0 | [[ -n yes ]] )",
       "( builtin exit 0; true ) & next",
@@ -7586,6 +7588,19 @@ static void isolated_predicate_routes(void) {
   isolated_status_route("( command -p exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( builtin command -- exit 1 )", SHELL_STATUS_FAILURE,
                         1, 0);
+  isolated_status_route("( exit 0 <fixture || true )", SHELL_STATUS_SUCCESS, 2,
+                        1);
+  isolated_status_route("( exit 7 <fixture || true )", SHELL_STATUS_EITHER, 2,
+                        1);
+  isolated_status_route("( exit 7 <fixture && true )", SHELL_STATUS_FAILURE, 1,
+                        1);
+  isolated_status_route("( ! command -- exit 7 <fixture )", SHELL_STATUS_EITHER,
+                        1, 1);
+  isolated_status_route("! ( exit 7 <fixture )", SHELL_STATUS_SUCCESS, 1, 1);
+  isolated_status_route("! ( exit 7 ) <fixture", SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( exit 0 <<<'text' )", SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( exit 1 4>fixture 1>&4 )", SHELL_STATUS_FAILURE, 1,
+                        1);
   isolated_status_route("( [[ -z x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("! ( [[ -n x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("( [[ -e ready && -f artifact ]] )",

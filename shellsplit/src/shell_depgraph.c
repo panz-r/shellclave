@@ -14251,7 +14251,6 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
  * the status classifier separately proves its termination lane. */
 static SHELL_NONNULL(1) bool dep_child_exit_shape(const shell_dep_cmd_t *cmd) {
   return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) && !cmd->status_pipeline &&
-         !cmd->has_redirections &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          dep_foreground_observation(cmd) && dep_pipeline_builtin_shape(cmd);
 }
@@ -37529,7 +37528,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
           node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
         else if (!depth && !cwd_isolated && !expansion_outcomes &&
-                 command == 0 && tokens->count == node->cmd.token_count &&
+                 command == 0 &&
+                 (tokens->count == node->cmd.token_count ||
+                  node->cmd.status_file_redirections) &&
                  dep_child_exit_shape(&node->cmd))
           node->cmd.status_shell_exit = dep_child_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {

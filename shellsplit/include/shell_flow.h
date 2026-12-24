@@ -78,7 +78,8 @@ typedef struct {
  * state. Its simple stages are resolved builtins or literal invocations
  * through a resolved command search. A certified exit with explicit fixed
  * status ends only the nearest such child. It never publishes an ordinary
- * invocation return or submission termination.
+ * invocation return or submission termination. Its own setup can fail
+ * before invocation, in which case the child list continues normally.
  * Bare lookup, arbitrary settings, replacement and other child exits
  * remain outside this projection.
  * Supported local descriptor operations and literal inputs also

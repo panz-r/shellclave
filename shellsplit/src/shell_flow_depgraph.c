@@ -111,9 +111,12 @@ static SHELL_NONNULL(1) control_stage_t
       return (control_stage_t){
           .kind = CONTROL_SCOPED_EXIT,
           .flags = shell_flow_returning_flags(
-              node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS
-                  ? SHELL_STATUS_SUCCESS
-                  : SHELL_STATUS_FAILURE)};
+                       node->cmd.status_shell_exit ==
+                               SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS
+                           ? SHELL_STATUS_SUCCESS
+                           : SHELL_STATUS_FAILURE) |
+                   (node->cmd.status_file_redirections ? CONTROL_SETUP : 0) |
+                   (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
     uint8_t raw = SHELL_STATUS_EITHER;
     if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS ||
         node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER)

@@ -4106,6 +4106,9 @@ static void test_proved_launch_environment_presence(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
   check_with_limits(gate, "export TRACK=demo && ( command -- exit 0 ) && build",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(gate,
+                    "unset -v TRACK && ( builtin exit 0 <fixture ); build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo && ( true ) && build", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
   check_with_limits(gate, "unset -v TRACK && ( command -- build )", &limits,
