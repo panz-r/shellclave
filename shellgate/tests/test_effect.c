@@ -11797,6 +11797,12 @@ static void test_declared_diagnostic_separation(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "( emit_json 2>diag | [[ -n yes ]] )", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( emit_json | [[ -n yes ]] )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( printf '%s' row | [[ -n yes ]] )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( echo row |& [[ -n yes ]] )", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4845);
   check_with_limits(gate, "( exit 0; emit_json >data 2>diag )", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   const char *split[] = {"emit_json >data 2>diag",

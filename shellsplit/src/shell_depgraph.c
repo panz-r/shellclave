@@ -20210,6 +20210,12 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (left_pipe && right_pipe)
     return left.value == right.value ? SHELL_DEP_LAUNCH_OUTPUT_SHARED
                                      : SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
+  /* The local pipeline is installed after the input descriptor table is
+   * inherited. An unchanged standard binding cannot already be its fresh
+   * write endpoint. Copies of the pipe have PIPE_OUTPUT provenance. */
+  if ((left_pipe && right.kind == DEP_ROUTE_INHERITED && right.value <= 2u) ||
+      (right_pipe && left.kind == DEP_ROUTE_INHERITED && left.value <= 2u))
+    return SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
   if (left.kind == DEP_ROUTE_INHERITED && right.kind == DEP_ROUTE_INHERITED &&
       left.value == right.value && left.value <= 2u)
     return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
