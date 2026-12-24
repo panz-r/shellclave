@@ -16749,6 +16749,49 @@ static void test_cwd_tree_request(void) {
   st_policy_free(owner);
 }
 
+static void test_launch_path_environment_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4915,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
+                .environment_assignment = "PATH=/toolchain",
+                .environment_assignment_length = sizeof("PATH=/toolchain") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char *allowed[] = {
+      "PATH=/toolchain worker",
+      "PATH=/toolchain/tools:/toolchain/bin worker",
+      "export PATH=/outside && PATH=/toolchain/bin worker",
+  };
+  for (size_t i = 0; i < sizeof allowed / sizeof *allowed; ++i)
+    check_with_limits(gate, allowed[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char *denied[] = {
+      "PATH=/toolchainish worker",
+      "PATH=/toolchain/bin:/outside worker",
+      "PATH=/toolchain/bin:/toolchain/../outside worker",
+      "PATH=/toolchain//bin worker",
+      "PATH=/toolchain/bin: worker",
+      "PATH=:/toolchain/bin worker",
+      "PATH=/toolchain/bin::/toolchain/lib worker",
+      "PATH=relative worker",
+      "PATH= worker",
+  };
+  for (size_t i = 0; i < sizeof denied / sizeof *denied; ++i)
+    check_with_limits(gate, denied[i], &limits, SG_EFFECT_MATCH,
+                      SG_VERDICT_DENY, 4915);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -17942,6 +17985,7 @@ int main(void) {
   test_approved_executable_request();
   test_cwd_tree_request();
   test_explicit_relative_executable_request();
+  test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
   test_declared_verification_setting_fallback();

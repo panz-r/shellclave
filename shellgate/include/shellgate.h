@@ -473,6 +473,14 @@ typedef enum {
   /* Proven complement of CWD_IN_TREE. Unknown remains unknown; DENY_IF
    * can distinguish a proved escape from incomplete analysis. */
   SG_EFFECT_CWD_OUTSIDE_TREE,
+  /* Unary REQUIRE or DENY_IF. environment_assignment encodes a declared
+   * path-list NAME=canonical-absolute-root. Every colon-separated entry
+   * of the effective launch value must be an explicit, canonical absolute
+   * directory spelling in that lexical tree, including the root. Reject
+   * empty entries; no implicit launch CWD, executable identity or command
+   * lookup behavior is inferred. An opaque local assignment still shadows
+   * inheritance. The policy author owns the meaning of the named variable. */
+  SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

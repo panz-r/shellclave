@@ -73,12 +73,14 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
-         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE ||
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
 }
 
 static bool unary_env_kind(sg_effect_kind_t kind) {
   return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE ||
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
 }
 
 static bool umask_kind(sg_effect_kind_t kind) {
@@ -470,6 +472,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_effective_env_profile(c->environment_precedence,
                                        c->environment_precedence_length);
+  if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE) {
+    const char *name = c->environment_assignment;
+    size_t length = c->environment_assignment_length;
+    if (!c->owner_policy || !valid_env_assignment(name, length))
+      return false;
+    const char *root = (const char *)memchr(name, '=', length) + 1u;
+    return valid_path_components(root, length - (size_t)(root - name), true);
+  }
   if (env_literal_kind(c->kind))
     return c->owner_policy &&
            valid_env_assignment(c->environment_assignment,
@@ -988,7 +998,8 @@ _Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
                "compiled environment name length");
 static SHELL_NONNULL(1) uint16_t
     compiled_environment_name_length(const sg_effect_clause_t *clause) {
-  if (env_literal_kind(clause->kind)) {
+  if (env_literal_kind(clause->kind) ||
+      clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE) {
     const char *name = clause->environment_assignment;
     const char *equals =
         memchr(name, '=', clause->environment_assignment_length);
@@ -4051,6 +4062,24 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return proof;
 }
 
+/* Require the spelling to be a bounded absolute entry before checking
+ * its tree membership. An empty field would add an implicit CWD lookup. */
+static SHELL_NONNULL(2) fact_truth_t
+    env_path_list_test(sg_effect_operand_bytes_t value, const char *root,
+                       size_t root_length) {
+  size_t start = 0;
+  for (size_t i = 0; i <= value.length; ++i) {
+    if (i < value.length && value.data[i] != ':')
+      continue;
+    size_t length = i - start;
+    if (!length || !valid_path_components(value.data + start, length, true) ||
+        !path_in_lexical_tree(value.data + start, length, root, root_length))
+      return FACT_NO;
+    start = i + 1u;
+  }
+  return FACT_YES;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -4062,6 +4091,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   const shell_flow_command_index_t *reachable = ctx->reachable;
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+  bool path_list = c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool profile = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
   const char *value = NULL;
@@ -4088,7 +4118,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (error != SG_OK)
     return error;
   const env_inherited_entry_t *inherited = NULL;
-  bool effective = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
+  bool effective = exact_env_kind(c->kind) && !profile;
   if ((need_absence || effective) && flow) {
     error = prepare_env_row(ctx, index, 0, visits);
     if (error != SG_OK)
@@ -4143,6 +4173,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       predicate =
           state == LAUNCH_VALUE_UNKNOWN  ? FACT_UNKNOWN
           : state == LAUNCH_VALUE_ABSENT ? FACT_NO
+          : path_list ? env_path_list_test(actual, value, value_length)
           : equal_operand_bytes(
                 actual, (sg_effect_operand_bytes_t){value, value_length})
               ? FACT_YES
