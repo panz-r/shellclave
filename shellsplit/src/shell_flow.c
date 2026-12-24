@@ -30,6 +30,7 @@ static SHELL_NONNULL(1) void control_link(shell_flow_graph_t *g, uint16_t from,
 }
 
 enum { LIST_RESUME = 1u, LIST_INVERT = 2u };
+enum { LIST_IF_CONDITION = 1u, LIST_IF_HAS_NEXT = 2u };
 
 typedef struct {
   uint16_t on_success, on_failure;
@@ -45,6 +46,8 @@ typedef struct {
   /* Nearest child scope's resumption, inherited through its brace and
    * conditional lists. Distinct from ordinary completion of this list. */
   uint8_t child_completion_slot;
+  /* A condition transfers status only to its selected arm. */
+  uint8_t if_links;
 } control_list_job_t;
 
 /* Same nearest child scope, different ordinary list continuation. */
@@ -55,7 +58,7 @@ static control_list_job_t control_job(control_list_job_t scope, uint8_t head,
   scope.incoming = incoming;
   scope.remaining_arms = 0;
   scope.trailing_empty = false;
-  scope.completion_slot = scope.resume_flags = 0;
+  scope.completion_slot = scope.resume_flags = scope.if_links = 0;
   scope.on_success = yes;
   scope.on_failure = no;
   return scope;
@@ -534,6 +537,13 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         work[count++] = nested;
         continue;
       }
+      uint8_t completion_slot = 0;
+      if (b->observes_incoming)
+        completion_slot = control_defer_list(
+            work, count++, job, next,
+            bypass | (setup && invoked ? SHELL_STATUS_FAILURE : 0u),
+            (recipe.flags & CONTROL_NEGATED) != 0);
+      unsigned first = count;
       uint8_t condition = body;
       for (;;) {
         uint8_t tail = shape->tail[condition - 1u];
@@ -547,16 +557,38 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                         condition == body ? invoked : SHELL_STATUS_FAILURE);
         work[count++] =
             control_job(job, yes, success, failure, SHELL_STATUS_SUCCESS);
+        if (completion_slot) {
+          work[count - 2u].completion_slot = completion_slot;
+          work[count - 2u].if_links =
+              LIST_IF_CONDITION | (no ? LIST_IF_HAS_NEXT : 0u);
+          if (condition != body)
+            work[count - 2u].incoming = 0;
+          work[count - 1u].completion_slot = completion_slot;
+          work[count - 1u].incoming = 0;
+        }
         if (!no)
           break;
         if (!shape->tail[no - 1u]) {
           if (++scheduled > shape->stage_count)
             return false;
           work[count++] =
-              control_job(job, no, success, failure, SHELL_STATUS_FAILURE);
+              control_job(job, no, success, failure,
+                          completion_slot ? 0u : SHELL_STATUS_FAILURE);
+          work[count - 1u].completion_slot = completion_slot;
           break;
         }
         condition = no;
+      }
+      if (completion_slot) {
+        /* Condition, then body, next condition/body: place these jobs in
+         * source order when popped, using only existing worklist slots. */
+        for (unsigned left = first, right = count - 1u; left < right;
+             ++left, --right) {
+          control_list_job_t swap = work[left];
+          work[left] = work[right];
+          work[right] = swap;
+        }
+        goto next_job;
       }
     }
     if (next_arm) {
@@ -570,6 +602,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       job.incoming = incoming;
       job.resume_flags = 0;
       work[count++] = job;
+    } else if (job.if_links & LIST_IF_CONDITION) {
+      work[count - 1u].incoming = incoming & SHELL_STATUS_SUCCESS;
+      if (job.if_links & LIST_IF_HAS_NEXT)
+        work[count - 2u].incoming = incoming & SHELL_STATUS_FAILURE;
+      else if (incoming & SHELL_STATUS_FAILURE)
+        work[job.completion_slot - 1u].incoming |= SHELL_STATUS_SUCCESS;
     } else if (job.completion_slot) {
       if (incoming && job.trailing_empty)
         incoming = SHELL_STATUS_SUCCESS;

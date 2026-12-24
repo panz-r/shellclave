@@ -8139,6 +8139,54 @@ static void isolated_predicate_routes(void) {
   isolated_status_route(
       "( case \"$mode\" in x) false;; *) false;; esac; exit )",
       SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( if true; then false; else true; fi; exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( if false; then false; else true; fi; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( if false; then false; fi; exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( if true; then false; fi; exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route(
+      "( if false; then true; elif true; then false; else true; fi; exit )",
+      SHELL_STATUS_FAILURE, 4, 0);
+  isolated_status_route(
+      "( if false; then false; elif false; then false; fi; exit )",
+      SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( if false; then true; elif false; then true; elif "
+                        "false; then true; else false; fi; exit )",
+                        SHELL_STATUS_FAILURE, 5, 0);
+  isolated_status_route(
+      "( if true; then true; elif true; then false; else false; fi; exit )",
+      SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( if true; then false; true; else false; fi; exit )",
+                        SHELL_STATUS_SUCCESS, 4, 0);
+  isolated_status_route("( if true; then false && true; else true; fi; exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( ! if true; then false; else true; fi; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( ! if true; then true; fi <fixture; exit )",
+                        SHELL_STATUS_FAILURE, 3, 1);
+  isolated_status_route("( if true; then true; fi <fixture; exit )",
+                        SHELL_STATUS_EITHER, 3, 1);
+  isolated_status_route(
+      "( if true <fixture; then false; else false; fi; exit )",
+      SHELL_STATUS_FAILURE, 4, 1);
+  isolated_status_route("( if verify; then false; else true; fi; exit )",
+                        SHELL_STATUS_EITHER, 4, 0);
+  isolated_status_route("( if verify; then true; else true; fi; exit )",
+                        SHELL_STATUS_SUCCESS, 4, 0);
+  isolated_status_route("( if exit 7; then true; else true; fi; exit )",
+                        SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( if if true; then false; else true; fi; then true; "
+                        "else false; fi; exit )",
+                        SHELL_STATUS_FAILURE, 4, 0);
+  isolated_status_route(
+      "( if true; then case x in x) false;; esac; else true; fi; exit )",
+      SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route(
+      "( ( umask 077; if true; then true; else false; fi ); exit )",
+      SHELL_STATUS_SUCCESS, 4, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);
