@@ -14247,6 +14247,15 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
          dep_pipeline_literal_arguments(cmd);
 }
 
+/* Shared admission for a scoped exit. This is a command-shape fact;
+ * the status classifier separately proves its termination lane. */
+static SHELL_NONNULL(1) bool dep_child_exit_shape(const shell_dep_cmd_t *cmd) {
+  return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) && !cmd->status_pipeline &&
+         !cmd->has_redirections &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+         dep_foreground_observation(cmd) && dep_pipeline_builtin_shape(cmd);
+}
+
 /* A resolved command search can reach an external target; builtin-only
  * wrappers, lookup queries, and replacement do not share that contract.
  * Both callers already have the effective target from the shared decoder. */
@@ -37519,14 +37528,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (!depth && !cwd_isolated && dep_foreground_transfer(&node->cmd) &&
             node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
           node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
-        else if (!depth && !cwd_isolated && isolated_list && !in_pipeline &&
-                 !expansion_outcomes && command == 0 &&
-                 tokens->count == node->cmd.token_count &&
-                 !node->cmd.has_redirections &&
-                 node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-                 dep_foreground_observation(&node->cmd) &&
-                 node->cmd.effective_command_wrapper ==
-                     SHELL_DEP_COMMAND_DIRECT)
+        else if (!depth && !cwd_isolated && !expansion_outcomes &&
+                 command == 0 && tokens->count == node->cmd.token_count &&
+                 dep_child_exit_shape(&node->cmd))
           node->cmd.status_shell_exit = dep_child_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
           uint8_t expanded = dep_expansion_status(&parse_context, source_event,
@@ -46451,13 +46455,12 @@ static SHELL_NONNULL(1) bool dep_validation_shell_exit(
     return false;
   if (cmd->group_kinds & SHELL_GROUP_SUBSHELL) {
     dep_token_list_t argv;
-    return !cmd->status_pipeline && !cmd->has_redirections &&
-           cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-           cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+    uint32_t target = cmd->effective_command_token;
+    return dep_child_exit_shape(cmd) &&
            dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_token_static_equals(&argv.tokens[0], "exit") &&
+           dep_token_static_equals(&argv.tokens[target], "exit") &&
            cmd->status_shell_exit ==
-               dep_child_exit_class(dep_analyze_exit(&argv, 0));
+               dep_child_exit_class(dep_analyze_exit(&argv, target));
   }
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
     /* The wrapper validator checks the retained target and exec options.

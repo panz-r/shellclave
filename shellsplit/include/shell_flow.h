@@ -73,11 +73,14 @@ typedef struct {
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
  * checked pure numeric arithmetic from a bounded source alphabet.
- * A synchronous subshell of covered local predicates and certified normal
- * returns can feed the parent's continuation without merging child shell
- * state. Its simple stages must be statically resolved builtins with a
- * bounded return, or literal invocations through a resolved command search.
- * Bare lookup, arbitrary settings and replacement/exit remain uncovered.
+ * A synchronous subshell of covered local predicates and certified simple
+ * stages can feed the parent's continuation without merging child shell
+ * state. Its simple stages are resolved builtins or literal invocations
+ * through a resolved command search. A certified exit with explicit fixed
+ * status ends only the nearest such child. It never publishes an ordinary
+ * invocation return or submission termination.
+ * Bare lookup, arbitrary settings, replacement and other child exits
+ * remain outside this projection.
  * Supported local descriptor operations and literal inputs also
  * apply to trailing setup on a certified compound group, before any body
  * command starts.

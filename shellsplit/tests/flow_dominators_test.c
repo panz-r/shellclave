@@ -5039,6 +5039,10 @@ static void uncertified_compounds(void) {
       "( exit \"$code\" )",
       "( exit invalid )",
       "( exit --help )",
+      "( TRACK=demo builtin exit 0 )",
+      "( exit 0 | [[ -n yes ]] )",
+      "( builtin exit 0; true ) & next",
+      "( command -v exit )",
       "( [[ -n x ]]; exit )",
       "( [[ -n x ]]; cd /project )",
       "( export KEY=x; command -- verify a )",
@@ -7577,6 +7581,11 @@ static void isolated_predicate_routes(void) {
                         SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0 ) <fixture", SHELL_STATUS_EITHER, 1, 1);
   isolated_status_route("( e'x'it -- -256 )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( builtin exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( command -- exit 7 )", SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( command -p exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( builtin command -- exit 1 )", SHELL_STATUS_FAILURE,
+                        1, 0);
   isolated_status_route("( [[ -z x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("! ( [[ -n x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("( [[ -e ready && -f artifact ]] )",
