@@ -3200,6 +3200,16 @@ static uint8_t launch_stdin(const char *source, bool capture) {
 }
 
 static void launch_stdin_basic(void) {
+  CHECK(launch_stdin("( worker <input )", false) == 0);
+  CHECK(launch_stdin("( worker )", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);
+  CHECK(launch_stdin("( worker <input )", true) == SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("( worker ) <input", true) == SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("( worker <right ) <left", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("( { worker; } ) <input", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("( ( worker ) ) <input", true) ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker", false) == 0);
   CHECK(launch_stdin("worker <input", false) == 0);
   CHECK(launch_stdin("worker", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);

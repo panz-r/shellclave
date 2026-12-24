@@ -3890,6 +3890,12 @@ static int32_t dep_range_group(const shell_pipeline_index_t *index,
 /* Recover a compound's aggregate execution scope before evaluating its body.
  * Both incoming and outgoing pipeline membership create one private scope;
  * the body's commands must still share persistent descriptor and CWD state. */
+enum {
+  DEP_LAUNCH_SCOPE_NONE,
+  DEP_LAUNCH_SCOPE_PARENT,
+  DEP_LAUNCH_SCOPE_CHILD_STDIN,
+};
+
 typedef struct {
   bool isolated;
   bool backgrounded;
@@ -3900,8 +3906,8 @@ typedef struct {
   /* Prepared with the compound's redirect operations. Numeric self-dup is
    * a Bash no-op, including on a closed descriptor, and cannot fail setup. */
   bool setup_can_fail;
-  /* A foreground if/brace chain supported for auxiliary launch evidence. */
-  bool launch_bindings_supported;
+  /* Which launch evidence may use this scope's post-setup routes. */
+  uint8_t launch_scope;
   /* Retained across parser yields until the status-list census. */
   bool status_file_setup;
   /* Parent-before-child preparation makes both lookups constant-time. */
@@ -15660,6 +15666,37 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   }
 }
 
+/* Project launch scope in parent-first order after the status census.
+ * Synchronous isolated bodies can expose input without introducing their
+ * local descriptor transitions into the parent's launch proof. */
+static SHELL_NONNULL(1, 2, 3) void dep_launch_list_scopes(
+    const shell_dep_graph_t *graph, const dep_parse_context_t *context,
+    dep_group_exec_t *groups) {
+  const shell_parse_result_t *fast = context->fast;
+  for (uint32_t i = 0; i < fast->group_count; i++) {
+    const shell_group_t *group = &fast->groups[i];
+    dep_group_exec_t *exec = &groups[i];
+    uint8_t parent = group->parent == UINT16_MAX
+                         ? DEP_LAUNCH_SCOPE_PARENT
+                         : groups[group->parent].launch_scope;
+    exec->launch_scope = DEP_LAUNCH_SCOPE_NONE;
+    if (!parent || exec->inherited_background || exec->pipeline_member ||
+        group->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        !(dep_status_group_supported(group->kind) ||
+          group->kind == SHELL_GROUP_CASE))
+      continue;
+    if (parent == DEP_LAUNCH_SCOPE_PARENT && !exec->isolated) {
+      exec->launch_scope = DEP_LAUNCH_SCOPE_PARENT;
+      continue;
+    }
+    uint32_t owner = context->group_node[i];
+    if (context->capture_launch_stdin && owner != UINT32_MAX &&
+        (graph->nodes[owner].group.status_stage_count ||
+         graph->nodes[owner].group.status_case_empty))
+      exec->launch_scope = DEP_LAUNCH_SCOPE_CHILD_STDIN;
+  }
+}
+
 /* Owners contains the complete run in execution-source order, with at
  * least two entries. Status is a nonempty normal-outcome mask. */
 static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
@@ -20284,15 +20321,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         context->owner_setup_stop[owner] == UINT32_MAX) {
       uint32_t range = node_range[owner];
       const shell_dep_cmd_t *command = &graph->nodes[owner].cmd;
-      bool in_shell = control_group < 0 ||
-                      group_exec[control_group].launch_bindings_supported;
+      uint8_t scope = control_group < 0
+                          ? DEP_LAUNCH_SCOPE_PARENT
+                          : group_exec[control_group].launch_scope;
+      bool in_shell = scope == DEP_LAUNCH_SCOPE_PARENT;
       bool untimed = command->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
       bool files = context->capture_launch_fds &&
                    (control_group < 0 ||
                     (in_shell && untimed &&
                      pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
                      pipeline->range_successor[range] != SHELL_TYPE_PIPELINE));
-      bool input = context->capture_launch_stdin && in_shell && untimed;
+      bool input = context->capture_launch_stdin && untimed &&
+                   (in_shell || (scope == DEP_LAUNCH_SCOPE_CHILD_STDIN &&
+                                 command->status_search_return));
       bool output =
           context->capture_launch_output_relation && in_shell && untimed;
       if (files || input || output)
@@ -34731,19 +34772,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     group_exec[group].inherited_background =
         async->unit[group] != 0 || group_exec[group].backgrounded ||
         (parent != UINT16_MAX && group_exec[parent].inherited_background);
-    /* The existing post-setup journal already accounts for branch selection,
-     * temporary bindings and restoration. Only retain launch evidence for
-     * known in-shell containment; never walk ancestors for each leaf. */
-    uint8_t kind = fast->groups[group].kind;
-    group_exec[group].launch_bindings_supported =
-        (parse_context.capture_launch_fds ||
-         parse_context.capture_launch_stdin ||
-         parse_context.capture_launch_output_relation) &&
-        (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE) &&
-        kind != SHELL_GROUP_SUBSHELL && !group_exec[group].isolated &&
-        !group_exec[group].inherited_background &&
-        fast->groups[group].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-        (parent == UINT16_MAX || group_exec[parent].launch_bindings_supported);
   }
 
   /* A compound command's trailing redirects are installed before its body
@@ -37617,8 +37645,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   }
 
   dep_execution_control_edges(out, &parse_context, max_edges);
-  if (!depth && fast->group_count)
+  if (!depth && fast->group_count) {
     dep_group_status_lists(out, &parse_context);
+    if (parse_context.capture_launch_fds ||
+        parse_context.capture_launch_stdin ||
+        parse_context.capture_launch_output_relation)
+      dep_launch_list_scopes(out, &parse_context, group_exec);
+  }
 
   streams->status = parse_context.snapshot->cwd_initialized
                         ? parse_context.snapshot->cwd_scope[0].mask
