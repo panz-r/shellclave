@@ -109,11 +109,12 @@ class ConditionalCommands(unittest.TestCase):
 
     def test_option_predicate(self):
         # Only the executor's explicit set -o guarantees determine truth.
-        modeled = {"braceexpand", "interactive-comments", "noglob", "pipefail"}
+        modeled = {"braceexpand": True, "interactive-comments": True,
+                   "noglob": False, "pipefail": False}
         options = self.bash_result("set -o")
         self.assertEqual(options.returncode, 0)
         names = [line.split()[0] for line in options.stdout.decode().splitlines()]
-        self.assertTrue(modeled.issubset(names))
+        self.assertTrue(modeled.keys() <= set(names))
         self.assertIn("nounset", names)
         self.assertIn("privileged", names)
         for name in names:
@@ -125,7 +126,9 @@ class ConditionalCommands(unittest.TestCase):
                     self.assertIn(result.returncode, (0, 1))
                     expected = 0
                     if name in modeled:
-                        expected = 2 if result.returncode == 0 else 1
+                        enabled = modeled[name] != bool(negate)
+                        self.assertEqual(result.returncode, 0 if enabled else 1)
+                        expected = 2 if enabled else 1
                     self.assertEqual(self.probe_result(source), expected)
                     self.assertFalse(result.stderr)
         # extglob is enabled by bash_result's startup arguments, but it is

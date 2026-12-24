@@ -759,8 +759,9 @@ typedef struct {
    * scalar presence from execution state, independently of string length or
    * descriptor access;
    * a static name needs no expansion callback. OPTION_SET tests a decoded
-   * set -o name: unknown names are false before negation; the enabled state
-   * of recognized options is not modeled. It has no filesystem or implicit
+   * set -o name: unknown names are false before negation. A recognized
+   * option is known only when the executor profile supplies its state. This
+   * query has no filesystem or implicit
    * variable-read dependency. VARIABLE_NAMEREF queries the named variable's
    * nameref attribute (not its target), using an ENV_READ observation of the
    * decoded static scalar name. Its truth remains unknown and neither outcome
