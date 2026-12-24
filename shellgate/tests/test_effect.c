@@ -1702,6 +1702,53 @@ static void test_cleanup_attempt(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 167);
   check(gate, "make_token alpha; make_token beta; clear_token alpha",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  const char partial_creator[] = "make_token alpha && clear_token alpha";
+  sg_effect_rule_t after_return = rule;
+  after_return.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  after_return.id = 168;
+  const sg_effect_rule_t both_phases[] = {rule, after_return};
+  CHECK(sg_gate_set_effect_rules(gate, both_phases, 2) == SG_OK);
+  check(gate, partial_creator, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 168);
+  check(gate,
+        "if probe; then make_token alpha; clear_token alpha; "
+        "else make_token beta; clear_token beta; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then make_token alpha; clear_token beta; "
+        "else make_token beta; clear_token alpha; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  check(gate,
+        "make_token alpha; if ! make_token beta; then clear_token beta; "
+        "else true; fi; clear_token alpha",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+
+  after_return.first.path = after_return.second.path = "/project/alpha";
+  after_return.first.path_length = after_return.second.path_length =
+      sizeof("/project/alpha") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &after_return, 1) == SG_OK);
+  check(gate, partial_creator, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 168);
+  check(gate, "make_token alpha; clear_token ./alpha", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "false && make_token alpha", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "make_token alpha || clear_token alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 168);
+  check(gate, "make_token alpha; clear_token alpha <config", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 168);
+
+  after_return.first.path = after_return.second.path = NULL;
+  after_return.first.path_length = after_return.second.path_length = 0;
+  after_return.first.kind = after_return.second.kind = SG_EFFECT_COMMAND_KEY;
+  after_return.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &after_return, 1) == SG_OK);
+  check(gate,
+        "make_token alpha; make_token beta; clear_token beta; "
+        "clear_token alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "make_token alpha; clear_token ./alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 168);
+  after_return.second = after_return.first;
+  CHECK(sg_gate_set_effect_rules(gate, &after_return, 1) == SG_OK);
+  check(gate, "make_token alpha", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 168);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);

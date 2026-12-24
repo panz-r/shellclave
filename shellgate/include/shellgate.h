@@ -962,6 +962,16 @@ typedef enum {
    * utility configuration, runtime defaults or actual behavior is inferred. */
   SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
 
+  /* Same COMMAND_FILE_OPERAND or COMMAND_KEY clauses as
+   * REQUIRE_CLEANUP_ATTEMPT. Start a cleanup obligation after every
+   * reached raw creator return, including nonzero. A later same-key
+   * invocation must cover each modeled exit route; creator setup failure
+   * does not seed it. Use this when a failed creator might leave a
+   * resource behind. Does not assert any creation or removal occurred.
+   * For cleanup from descriptor setup, use REQUIRE_CLEANUP_ATTEMPT with
+   * the output-open selector instead. */
+  SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

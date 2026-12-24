@@ -610,6 +610,11 @@ static SHELL_NONNULL(1) bool exact_output_scope(
   return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
 }
 
+static bool creator_cleanup_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
+         action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+}
+
 static bool background_output_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
@@ -716,7 +721,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
       (r->first.kind == SG_EFFECT_COMMAND_KEY &&
        (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-        r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)))
+        creator_cleanup_action(r->action))))
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
@@ -821,8 +826,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->first.owner_policy && unary_effect_rule(r);
   if (r->first.kind == SG_EFFECT_COMMAND_KEY)
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
-      fresh_file_action(r->action))
+  if (creator_cleanup_action(r->action) || fresh_file_action(r->action))
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) &&
            (same_required_path(&r->first, &r->second) ||
@@ -946,6 +950,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_FRESH_KEY:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
+  case SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN:
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
@@ -5226,6 +5231,7 @@ typedef struct {
   const sg_effect_clause_t *create, *cleanup;
   uint16_t spent;
   uint8_t owner;
+  bool any_return;
 } keyed_cleanup_memo_t;
 
 typedef struct {
@@ -5430,7 +5436,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         file_cleanup_cut(graph, flow, commands, clean, index, subjects, &cut);
     if (error != SG_OK)
       return error;
-    cleanup_seed_view_t seeds = cleanup_seeds(commands, false);
+    cleanup_seed_view_t seeds = cleanup_seeds(
+        commands,
+        step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
     for (uint16_t j = 0; j < seeds.count; ++j) {
       uint16_t i = cleanup_seed_at(seeds, j);
       const shell_flow_point_t *point = &flow->points[i];
@@ -6978,7 +6986,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   uint8_t observe[SHELL_FLOW_MAX_POINTS], stop[SHELL_FLOW_MAX_POINTS];
   memset(observe, 0, size);
-  cleanup_seed_view_t seeds = cleanup_seeds(commands, false);
+  cleanup_seed_view_t seeds = cleanup_seeds(
+      commands,
+      step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
   /* Seed the selected reached return phases, never descriptor setup. */
   for (uint16_t j = 0; j < seeds.count; ++j) {
     uint16_t at = cleanup_seed_at(seeds, j);
@@ -7108,7 +7118,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   const sg_effect_clause_t *create = &step->rule.first,
                            *clean = &step->rule.second;
   uint8_t witness;
-  if (memo->create && equal_route_selector(create, memo->create) &&
+  bool any_return =
+      step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  if (memo->create && any_return == memo->any_return &&
+      equal_route_selector(create, memo->create) &&
       equal_route_selector(clean, memo->cleanup)) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -7122,7 +7135,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     *memo = (keyed_cleanup_memo_t){create, clean, (uint16_t)(*visits - before),
-                                   witness};
+                                   witness, any_return};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
