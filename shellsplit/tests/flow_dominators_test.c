@@ -7523,7 +7523,41 @@ static void isolated_status_route(const char *source, unsigned mask,
         ((mask & SHELL_STATUS_FAILURE) != 0));
 }
 
+static void isolated_exit_phase(void) {
+  const char source[] = "( exit 0 ) && true";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  CHECK(shell_flow_termination_point(&flow) == SHELL_FLOW_NO_POINT);
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  unsigned found = 0;
+  for (uint16_t p = 0; p < flow.point_count; ++p) {
+    const shell_flow_point_t *point = &flow.points[p];
+    if (point->owner == SHELL_FLOW_NO_OWNER)
+      continue;
+    const shell_dep_node_t *node = &graph.nodes[point->owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.status_shell_exit != SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS)
+      continue;
+    CHECK(point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+          point->kind != SHELL_FLOW_RETURN_FAILURE);
+    shell_dep_cmd_t *cmd = &graph.nodes[point->owner].cmd;
+    cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_CHILD_FAILURE;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_MUST;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS;
+    found += point->kind == SHELL_FLOW_INVOKE &&
+             shell_flow_point_contains(&reached, p);
+  }
+  CHECK(found == 1);
+}
+
 static void isolated_predicate_routes(void) {
+  isolated_exit_phase();
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);
