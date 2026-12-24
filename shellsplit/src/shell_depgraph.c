@@ -12298,7 +12298,7 @@ static SHELL_NONNULL(1) uint32_t
 
 typedef struct {
   uint32_t transition;
-  bool bad_operand;
+  bool bad_operand, query;
 } dep_umask_mode_t;
 
 /* The same operand scan drives syntax error detection and the transition
@@ -12349,7 +12349,7 @@ static SHELL_NONNULL(1) dep_umask_mode_t
     return (dep_umask_mode_t){
         .transition = dep_umask_symbolic_transfer(&operand.symbolic)};
   }
-  return (dep_umask_mode_t){0};
+  return (dep_umask_mode_t){.query = true};
 }
 
 static SHELL_NONNULL(1, 2) uint32_t
@@ -30645,14 +30645,6 @@ static SHELL_NONNULL(1) bool dep_loop_history_count(
          digits;
 }
 
-static SHELL_NONNULL(1) bool dep_loop_umask_query_option(
-    const dep_token_t *option) {
-  return dep_token_static_equals(option, "-S") ||
-         dep_token_static_equals(option, "-p") ||
-         dep_token_static_equals(option, "-Sp") ||
-         dep_token_static_equals(option, "-pS");
-}
-
 /* Pure string forms of test/[. Resolve data operands only; a runtime
  * expansion must never be allowed to select a different test grammar. */
 typedef enum {
@@ -33968,20 +33960,8 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "umask")) {
-        /* Each actual argument must be a known print option. Route
-         * admission remains the responsibility of the redirect walk. */
-        bool end_options = false;
-        for (uint32_t option = dep_loop_next_operand(&tokens, first);
-             option < tokens.count;
-             option = dep_loop_next_operand(&tokens, option + 1)) {
-          if (end_options)
-            goto failed; /* A following argv word would be a mask. */
-          if (!dep_loop_umask_query_option(&tokens.tokens[option])) {
-            if (!dep_token_static_equals(&tokens.tokens[option], "--"))
-              goto failed;
-            end_options = true;
-          }
-        }
+        if (!dep_umask_mode(&tokens, command_word).query)
+          goto failed;
       } else {
         /* A literal data-only printf format cannot change shell state. */
         if (!dep_token_static_equals(&tokens.tokens[command_word], "printf"))
@@ -50440,7 +50420,9 @@ static int dep_compare_assignment_names(const void *context, uint32_t index,
 static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     const shell_dep_cmd_t *cmd) {
   dep_token_t target;
-  if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+  /* This early lowering check precedes the general argv census. */
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
       cmd->effective_command_token != 0 ||
       !dep_validation_effective_token(cmd, &target))
     return false;
@@ -50535,15 +50517,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return true;
   }
   if (dep_token_static_equals(&target, "umask")) {
-    for (uint32_t i = 1; i < cmd->token_count; ++i) {
-      dep_token_t option = {cmd->tokens[i], cmd->token_lens[i]};
-      if (!option.start || !option.len)
-        return false;
-      if (!dep_loop_umask_query_option(&option))
-        return i + 1 == cmd->token_count &&
-               dep_token_static_equals(&option, "--");
-    }
-    return true;
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_umask_mode(&argv, 0).query;
   }
   if (dep_token_static_equals(&target, "printf")) {
     if (cmd->token_count < 2)
