@@ -5774,6 +5774,7 @@ static void test_keyed_verification_reset(void) {
   add_command_pattern(commands, "verify_job *");
   add_command_pattern(commands, "revise_job *");
   add_command_pattern(commands, "revise_job * *");
+  add_command_pattern(commands, "cd /project/other");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "true");
@@ -6046,6 +6047,35 @@ static void test_keyed_verification_reset(void) {
       }
     }
   }
+  rule.first.kind = rule.second.kind = reset.kind =
+      SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  rule.invalidator = &reset;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job ./A && publish_job /project/A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "verify_job A && cd /project/other && publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  /* A retained CWD does not certify the intervening control shape. */
+  check(gate, "verify_job A && cd /project/other && publish_job /project/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A && revise_job ./A && publish_job /project/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A && revise_job /project/B && publish_job ./A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && { revise_job \"$file\"; publish_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A; publish_job /project/A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 942);
+  check(gate,
+        "if probe; then verify_job A && publish_job /project/A; "
+        "else verify_job B && publish_job ./B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A && { revise_job A; verify_job ./A && publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && publish_job ../project/A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 942);
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);

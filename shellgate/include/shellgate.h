@@ -712,7 +712,12 @@ typedef enum {
    * route. An optional COMMAND_KEY invalidator requires a new successful
    * verifier after any possible same-key invalidating attempt. A missing key,
    * unsupported route or possible bypass leaves the requirement unproved.
-   * This compares declared operands, not artifact versions. */
+   * Two path-free COMMAND_FILE_OPERAND clauses with JOIN_FILE use the
+   * same prerequisite at invocation, but normalize each role in its
+   * own modeled CWD. A path-free COMMAND_FILE_OPERAND invalidator can
+   * reset a possible matching identity. Shell output opens are not implicit
+   * invalidators for the prerequisite. This compares declared operands,
+   * not runtime identity, contents or artifact versions. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   /* first describes creation, second cleanup. For COMMAND_FILE_OPERAND,
    * join must be JOIN_FILE. After a matched creator's successful return,

@@ -642,7 +642,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     bool file = c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
                 (fresh_file_action(r->action) ||
                  (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-                  output_open_kind(r->first.kind) &&
+                  (output_open_kind(r->first.kind) ||
+                   r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND) &&
                   r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
@@ -844,6 +845,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       return false;
     break;
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
+    if (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+      return !r->first.path && !r->second.path &&
+             r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && valid_clause(&r->second);
@@ -944,8 +949,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
-    return rule->first.kind == SG_EFFECT_COMMAND_KEY ? SG_FLOW_KEYED_PAIR
-                                                     : SG_FLOW_PRIOR;
+    return rule->first.kind == SG_EFFECT_COMMAND ? SG_FLOW_PRIOR
+                                                 : SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
   case SG_EFFECT_REQUIRE_FRESH_KEY:
     return SG_FLOW_KEYED_PAIR;
@@ -7385,8 +7390,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   sg_error_t error = SG_OK;
   for (uint16_t j = 0; j < count; ++j) {
     uint8_t owner = flow->points[phases[j]].owner;
-    labels[owner] = classified_command_key(&graph->nodes[owner], selector, keys,
-                                           &storage, &error, subjects, false);
+    labels[owner] = classified_route_key(graph, owner, selector, keys, &storage,
+                                         &error, subjects, false);
     if (error != SG_OK)
       return error;
   }
@@ -7409,7 +7414,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   *visits += size;
   *owner_out = SHELL_FLOW_NO_OWNER;
   route_keys_t keys;
-  bool have_keys = false;
+  route_keys_init(&keys);
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   uint8_t observe[SHELL_FLOW_MAX_POINTS];
@@ -7417,30 +7422,30 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   for (uint16_t j = 0; j < candidates; ++j) {
     uint16_t at = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
-    sg_effect_operand_bytes_t key;
-    fact_truth_t match =
-        selected_command_key(&graph->nodes[owner], &step->rule.first, &storage,
-                             &key, &error, subjects, NULL);
+    bool had_keys = keys.count != 0;
+    uint8_t key;
+    if (flow) {
+      key = classified_route_key(graph, owner, &step->rule.first, &keys,
+                                 &storage, &error, subjects, true);
+    } else {
+      key = route_occurrence(graph, owner, &step->rule.first, &storage, &error,
+                             subjects) == FACT_NO
+                ? 0
+                : ROUTE_KEY_UNRESOLVED;
+    }
     if (error != SG_OK)
       return error;
-    if (match == FACT_NO)
-      continue;
-    if (!flow || match != FACT_YES) {
+    if (key == ROUTE_KEY_UNRESOLVED) {
       *owner_out = owner;
       return SG_OK;
     }
-    if (!have_keys) {
-      route_keys_init(&keys);
-      memset(observe, 0, size);
-      have_keys = true;
-    }
-    observe[at] = route_key_label(&keys, key.data, (uint16_t)key.length);
-    if (!observe[at]) {
-      *owner_out = owner;
-      return SG_OK;
+    if (key) {
+      if (!had_keys)
+        memset(observe, 0, size);
+      observe[at] = key;
     }
   }
-  if (!have_keys)
+  if (!keys.count)
     return SG_OK;
 
   uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
@@ -7471,10 +7476,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         uint8_t owner = flow->points[at].owner;
         uint8_t written = fresh ? producer[owner] : 0;
         uint8_t changed =
-            invalidator ? classified_command_key(&graph->nodes[owner],
-                                                 invalidator, &keys, &storage,
-                                                 &error, subjects, false)
-                        : 0;
+            invalidator
+                ? classified_route_key(graph, owner, invalidator, &keys,
+                                       &storage, &error, subjects, false)
+                : 0;
         if (error != SG_OK)
           return error;
         if (written || changed) {
