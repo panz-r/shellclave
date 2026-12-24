@@ -8096,6 +8096,49 @@ static void isolated_predicate_routes(void) {
                         3, 0);
   isolated_status_route("( ( umask 077; exit 7 ); exit )", SHELL_STATUS_FAILURE,
                         3, 0);
+  isolated_status_route("( ( case x in x) false;& y) exit;; esac ); exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( case x in x) false;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( case x in x) true;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( case x in y) true;; x) false;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( case x in x) false || true;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( case x in x) false && true;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( case x in x) false;& y) true;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( case x in x) true;;& x) false;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( case x in x) true;& y) ;& z) false;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( case x in x) false;& y) ;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( case x in x) exit 7;& y) ;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( ! case x in x) false;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( { case x in x) false;; esac; }; exit )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( ( umask 077; case x in x) false;; esac ); exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( case x in x) true;; esac <fixture; exit )",
+                        SHELL_STATUS_EITHER, 2, 1);
+  isolated_status_route("( ! case x in x) true;; esac <fixture; exit )",
+                        SHELL_STATUS_FAILURE, 2, 1);
+  isolated_status_route("( case x in x) false;; esac; builtin exit )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( case x in x) true;; esac; command -- exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( case \"$mode\" in x) true;; y) true;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( case \"$mode\" in x) false;; esac; exit )",
+                        SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route(
+      "( case \"$mode\" in x) false;; *) false;; esac; exit )",
+      SHELL_STATUS_FAILURE, 3, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);

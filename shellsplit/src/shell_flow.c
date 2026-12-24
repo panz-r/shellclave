@@ -64,15 +64,23 @@ static control_list_job_t control_job(control_list_job_t scope, uint8_t head,
 /* Suspend the enclosing list below this body's jobs. Every live slot
  * corresponds to a distinct scheduled stage, including when a stage's
  * list is suspended rather than currently emitting. */
-static SHELL_NONNULL(1, 7) void control_defer_body(
-    control_list_job_t *work, unsigned count, control_list_job_t parent,
-    uint8_t next, uint8_t bypass, bool inverted, control_list_job_t *body) {
+static SHELL_NONNULL(1) uint8_t
+    control_defer_list(control_list_job_t *work, unsigned count,
+                       control_list_job_t parent, uint8_t next, uint8_t bypass,
+                       bool inverted) {
   parent.resume_at = next;
   parent.resume_flags = LIST_RESUME | (inverted ? LIST_INVERT : 0u);
   parent.incoming = 0;
   parent.bypass = bypass;
   work[count] = parent;
-  body->completion_slot = (uint8_t)(count + 1u);
+  return (uint8_t)(count + 1u);
+}
+
+static SHELL_NONNULL(1, 7) void control_defer_body(
+    control_list_job_t *work, unsigned count, control_list_job_t parent,
+    uint8_t next, uint8_t bypass, bool inverted, control_list_job_t *body) {
+  body->completion_slot =
+      control_defer_list(work, count, parent, next, bypass, inverted);
 }
 
 static SHELL_NONNULL(1) void control_pipeline_setup_links(
@@ -400,6 +408,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
             control_job(job, body, success, failure, invoked);
         ordered.remaining_arms = recipe.case_bodies;
         ordered.trailing_empty = (recipe.flags & CONTROL_TRAILING_EMPTY) != 0;
+        if (b->observes_incoming) {
+          ordered.completion_slot = control_defer_list(
+              work, count++, job, next,
+              bypass | (setup && invoked ? SHELL_STATUS_FAILURE : 0u),
+              (recipe.flags & CONTROL_NEGATED) != 0);
+          work[count++] = ordered;
+          goto next_job;
+        }
         work[count++] = ordered;
         continue;
       }
@@ -418,6 +434,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
          * routers for k outcomes (one entry for the singleton). Only the
          * internal points are stored here; leaves are existing continuations.
          */
+        uint8_t completion_slot = 0;
+        if (b->observes_incoming && body) {
+          completion_slot = control_defer_list(
+              work, count++, job, next,
+              bypass | (setup && invoked ? SHELL_STATUS_FAILURE : 0u),
+              (recipe.flags & CONTROL_NEGATED) != 0);
+          if (invoked && (recipe.flags & CONTROL_EMPTY_CASE))
+            work[completion_slot - 1u].incoming = SHELL_STATUS_SUCCESS;
+        }
         if (recipe.flags & CONTROL_EMPTY_CASE) {
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u), success);
           ++leaf;
@@ -433,8 +458,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
               (recipe.flags & CONTROL_TRAILING_EMPTY) ? success : failure;
           /* The certified selector and patterns only dispatch. They do
            * not replace the status seen by a directly selected arm. */
-          work[count++] =
+          control_list_job_t arm =
               control_job(job, body, success, body_failure, invoked);
+          arm.completion_slot = completion_slot;
+          arm.trailing_empty = (recipe.flags & CONTROL_TRAILING_EMPTY) != 0;
+          work[count++] = arm;
         }
         if (remaining)
           return false;
@@ -442,6 +470,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage, setup_failure);
         for (unsigned child = 1; child < internal; ++child)
           control_link(out, stage + (child - 1u) / 2u, stage + child);
+        if (completion_slot)
+          goto next_job;
         continue;
       }
       if (!body)
@@ -541,6 +571,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       job.resume_flags = 0;
       work[count++] = job;
     } else if (job.completion_slot) {
+      if (incoming && job.trailing_empty)
+        incoming = SHELL_STATUS_SUCCESS;
       work[job.completion_slot - 1u].incoming |= incoming;
     }
   next_job:;
