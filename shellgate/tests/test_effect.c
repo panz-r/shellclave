@@ -15219,6 +15219,27 @@ static void test_declared_last_verification_marker(void) {
   check(gate, "marker_fixture peer -- --verify", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4916);
   check(gate, "marker_fixture peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4916);
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  rule.first.setting_value = "on";
+  rule.first.setting_value_length = 2;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = owner,
+      .environment_precedence = "VERIFY_SESSION:VERIFY_DEFAULT",
+      .environment_precedence_length =
+          sizeof("VERIFY_SESSION:VERIFY_DEFAULT") - 1u,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "VERIFY_SESSION=on marker_fixture peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "VERIFY_SESSION=on marker_fixture peer --no-verify",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4916);
+  check_with_limits(gate, "VERIFY_SESSION=on marker_fixture peer -- --verify",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4916);
+  check_with_limits(gate, "VERIFY_SESSION=off marker_fixture peer --verify",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
