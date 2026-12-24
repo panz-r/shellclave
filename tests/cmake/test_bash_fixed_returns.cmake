@@ -849,3 +849,23 @@ report_missing_frame && exit 173
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash caller reports failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+test "$(builtin printf -- '-%4.2s' row)" = '-  ro' || exit 181
+test "$(printf '%%n')" = '%n' || exit 182
+test "$(printf '%s' '%n')" = '%n' || exit 183
+test "$(command -- printf '%s:%d' ready 2)" = ready:2 || exit 184
+( printf '%s' row 2>/dev/null <''; exit )
+[[ $? == 1 ]] || exit 185
+( printf '%s' row >/dev/null; exit ) || exit 186
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash printf emission failed (${status}): ${diagnostic}")
+endif()

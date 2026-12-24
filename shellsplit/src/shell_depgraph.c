@@ -13543,6 +13543,9 @@ static SHELL_NONNULL(1) bool dep_dirs_report(const dep_token_list_t *tokens,
 static SHELL_NONNULL(1) uint8_t
     dep_caller_report_return(const dep_token_list_t *tokens, uint32_t command);
 
+static SHELL_NONNULL(1) bool dep_printf_output_format(
+    const dep_token_list_t *tokens, uint32_t first);
+
 /* Certify exact inert word shapes after an already resolved argv boundary.
  * Expansion and filesystem setup are separate execution phases. */
 static SHELL_NONNULL(1) bool dep_static_argv_tail(
@@ -13574,6 +13577,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
+  if (dep_token_static_equals(target, "printf") &&
+      dep_printf_output_format(tokens, command + 1u))
+    return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "type")) {
     if (dep_bad_short_options(tokens, command, "afptP", true, NULL))
       return SHELL_DEP_RETURN_FAILURE;
@@ -46663,6 +46669,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "pwd") ||
       dep_token_static_equals(&target, "times") ||
       dep_token_static_equals(&target, "type") ||
+      dep_token_static_equals(&target, "printf") ||
       dep_token_static_equals(&target, "help") ||
       dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||

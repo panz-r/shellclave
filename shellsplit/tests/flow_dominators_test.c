@@ -1949,7 +1949,7 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | true | [[ b == b ]] | false",
       "command -v worker | [[ a == a ]]",
       "[[ a == a ]] | command -V worker",
-      "[[ a == a ]] | command printf literal",
+      "[[ a == a ]] | command printf \"$format\"",
       "command -- worker \"$operand\" | [[ a == a ]]",
       "[[ a == a ]] | command \"$target\"",
       "[[ a == a ]] | command worker a*",
@@ -5979,6 +5979,43 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("help", "! help -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
+  unproved_builtin_report("printf \"$format\" row");
+  unproved_builtin_report("printf -v value '%s' row");
+  unproved_builtin_report("printf '%n' count");
+  literal_builtin_route("printf", "[[ -n ready ]] | printf '%s' row",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("printf", "printf '%s' row | [[ -z ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("printf", "( printf '%s' row; exit )",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("printf", "command -- printf '%s' row >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("printf", "builtin printf '%s' row",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("printf", "printf -- -- row", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("printf", "printf -- '-%s' row",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("printf", "printf -- '%s' row", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("printf", "printf '%c' x", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("printf", "printf '%4.2s' row", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("printf", "printf '%q' 'a b'", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("printf", "printf '%s' '%n'", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("printf", "printf '%%n'", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("printf", "printf 'message\\n'",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("printf", "printf '%s:%d' ready 2",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("printf", "printf '%s' message",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("printf", "printf 'message'", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
   literal_builtin_route("caller", "caller 0 1", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   unproved_builtin_report("caller \"$frame\"");
@@ -7614,7 +7651,8 @@ static void unknown_return_controls(void) {
       {"command \"$name\" && later", false},
       {"command worker \"$argument\" && later", false},
       {"command worker a* && later", false},
-      {"command printf literal && later", false},
+      {"command printf literal && later", true},
+      {"command printf \"$format\" && later", false},
       {"command worker <<<\"$input\" && later", false},
       {"command worker 10<<<data && later", false},
       {"MODE=set command worker && later", false},
@@ -9887,8 +9925,10 @@ static void env_redirection_and_inversion(void) {
 static void env_opaque_state_boundaries(void) {
   CHECK(last_export("export TRACK=demo && export -n TRACK OTHER; build",
                     "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
-  CHECK(last_export("unset -v TRACK && printf '%s' note && build", "TRACK") ==
+  CHECK(last_export("unset -v TRACK && printf '%n' TRACK && build", "TRACK") ==
         SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("unset -v TRACK && printf '%s' note && build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
   CHECK(last_export("export TRACK=demo && ./export TRACK && build", "TRACK") ==
         SHELL_FLOW_ENV_PRESENT);
   CHECK(last_export("export TRACK=demo && build TRACK=ignored", "TRACK") ==
