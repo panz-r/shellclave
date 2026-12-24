@@ -7959,6 +7959,12 @@ static void isolated_predicate_routes(void) {
                         SHELL_STATUS_FAILURE, 2, 0);
   isolated_status_route("( [[ -n ready ]] | true <fixture; exit )",
                         SHELL_STATUS_EITHER, 2, 1);
+  isolated_status_route("( false; { exit; } )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( false; ( exit ) )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( if true; then exit; else false; fi )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( if false; then true; else exit; fi )",
+                        SHELL_STATUS_FAILURE, 2, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);

@@ -544,3 +544,25 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash child status control failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( false; { exit; } )
+[[ $? == 1 ]] || exit 91
+( false; ( exit ) )
+[[ $? == 1 ]] || exit 92
+( if true; then exit; else exit 93; fi ) || exit 94
+( if false; then exit 95; else exit; fi )
+[[ $? == 1 ]] || exit 96
+( if false; then exit 97; elif exit; then exit 98; fi )
+[[ $? == 1 ]] || exit 99
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash child status control failed (${status}): ${diagnostic}")
+endif()

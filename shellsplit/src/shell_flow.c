@@ -33,12 +33,15 @@ typedef struct {
   uint16_t on_success, on_failure;
   uint16_t child_success, child_failure;
   uint8_t head;
+  uint8_t incoming;
 } control_list_job_t;
 
 /* Same nearest child scope, different ordinary list continuation. */
 static control_list_job_t control_job(control_list_job_t scope, uint8_t head,
-                                      uint16_t yes, uint16_t no) {
+                                      uint16_t yes, uint16_t no,
+                                      uint8_t incoming) {
   scope.head = head;
+  scope.incoming = incoming;
   scope.on_success = yes;
   scope.on_failure = no;
   return scope;
@@ -225,11 +228,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
     return !shape->stage_count;
   control_list_job_t work[SHELL_DEP_MAX_NODES];
   work[0] = control_job((control_list_job_t){0}, shape->head, exit_success,
-                        exit_failure);
+                        exit_failure, SHELL_STATUS_EITHER);
   unsigned count = 1, scheduled = 1, emitted = 0;
   while (count) {
     control_list_job_t job = work[--count];
-    uint8_t incoming = SHELL_STATUS_EITHER;
+    uint8_t incoming = job.incoming;
     for (uint8_t id = job.head; id; id = shape->next[id - 1u]) {
       uint32_t i = id - 1u;
       uint16_t stage = b->base[i];
@@ -348,7 +351,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           uint16_t yes = next ? b->base[next - 1u] : success;
           uint16_t no =
               next || (recipe.flags & CONTROL_TRAILING_EMPTY) ? yes : failure;
-          work[count++] = control_job(job, body, yes, no);
+          work[count++] = control_job(job, body, yes, no, SHELL_STATUS_EITHER);
         }
         if (remaining)
           return false;
@@ -382,7 +385,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           ++leaf;
           uint16_t body_failure =
               (recipe.flags & CONTROL_TRAILING_EMPTY) ? success : failure;
-          work[count++] = control_job(job, body, success, body_failure);
+          work[count++] = control_job(job, body, success, body_failure,
+                                      SHELL_STATUS_EITHER);
         }
         if (remaining)
           return false;
@@ -408,7 +412,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, no, failure);
         if (++scheduled > shape->stage_count)
           return false;
-        control_list_job_t nested = control_job(job, body, yes, no);
+        control_list_job_t nested = control_job(job, body, yes, no, invoked);
         nested.child_success = yes;
         nested.child_failure = no;
         work[count++] = nested;
@@ -422,7 +426,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (recipe.kind != CONTROL_IF) {
         if (++scheduled > shape->stage_count)
           return false;
-        control_list_job_t nested = control_job(job, body, success, failure);
+        control_list_job_t nested =
+            control_job(job, body, success, failure, invoked);
         if (recipe.kind == CONTROL_SUBSHELL) {
           nested.child_success = success;
           nested.child_failure = failure;
@@ -439,14 +444,17 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if ((scheduled += 2) > shape->stage_count)
           return false;
         work[count++] =
-            control_job(job, condition, b->base[yes - 1u], otherwise);
-        work[count++] = control_job(job, yes, success, failure);
+            control_job(job, condition, b->base[yes - 1u], otherwise,
+                        condition == body ? invoked : SHELL_STATUS_FAILURE);
+        work[count++] =
+            control_job(job, yes, success, failure, SHELL_STATUS_SUCCESS);
         if (!no)
           break;
         if (!shape->tail[no - 1u]) {
           if (++scheduled > shape->stage_count)
             return false;
-          work[count++] = control_job(job, no, success, failure);
+          work[count++] =
+              control_job(job, no, success, failure, SHELL_STATUS_FAILURE);
           break;
         }
         condition = no;
