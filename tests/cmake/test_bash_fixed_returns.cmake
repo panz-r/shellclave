@@ -482,6 +482,10 @@ check_return(0 FALSE [==[( umask 077; command -- umask -p -S >mask-report; [[ -s
 check_return(0 TRUE [==[( umask 077; umask -S <missing || [[ $(umask) == 0077 ]] )]==])
 check_return(0 FALSE [==[( ulimit -S -c 0; ulimit -Hc >hard-report; [[ $(ulimit -S -c) == 0 ]] )]==])
 check_return(0 FALSE [==[( ulimit -S -c 0; ulimit -Sc >soft-report; [[ -s soft-report && $(ulimit -Sc) == 0 ]] )]==])
+check_return(2 TRUE [==[help --type true]==])
+check_return(2 TRUE [==[help -all]==])
+check_return(1 TRUE [==[help -- --type]==])
+check_return(1 TRUE [==[help -- -all]==])
 file(REMOVE_RECURSE "${fixture}")
 
 execute_process(

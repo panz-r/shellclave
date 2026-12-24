@@ -12098,7 +12098,8 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
      * still ends the scan. */
     if (option.bad ||
         (option.double_dash && option.position > 2 &&
-         (dep_token_static_equals(&tokens->tokens[command], "pwd") ||
+         (dep_token_static_equals(&tokens->tokens[command], "help") ||
+          dep_token_static_equals(&tokens->tokens[command], "pwd") ||
           dep_token_static_equals(&tokens->tokens[command], "times"))))
       return true;
     if (option.phase != 2)
@@ -12539,11 +12540,14 @@ static SHELL_NONNULL(1) bool dep_jobs_option_conflict(
   return state.conflict;
 }
 
-/* The same grammar certifies both name-free success and named reports.
- * A named report never certifies what the lookup found or printed. */
+/* Shared literal option/name boundary for type and help. Type without
+ * names succeeds without a lookup; help may still print or fail. Neither
+ * report certifies the lookup result or any output bytes. */
 static SHELL_NONNULL(1) uint8_t
-    dep_type_report_return(const dep_token_list_t *tokens, uint32_t command) {
+    dep_named_report_return(const dep_token_list_t *tokens, uint32_t command,
+                            bool type_report) {
   bool options = true, names = false;
+  const char *allowed = type_report ? "afptP" : "dms";
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12552,14 +12556,15 @@ static SHELL_NONNULL(1) uint8_t
       options = false;
       continue;
     }
-    if (options && (dep_token_static_equals(word, "-type") ||
-                    dep_token_static_equals(word, "--type") ||
-                    dep_token_static_equals(word, "-path") ||
-                    dep_token_static_equals(word, "--path") ||
-                    dep_token_static_equals(word, "-all") ||
-                    dep_token_static_equals(word, "--all")))
+    if (type_report && options &&
+        (dep_token_static_equals(word, "-type") ||
+         dep_token_static_equals(word, "--type") ||
+         dep_token_static_equals(word, "-path") ||
+         dep_token_static_equals(word, "--path") ||
+         dep_token_static_equals(word, "-all") ||
+         dep_token_static_equals(word, "--all")))
       continue;
-    dep_short_options_t option = {.allowed = "afptP"};
+    dep_short_options_t option = {.allowed = allowed};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option))
       return SHELL_DEP_RETURN_UNPROVED;
@@ -12570,7 +12575,8 @@ static SHELL_NONNULL(1) uint8_t
     options = false;
     names = true;
   }
-  return names ? SHELL_DEP_RETURN_EITHER : SHELL_DEP_RETURN_SUCCESS;
+  return !names && type_report ? SHELL_DEP_RETURN_SUCCESS
+                               : SHELL_DEP_RETURN_EITHER;
 }
 
 /* The report grammars distinguish an empty argument list from one
@@ -13565,7 +13571,13 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "type")) {
     if (dep_bad_short_options(tokens, command, "afptP", true, NULL))
       return SHELL_DEP_RETURN_FAILURE;
-    return dep_type_report_return(tokens, command);
+    return dep_named_report_return(tokens, command, true);
+  }
+  if (dep_token_static_equals(target, "help")) {
+    if (dep_bad_short_options(tokens, command, "dms", false, NULL) ||
+        dep_help_impossible_topic(tokens, command))
+      return SHELL_DEP_RETURN_FAILURE;
+    return dep_named_report_return(tokens, command, false);
   }
   if (dep_token_static_equals(target, "dirs") &&
       dep_dirs_report(tokens, command))
@@ -37504,9 +37516,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                       (mode.transition == SHELL_DEP_UMASK_UNKNOWN &&
                        dep_bad_short_options(tokens, effective_command, "Sp",
                                              false, NULL)))) ||
-           (dep_token_static_equals(effective_builtin, "help") &&
-            dep_bad_short_options(tokens, effective_command, "dms", false,
-                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "jobs") &&
             (dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
                                    NULL) ||
@@ -37599,10 +37608,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_printf_incomplete_conversion(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_FAIL;
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "help") &&
-          dep_help_impossible_topic(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
@@ -46614,6 +46619,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "pwd") ||
       dep_token_static_equals(&target, "times") ||
       dep_token_static_equals(&target, "type") ||
+      dep_token_static_equals(&target, "help") ||
       dep_token_static_equals(&target, "dirs") ||
       dep_token_static_equals(&target, "hash")) {
     dep_token_list_t argv;

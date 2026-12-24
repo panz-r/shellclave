@@ -5959,6 +5959,49 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("type", "! type -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
+  literal_builtin_route("help", "help -Q true", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("help", "help --help", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("help", "builtin help /not-a-topic",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("help", "command -- help 2345 && no_launch",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("help", "! help -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
+  literal_builtin_route("help", "help --type true", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  literal_builtin_route("help", "help -all", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("help", "help -- --type", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help -- -all", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  unproved_builtin_report("help \"$topic\"");
+  literal_builtin_route("help", "help true -s", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help -- -s", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help --", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("help", "help ''", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("help", "help shellclave_missing_topic",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("help", "help true false", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("help", "help '-dms' true", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("help", "help -s true", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help -m true", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help -d true", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help true", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("help", "help", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
   unproved_builtin_report("dirs \"$index\"");
   unproved_builtin_report("dirs -v -c +0");
   unproved_builtin_report("dirs -c");
