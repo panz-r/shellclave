@@ -3891,9 +3891,11 @@ static int32_t dep_range_group(const shell_pipeline_index_t *index,
  * Both incoming and outgoing pipeline membership create one private scope;
  * the body's commands must still share persistent descriptor and CWD state. */
 enum {
-  DEP_LAUNCH_SCOPE_NONE,
-  DEP_LAUNCH_SCOPE_PARENT,
-  DEP_LAUNCH_SCOPE_CHILD,
+  DEP_LAUNCH_SCOPE_NONE = 0,
+  DEP_LAUNCH_SCOPE_PARENT = 1u << 0,
+  DEP_LAUNCH_SCOPE_CHILD = 1u << 1,
+  /* Every enclosing current-shell list has a certified status schedule. */
+  DEP_LAUNCH_SCOPE_LIST = 1u << 2,
 };
 
 typedef struct {
@@ -15677,7 +15679,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_launch_list_scopes(
     const shell_group_t *group = &fast->groups[i];
     dep_group_exec_t *exec = &groups[i];
     uint8_t parent = group->parent == UINT16_MAX
-                         ? DEP_LAUNCH_SCOPE_PARENT
+                         ? DEP_LAUNCH_SCOPE_PARENT | DEP_LAUNCH_SCOPE_LIST
                          : groups[group->parent].launch_scope;
     exec->launch_scope = DEP_LAUNCH_SCOPE_NONE;
     if (!parent || exec->inherited_background || exec->pipeline_member ||
@@ -15685,14 +15687,16 @@ static SHELL_NONNULL(1, 2, 3) void dep_launch_list_scopes(
         !(dep_status_group_supported(group->kind) ||
           group->kind == SHELL_GROUP_CASE))
       continue;
-    if (parent == DEP_LAUNCH_SCOPE_PARENT && !exec->isolated) {
-      exec->launch_scope = DEP_LAUNCH_SCOPE_PARENT;
-      continue;
-    }
     uint32_t owner = context->group_node[i];
-    if (owner != UINT32_MAX && (graph->nodes[owner].group.status_stage_count ||
-                                graph->nodes[owner].group.status_case_empty))
+    bool list =
+        owner != UINT32_MAX && (graph->nodes[owner].group.status_stage_count ||
+                                graph->nodes[owner].group.status_case_empty);
+    if ((parent & DEP_LAUNCH_SCOPE_PARENT) && !exec->isolated) {
+      exec->launch_scope =
+          DEP_LAUNCH_SCOPE_PARENT | (list ? parent & DEP_LAUNCH_SCOPE_LIST : 0);
+    } else if (list) {
       exec->launch_scope = DEP_LAUNCH_SCOPE_CHILD;
+    }
   }
 }
 
@@ -20323,7 +20327,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       uint8_t scope = control_group < 0
                           ? DEP_LAUNCH_SCOPE_PARENT
                           : group_exec[control_group].launch_scope;
-      bool in_shell = scope == DEP_LAUNCH_SCOPE_PARENT;
+      bool in_shell = scope & DEP_LAUNCH_SCOPE_PARENT;
       bool child_launch =
           scope == DEP_LAUNCH_SCOPE_CHILD && command->status_search_return;
       bool untimed = command->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
@@ -20331,13 +20335,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       if (context->capture_launch_fds) {
         bool local = pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
                      pipeline->range_successor[range] != SHELL_TYPE_PIPELINE;
-        /* Certified child pipelines identify one observable external phase.
-         * Its auxiliary descriptors belong to that launch, not its peers. */
-        files = control_group < 0 ||
-                (untimed &&
-                 ((in_shell && local) ||
-                  (child_launch &&
-                   (local || shell_dep_pipeline_external_return(command)))));
+        /* A fully certified list may name the single observable external
+         * pipeline phase. Do not treat the other members as launch owners. */
+        bool scoped_pipeline =
+            (child_launch || (scope & DEP_LAUNCH_SCOPE_LIST)) &&
+            shell_dep_pipeline_external_return(command);
+        files = control_group < 0 || (untimed && (in_shell || child_launch) &&
+                                      (local || scoped_pipeline));
       }
       bool input = context->capture_launch_stdin && untimed &&
                    (in_shell || child_launch);

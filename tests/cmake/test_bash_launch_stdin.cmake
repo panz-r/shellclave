@@ -62,6 +62,10 @@ check_stdin("pipe/aux" [=[( printf 'pipe
 ' | "$BASH" -p -c 'IFS= read -r line; IFS= read -r aux <&3; printf "%s/%s" "$line" "$aux"' ) 3<<<aux]=])
 check_stdin("pipe/aux/closed" [=[( printf 'pipe
 ' | "$BASH" -p -c 'IFS= read -r line; IFS= read -r aux <&9; printf "%s/%s" "$line" "$aux"; if ! { : <&8; } 2>/dev/null; then printf /closed; fi' ) 8<<<aux 9<&8-]=])
+check_stdin("pipe/brace" [=[{ printf 'pipe
+' | "$BASH" -p -c 'IFS= read -r line; IFS= read -r aux <&5; printf "%s/%s" "$line" "$aux"'; } 5<<<brace]=])
+check_stdin("pipe/local" [=[{ { printf 'pipe
+' | "$BASH" -p -c 'IFS= read -r line; IFS= read -r aux <&5; printf "%s/%s" "$line" "$aux"' 5<<<local; }; } 5<<<outer]=])
 check_stdin("first/second" [=[command -- "$BASH" -p -c '
   IFS= read -r first
   IFS= read -r second <&8
