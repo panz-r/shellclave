@@ -10867,6 +10867,72 @@ static void test_scoped_open_cleanup(void) {
   st_policy_free(commands);
 }
 
+static void test_mixed_file_attempt_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("modify_fixture *");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *shape = command_policy("modify_fixture *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("modify_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4829,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = shape,
+                 .operand_model = &model},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+      .max_attempts = 1,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].id = 4828;
+  both[0].second = (sg_effect_clause_t){0};
+  both[0].join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  sg_effect_result_t invoke =
+      check_with_limits(gate, ": >a; modify_fixture ./a", &limits,
+                        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(invoke.first_edge == UINT32_MAX);
+  CHECK(graph.nodes[invoke.first_owner].cmd.token_lens[0] ==
+        sizeof("modify_fixture") - 1);
+  sg_effect_result_t open =
+      check_with_limits(gate, "modify_fixture a; : >/project/a", &limits,
+                        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  CHECK(open.first_edge < graph.edge_count);
+  CHECK(graph.edges[open.first_edge].type == SHELL_EDGE_FD_OPEN);
+  check_with_limits(gate, ": >a; modify_fixture b", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "if probe; then : >a; else modify_fixture a; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "modify_fixture a >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, ": >a; modify_fixture \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, "modify_fixture a; modify_fixture ./a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  rule.max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >a; modify_fixture /project/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a >./a; modify_fixture /project/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  rule.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(commands);
+}
+
 static void test_output_open_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18731,6 +18797,7 @@ int main(void) {
   test_declared_input_truncation();
   test_declared_diagnostic_separation();
   test_output_open_cleanup();
+  test_mixed_file_attempt_budget();
   test_scoped_open_cleanup();
   test_captured_file_freshness();
   test_output_open_attempt_limit();

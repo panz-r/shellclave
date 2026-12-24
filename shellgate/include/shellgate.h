@@ -920,7 +920,12 @@ typedef enum {
    * conservatively; copies/closes do not add opens. Missing retained
    * output capture or a possible open without modeled setup is UNKNOWN.
    * Source evaluation requests capture. This bounds modeled attempts,
-   * not runtime open success or actual file identity. */
+   * not runtime open success or actual file identity.
+   * For path-free OUTPUT_OPEN[_NONAPPEND], an optional path-free
+   * COMMAND_FILE_OPERAND second clause with JOIN_FILE includes declared
+   * command attempts in the same bound, grouped by the lexical path.
+   * A setup and its later selected invocation are separate attempts;
+   * a failed setup does not count an invocation that it prevented. */
   SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
 
   /* Same operand roles, joins and optional invalidator as REQUIRE_FRESH_FILE.
