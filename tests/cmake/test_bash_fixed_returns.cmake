@@ -869,3 +869,22 @@ test "$(command -- printf '%s:%d' ready 2)" = ready:2 || exit 184
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash printf emission failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+test "$(builtin echo -- row)" = '-- row' || exit 191
+test "$(command -p echo -n 'row one' two)" = 'row one two' || exit 192
+test "$(echo -E 'row\t')" = 'row\t' || exit 193
+( echo row 2>/dev/null <''; exit )
+[[ $? == 1 ]] || exit 194
+( echo row >/dev/null; exit ) || exit 195
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash echo emission failed (${status}): ${diagnostic}")
+endif()

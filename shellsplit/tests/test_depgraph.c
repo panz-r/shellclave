@@ -15928,6 +15928,7 @@ TEST(validation_rejects_hidden_static_command_target) {
     shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
     ASSERT(cmd->effective_command_known);
     cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
+    cmd->status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
     cmd->effective_command_known = false;
     cmd->effective_command_token = 0;
     cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
@@ -17396,6 +17397,7 @@ TEST(validation_rejects_hidden_contradictory_builtin_owner) {
     graph.edges[edge].from = (uint32_t)owner;
     graph.nodes[graph.edges[edge].to].doc.path =
         cmd->tokens[cmd->token_count - 1];
+    cmd->status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
     cmd->effective_command_known = false;
     cmd->effective_command_token = 0;
     cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
@@ -18116,6 +18118,11 @@ TEST(validation_rejects_concealed_nonexport_assignment) {
     owner->effective_command_known = false;
     owner->effective_command_token = 0;
     owner->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    /* Truncating the target also removes any derived return certificate.
+     * Then exercise assignment ownership rather than a stale return. */
+    if (owner->status_builtin_return)
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    owner->status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
     ASSERT(shell_dep_graph_validate(&graph).valid);
     doc->name = owner->tokens[owner->token_count - 1];
     doc->value = doc->name + 2;

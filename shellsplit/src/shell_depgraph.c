@@ -13577,6 +13577,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
+  if (dep_token_static_equals(target, "echo") &&
+      dep_static_argv_tail(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "printf") &&
       dep_printf_output_format(tokens, command + 1u))
     return SHELL_DEP_RETURN_EITHER;
@@ -20151,8 +20154,11 @@ static SHELL_NONNULL(1) bool dep_builtin_output_command(
     const shell_dep_cmd_t *cmd) {
   return cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         shell_source_static_builtin_kind(cmd->tokens[0], cmd->token_lens[0]) ==
-             SHELL_SOURCE_BUILTIN_PRINTF;
+         (shell_source_static_builtin_kind(cmd->tokens[0],
+                                           cmd->token_lens[0]) ==
+              SHELL_SOURCE_BUILTIN_PRINTF ||
+          shell_source_word_static_equals(cmd->tokens[0], cmd->token_lens[0],
+                                          "echo"));
 }
 
 static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
@@ -46679,6 +46685,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "times") ||
       dep_token_static_equals(&target, "type") ||
       dep_token_static_equals(&target, "printf") ||
+      dep_token_static_equals(&target, "echo") ||
       dep_token_static_equals(&target, "help") ||
       dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||

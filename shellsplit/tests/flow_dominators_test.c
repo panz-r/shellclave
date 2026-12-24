@@ -5979,6 +5979,43 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("help", "! help -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
+  literal_builtin_route("echo", "echo", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("echo", "echo row", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("echo", "echo -n row", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("echo", "echo -e 'row\\n'", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("echo", "echo -E 'row\\n'", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("echo", "echo '-ne' row", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("echo", "echo -- row", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("echo", "echo ''", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("echo", "echo '%n'", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("echo", "echo 'row one' two", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("echo", "builtin echo -n row", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("echo", "command -p echo row", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("echo", "echo row >receipt", SHELL_DEP_RETURN_EITHER, 1,
+                        1, true, true);
+  literal_builtin_route("echo", "( echo row; exit )", SHELL_DEP_RETURN_EITHER,
+                        2, 0, true, true);
+  literal_builtin_route("echo", "echo row | [[ -z ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("echo", "[[ -z ready ]] | echo row",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("echo", "( ! echo row; exit )", SHELL_DEP_RETURN_EITHER,
+                        2, 0, true, true);
+  unproved_builtin_report("echo \"$value\"");
+  unproved_builtin_report("echo *");
+  unproved_builtin_report("echo ~");
   unproved_builtin_report("printf \"$format\" row");
   unproved_builtin_report("printf -v value '%s' row");
   unproved_builtin_report("printf '%n' count");
