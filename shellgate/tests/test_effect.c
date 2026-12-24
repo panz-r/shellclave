@@ -16788,6 +16788,29 @@ static void test_launch_path_environment_tree(void) {
   for (size_t i = 0; i < sizeof denied / sizeof *denied; ++i)
     check_with_limits(gate, denied[i], &limits, SG_EFFECT_MATCH,
                       SG_VERDICT_DENY, 4915);
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    4915);
+  check_with_limits(gate, "export PATH=/toolchain/bin && PATH=$x worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
+  check_with_limits(gate, "export PATH=/toolchain/bin && worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PATH=/outside worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4915);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.environment_assignment = "TOOL_PATH=/toolchain";
+  rule.first.environment_assignment_length =
+      sizeof("TOOL_PATH=/toolchain") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "export TOOL_PATH=/toolchain/bin && worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v TOOL_PATH && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4915);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/toolchain/bin && TOOL_PATH=$x worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
