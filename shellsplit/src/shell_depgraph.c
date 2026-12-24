@@ -13614,10 +13614,14 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if ((dep_token_static_equals(target, "pwd") &&
-       dep_operand_free_report(tokens, command, "L")) ||
-      (dep_token_static_equals(target, "times") &&
-       dep_operand_free_report(tokens, command, "")))
+  if (dep_token_static_equals(target, "pwd")) {
+    if (dep_bad_short_options(tokens, command, "LP", false, NULL))
+      return SHELL_DEP_RETURN_FAILURE;
+    if (dep_operand_free_report(tokens, command, "L"))
+      return SHELL_DEP_RETURN_EITHER;
+  }
+  if (dep_token_static_equals(target, "times") &&
+      dep_operand_free_report(tokens, command, ""))
     return SHELL_DEP_RETURN_EITHER;
   return dep_exact_builtin_return(dep_static_command_status(target));
 }
@@ -37592,10 +37596,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
       if (effective_builtin &&
-          ((dep_token_static_equals(effective_builtin, "pwd") &&
-            dep_bad_short_options(tokens, effective_command, "LP", false,
-                                  NULL)) ||
-           (umask && (mode.bad_operand ||
+          ((umask && (mode.bad_operand ||
                       (mode.transition == SHELL_DEP_UMASK_UNKNOWN &&
                        dep_bad_short_options(tokens, effective_command, "Sp",
                                              false, NULL)))) ||
