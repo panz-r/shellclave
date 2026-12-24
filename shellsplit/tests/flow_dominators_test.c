@@ -5979,6 +5979,20 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("help", "! help -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
+  literal_builtin_route("printf", "printf", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("printf", "builtin printf --", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("printf", "command -- printf -v target",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("printf", "printf -Q row && no_launch",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("printf", "( printf; exit )", SHELL_DEP_RETURN_FAILURE,
+                        2, 0, false, true);
+  literal_builtin_route("printf", "[[ -n ready ]] | printf",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("printf", "! printf", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
   literal_builtin_route("echo", "echo", SHELL_DEP_RETURN_EITHER, 1, 0, true,
                         true);
   literal_builtin_route("echo", "echo row", SHELL_DEP_RETURN_EITHER, 1, 0, true,

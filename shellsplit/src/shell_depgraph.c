@@ -13580,9 +13580,14 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "echo") &&
       dep_static_argv_tail(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if (dep_token_static_equals(target, "printf") &&
-      dep_printf_output_format(tokens, command + 1u))
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "printf")) {
+    if (dep_printf_output_format(tokens, command + 1u))
+      return SHELL_DEP_RETURN_EITHER;
+    if (dep_builtin_no_operands(tokens, command) ||
+        dep_printf_target_without_format(tokens, command) ||
+        dep_bad_short_options(tokens, command, "v", false, "v"))
+      return SHELL_DEP_RETURN_FAILURE;
+  }
   if (dep_token_static_equals(target, "type")) {
     if (dep_bad_short_options(tokens, command, "afptP", true, NULL))
       return SHELL_DEP_RETURN_FAILURE;
@@ -37620,13 +37625,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         else if (dep_dirs_clear_only(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
-      /* A formatless printf returns usage status before output. */
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "printf") &&
-          (dep_builtin_no_operands(tokens, effective_command) ||
-           dep_printf_target_without_format(tokens, effective_command) ||
-           dep_bad_short_options(tokens, effective_command, "v", false, "v")))
-        outcomes = DEP_STATUS_MAY_FAIL;
       /* The empty direct wrapper returns without looking up any target. */
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
