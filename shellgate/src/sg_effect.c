@@ -6336,6 +6336,13 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return memo->witness[query];
 }
 
+/* A budget witness can be an original open edge or an invocation owner.
+ * The tagged form is private to the mixed budget, never an edge index. */
+enum { OPEN_STREAM_INVOKE = 1u << 15 };
+_Static_assert(SHELL_DEP_MAX_EDGES < OPEN_STREAM_INVOKE &&
+                   SHELL_DEP_MAX_NODES < OPEN_STREAM_INVOKE - 1u,
+               "open stream witness tags");
+
 typedef struct {
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint16_t edges[SHELL_DEP_MAX_NODES];
@@ -6351,7 +6358,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
     setup_open_index_t *opens, command_subject_index_t *subjects,
-    open_route_stream_t *stream) {
+    open_route_stream_t *stream, const sg_effect_clause_t *operand) {
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   index_setup_opens(graph, phases, opens);
@@ -6409,11 +6416,40 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     source_labels[slot] = label;
     ++counts[edge->from];
   }
+  uint16_t open_count = stream->count;
+  uint8_t invocation[SHELL_DEP_MAX_NODES];
+  if (operand) {
+    memset(invocation, 0, sizeof invocation);
+    operand_storage_t storage;
+    uint16_t total = flow ? phases->invocation_count : graph->node_count;
+    for (uint16_t j = 0; j < total; ++j) {
+      uint8_t owner =
+          flow ? flow->points[phases->invocation[j]].owner : (uint8_t)j;
+      const shell_dep_doc_t *doc;
+      fact_truth_t match = selected_file_operand(
+          graph, owner, operand, &storage, &doc, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (match == FACT_NO)
+        continue;
+      uint8_t label =
+          flow && match == FACT_YES
+              ? classified_file_target(graph, doc, &stream->keys, true)
+              : 0;
+      if (!label || label == UINT8_MAX) {
+        stream->unproved = OPEN_STREAM_INVOKE | owner;
+        return SG_OK;
+      }
+      invocation[owner] = label;
+      ++stream->count;
+    }
+  }
   if (!flow || !stream->count)
     return SG_OK;
-  /* Shellsplit's setup census is in point order. Lay out one compact
-   * range at each existing point, then scatter its canonical opens. */
-  uint16_t next = 0, setup = 0;
+  /* Setup and invocation censuses are already in point order. Preserve
+   * separate setup attempts and merge one label per selected invocation.
+   * Each open consumes a FILE node, and each invocation its own CMD. */
+  uint16_t next = 0, setup = 0, invoke = 0;
   stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     stream->offsets[at] = next;
@@ -6429,9 +6465,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       ++setup;
     }
+    if (operand && invoke < phases->invocation_count &&
+        phases->invocation[invoke] == at) {
+      uint8_t owner = flow->points[at].owner;
+      if (invocation[owner]) {
+        stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
+        stream->edges[next] = OPEN_STREAM_INVOKE | owner;
+        stream->labels[next++] = invocation[owner];
+      }
+      ++invoke;
+    }
   }
   stream->offsets[flow->point_count] = next;
-  for (uint16_t j = 0; j < stream->count; ++j) {
+  for (uint16_t j = 0; j < open_count; ++j) {
     uint16_t i = source_edges[j];
     uint16_t slot = cursor[graph->edges[i].from]++;
     stream->edges[slot] = i;
@@ -6441,7 +6487,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 }
 
 typedef struct {
-  const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator;
+  const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator,
+      *operand;
   open_route_stream_t stream;
   uint8_t tightest_proved, known, distinct_known;
   uint16_t cleanup_witness, verifier_witness;
@@ -6456,14 +6503,17 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const sg_effect_clause_t *clause, setup_open_index_t *opens,
-    command_subject_index_t *subjects, open_route_index_t *memo) {
-  if (memo->selector && same_phase_selector(memo->selector, clause))
+    command_subject_index_t *subjects, open_route_index_t *memo,
+    const sg_effect_clause_t *operand) {
+  if (memo->selector && same_phase_selector(memo->selector, clause) &&
+      equal_optional_route_selector(memo->operand, operand))
     return SG_OK;
-  sg_error_t error = project_open_route_stream(graph, flow, commands, clause,
-                                               opens, subjects, &memo->stream);
+  sg_error_t error = project_open_route_stream(
+      graph, flow, commands, clause, opens, subjects, &memo->stream, operand);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
+  memo->operand = operand;
   memo->known = memo->tightest_proved = memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
@@ -6512,13 +6562,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
              UINT32_MAX);
     return SG_OK;
   }
+
   unsigned charge = graph->edge_count + (flow ? flow->point_count : 0u);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
   sg_error_t error = prepare_open_route_index(graph, flow, commands, clause,
-                                              opens, subjects, memo);
+                                              opens, subjects, memo, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -6554,9 +6605,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (edge == UINT16_MAX)
       memo->tightest_proved = limit;
   }
-  if (edge != UINT16_MAX)
-    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-             graph->edges[edge].from, UINT32_MAX);
+  if (edge != UINT16_MAX) {
+    bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
+    uint32_t owner =
+        invoked ? edge & ~OPEN_STREAM_INVOKE : graph->edges[edge].from;
+    consider(best, rank, step, FACT_UNKNOWN, invoked ? UINT32_MAX : edge,
+             UINT32_MAX, owner, UINT32_MAX);
+  }
   return SG_OK;
 }
 
@@ -6742,7 +6797,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, &step->rule.first, opens, subjects, memo);
+      graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -6864,7 +6919,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, &step->rule.first, opens, subjects, memo);
+      graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
