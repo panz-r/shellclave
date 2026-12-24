@@ -76,7 +76,7 @@ typedef struct {
  * A synchronous subshell of covered local predicates and certified normal
  * returns can feed the parent's continuation without merging child shell
  * state. Its simple stages must be statically resolved builtins with a
- * bounded return.
+ * bounded return, or literal invocations through a resolved command search.
  * Bare lookup, arbitrary settings and replacement/exit remain uncovered.
  * Supported local descriptor operations and literal inputs also
  * apply to trailing setup on a certified compound group, before any body

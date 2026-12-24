@@ -15465,7 +15465,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
      * particular, do not project arbitrary builtins or child termination
      * as ordinary invocations of the enclosing shell. */
     if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
-         cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return) ||
+         cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return &&
+         !cmd->status_search_return) ||
         (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
               : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
                     (cmd->kind != SHELL_COMMAND_SIMPLE &&
@@ -37177,13 +37178,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       bool isolated_list = node->cmd.group_kinds & SHELL_GROUP_SUBSHELL;
-      if ((in_pipeline || (!cwd_isolated && command_resume->search_external)) &&
-          command == 0 && !depth && !expansion_outcomes &&
+      /* In an isolated list only a resolved search can certify an
+       * external command. Bare lookup remains outside this projection. */
+      if ((in_pipeline || ((!cwd_isolated || isolated_list) &&
+                           command_resume->search_external)) &&
+          (!isolated_list || command_resume->search_external) && command == 0 &&
+          !depth && !expansion_outcomes &&
           (tokens->count == node->cmd.token_count ||
            node->cmd.status_file_redirections) &&
           outcomes == DEP_STATUS_EITHER &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-          dep_foreground_transfer(&node->cmd) &&
+          dep_foreground_observation(&node->cmd) &&
           dep_external_return_shape(&node->cmd,
                                     command_resume->search_external)) {
         if (in_pipeline)
@@ -53603,14 +53608,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_shell_exit ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-           !dep_foreground_transfer(&n->cmd) ||
+           !dep_foreground_observation(&n->cmd) ||
            !dep_validation_external_return(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: invalid search return fact", i);
       if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
           (shell_dep_pipeline_invocation(&n->cmd) &&
            (n->execution_ordinal || !dep_foreground_observation(&n->cmd) ||
             ((n->cmd.group_kinds & SHELL_GROUP_SUBSHELL) &&
-             !n->cmd.status_builtin_return) ||
+             !n->cmd.status_builtin_return && !n->cmd.status_search_return) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (!n->cmd.status_builtin_return && !n->cmd.status_search_return &&
              !dep_validation_external_return(&n->cmd)))))

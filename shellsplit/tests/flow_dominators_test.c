@@ -5037,8 +5037,12 @@ static void uncertified_compounds(void) {
       "( [[ -n x ]] ) | true",
       "( [[ -n x ]]; exit 0 )",
       "( [[ -n x ]]; cd /project )",
+      "( export KEY=x; command -- verify a )",
       "( exec /bin/true; false )",
+      "( command -- verify \"$arg\" )",
+      "( FLAG=value command -- verify a )",
       "( true | false )",
+      "( command -- verify a | command -- inspect )",
       "(verify) && deploy",
       "command true 8<<<\"$value\" 8<<<known 0<&8 && deploy",
       "builtin true <<EOF && deploy\n$variable\nEOF\n",
@@ -7088,7 +7092,7 @@ static void unknown_return_controls(void) {
       {"MODE=set command worker && later", false},
       {"time command worker && later", false},
       {"command worker & later", false},
-      {"(command worker) && later", false},
+      {"(command worker) && later", true},
       {"command -V worker && later", false},
       {"command worker 8<<<first 8<input 0<&8 && later", true},
       {"MODE=set worker 8<<<first 8<input 0<&8", false},
@@ -7546,6 +7550,17 @@ static void isolated_predicate_routes(void) {
   isolated_status_route("( builtin test -e ready )", SHELL_STATUS_EITHER, 1, 0);
   isolated_status_route("( command -- test -v 1 ) && next", SHELL_STATUS_EITHER,
                         2, 0);
+  isolated_status_route("( command -- verify a ) && next", SHELL_STATUS_EITHER,
+                        2, 0);
+  isolated_status_route("( command -p verify a )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( command -- verify a <fixture )", SHELL_STATUS_EITHER,
+                        1, 1);
+  isolated_status_route("( [[ -n x ]] | builtin test -e ready )",
+                        SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( true | [[ -e ready && -e other ]] )",
+                        SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( ( command -- verify a ) <fixture )",
+                        SHELL_STATUS_EITHER, 1, 1);
   isolated_status_route("( [[ -n x ]] )", SHELL_STATUS_SUCCESS, 0, 0);
 }
 

@@ -7325,12 +7325,14 @@ static void test_prior_success(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("verify a");
   add_command_pattern(commands, "verify b");
+  add_command_pattern(commands, "command -- verify a");
   add_command_pattern(commands, "deploy");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "inspect");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *verifier = command_policy("verify a");
   add_command_pattern(verifier, "verify b");
+  add_command_pattern(verifier, "command -- verify a");
   st_policy_t *target = command_policy("deploy");
   sg_effect_rule_t rule = {
       .id = 121,
@@ -7348,6 +7350,11 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "if [[ -z ready ]]; then verify a; else inspect; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "( command -- verify a ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! ( command -- verify a ) && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "( command -- verify a ) <fixture || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
   check(gate, "( [[ -e ready ]] ) && verify a && deploy", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "( [[ -e ready ]] ) && verify a || deploy", SG_EFFECT_UNKNOWN,
