@@ -141,8 +141,13 @@ static bool pipe_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
 }
 
+static bool cwd_tree_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_CWD_IN_TREE || kind == SG_EFFECT_CWD_OUTSIDE_TREE;
+}
+
 static bool cwd_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_CWD_IS || kind == SG_EFFECT_CWD_IS_NOT;
+  return kind == SG_EFFECT_CWD_IS || kind == SG_EFFECT_CWD_IS_NOT ||
+         cwd_tree_kind(kind);
 }
 
 static bool launch_file_kind(sg_effect_kind_t kind) {
@@ -482,6 +487,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                : (c->path ? valid_path(c->path, c->path_length)
                           : !c->path_length);
   }
+  if (cwd_tree_kind(c->kind))
+    return c->path && valid_path_components(c->path, c->path_length, true);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -2035,8 +2042,17 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (!cmd->cwd_known || !cmd->cwd_absolute)
     return FACT_UNKNOWN;
   const char *path = g->cwd_buf.data + cmd->cwd_offset;
+  size_t path_length = strlen(path);
+  if (cwd_tree_kind(c->kind)) {
+    if (!valid_path_components(path, path_length, true))
+      return FACT_UNKNOWN;
+    bool contained =
+        path_in_lexical_tree(path, path_length, c->path, c->path_length);
+    return contained != (c->kind == SG_EFFECT_CWD_OUTSIDE_TREE) ? FACT_YES
+                                                                : FACT_NO;
+  }
   bool same =
-      strlen(path) == c->path_length && !memcmp(path, c->path, c->path_length);
+      path_length == c->path_length && !memcmp(path, c->path, c->path_length);
   return (same != (c->kind == SG_EFFECT_CWD_IS_NOT)) ? FACT_YES : FACT_NO;
 }
 

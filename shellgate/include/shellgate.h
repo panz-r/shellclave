@@ -466,6 +466,13 @@ typedef enum {
    * CWD. A bare PATH search, parent components, unknown CWD or an unresolved
    * effective command cannot establish lexical containment. */
   SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE,
+  /* Compare the proved absolute invocation CWD with a canonical lexical
+   * tree, including its root. Unknown CWD or unresolved parent components
+   * do not establish a match. No filesystem identity is implied. */
+  SG_EFFECT_CWD_IN_TREE,
+  /* Proven complement of CWD_IN_TREE. Unknown remains unknown; DENY_IF
+   * can distinguish a proved escape from incomplete analysis. */
+  SG_EFFECT_CWD_OUTSIDE_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

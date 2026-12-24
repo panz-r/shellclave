@@ -16714,6 +16714,41 @@ static void test_explicit_relative_executable_request(void) {
   st_policy_free(owner);
 }
 
+static void test_cwd_tree_request(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("clean");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4914,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_CWD_IN_TREE,
+                .path = "/project",
+                .path_length = sizeof("/project") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/build && clean", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project-other && clean", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4914);
+  check(gate, "cd /project-other; clean", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4914);
+  rule.first.kind = SG_EFFECT_CWD_OUTSIDE_TREE;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /project-other && clean", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4914);
+  check(gate, "cd /project-other; clean", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/../project";
+  rule.first.path_length = sizeof("/project/../project") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -17905,6 +17940,7 @@ int main(void) {
   test_retained_slice_tail_view();
   test_dynamic_for_list_origin();
   test_approved_executable_request();
+  test_cwd_tree_request();
   test_explicit_relative_executable_request();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
