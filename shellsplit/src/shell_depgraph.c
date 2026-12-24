@@ -13335,7 +13335,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_resource_byte(unsigned char byte,
   return true;
 }
 
-static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
+static unsigned dep_ulimit_resource_code(unsigned char selector) {
   static const uint8_t resources[26] = {
       ['t' - 'a'] = SHELL_FLOW_SOFT_LIMIT_CPU + 1,
       ['n' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NOFILE + 1,
@@ -13346,13 +13346,35 @@ static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
       ['s' - 'a'] = SHELL_FLOW_SOFT_LIMIT_STACK + 1,
       ['v' - 'a'] = SHELL_FLOW_SOFT_LIMIT_AS + 1,
   };
+  if (selector < 'a' || selector > 'z')
+    return SHELL_FLOW_SOFT_LIMIT_COUNT;
+  uint8_t resource = resources[selector - 'a'];
+  return resource ? resource - 1u : SHELL_FLOW_SOFT_LIMIT_COUNT;
+}
+
+static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
   unsigned char selector = 0;
   if (!shell_source_visit_static_argument(
           word->start, word->len, dep_ulimit_resource_byte, &selector) ||
       selector < 'a')
     return SHELL_FLOW_SOFT_LIMIT_COUNT;
-  uint8_t resource = resources[selector - 'a'];
-  return resource ? resource - 1u : SHELL_FLOW_SOFT_LIMIT_COUNT;
+  return dep_ulimit_resource_code(selector);
+}
+
+/* Return the number of literal spans retained, or capacity + 1 when
+ * the complete argument list does not fit the caller's bounded array. */
+static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
+    const dep_token_list_t *tokens, uint32_t command, const dep_token_t **words,
+    unsigned capacity) {
+  unsigned count = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    if (count == capacity)
+      return capacity + 1u;
+    words[count++] = &tokens->tokens[i];
+  }
+  return count;
 }
 
 /* Only exact single-resource forms get a typed transfer. An opaque
@@ -13364,14 +13386,9 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   const dep_token_t *words[4];
-  unsigned count = 0;
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    if (count == sizeof words / sizeof *words)
-      return opaque;
-    words[count++] = &tokens->tokens[i];
-  }
+  unsigned count = dep_ulimit_words(tokens, command, words, 4);
+  if (count > 4)
+    return opaque;
   if (!count || (count == 1 && dep_token_static_equals(words[0], "-a")))
     return (shell_dep_soft_limit_transfer_t){0};
   bool soft = dep_token_static_equals(words[0], "-S");
