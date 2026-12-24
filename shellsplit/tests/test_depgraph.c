@@ -21851,6 +21851,12 @@ TEST(lowered_loop_open_file_limit_query_with_selection) {
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do ulimit -Hn64 >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x y; do ulimit -Sc >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do ulimit -Sc1 >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 

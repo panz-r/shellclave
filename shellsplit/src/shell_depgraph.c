@@ -33999,21 +33999,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "ulimit")) {
-        uint32_t option = dep_loop_next_operand(&tokens, first);
-        if (option == tokens.count)
-          goto failed;
-        const dep_token_t *first_flag = &tokens.tokens[option];
-        if (dep_token_static_equals(first_flag, "-H") ||
-            dep_token_static_equals(first_flag, "-S")) {
-          option = dep_loop_next_operand(&tokens, option + 1);
-          if (option == tokens.count ||
-              !dep_token_static_equals(&tokens.tokens[option], "-n"))
-            goto failed;
-        } else if (!dep_token_static_equals(first_flag, "-n") &&
-                   !dep_token_static_equals(first_flag, "-Hn") &&
-                   !dep_token_static_equals(first_flag, "-Sn"))
-          goto failed;
-        if (dep_loop_next_operand(&tokens, option + 1) != tokens.count)
+        if (!dep_ulimit_query(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "caller")) {
@@ -50538,20 +50524,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
            dep_loop_dirs_display_pair(&flag, &other);
   }
   if (dep_token_static_equals(&target, "ulimit")) {
-    if (cmd->token_count < 2 || cmd->token_count > 3)
-      return false;
-    dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
-    if (!option.start || !option.len)
-      return false;
-    if (cmd->token_count == 2)
-      return dep_token_static_equals(&option, "-n") ||
-             dep_token_static_equals(&option, "-Hn") ||
-             dep_token_static_equals(&option, "-Sn");
-    dep_token_t resource = {cmd->tokens[2], cmd->token_lens[2]};
-    return (dep_token_static_equals(&option, "-H") ||
-            dep_token_static_equals(&option, "-S")) &&
-           resource.start && resource.len &&
-           dep_token_static_equals(&resource, "-n");
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_ulimit_query(&argv, 0);
   }
   if (dep_token_static_equals(&target, "caller")) {
     if (cmd->token_count == 1)
