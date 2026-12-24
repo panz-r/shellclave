@@ -647,3 +647,26 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash compound completion failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( ( exit 7; exit 90 ); exit; exit 91 )
+[[ $? == 7 ]] || exit 92
+( ( exit 0; exit 93 ); exit; exit 94 ) || exit 95
+( false; ( exit ); exit )
+[[ $? == 1 ]] || exit 96
+( ! ( exit 7 ); exit ) || exit 97
+( ( exit 0 ) 2>/dev/null <''; exit )
+[[ $? == 1 ]] || exit 98
+( ( umask 077; exit 7 ); exit )
+[[ $? == 7 ]] || exit 99
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash compound completion failed (${status}): ${diagnostic}")
+endif()

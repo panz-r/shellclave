@@ -8069,6 +8069,33 @@ static void isolated_predicate_routes(void) {
                         SHELL_STATUS_SUCCESS, 2, 0);
   isolated_status_route("( ! { false; exit; }; true; exit )",
                         SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( ( true ); exit )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( ( false ); exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( ( exit 0; false ); exit )", SHELL_STATUS_SUCCESS, 2,
+                        0);
+  isolated_status_route("( ( exit 7; true ); exit )", SHELL_STATUS_FAILURE, 2,
+                        0);
+  isolated_status_route("( false; ( exit ); exit )", SHELL_STATUS_FAILURE, 3,
+                        0);
+  isolated_status_route("( ! ( exit 7 ); exit )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("! ( ! ( exit 0 ); exit )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( ( exit 7 ); true || false; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( ( verify && exit 0 ); exit )", SHELL_STATUS_EITHER,
+                        3, 0);
+  isolated_status_route("( ( exit 0 ) <fixture; exit )", SHELL_STATUS_EITHER, 2,
+                        1);
+  isolated_status_route("( ( exit 7 <fixture ); exit )", SHELL_STATUS_FAILURE,
+                        2, 1);
+  isolated_status_route("( ( exit 1 ) || { true; }; exit )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( ( ( exit 1 ) ); exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( ( { false; exit; }; true ); exit )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( ( umask 077; exit 0 ); exit )", SHELL_STATUS_SUCCESS,
+                        3, 0);
+  isolated_status_route("( ( umask 077; exit 7 ); exit )", SHELL_STATUS_FAILURE,
+                        3, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);

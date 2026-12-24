@@ -42,6 +42,9 @@ typedef struct {
   /* One-based live worklist slot to receive this list's completion.
    * A resumption keeps the original head for ordered case linkage. */
   uint8_t completion_slot, resume_at, resume_flags, bypass;
+  /* Nearest child scope's resumption, inherited through its brace and
+   * conditional lists. Distinct from ordinary completion of this list. */
+  uint8_t child_completion_slot;
 } control_list_job_t;
 
 /* Same nearest child scope, different ordinary list continuation. */
@@ -351,6 +354,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         uint8_t status = shell_flow_returning_mask(recipe.flags);
         if (!status)
           status = invoked ? invoked : accepts;
+        if (job.child_completion_slot && invoked)
+          work[job.child_completion_slot - 1u].incoming |= status;
         if (status & SHELL_STATUS_SUCCESS)
           control_link(out, invoke, job.child_success);
         if ((status & SHELL_STATUS_FAILURE) &&
@@ -458,6 +463,16 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_list_job_t nested = control_job(job, body, yes, no, invoked);
         nested.child_success = yes;
         nested.child_failure = no;
+        nested.child_completion_slot = 0;
+        if (b->observes_incoming) {
+          control_defer_body(work, count++, job, next,
+                             bypass |
+                                 (setup && invoked ? SHELL_STATUS_FAILURE : 0u),
+                             (recipe.flags & CONTROL_NEGATED) != 0, &nested);
+          nested.child_completion_slot = nested.completion_slot;
+          work[count++] = nested;
+          goto next_job;
+        }
         work[count++] = nested;
         continue;
       }
@@ -474,12 +489,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if (recipe.kind == CONTROL_SUBSHELL) {
           nested.child_success = success;
           nested.child_failure = failure;
+          nested.child_completion_slot = 0;
         }
-        if (b->observes_incoming && recipe.kind == CONTROL_LIST) {
+        if (b->observes_incoming) {
           control_defer_body(work, count++, job, next,
                              bypass |
                                  (setup && invoked ? SHELL_STATUS_FAILURE : 0u),
                              (recipe.flags & CONTROL_NEGATED) != 0, &nested);
+          if (recipe.kind == CONTROL_SUBSHELL)
+            nested.child_completion_slot = nested.completion_slot;
           work[count++] = nested;
           goto next_job;
         }
