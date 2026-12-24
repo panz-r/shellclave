@@ -5035,6 +5035,10 @@ static void uncertified_compounds(void) {
       "time { verify; } && deploy",
       "( [[ -n x ]] ) & deploy",
       "( [[ -n x ]] ) | true",
+      "( exit 0 1 )",
+      "( exit \"$code\" )",
+      "( exit invalid )",
+      "( exit --help )",
       "( [[ -n x ]]; exit )",
       "( [[ -n x ]]; cd /project )",
       "( export KEY=x; command -- verify a )",
@@ -7528,6 +7532,17 @@ static void isolated_predicate_routes(void) {
   isolated_status_route("( exit 1 ) || true", SHELL_STATUS_SUCCESS, 2, 0);
   isolated_status_route("( ! exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("! ( exit 1 )", SHELL_STATUS_SUCCESS, 1, 0);
+  isolated_status_route("( ( exit 1 ); true )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( { exit 1; }; true )", SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route(
+      "( if [[ -e ready ]]; then exit 0; else exit 1; fi; false )",
+      SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( if exit 1; then true; else false; fi; true )",
+                        SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( case x in x) exit 1;; *) true;; esac; true )",
+                        SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( exit 0 ) <fixture", SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( e'x'it -- -256 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( [[ -z x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("! ( [[ -n x ]] )", SHELL_STATUS_FAILURE, 0, 0);
   isolated_status_route("( [[ -e ready && -f artifact ]] )",
