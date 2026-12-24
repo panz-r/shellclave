@@ -8223,7 +8223,52 @@ static void scoped_limit_uses_shared_scope_ports(void) {
   CHECK(enters == 1 && restores == 2);
 }
 
+static void scoped_umask_and_limit_share_restore_ports(void) {
+  const char source[] = "umask 022; ulimit -S -t 19 && { "
+                        "( umask 077; ulimit -S -t 7 && worker ); inspect; }";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t cfg;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_schedule_t schedule;
+  shell_flow_cpu_limit_index_t cpu;
+  shell_flow_umask_index_t mask;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &cfg));
+  unsigned enters = 0, restores = 0;
+  for (uint16_t p = 0; p < cfg.point_count; ++p) {
+    enters += cfg.points[p].kind == SHELL_FLOW_SCOPE_ENTRY;
+    restores += cfg.points[p].kind == SHELL_FLOW_SCOPE_RESTORE;
+  }
+  CHECK(enters == 1 && restores == 2);
+  shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&cfg, &reached, &phases);
+  shell_flow_schedule_build(&cfg, &reached, &schedule);
+  shell_flow_cpu_limit_index_build(&graph, &cfg, &phases, &schedule, &cpu);
+  shell_flow_umask_index_build_scheduled(&graph, &cfg, &phases, &schedule,
+                                         &mask, NULL);
+  unsigned checked = 0;
+  for (uint16_t i = 0; i < phases.invocation_count; ++i) {
+    uint8_t o = cfg.points[phases.invocation[i]].owner;
+    const shell_dep_cmd_t *cmd = &graph.nodes[o].cmd;
+    bool child =
+        cmd->token_lens[0] == 6 && !memcmp(cmd->tokens[0], "worker", 6);
+    bool parent =
+        cmd->token_lens[0] == 7 && !memcmp(cmd->tokens[0], "inspect", 7);
+    if (!child && !parent)
+      continue;
+    uint32_t bound = child ? 8u : 20u;
+    CHECK(cpu.launch[o].lower == bound && cpu.launch[o].upper == bound);
+    CHECK(mask.launch[o].set == (child ? 0077 : 0022));
+    ++checked;
+  }
+  CHECK(checked == 2);
+}
+
 static void numeric_umask_facts(void) {
+  scoped_umask_and_limit_share_restore_ports();
   scoped_limit_uses_shared_scope_ports();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);

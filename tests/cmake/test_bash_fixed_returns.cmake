@@ -122,6 +122,7 @@ check_return(0 FALSE [==[before=$(ulimit -S -c); ( ulimit -S -c 0 && [[ $(ulimit
 check_return(0 FALSE [==[before=$(ulimit -S -f); ( ( ulimit -S -f 0 && exit 7 ) || [[ $(ulimit -S -f) == "$before" ]] ) && [[ $(ulimit -S -f) == "$before" ]]]==])
 check_return(0 FALSE [==[before=$(ulimit -S -c); ( command -- ulimit -S -c 0 <present && [[ $(ulimit -S -c) == 0 ]] ) && [[ $(ulimit -S -c) == "$before" ]]]==])
 check_return(0 TRUE [==[before=$(ulimit -S -f); ( builtin ulimit -S -f 0 <missing || [[ $(ulimit -S -f) == "$before" ]] ) && [[ $(ulimit -S -f) == "$before" ]]]==])
+check_return(0 FALSE [==[umask 0022; before=$(ulimit -S -f); ( umask 0077; ulimit -S -f 0 && [[ $(ulimit -S -f) == 0 && $(umask) == 0077 ]] ) && [[ $(ulimit -S -f) == "$before" && $(umask) == 0022 ]]]==])
 check_return(0 FALSE "true --help")
 check_return(1 FALSE "false --help")
 check_return(0 FALSE ": -n ordinary text")
