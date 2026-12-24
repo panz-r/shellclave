@@ -5742,7 +5742,6 @@ typedef struct {
 } route_keys_t;
 
 static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
-  memset(keys->slots, 0, sizeof(keys->slots));
   keys->used = keys->count = 0;
 }
 
@@ -5762,6 +5761,11 @@ static SHELL_NONNULL(1, 2) size_t
 
 static SHELL_NONNULL(1, 2) uint8_t
     route_key_label(route_keys_t *keys, const char *bytes, uint16_t len) {
+  if (!keys->count) {
+    if (len > ROUTE_KEY_BYTES)
+      return 0;
+    memset(keys->slots, 0, sizeof(keys->slots));
+  }
   size_t slot = route_key_slot(keys, bytes, len);
   if (keys->slots[slot].label)
     return keys->slots[slot].label;
@@ -5779,7 +5783,8 @@ static SHELL_NONNULL(1, 2) uint8_t
 static SHELL_NONNULL(1, 2) uint8_t
     route_key_lookup(const route_keys_t *keys, const char *bytes,
                      uint16_t length) {
-  return keys->slots[route_key_slot(keys, bytes, length)].label;
+  return keys->count ? keys->slots[route_key_slot(keys, bytes, length)].label
+                     : 0;
 }
 
 /* Zero is a known nonmatch. An unresolved byte or file identity cannot
