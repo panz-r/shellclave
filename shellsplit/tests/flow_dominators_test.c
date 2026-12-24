@@ -5949,6 +5949,16 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("hash", "hash -p", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("hash", "hash -p /toolchain/bin/worker",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("hash", "builtin hash -Q worker",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("hash", "( command -- hash -p; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("hash", "! hash -Q", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
   literal_builtin_route("dirs", "dirs topic", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
   literal_builtin_route("dirs", "dirs -c +nope", SHELL_DEP_RETURN_FAILURE, 1, 0,

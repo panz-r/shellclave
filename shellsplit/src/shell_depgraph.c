@@ -13617,9 +13617,14 @@ static SHELL_NONNULL(1, 2) uint8_t
     if (dep_dirs_report(tokens, command))
       return SHELL_DEP_RETURN_EITHER;
   }
-  if (dep_token_static_equals(target, "hash") &&
-      dep_hash_report(tokens, command))
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "hash")) {
+    if (dep_bad_short_options(tokens, command, "dlprt", false, "p") ||
+        dep_hash_missing_path(tokens, command) ||
+        dep_hash_path_without_name(tokens, command))
+      return SHELL_DEP_RETURN_FAILURE;
+    if (dep_hash_report(tokens, command))
+      return SHELL_DEP_RETURN_EITHER;
+  }
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -37616,9 +37621,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             (dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
                                    NULL) ||
              dep_jobs_option_conflict(tokens, effective_command))) ||
-           (dep_token_static_equals(effective_builtin, "hash") &&
-            dep_bad_short_options(tokens, effective_command, "dlprt", false,
-                                  "p")) ||
            (dep_token_static_equals(effective_builtin, "history") &&
             dep_bad_short_options(tokens, effective_command, "acdnpsrw", false,
                                   "d")) ||
@@ -37671,10 +37673,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_history_file_conflict(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "hash") &&
-          dep_hash_path_without_name(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_FAIL;
-      if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
           dep_history_missing_position(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
@@ -37692,10 +37690,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            dep_history_bad_position(tokens, effective_command) ||
            dep_history_bad_attached_position(tokens, effective_command) ||
            dep_history_bad_display_count(tokens, effective_command)))
-        outcomes = DEP_STATUS_MAY_FAIL;
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "hash") &&
-          dep_hash_missing_path(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
