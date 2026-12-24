@@ -15880,6 +15880,38 @@ static void test_declared_last_setting_set(void) {
   rule.first.setting_value = "0:,";
   rule.first.setting_value_length = sizeof("0:,") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  allowed[2] = 's';
+  rule.first.setting_value = allowed;
+  rule.first.setting_value_length = sizeof allowed - 1;
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = owner,
+      .environment_precedence = "PROFILE:FALLBACK",
+      .environment_precedence_length = sizeof("PROFILE:FALLBACK") - 1,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "PROFILE=modern transport_fixture peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PROFILE= FALLBACK=strict transport_fixture peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PROFILE=old FALLBACK=strict transport_fixture peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate, "export PROFILE=modern && transport_fixture peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PROFILE=modern transport_fixture peer --profile=old",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --profile=", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  sg_effect_rule_t comparisons[] = {rule, rule};
+  comparisons[1].id = 4919;
+  comparisons[1].first.kind = SG_EFFECT_COMMAND_LAST_SETTING_IS;
+  CHECK(sg_gate_set_effect_rules(gate, comparisons, 2) == SG_OK);
+  check_with_limits(gate, "PROFILE=modern transport_fixture peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4919);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);

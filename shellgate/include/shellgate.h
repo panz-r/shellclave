@@ -998,13 +998,15 @@ typedef enum {
    * The scope excludes any claim of actual timing, success or file identity. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
-  /* First is COMMAND_LAST_SETTING_IS; second is COMMAND_ENV_PRECEDENCE
-   * with the same owner_policy, no join or invalidator. Only exact argv
+  /* First is a guarded LAST_SETTING or LAST_MARKER predicate; second
+   * is COMMAND_ENV_PRECEDENCE with the same owner_policy, no join or
+   * invalidator. Only exact argv
    * in the declared direct invocation shape can prove the explicit option
    * is absent and consult the environment. Nonempty explicit assignments
    * take priority; empty or unresolved assignments never fall through.
-   * Check the selected environment value against first.setting_value,
-   * skipping only proven absent or empty higher-priority launch names.
+   * Check the selected environment value against the same required bytes
+   * or finite set, skipping only proven absent or empty higher-priority
+   * launch names.
    * Retained graphs need capture_launch_env for inherited proof. No
    * utility configuration, runtime defaults or actual behavior is inferred. */
   SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,

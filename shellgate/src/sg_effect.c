@@ -771,7 +771,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (r->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK)
     return declared_setting_kind(r->first.kind) &&
-           r->first.kind != SG_EFFECT_COMMAND_LAST_SETTING_IN_SET &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            r->first.setting_value_length &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
@@ -2656,6 +2655,7 @@ typedef struct {
   /* An active profile can share the last expected comparison across rules.
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   sg_effect_operand_bytes_t expected_profile;
+  bool expected_profile_is_set;
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
    * live for one evaluation and are independent of prefix profile order. */
@@ -2729,6 +2729,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   index->presence_ready = false;
   index->agreement_ready = false;
   index->expected_profile = (sg_effect_operand_bytes_t){0};
+  index->expected_profile_is_set = false;
   return SG_OK;
 }
 
@@ -3460,24 +3461,34 @@ static fact_truth_t setting_satisfies(setting_evidence_t value) {
                                      : FACT_UNKNOWN;
 }
 
-/* Only the winning exact field needs a value comparison. The set's
- * framing and bounded cardinality were checked at installation. */
-static SHELL_NONNULL(1, 2) setting_evidence_t
-    setting_value_evidence(const sg_effect_clause_t *clause,
-                           const unsigned char *value, size_t length) {
-  sg_effect_operand_bytes_t required = {clause->setting_value,
-                                        clause->setting_value_length};
-  if (clause->kind != SG_EFFECT_COMMAND_LAST_SETTING_IN_SET)
-    return same_operand_word(value, length, required) ? SETTING_MATCH
-                                                      : SETTING_MISMATCH;
+/* Both argv and environment select one exact value before comparing it.
+ * A finite set's framing and cardinality were checked at installation. */
+static bool allowed_setting_value(sg_effect_operand_bytes_t value,
+                                  sg_effect_operand_bytes_t required,
+                                  bool is_set) {
+  if (!is_set)
+    return equal_operand_bytes(value, required);
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, (const unsigned char *)required.data,
                             required.length);
   shell_netstring_view_t field;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    if (length == field.payload_length && !memcmp(value, field.payload, length))
-      return SETTING_MATCH;
-  return SETTING_MISMATCH;
+    if (value.length == field.payload_length &&
+        !memcmp(value.data, field.payload, value.length))
+      return true;
+  return false;
+}
+
+static SHELL_NONNULL(1, 2) setting_evidence_t
+    setting_value_evidence(const sg_effect_clause_t *clause,
+                           const unsigned char *value, size_t length) {
+  return allowed_setting_value(
+             (sg_effect_operand_bytes_t){(const char *)value, length},
+             (sg_effect_operand_bytes_t){clause->setting_value,
+                                         clause->setting_value_length},
+             clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET)
+             ? SETTING_MATCH
+             : SETTING_MISMATCH;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
@@ -4245,10 +4256,9 @@ static SHELL_NONNULL(4, 5) launch_value_state_t
 
 /* Inspect only the rows that could win. A known nonempty value is a
  * final choice even if a lower-precedence lookup would be unknown. */
-static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     effective_env_profile_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
-                               sg_effect_operand_bytes_t expected,
                                uint32_t *visits, sg_error_t *error) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   for (size_t row = 0; row < index->count; ++row) {
@@ -4264,7 +4274,10 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
     if (state == LAUNCH_VALUE_UNKNOWN)
       return FACT_UNKNOWN;
     if (state == LAUNCH_VALUE_LITERAL && actual.length)
-      return equal_operand_bytes(actual, expected) ? FACT_YES : FACT_NO;
+      return allowed_setting_value(actual, index->expected_profile,
+                                   index->expected_profile_is_set)
+                 ? FACT_YES
+                 : FACT_NO;
   }
   /* No declared default: all known empty or absent supplies no value. */
   return FACT_UNKNOWN;
@@ -4273,13 +4286,15 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const sg_effect_operand_bytes_t *names, env_prefix_index_t *index,
-    sg_effect_operand_bytes_t expected, uint32_t *visits) {
+    sg_effect_operand_bytes_t expected, uint32_t *visits, bool is_set) {
   sg_error_t error =
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
     return error;
-  if (!equal_operand_bytes(index->expected_profile, expected)) {
+  if (index->expected_profile_is_set != is_set ||
+      !equal_operand_bytes(index->expected_profile, expected)) {
     index->expected_profile = expected;
+    index->expected_profile_is_set = is_set;
     memset(index->profile_comparison, 0,
            graph->node_count * sizeof(*index->profile_comparison));
   }
@@ -4293,8 +4308,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   uint8_t memo = index->profile_comparison[owner];
   if (memo)
     return (fact_truth_t)(memo - 1u);
-  fact_truth_t proof = effective_env_profile_test(
-      ctx, index, owner, index->expected_profile, visits, error);
+  fact_truth_t proof =
+      effective_env_profile_test(ctx, index, owner, visits, error);
   if (*error == SG_OK)
     index->profile_comparison[owner] = (uint8_t)(proof + 1u);
   return proof;
@@ -4342,7 +4357,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                    (size_t)(value - c->environment_precedence);
     error = prepare_effective_profile(
         step, graph, names, index,
-        (sg_effect_operand_bytes_t){value, value_length}, visits);
+        (sg_effect_operand_bytes_t){value, value_length}, visits, false);
   } else {
     const char *name =
         need_absence ? c->environment_name : c->environment_assignment;
@@ -4482,7 +4497,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             step, graph, names, env,
             (sg_effect_operand_bytes_t){clause->setting_value,
                                         clause->setting_value_length},
-            visits);
+            visits, clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET);
         if (error != SG_OK)
           return error;
         profile_ready = true;
