@@ -37311,12 +37311,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           exec_analysis.kind == DEP_EXEC_NONE) {
-        bool child_limit =
-            command == 0 && !expansion_outcomes &&
-            tokens->count == node->cmd.token_count &&
-            !node->cmd.has_redirections &&
-            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-            dep_scoped_builtin_shape(&node->cmd);
+        bool child_limit = dep_scoped_builtin_source(
+            &node->cmd, command, tokens->count, expansion_outcomes);
         if (child_limit ||
             (dep_foreground_transfer(&node->cmd) &&
              dep_builtin_return_wrapper(node->cmd.effective_command_wrapper))) {
@@ -46501,9 +46497,7 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
   dep_token_list_t argv;
   bool child = cmd->group_kinds & SHELL_GROUP_SUBSHELL;
   bool shape =
-      child ? (!cmd->has_redirections &&
-               cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-               dep_scoped_builtin_shape(cmd))
+      child ? dep_scoped_builtin_shape(cmd)
             : (dep_foreground_transfer(cmd) &&
                dep_builtin_return_wrapper(cmd->effective_command_wrapper));
   bool admitted = !node->execution_ordinal && !cmd->status_pipeline &&

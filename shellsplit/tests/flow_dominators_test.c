@@ -8252,6 +8252,37 @@ static void numeric_umask_facts(void) {
   expect_scoped_limit(
       "ulimit -S -t 7 && { ( ulimit -S -t 19 && true ) <fixture || worker; }",
       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( builtin ulimit -S -t 7 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( command -- ulimit -S -t 7 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( command -p ulimit -S -n 64 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 65, 65);
+  expect_scoped_limit("( builtin command -- ulimit -S -c 0 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CORE, 1, 1);
+  expect_scoped_limit(
+      "ulimit -S -t 11 && ( command -p ulimit -S -t 7 <config || worker )",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 12, 12);
+  expect_scoped_limit(
+      "ulimit -S -t 11 && ( builtin ulimit -S -t 7 <config && worker )",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("ulimit -S -t 7 && { ( ! command -- ulimit -S -t 19 && "
+                      "exit 7 ) || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( ! builtin ulimit -S -t 7 || worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit(
+      "ulimit -S -t 11 && ( ! command -- ulimit -S -t 7 <config && worker )",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 12, 12);
+  expect_scoped_limit(
+      "ulimit -S -t 7 && { ( command -- ulimit -S -t 19 >receipt ); worker; }",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( if [[ -e ready ]]; then command -- ulimit -S -t 4; "
+                      "else builtin ulimit -S -t 7; fi && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 5, 8);
+  expect_scoped_limit(
+      "ulimit -S -t 7 && ( builtin ulimit -S -c 0 <config && worker )",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("( ulimit -S -t 7 && worker )", SHELL_FLOW_SOFT_LIMIT_CPU,
                       8, 8);
 
@@ -8444,6 +8475,9 @@ static void umask_preserves_scope(void) {
       "( umask \"$mode\"; create )",
       "( umask -S 077; create )",
       "( umask 077 | create )",
+      "( command -- ulimit -H -t 7; create )",
+      "( builtin ulimit -S -t 7 <\"$config\"; create )",
+      "( command -- ulimit -S -t 7 | create )",
       "( ulimit -H -n 64; create )",
       "( ulimit -n 64; create )",
       "( ulimit -S -t unlimited; create )",

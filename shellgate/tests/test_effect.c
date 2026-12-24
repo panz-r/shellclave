@@ -4141,6 +4141,9 @@ static void test_proved_launch_environment_presence(void) {
   check_with_limits(gate,
                     "export TRACK=demo && ( umask 077; command -- build )",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
+  check_with_limits(
+      gate, "export TRACK=demo && ( ulimit -S -n 64 && command -- build )",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
   check_with_limits(gate, "export TRACK=demo && ( true ) && build", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
   check_with_limits(gate, "unset -v TRACK && ( command -- build )", &limits,
@@ -8454,6 +8457,13 @@ static void test_inherited_cpu_soft_limit(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( ulimit -S -t 7 || worker )", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4847);
+  check(gate, "( command ulimit -S -t 7 <config && worker )",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 12 && ( command ulimit -S -t 7 <config || worker )",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+  check(gate,
+        "ulimit -S -t 7 && { ( builtin ulimit -S -t 12 <config ); worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   const char *covered[] = {
       "ulimit -S -t 7 && worker",
       "ulimit -t 7 && worker",
@@ -8542,6 +8552,8 @@ static void test_inherited_descriptor_soft_limit(void) {
                  .owner_policy = worker}},
   };
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "( command ulimit -S -n 64 <config && worker )",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -S -n 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shell_dep_graph_validate(&graph).valid);
   check(gate, "ulimit -n 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
