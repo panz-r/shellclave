@@ -1,6 +1,7 @@
 """Qualify conditional grammar and predicate truth against the pinned Bash."""
 
 import argparse
+import contextlib
 import os
 import select
 import shlex
@@ -373,21 +374,25 @@ class ConditionalCommands(unittest.TestCase):
             fixtures = [("-s", regular, True), ("-s", empty, False),
                         ("-s", link, True), ("-p", fifo, True),
                         ("-b", regular, False), ("-c", regular, False),
-                        ("-c", "/dev/null", True)]
-            with socket.socket(socket.AF_UNIX) as sock:
-                # Unix socket pathname limits apply to the bind argument,
-                # so avoid including a potentially long TMPDIR prefix.
-                previous_cwd = os.getcwd()
-                os.chdir(socket_directory)
+                        ("-c", "/dev/null", True), ("-S", regular, False)]
+            with contextlib.ExitStack() as cleanup:
                 try:
+                    sock = cleanup.enter_context(socket.socket(socket.AF_UNIX))
+                except PermissionError:
+                    sock = None  # The remaining fixtures, including -S, still run.
+                if sock is not None:
+                    # Use a relative bind name even with a long TMPDIR prefix.
+                    previous_cwd = os.getcwd()
+                    os.chdir(socket_directory)
                     try:
-                        sock.bind("socket")
-                    except PermissionError:
-                        pass  # Some sandboxes prohibit Unix socket endpoints.
-                    else:
-                        fixtures.append(("-S", sockpath, True))
-                finally:
-                    os.chdir(previous_cwd)
+                        try:
+                            sock.bind("socket")
+                        except PermissionError:
+                            pass  # Some sandboxes permit creation, not binding.
+                        else:
+                            fixtures.append(("-S", sockpath, True))
+                    finally:
+                        os.chdir(previous_cwd)
                 for op, path, expected in fixtures:
                     for form in (f"[[ {op} {shlex.quote(path)} ]]",
                                  f"test {op} {shlex.quote(path)}",
