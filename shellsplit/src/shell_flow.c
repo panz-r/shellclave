@@ -34,6 +34,9 @@ typedef struct {
   uint16_t child_success, child_failure;
   uint8_t head;
   uint8_t incoming;
+  /* Only ordered nonempty case bodies use this continuation. */
+  uint8_t remaining_arms;
+  bool trailing_empty;
 } control_list_job_t;
 
 /* Same nearest child scope, different ordinary list continuation. */
@@ -42,6 +45,8 @@ static control_list_job_t control_job(control_list_job_t scope, uint8_t head,
                                       uint8_t incoming) {
   scope.head = head;
   scope.incoming = incoming;
+  scope.remaining_arms = 0;
+  scope.trailing_empty = false;
   scope.on_success = yes;
   scope.on_failure = no;
   return scope;
@@ -241,6 +246,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   while (count) {
     control_list_job_t job = work[--count];
     uint8_t incoming = job.incoming;
+    uint8_t next_arm =
+        job.remaining_arms ? shape->case_next_body[job.head - 1u] : 0;
+    if (!!next_arm != (job.remaining_arms > 1u))
+      return false;
     for (uint8_t id = job.head; id; id = shape->next[id - 1u]) {
       uint32_t i = id - 1u;
       uint16_t stage = b->base[i];
@@ -251,6 +260,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         uint16_t entry = b->base[n];
         success = entry - (connector == CONTROL_ON_FAILURE);
         failure = entry - (connector == CONTROL_ON_SUCCESS);
+      } else if (next_arm) {
+        success = failure = b->base[next_arm - 1u];
+      } else if (job.trailing_empty) {
+        failure = success;
       }
       if (++emitted > shape->stage_count)
         return false;
@@ -345,24 +358,16 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       }
       uint8_t body = shape->body[i];
       if (recipe.kind == CONTROL_ORDERED_CASE) {
-        unsigned remaining = recipe.case_bodies;
-        if (!body || remaining < 2)
+        if (!body || recipe.case_bodies < 2 || ++scheduled > shape->stage_count)
           return false;
         control_link(out, stage, b->base[body - 1u]);
         if (setup)
           control_link(out, stage, setup_failure);
-        for (; body; body = shape->case_next_body[body - 1u]) {
-          if (!remaining || ++scheduled > shape->stage_count)
-            return false;
-          --remaining;
-          uint8_t next = shape->case_next_body[body - 1u];
-          uint16_t yes = next ? b->base[next - 1u] : success;
-          uint16_t no =
-              next || (recipe.flags & CONTROL_TRAILING_EMPTY) ? yes : failure;
-          work[count++] = control_job(job, body, yes, no, SHELL_STATUS_EITHER);
-        }
-        if (remaining)
-          return false;
+        control_list_job_t ordered =
+            control_job(job, body, success, failure, invoked);
+        ordered.remaining_arms = recipe.case_bodies;
+        ordered.trailing_empty = (recipe.flags & CONTROL_TRAILING_EMPTY) != 0;
+        work[count++] = ordered;
         continue;
       }
       if (recipe.kind == CONTROL_CASE) {
@@ -469,6 +474,17 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         }
         condition = no;
       }
+    }
+    if (next_arm) {
+      if (++scheduled > shape->stage_count)
+        return false;
+      job.head = next_arm;
+      --job.remaining_arms;
+      /* A later certified body is entered only on ordinary completion
+       * of this one. The existing list summary keeps both status lanes
+       * of a failed setup or an unknown command but excludes actual exits. */
+      job.incoming = incoming;
+      work[count++] = job;
     }
   }
   return emitted == shape->stage_count;

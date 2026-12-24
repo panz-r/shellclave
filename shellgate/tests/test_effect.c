@@ -7559,6 +7559,10 @@ static void test_prior_success(void) {
                                           ~SHELL_FEAT_CASE) == SG_OK);
   check(gate, "( false; case x in x) exit;; esac; verify a ) && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( case x in x) false;& y) exit;; esac; verify a ) && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( case x in x) true;& y) exit;; esac; verify a ) && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "( verify b ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( verify a && exit 0 ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ( verify a ) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
