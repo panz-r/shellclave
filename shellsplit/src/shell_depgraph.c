@@ -13415,6 +13415,19 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   return result;
 }
 
+/* These output-producing queries preserve shell state, but their raw
+ * return is not a proof of successful output. Keep both return lanes. */
+static SHELL_NONNULL(1, 2) uint8_t
+    dep_static_builtin_argv_return(const dep_token_t *target,
+                                   const dep_token_list_t *tokens,
+                                   uint32_t command) {
+  if (dep_token_static_equals(target, "umask") &&
+      dep_umask_mode(tokens, command).query)
+    return SHELL_DEP_RETURN_EITHER;
+  return dep_exact_builtin_return(
+      dep_static_builtin_argv_status(target, tokens, command));
+}
+
 /* A single resource's digit-leading amount must be entirely decimal.
  * An unavailable resource option fails too. Exclude -a, which ignores
  * the operand, and limit this proof to one resource. */
@@ -35658,10 +35671,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &effective_wrapper,
                                            &current_redirects, NULL);
     locals->command_resume.builtin_return =
-        effective_builtin
-            ? dep_exact_builtin_return(dep_static_builtin_argv_status(
-                  effective_builtin, tokens, effective_command))
-            : SHELL_DEP_RETURN_UNPROVED;
+        effective_builtin ? dep_static_builtin_argv_return(
+                                effective_builtin, tokens, effective_command)
+                          : SHELL_DEP_RETURN_UNPROVED;
     shell_test_program_t *builtin_test = NULL;
     if (effective_builtin && !dynamic_command &&
         dep_builtin_is_test(shell_source_static_builtin_kind(
@@ -37306,8 +37318,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       bool umask = effective_builtin &&
                    dep_token_static_equals(effective_builtin, "umask");
-      dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
-                                    : (dep_umask_mode_t){0};
+      /* The positive query certificate already excludes a state transfer.
+       * Other forms still need the ordinary mask or operand-error analysis. */
+      dep_umask_mode_t mode =
+          umask && command_resume->builtin_return != SHELL_DEP_RETURN_EITHER
+              ? dep_umask_mode(tokens, effective_command)
+              : (dep_umask_mode_t){0};
       bool child_mask =
           mode.transition >= SHELL_DEP_UMASK_TRANSFER &&
           dep_scoped_builtin_source(&node->cmd, command, tokens->count,
@@ -46435,20 +46451,20 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
   if (!target.start || !target.len)
     return false;
-  uint8_t status;
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {
     return cmd->status_builtin_return ==
            dep_test_builtin_return(dep_retained_test_literal_return(cmd));
-  } else if (dep_token_static_equals(&target, "shopt")) {
-    dep_token_list_t argv;
-    if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
-      return false;
-    status = dep_static_builtin_argv_status(&target, &argv, i);
-  } else {
-    status = dep_static_command_status(&target);
   }
-  return cmd->status_builtin_return == dep_exact_builtin_return(status);
+  if (dep_token_static_equals(&target, "shopt") ||
+      dep_token_static_equals(&target, "umask")) {
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           cmd->status_builtin_return ==
+               dep_static_builtin_argv_return(&target, &argv, i);
+  }
+  return cmd->status_builtin_return ==
+         dep_exact_builtin_return(dep_static_command_status(&target));
 }
 
 static SHELL_NONNULL(1) bool dep_validation_umask(

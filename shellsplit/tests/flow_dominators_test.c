@@ -6467,6 +6467,10 @@ static void fixed_return_omissions(void) {
       "exec true",
       "time true",
       "false | true",
+      "C=stage umask -S | [[ x == x ]]",
+      "( umask -p -- 077 )",
+      "( umask \"$mode\" )",
+      "( command -v umask )",
       "true &",
       "echo \"$(false)\"",
   };
@@ -7688,6 +7692,47 @@ static void compound_runtime_coverage_limits(void) {
   expect_uncovered_compound("[[ -e \"$path\" && -e receipt ]]");
 }
 
+static void read_only_umask_routes(void) {
+  literal_builtin_route("umask", "( umask )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("umask", "( umask -S )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("umask", "( umask -p )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("umask", "( umask '-S' \"-p\" )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("umask", "( umask -pS )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("umask", "( umask -- )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("umask", "( umask -SSp -- )", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("umask", "( builtin umask -p )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("umask", "( command -- umask -S )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("umask", "( command builtin umask -p )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("umask", "( umask -S <fixture )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("umask", "( umask -p >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("umask", "( umask -p >report -S )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("umask", "( ! umask -S )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("umask", "( ( umask -p ) )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("umask", "[[ x == x ]] | umask -S",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("umask", "umask -S | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("umask", "umask -p | [[ x != x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("umask", "! umask -p | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+}
+
 static void isolated_status_route(const char *source, unsigned mask,
                                   unsigned invocations, unsigned setups) {
   static shell_dep_graph_t graph;
@@ -8145,6 +8190,15 @@ static shell_flow_umask_bits_t last_umask(const char *source) {
     CHECK(umask.launch[other].clear == scheduled.launch[other].clear);
   }
   return umask.launch[owner];
+}
+
+static void umask_queries_preserve_child_state(void) {
+  shell_flow_umask_bits_t got = last_umask("( umask 077; umask -p; create )");
+  CHECK(got.set == 077 && got.clear == 0700);
+  got = last_umask("( umask 077; umask -S || create )");
+  CHECK(got.set == 077 && got.clear == 0700);
+  got = last_umask("umask 022; ( umask 077; umask -S ); create");
+  CHECK(got.set == 022 && got.clear == 0755);
 }
 
 static void scoped_umask_places_restore_ports_only_for_mutations(void) {
@@ -10947,6 +11001,8 @@ int main(void) {
   occurrence_planes();
   fixed_builtin_points();
   quiet_option_routes();
+  read_only_umask_routes();
+  umask_queries_preserve_child_state();
   literal_return_preserves_file_observation();
   paired_test_tail_returns();
   literal_metadata_unmodeled();
