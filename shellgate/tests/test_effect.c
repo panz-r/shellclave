@@ -9106,6 +9106,17 @@ static void test_proved_launch_umask(void) {
   }
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
+  /* Neither branch of an inspection changes the launch mask. */
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "umask 077; shopt -p -o >receipt; create", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "umask 022; shopt -p -o >receipt; create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4794);
+  check(gate, "umask 077; ( set +o >receipt; create ); create",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 022; ( set +o >receipt; create ); create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4794);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);

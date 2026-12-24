@@ -13466,6 +13466,19 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   return result;
 }
 
+/* A single selector with no operand lists options. No general set form
+ * is certified: even a positional-only form can change shell state. */
+static SHELL_NONNULL(1) bool dep_set_option_report(
+    const dep_token_list_t *tokens, uint32_t command) {
+  uint32_t argument = command + 1u;
+  while (argument < tokens->count && dep_skip_nonargument(tokens, &argument))
+    ;
+  return argument < tokens->count &&
+         (dep_token_static_equals(&tokens->tokens[argument], "-o") ||
+          dep_token_static_equals(&tokens->tokens[argument], "+o")) &&
+         dep_builtin_no_operands(tokens, argument);
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13480,6 +13493,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
+  if (dep_token_static_equals(target, "set") &&
+      dep_set_option_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
   return dep_exact_builtin_return(dep_static_command_status(target));
 }
 
@@ -46492,6 +46508,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
            dep_test_builtin_return(dep_retained_test_literal_return(cmd));
   }
   if (dep_token_static_equals(&target, "shopt") ||
+      dep_token_static_equals(&target, "set") ||
       dep_token_static_equals(&target, "umask") ||
       dep_token_static_equals(&target, "ulimit")) {
     dep_token_list_t argv;

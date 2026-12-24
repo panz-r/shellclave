@@ -130,3 +130,25 @@ if shopt -q globasciiranges; then exit 103; fi
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash option listing control failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+set -eu
+flags=$-
+options=$SHELLOPTS
+set -o >/dev/null
+command -- set '+o' >/dev/null
+( builtin set +o >/dev/null )
+[[ $- == "$flags" && $SHELLOPTS == "$options" ]] || exit 104
+if set -o 2>/dev/null <''; then exit 105; fi
+[[ $- == "$flags" && $SHELLOPTS == "$options" ]] || exit 106
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash option listing control failed (${status}): ${diagnostic}")
+endif()

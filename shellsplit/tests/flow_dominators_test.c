@@ -5954,6 +5954,12 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
   literal_builtin_route("shopt", "! [[ a == a ]] | shopt -p",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("set", "set -o", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("set", "command -- set '+o' <config || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
+  literal_builtin_route("set", "( builtin set +o ) || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
 }
 
 static void quiet_option_routes(void) {
