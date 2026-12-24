@@ -10243,6 +10243,29 @@ static void test_captured_file_freshness(void) {
   check_with_limits(
       gate, "assemble artifact && { : >audit2 >artifact2; submit artifact; }",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble artifact && { false && : >audit; submit artifact; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >artifact; assemble artifact && submit artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble artifact && { : >artifact; assemble artifact || "
+                    "submit artifact; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(
+      gate,
+      "assemble artifact && { false >artifact <config || submit artifact; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4822);
+  check_with_limits(
+      gate,
+      "assemble artifact && { false >elsewhere <config || submit artifact; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble artifact && { submit artifact; } >audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4824);
+  check_with_limits(gate,
+                    "if probe; then assemble artifact && submit artifact; else "
+                    ": >receipt; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   /* Shared output-index tests are appended before these policies are freed. */
   sg_gate_free(gate);
   st_policy_free(send);
