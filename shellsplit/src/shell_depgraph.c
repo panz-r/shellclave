@@ -13500,6 +13500,33 @@ static SHELL_NONNULL(1, 3) bool dep_operand_free_report(
   return true;
 }
 
+/* Hash can write the table when given a bare operand, even without
+ * options. Listing needs no operands; target queries need -t, with no
+ * deletion, installation or reset flag. */
+static SHELL_NONNULL(1) bool dep_hash_report(const dep_token_list_t *tokens,
+                                             uint32_t command) {
+  bool options = true, target = false, operands = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
+    uint32_t flags = options ? dep_static_short_flags(word, "lt") : 0;
+    if (flags) {
+      target |= (flags & (UINT32_C(1) << ('t' - 'a'))) != 0;
+      continue;
+    }
+    if (!target || !dep_hash_simple_name(word))
+      return false;
+    options = false;
+    operands = true;
+  }
+  return target == operands;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13517,6 +13544,9 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "type") &&
       dep_type_without_names(tokens, command))
     return SHELL_DEP_RETURN_SUCCESS;
+  if (dep_token_static_equals(target, "hash") &&
+      dep_hash_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -46543,7 +46573,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "ulimit") ||
       dep_token_static_equals(&target, "pwd") ||
       dep_token_static_equals(&target, "times") ||
-      dep_token_static_equals(&target, "type")) {
+      dep_token_static_equals(&target, "type") ||
+      dep_token_static_equals(&target, "hash")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==

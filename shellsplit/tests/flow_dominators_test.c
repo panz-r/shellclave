@@ -5949,6 +5949,27 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  unproved_builtin_report("hash -p /approved/tool tool");
+  unproved_builtin_report("hash -rt release_tool");
+  unproved_builtin_report("hash release_tool");
+  literal_builtin_route("hash", "hash -l >receipt", SHELL_DEP_RETURN_EITHER, 1,
+                        1, true, true);
+  literal_builtin_route("hash", "( hash -t tool; exit )",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("hash", "builtin hash '-tl' tool",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("hash", "hash -t release_tool secondary",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("hash", "hash -lt -- release_tool",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("hash", "hash -t release_tool", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  literal_builtin_route("hash", "hash --", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("hash", "hash -l", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("hash", "hash", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
   literal_builtin_route("type", "[[ -z ready ]] | type -f",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("type", "( type -a; exit )", SHELL_DEP_RETURN_SUCCESS,
