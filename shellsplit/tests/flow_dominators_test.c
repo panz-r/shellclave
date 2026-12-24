@@ -7425,6 +7425,31 @@ static void compound_runtime_outcomes(void) {
   expect_compound_runtime_routes("[[ -e receipt && -f artifact ]]", 0, 0, 2, 0);
 }
 
+static void expect_uncovered_compound(const char *source) {
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  uint32_t owner = 0;
+  while (owner < graph.node_count && graph.nodes[owner].type != SHELL_NODE_CMD)
+    ++owner;
+  CHECK(owner < graph.node_count);
+  shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+  CHECK(cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+        !cmd->conditional_status_covered);
+  shell_flow_graph_t flow;
+  CHECK(!shell_flow_graph_build(&graph, &flow));
+  /* The public graph validator must reject inconsistent positive coverage. */
+  cmd->conditional_status_covered = true;
+  CHECK(!shell_dep_graph_validate(&graph).valid);
+}
+
+static void compound_runtime_coverage_limits(void) {
+  expect_uncovered_compound("[[ -v setting && -e receipt ]]");
+  expect_uncovered_compound("[[ -e receipt && 1/0 -eq 1 ]]");
+  expect_uncovered_compound("[[ -e \"$path\" && -e receipt ]]");
+}
+
 static void redirected_metadata_predicates(void) {
   const char *const scripts[] = {"[[ -f config ]] >receipt",
                                  "[[ a -nt b ]] 2>>trace",
@@ -10380,6 +10405,7 @@ int main(void) {
   negated_predicate_file_setup();
   compound_predicate_outcomes();
   compound_runtime_outcomes();
+  compound_runtime_coverage_limits();
   aggregate_passive_observations();
   aggregate_pipeline_boundary();
   redirected_metadata_predicates();
