@@ -13358,7 +13358,8 @@ static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
 /* Only exact single-resource forms get a typed transfer. An opaque
  * invocation can partially mutate a resource, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
-    dep_ulimit_soft_limits(const dep_token_list_t *tokens, uint32_t command) {
+    dep_ulimit_soft_limits(const dep_token_list_t *tokens, uint32_t command,
+                           bool soft_only) {
   const shell_dep_soft_limit_transfer_t opaque = {
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
@@ -13375,6 +13376,8 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return (shell_dep_soft_limit_transfer_t){0};
   bool soft = dep_token_static_equals(words[0], "-S");
   bool hard = dep_token_static_equals(words[0], "-H");
+  if (soft_only && !soft)
+    return opaque;
   unsigned mode = soft || hard ? 1u : 0u;
   if (mode == count)
     return opaque;
@@ -15500,7 +15503,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
          cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return &&
          !cmd->status_search_return && !cmd->status_shell_exit &&
-         !cmd->status_umask) ||
+         !shell_dep_child_state_transfer(cmd)) ||
         (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
               : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
                     (cmd->kind != SHELL_COMMAND_SIMPLE &&
@@ -37294,15 +37297,23 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_env = dep_environment_stage(&node->cmd);
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") && !depth &&
-          !cwd_isolated &&
-          execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
-          execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+          !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-          exec_analysis.kind == DEP_EXEC_NONE &&
-          dep_foreground_transfer(&node->cmd) &&
-          dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)) {
-        node->cmd.status_soft_limit =
-            dep_ulimit_soft_limits(tokens, effective_command);
+          exec_analysis.kind == DEP_EXEC_NONE) {
+        bool child_limit =
+            command == 0 && !expansion_outcomes &&
+            tokens->count == node->cmd.token_count &&
+            !node->cmd.has_redirections &&
+            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            dep_scoped_builtin_shape(&node->cmd);
+        if (child_limit ||
+            (dep_foreground_transfer(&node->cmd) &&
+             dep_builtin_return_wrapper(node->cmd.effective_command_wrapper))) {
+          shell_dep_soft_limit_transfer_t limit =
+              dep_ulimit_soft_limits(tokens, effective_command, child_limit);
+          if (!child_limit || shell_dep_soft_limit_exact(limit))
+            node->cmd.status_soft_limit = limit;
+        }
       }
       bool umask = effective_builtin &&
                    dep_token_static_equals(effective_builtin, "umask");
@@ -46480,11 +46491,16 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
     const shell_dep_node_t *node) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   dep_token_list_t argv;
+  bool child = cmd->group_kinds & SHELL_GROUP_SUBSHELL;
+  bool shape =
+      child ? (!cmd->has_redirections &&
+               cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+               dep_scoped_builtin_shape(cmd))
+            : (dep_foreground_transfer(cmd) &&
+               dep_builtin_return_wrapper(cmd->effective_command_wrapper));
   bool admitted = !node->execution_ordinal && !cmd->status_pipeline &&
                   !cmd->status_shell_exit &&
-                  cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-                  dep_foreground_transfer(cmd) &&
-                  dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+                  cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && shape &&
                   cmd->effective_command_token < cmd->token_count &&
                   cmd->token_count <= SHELL_DEP_MAX_TOKENS &&
                   dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
@@ -46493,9 +46509,10 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
   if (!admitted)
     return false;
   shell_dep_soft_limit_transfer_t limit =
-      dep_ulimit_soft_limits(&argv, cmd->effective_command_token);
+      dep_ulimit_soft_limits(&argv, cmd->effective_command_token, child);
   return cmd->status_soft_limit.value == limit.value &&
-         cmd->status_soft_limit.resource == limit.resource;
+         cmd->status_soft_limit.resource == limit.resource &&
+         (!child || shell_dep_soft_limit_exact(limit));
 }
 
 /* Check the positive transfer certificate at the external graph boundary.

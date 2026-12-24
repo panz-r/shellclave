@@ -1020,8 +1020,7 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
     uint8_t owner = graph->points[commands->success[i]].owner;
     shell_dep_soft_limit_transfer_t effect =
         dep->nodes[owner].cmd.status_soft_limit;
-    if (effect.value != SHELL_DEP_SOFT_LIMIT_NONE &&
-        effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN)
+    if (shell_dep_soft_limit_exact(effect))
       seeds |= UINT32_C(1) << effect.resource;
   }
   return seeds;
@@ -1171,8 +1170,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
      * bounded child shell transfers an export change into the parent. */
     if (shell_dep_pipeline_invocation(cmd) ||
         shell_dep_child_exit(cmd->status_shell_exit) ||
-        (cmd->status_umask >= SHELL_DEP_UMASK_TRANSFER &&
-         (cmd->group_kinds & SHELL_GROUP_SUBSHELL)))
+        shell_dep_child_state_transfer(cmd))
       continue;
     if (!effect) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;

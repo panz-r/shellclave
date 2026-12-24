@@ -8170,7 +8170,52 @@ static void scoped_umask_places_restore_ports_only_for_mutations(void) {
   CHECK(entries == 1 && restores == 2 && success && failure);
 }
 
+static void expect_scoped_limit(const char *source,
+                                shell_flow_soft_limit_resource_t resource,
+                                uint32_t lower, uint32_t upper) {
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t cfg;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_schedule_t schedule;
+  shell_flow_soft_limit_index_t facts;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &cfg));
+  shell_flow_forward_index(&cfg, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&cfg, &reached, &phases);
+  shell_flow_schedule_build(&cfg, &reached, &schedule);
+  uint32_t seeds = shell_flow_soft_limit_seed_mask(&graph, &cfg, &phases);
+  shell_flow_soft_limit_index_build(&graph, &cfg, &phases, &schedule, seeds,
+                                    resource, &facts);
+  unsigned found = 0;
+  for (uint16_t i = 0; i < phases.invocation_count; ++i) {
+    uint8_t owner = cfg.points[phases.invocation[i]].owner;
+    const shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    if (cmd->token_lens[0] != 6 || memcmp(cmd->tokens[0], "worker", 6))
+      continue;
+    if (facts.launch[owner].lower != lower ||
+        facts.launch[owner].upper != upper)
+      fprintf(stderr, "%s: actual=%u/%u expected=%u/%u\n", source,
+              facts.launch[owner].lower, facts.launch[owner].upper, lower,
+              upper);
+    CHECK(facts.launch[owner].lower == lower);
+    CHECK(facts.launch[owner].upper == upper);
+    ++found;
+  }
+  CHECK(found == 1);
+}
+
 static void numeric_umask_facts(void) {
+  expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
+  expect_scoped_limit(
+      "ulimit -S -t 7 && { ( ulimit -S -t 19 && exit 7 ) || worker; }",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( ulimit -S -t 7 && worker )", SHELL_FLOW_SOFT_LIMIT_CPU,
+                      8, 8);
+
   scoped_umask_places_restore_ports_only_for_mutations();
   static const struct {
     const char *source;

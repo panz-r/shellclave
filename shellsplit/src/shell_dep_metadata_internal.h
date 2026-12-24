@@ -156,6 +156,21 @@ static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
   return false;
 }
 
+static inline bool
+shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
+  return limit.value != SHELL_DEP_SOFT_LIMIT_NONE &&
+         limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+}
+
+/* Model state only in the child that owns the setter. Scope ports are
+ * shared by the umask and resource projections. */
+static inline SHELL_NONNULL(1) bool shell_dep_child_state_transfer(
+    const shell_dep_cmd_t *cmd) {
+  return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+         (cmd->status_umask >= SHELL_DEP_UMASK_TRANSFER ||
+          shell_dep_soft_limit_exact(cmd->status_soft_limit));
+}
+
 /* A certified head participates in a status list; the remaining members
  * are retained observations of that same continuation step. */
 static inline bool shell_dep_pipeline_nonhead(uint8_t mark) {
