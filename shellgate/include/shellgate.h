@@ -511,6 +511,13 @@ typedef enum {
    * A setup failure can retain a diagnostic byte route to an earlier
    * binding even when the successful launch would replace it. */
   SG_EFFECT_STDERR_FILE_ROUTE,
+  /* Unary REQUIRE or DENY_IF as for COMMAND_FILE_IN_TREE, but take
+   * the root from the same invocation's modeled CWD. Omit path. The
+   * root must be known, absolute and canonical; the declared operand
+   * must have a lexical identity with no unresolved parent component.
+   * Equality with the root counts as inside. No runtime aliases or
+   * proof that the utility stays in the working directory is implied. */
+  SG_EFFECT_COMMAND_FILE_IN_CWD_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

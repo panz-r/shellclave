@@ -14030,6 +14030,54 @@ resolve_effect_fields(const shell_expand_word_request_t *request,
   return SHELL_EXPAND_RESOLVED;
 }
 
+static void test_invocation_cwd_file_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("clean_fixture *");
+  add_command_pattern(commands, "cd ./job");
+  add_command_pattern(commands, "false");
+  st_policy_t *shape = command_policy("clean_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t selection = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("clean_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 7045,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_IN_CWD_TREE,
+                .owner_policy = shape,
+                .operand_model = &selection},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture .", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job && clean_fixture ./build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job && clean_fixture /project/build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7045);
+  check(gate, "cd ./job && clean_fixture /project/job-extra/build",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 7045);
+  check(gate, "cd ./job; clean_fixture /project/job/build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 7045);
+  check(gate, "cd ./job && clean_fixture ../build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 7045);
+  check(gate, "false && clean_fixture /other", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd ./job && clean_fixture /project/build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7045);
+  check(gate, "cd ./job; clean_fixture /project/job/build", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.first.path = "/project";
+  rule.first.path_length = sizeof("/project") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(commands);
+}
+
 static void test_expanded_file_tree(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18509,6 +18557,7 @@ int main(void) {
   test_occurrence_local_effect_arguments();
   test_declared_expanded_operand();
   test_expanded_file_tree();
+  test_invocation_cwd_file_tree();
   test_declared_data_argument();
   test_expanded_data_argument();
   test_disjoint_background_output_operands();

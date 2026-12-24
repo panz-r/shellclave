@@ -87,9 +87,13 @@ static bool umask_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_UMASK || kind == SG_EFFECT_FILE_SETUP_UMASK;
 }
 
+static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE;
+}
+
 static bool file_requirement_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_IS ||
-         kind == SG_EFFECT_COMMAND_FILE_IN_TREE;
+  return kind == SG_EFFECT_COMMAND_FILE_IS || file_tree_requirement_kind(kind);
 }
 
 static bool file_operand_kind(sg_effect_kind_t kind) {
@@ -501,6 +505,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE)
+    return c->owner_policy && !model->no_file.length && !c->path &&
+           !c->path_length;
   if (file_requirement_kind(c->kind) && !c->path)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -717,7 +724,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            unary_effect_rule(r);
   }
-  if (r->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+  if (file_tree_requirement_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES)
@@ -956,7 +963,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_COMMAND;
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
-  if (rule->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
+  if (file_tree_requirement_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
       source_tail_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
@@ -2113,6 +2120,16 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
              : FACT_NO;
 }
 
+/* An unresolved or relative CWD supplies no absolute policy root. */
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    command_cwd_bytes(const shell_dep_graph_t *graph,
+                      const shell_dep_cmd_t *command) {
+  if (!command->cwd_known || !command->cwd_absolute)
+    return (sg_effect_operand_bytes_t){0};
+  const char *path = graph->cwd_buf.data + command->cwd_offset;
+  return (sg_effect_operand_bytes_t){path, strlen(path)};
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
@@ -2135,10 +2152,11 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))
     return launch_file_test(g, cmd, c);
-  if (!cmd->cwd_known || !cmd->cwd_absolute)
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, cmd);
+  if (!cwd.data)
     return FACT_UNKNOWN;
-  const char *path = g->cwd_buf.data + cmd->cwd_offset;
-  size_t path_length = strlen(path);
+  const char *path = cwd.data;
+  size_t path_length = cwd.length;
   if (cwd_tree_kind(c->kind)) {
     if (!valid_path_components(path, path_length, true))
       return FACT_UNKNOWN;
@@ -2397,11 +2415,21 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
       g, c->operand_model, owner, storage, &key, error, subjects, cache);
   if (projected.outside)
     return FACT_NO;
-  fact_truth_t path =
-      test_file_identity(projected.path, projected.length, projected.parent, c);
+  const shell_dep_node_t *node = &g->nodes[owner];
+  fact_truth_t path;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE) {
+    sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, &node->cmd);
+    path = cwd.data && valid_path_components(cwd.data, cwd.length, true)
+               ? file_tree_membership(projected.path, projected.length,
+                                      projected.parent, cwd.data, cwd.length,
+                                      false)
+               : FACT_UNKNOWN;
+  } else {
+    path = test_file_identity(projected.path, projected.length,
+                              projected.parent, c);
+  }
   if (path == FACT_YES)
     return FACT_NO;
-  const shell_dep_node_t *node = &g->nodes[owner];
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t subject =
