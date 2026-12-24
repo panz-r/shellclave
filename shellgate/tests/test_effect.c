@@ -193,6 +193,17 @@ static void test_explicit_launch_stdin(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch 3<public-data", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check_with_limits(gate, "( [[ -n yes ]] | worker --batch 3<public-data )",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( worker --batch 3<public-data | [[ -n yes ]] )",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  check_with_limits(gate,
+                    "( [[ -n yes ]] | worker --batch 3<private-data 3<&- )",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( [[ -n yes ]] | worker --batch 3<private-data )",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
   sg_effect_rule_t invalid = rule;
   invalid.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);

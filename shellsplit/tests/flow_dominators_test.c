@@ -6949,6 +6949,14 @@ static void searched_launch_bindings(void) {
   expect_isolated_output_relation("( command -- worker ) >data 2>diag", true,
                                   SHELL_DEP_LAUNCH_OUTPUT_SEPARATE);
 
+  expect_isolated_aux_state("( feed | command worker 3<input )", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( [[ -n yes ]] 2>log | command worker 3<input )",
+                            true, SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( [[ -n yes ]] | command worker 3<input ) &", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("probe | ( [[ -n yes ]] | command worker 3<input )",
+                            true, SHELL_DEP_LAUNCH_FILE_UNKNOWN);
   expect_isolated_aux_state("( exec 3<input; command worker )", true,
                             SHELL_DEP_LAUNCH_FILE_UNKNOWN);
   expect_isolated_aux_state("probe | ( command worker 3<input )", true,
@@ -6958,7 +6966,7 @@ static void searched_launch_bindings(void) {
   expect_isolated_aux_state("( exit 0; command worker 3<input )", true,
                             SHELL_DEP_LAUNCH_FILE_UNKNOWN);
   expect_isolated_aux_state("( [[ -n yes ]] | command worker 3<input )", true,
-                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+                            1);
   expect_isolated_aux_state("( command worker ) 3<input", false,
                             SHELL_DEP_LAUNCH_FILE_UNKNOWN);
   expect_isolated_aux_state("( command worker ) 3<input", true, 1);
@@ -6989,6 +6997,36 @@ static void searched_launch_bindings(void) {
                        SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
   expect_search_launch("( case x in x) command worker;; esac ) 3<input",
                        SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("( [[ -n yes ]] | command worker 3<input )",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
+  expect_search_launch("( command worker 3<input | [[ -n yes ]] )",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("( [[ -n yes ]] | command worker <params 9<input )",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
+  expect_search_launch("( [[ -n yes ]] | command worker ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
+  expect_search_launch("( command worker | [[ -n yes ]] ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("( [[ -n yes ]] | command worker 8>trace 9>&8- )",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 9, "trace");
+  expect_search_launch("( [[ -n yes ]] | command worker 8>trace 9>&8- )",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 8, NULL);
+  expect_search_launch("( [[ -n yes ]] | command worker 3<input 3<&- )",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 3, NULL);
+  expect_search_launch("( ( [[ -n yes ]] | command worker ) ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
+  expect_search_launch("( { [[ -n yes ]] | command worker; } ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
+  expect_search_launch(
+      "( if [[ -n yes ]]; then [[ -n yes ]] | command worker; fi ) 3<input",
+      SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
+  expect_search_launch(
+      "( case x in x) [[ -n yes ]] | command worker;; esac ) 3<input",
+      SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
+  expect_search_launch("( ! [[ -n yes ]] |& command -p worker 9>trace )",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 9, "trace");
+  expect_search_launch("exec 3<input && ( [[ -n yes ]] | command worker )",
+                       SHELL_DEP_LAUNCH_STDIN_PIPE, 3, "input");
   expect_search_launch("command -- worker <params 9<input",
                        SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
   expect_search_launch("command worker", SHELL_DEP_LAUNCH_STDIN_INHERITED, 0,

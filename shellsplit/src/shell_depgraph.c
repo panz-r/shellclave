@@ -20327,11 +20327,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       bool child_launch =
           scope == DEP_LAUNCH_SCOPE_CHILD && command->status_search_return;
       bool untimed = command->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
-      bool files = context->capture_launch_fds &&
-                   (control_group < 0 ||
-                    ((in_shell || child_launch) && untimed &&
-                     pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
-                     pipeline->range_successor[range] != SHELL_TYPE_PIPELINE));
+      bool files = false;
+      if (context->capture_launch_fds) {
+        bool local = pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
+                     pipeline->range_successor[range] != SHELL_TYPE_PIPELINE;
+        /* Certified child pipelines identify one observable external phase.
+         * Its auxiliary descriptors belong to that launch, not its peers. */
+        files = control_group < 0 ||
+                (untimed &&
+                 ((in_shell && local) ||
+                  (child_launch &&
+                   (local || shell_dep_pipeline_external_return(command)))));
+      }
       bool input = context->capture_launch_stdin && untimed &&
                    (in_shell || child_launch);
       bool output = context->capture_launch_output_relation && untimed &&
