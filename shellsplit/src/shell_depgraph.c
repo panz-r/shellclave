@@ -30831,6 +30831,26 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
                                             : DEP_PRINTF_INVALID_FORMAT;
 }
 
+/* Format proof shared by ordinary return and lowered-loop admission.
+ * Non-argv tokens belong to setup. An explicit -- owns no format bytes;
+ * the next word must itself be a complete data-only format. */
+static SHELL_NONNULL(1) bool dep_printf_output_format(
+    const dep_token_list_t *tokens, uint32_t first) {
+  while (first < tokens->count && dep_skip_nonargument(tokens, &first))
+    ++first;
+  if (first == tokens->count)
+    return false;
+  dep_printf_format_kind_t format =
+      dep_loop_printf_format(&tokens->tokens[first], false);
+  if (format != DEP_PRINTF_END_OPTIONS)
+    return format == DEP_PRINTF_DATA_FORMAT;
+  for (++first; first < tokens->count; ++first)
+    if (!dep_skip_nonargument(tokens, &first))
+      return dep_loop_printf_format(&tokens->tokens[first], true) ==
+             DEP_PRINTF_DATA_FORMAT;
+  return false;
+}
+
 /* Short help uses only the compiled-in builtin's summary. Restrict its
  * topic to a plain name; do not model help's long file-backed output. */
 static SHELL_NONNULL(3) bool dep_loop_help_topic_byte(unsigned char byte,
@@ -34188,18 +34208,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         /* A literal data-only printf format cannot change shell state. */
         if (!dep_token_static_equals(&tokens.tokens[command_word], "printf"))
           goto failed;
-        first = dep_loop_next_operand(&tokens, first);
-        if (first == tokens.count)
-          goto failed;
-        dep_printf_format_kind_t format =
-            dep_loop_printf_format(&tokens.tokens[first], false);
-        if (format == DEP_PRINTF_END_OPTIONS) {
-          first = dep_loop_next_operand(&tokens, first + 1);
-          if (first == tokens.count)
-            goto failed;
-          format = dep_loop_printf_format(&tokens.tokens[first], true);
-        }
-        if (format != DEP_PRINTF_DATA_FORMAT)
+        if (!dep_printf_output_format(&tokens, first))
           goto failed;
       }
     }
@@ -50728,17 +50737,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
            dep_umask_mode(&argv, 0).query;
   }
   if (dep_token_static_equals(&target, "printf")) {
-    if (cmd->token_count < 2)
-      return false;
-    dep_token_t format = {cmd->tokens[1], cmd->token_lens[1]};
-    if (!format.start || !format.len)
-      return false;
-    dep_printf_format_kind_t kind = dep_loop_printf_format(&format, false);
-    if (kind != DEP_PRINTF_END_OPTIONS || cmd->token_count < 3)
-      return kind == DEP_PRINTF_DATA_FORMAT;
-    dep_token_t value = {cmd->tokens[2], cmd->token_lens[2]};
-    return value.start && value.len &&
-           dep_loop_printf_format(&value, true) == DEP_PRINTF_DATA_FORMAT;
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_printf_output_format(&argv, 1);
   }
   if (cmd->pipeline_negation_count ||
       (!dep_token_static_equals(&target, "break") &&
