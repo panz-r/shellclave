@@ -40,6 +40,8 @@ enum {
    * recipe that needs separate whole-pipeline completion observations. */
   CONTROL_PIPE_SPLIT_FIXED_SETUP = CONTROL_EMPTY_CASE,
   CONTROL_PIPE_INVERTED_FIXED_SETUP = CONTROL_TRAILING_EMPTY,
+  /* Subshell recipe only: a transfer in its body needs restore ports. */
+  CONTROL_SCOPE_RESTORE = CONTROL_EMPTY_CASE,
 };
 
 typedef enum {
@@ -73,7 +75,6 @@ typedef enum {
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
 typedef struct {
   uint8_t head, stage_count, owner_count;
-  bool scoped_state;
   control_stage_t stages[SHELL_DEP_MAX_NODES];
   /* Original owner for a run's separately observable phases, biased by one. */
   uint8_t pipeline_phase_owner[SHELL_DEP_MAX_NODES];

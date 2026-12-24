@@ -192,6 +192,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t members[SHELL_DEP_MAX_NODES] = {0},
           incoming[SHELL_DEP_MAX_NODES] = {0};
   bool has_groups = false;
+  bool scoped_state = false;
   uint8_t pipe_head[SHELL_DEP_MAX_NODES] = {0}, open_pipe = 0;
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
@@ -285,9 +286,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node, local_status);
-    model->scoped_state |= node->type == SHELL_NODE_CMD &&
-                           node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER &&
-                           (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL);
+    scoped_state |= node->type == SHELL_NODE_CMD &&
+                    node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER &&
+                    (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL);
     has_groups |= node->type == SHELL_NODE_GROUP;
     ++model->stage_count;
   }
@@ -310,6 +311,31 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     } else if (stage[e->from] != CONTROL_CASE_EXCLUDED &&
                g->nodes[e->from].group.kind != SHELL_GROUP_CASE) {
       return false;
+    }
+  }
+
+  if (scoped_state) {
+    /* Retained compound owners precede their members. One pass identifies
+     * the nearest child without walking ancestors for each setter. */
+    uint8_t isolated[SHELL_DEP_MAX_NODES] = {0};
+    for (uint32_t i = 0; i < g->node_count; ++i) {
+      if (stage[i] != CONTROL_STAGE)
+        continue;
+      uint8_t outer = parent[i];
+      if (outer > i)
+        return false;
+      if (model->stages[i].kind == CONTROL_SUBSHELL)
+        isolated[i] = (uint8_t)(i + 1u);
+      else if (outer)
+        isolated[i] = isolated[outer - 1u];
+      const shell_dep_node_t *node = &g->nodes[i];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.status_umask < SHELL_DEP_UMASK_TRANSFER ||
+          !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+        continue;
+      if (!isolated[i])
+        return false;
+      model->stages[isolated[i] - 1u].flags |= CONTROL_SCOPE_RESTORE;
     }
   }
 

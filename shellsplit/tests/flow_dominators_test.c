@@ -8147,7 +8147,31 @@ static shell_flow_umask_bits_t last_umask(const char *source) {
   return umask.launch[owner];
 }
 
+static void scoped_umask_places_restore_ports_only_for_mutations(void) {
+  const char source[] = "( true ); ( ( umask 077; create ) ); ( true )";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  unsigned entries = 0, restores = 0;
+  bool success = false, failure = false;
+  for (uint16_t p = 0; p < flow.point_count; ++p) {
+    const shell_flow_point_t *point = &flow.points[p];
+    if (point->kind == SHELL_FLOW_SCOPE_ENTRY)
+      ++entries;
+    if (point->kind == SHELL_FLOW_SCOPE_RESTORE) {
+      ++restores;
+      success |= point->returning_status == SHELL_STATUS_SUCCESS;
+      failure |= point->returning_status == SHELL_STATUS_FAILURE;
+    }
+  }
+  CHECK(entries == 1 && restores == 2 && success && failure);
+}
+
 static void numeric_umask_facts(void) {
+  scoped_umask_places_restore_ports_only_for_mutations();
   static const struct {
     const char *source;
     uint16_t expected;

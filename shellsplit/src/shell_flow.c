@@ -341,7 +341,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       }
       if (!body)
         return false;
-      if (recipe.kind == CONTROL_SUBSHELL && shape->scoped_state) {
+      if (recipe.kind == CONTROL_SUBSHELL &&
+          (recipe.flags & CONTROL_SCOPE_RESTORE)) {
         uint16_t entry = stage + setup;
         uint16_t yes = entry + SHELL_FLOW_SCOPE_SUCCESS_OFFSET;
         uint16_t no = entry + SHELL_FLOW_SCOPE_FAILURE_OFFSET;
@@ -441,7 +442,8 @@ bool shell_flow_program_emit(const control_shape_t *shape,
                                                  .returning_status = status};
       continue;
     }
-    if (recipe.kind == CONTROL_SUBSHELL && shape->scoped_state) {
+    if (recipe.kind == CONTROL_SUBSHELL &&
+        (recipe.flags & CONTROL_SCOPE_RESTORE)) {
       if (setup)
         out->points[used++] = (shell_flow_point_t){
             .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
