@@ -135,6 +135,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
          protected_parameter_kind(kind) ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
@@ -438,6 +439,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->peer_policy)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+      c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
       c->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     bool path_ok =
         c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
@@ -753,7 +755,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            unary_effect_rule(r);
   }
-  if (file_tree_requirement_kind(r->first.kind))
+  if (file_tree_requirement_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES)
@@ -997,6 +1000,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
   if (file_tree_requirement_kind(rule->first.kind) ||
+      rule->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
@@ -3805,7 +3809,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
         proof = path_tail_tree_test(subjects->graph, &node->cmd, clause->path,
                                     &field, tail, clause->path_length, false);
-      else if (field.payload_length)
+      else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE) {
+        sg_effect_operand_bytes_t cwd =
+            command_cwd_bytes(subjects->graph, &node->cmd);
+        if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
+          proof = path_tail_tree_test(subjects->graph, &node->cmd, cwd.data,
+                                      &field, tail, cwd.length, false);
+      } else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
     }
@@ -3875,6 +3885,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     switch (clause->kind) {
     case SG_EFFECT_COMMAND_ARGV_TAIL:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
+    case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;

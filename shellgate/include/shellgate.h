@@ -538,6 +538,12 @@ typedef enum {
    * an expansion may contribute several. The policy author certifies
    * the marker is not an option value or a marker-shaped data field. */
   SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA,
+  /* Like COMMAND_PATH_TAIL_IN_TREE using the invocation's own
+   * canonical absolute CWD as the root. Omit path. REQUIRE needs
+   * proof for every requested target; DENY_IF finds only a proved
+   * member outside the root. The suffix must be nonempty and its
+   * shape policy must certify all the fields as requested paths. */
+  SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
