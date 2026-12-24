@@ -5793,6 +5793,8 @@ static void test_keyed_verification_reset(void) {
   add_command_pattern(commands, "revise_job *");
   add_command_pattern(commands, "revise_job * *");
   add_command_pattern(commands, "cd /project/other");
+  add_command_pattern(commands, "cd ./other");
+  add_command_pattern(commands, "cd ../project/other");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "true");
@@ -6080,6 +6082,11 @@ static void test_keyed_verification_reset(void) {
         "cd /project/other && verify_job A && publish_job /project/other/A",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "cd /project/other; verify_job A && publish_job /project/other/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "cd ./other && verify_job A && publish_job /project/other/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ../project/other && verify_job A && publish_job /project/other/A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
   check(gate, "verify_job A && revise_job ./A && publish_job /project/A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);

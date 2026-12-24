@@ -3655,13 +3655,31 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
   return DEP_CD_OPERAND;
 }
 
-/* An absolute logical target has no CDPATH or operand-expansion route.
- * Keep both raw returns: the filesystem still determines success. Path is
- * present only for DEP_CD_OPERAND, as established by cd_target. */
+static SHELL_NONNULL(1) bool cwd_operand_uses_cdpath(const char *destination);
+
+static SHELL_NONNULL(3) bool dep_cd_prefix_byte(unsigned char byte,
+                                                size_t position,
+                                                void *context) {
+  char *prefix = context;
+  if (position < 3)
+    prefix[position] = (char)byte;
+  return true;
+}
+
+/* The dependency model owns CDPATH interpretation and logical pathname
+ * fallback. It needs no copy of the complete argument to certify these
+ * return phases: the first component decides CDPATH eligibility, while
+ * the complete static-word visitor rules out expansion. */
 static uint8_t dep_cd_logical_return(dep_cd_target_t kind,
                                      const dep_token_t *path, bool physical) {
-  return kind == DEP_CD_OPERAND && !physical &&
-                 dep_token_static_starts_with(path, '/')
+  if (kind != DEP_CD_OPERAND || physical)
+    return SHELL_DEP_RETURN_UNPROVED;
+  char prefix[4] = {0};
+  size_t decoded_length;
+  return shell_word_visit_static_value(path->start, path->len,
+                                       dep_cd_prefix_byte, prefix,
+                                       &decoded_length) &&
+                 decoded_length && !cwd_operand_uses_cdpath(prefix)
              ? SHELL_DEP_RETURN_EITHER
              : SHELL_DEP_RETURN_UNPROVED;
 }

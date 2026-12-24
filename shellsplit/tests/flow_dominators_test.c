@@ -4381,10 +4381,29 @@ static void cwd_command_route(void) {
   shell_flow_forward_index(&flow, phases.failure[0], &reached);
   CHECK(!shell_flow_point_contains(&reached, target));
 
+  static const char *const relative[] = {"cd './work' && next_step",
+                                         "cd \".\" && next_step",
+                                         "cd .. && next_step"};
+  static const char *const paths[] = {"/project/work", "/project", "/"};
+  for (size_t j = 0; j < sizeof relative / sizeof *relative; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(relative[j], strlen(relative[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == 2);
+    owner = flow.points[phases.invocation[1]].owner;
+    CHECK(dep.nodes[owner].cmd.cwd_known);
+    CHECK(
+        !strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset, paths[j]));
+  }
+
   const char *const unproved[] = {
-      "cd \"$directory\" && next_step",
-      "cd -P /project/work && next_step",
-      "cd workspace && next_step",
+      "cd \"$directory\" && next_step", "cd -P /project/work && next_step",
+      "cd workspace && next_step",      "cd .hidden && next_step",
+      "cd .../work && next_step",
   };
   for (size_t j = 0; j < sizeof unproved / sizeof *unproved; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(unproved[j], strlen(unproved[j]),
