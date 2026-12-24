@@ -981,6 +981,16 @@ typedef enum {
    * the output-open selector instead. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN,
 
+  /* Two COMMAND clauses with borrowed owner policies, no join or
+   * invalidator. Require that no modeled route visits distinct
+   * invocations matching both command classes in either order. Possible
+   * matches count, but an invocation does not pair with itself. This is
+   * the key-free variant of NO_SHARED_KEY_ROUTE; separate modeled
+   * alternatives do not violate it. Unsupported flow with both roles
+   * possibly present is UNKNOWN. For submission-wide exclusion even
+   * across alternatives use JOIN_SCOPE instead. */
+  SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

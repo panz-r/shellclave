@@ -718,6 +718,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
       r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND && !r->first.path &&
@@ -957,6 +961,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return rule->first.kind == SG_EFFECT_COMMAND ? SG_FLOW_PRIOR
                                                  : SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
+  case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
   case SG_EFFECT_REQUIRE_FRESH_KEY:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
@@ -7543,14 +7548,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                           bool *wildcard,
                           uint64_t (*present)[ROUTE_KEY_PLANES]) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
+  bool by_command = rule->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES;
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j];
     uint8_t owner = flow->points[at].owner;
     for (unsigned r = 0; r < 2; ++r) {
-      uint8_t key = classified_route_key(graph, owner, role[r], keys, &storage,
-                                         &error, subjects, true);
+      /* A command class has no per-operand key. One label represents any
+       * possible member and uses the existing singleton cut fast path. */
+      uint8_t key =
+          by_command ? route_occurrence(graph, owner, role[r], &storage, &error,
+                                        subjects) != FACT_NO
+                     : classified_route_key(graph, owner, role[r], keys,
+                                            &storage, &error, subjects, true);
       if (error != SG_OK)
         return error;
       if (!key)
@@ -7746,6 +7757,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     sg_error_t error;
     switch (step->rule.action) {
     case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
+    case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
       error = shared_key_witness(step, graph, flow, commands, reached, schedule,
                                  &index->forward, visits, &witness, subjects);
       break;
