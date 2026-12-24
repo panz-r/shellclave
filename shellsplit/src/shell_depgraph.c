@@ -13517,8 +13517,10 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if (dep_token_static_equals(target, "pwd") &&
-      dep_operand_free_report(tokens, command, "L"))
+  if ((dep_token_static_equals(target, "pwd") &&
+       dep_operand_free_report(tokens, command, "L")) ||
+      (dep_token_static_equals(target, "times") &&
+       dep_operand_free_report(tokens, command, "")))
     return SHELL_DEP_RETURN_EITHER;
   return dep_exact_builtin_return(dep_static_command_status(target));
 }
@@ -46540,7 +46542,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "set") ||
       dep_token_static_equals(&target, "umask") ||
       dep_token_static_equals(&target, "ulimit") ||
-      dep_token_static_equals(&target, "pwd")) {
+      dep_token_static_equals(&target, "pwd") ||
+      dep_token_static_equals(&target, "times")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==

@@ -5949,8 +5949,23 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  unproved_builtin_report("times \"$option\"");
   unproved_builtin_report("pwd \"$mode\"");
   unproved_builtin_report("pwd -P");
+  literal_builtin_route("times", "! times | [[ -n ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("times", "( times; exit )", SHELL_DEP_RETURN_EITHER, 2,
+                        0, true, true);
+  literal_builtin_route("times", "times >receipt || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
+  literal_builtin_route("times", "command -p times", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("times", "builtin times", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("times", "times --", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("times", "times", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
   literal_builtin_route("pwd", "[[ -n ready ]] | pwd -L",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("pwd", "pwd -L | [[ -z ready ]]",
