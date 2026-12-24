@@ -868,11 +868,11 @@ typedef struct {
    * When unknown, the token index is zero and the wrapper is DIRECT. */
   uint32_t effective_command_token;
   bool effective_command_known;
-  /* A locally certified foreground command search of an external name,
-   * with bounded literal argv and supported local setup. If invoked it can
-   * return either status. For a pipeline member this describes only the
-   * local launch, not the aggregate outcome or other members. Imported and
-   * capped argv views do not retain this proof. */
+  /* A certified external target of a resolved command wrapper or a direct
+   * lookup in a subshell, with literal argv and supported local setup. This
+   * does not identify a runtime executable. If invoked it can return either
+   * status. On a pipeline member it describes only this launch, not the
+   * aggregate result. Import and argv truncation discard it. */
   bool status_search_return;
   shell_dep_command_wrapper_t effective_command_wrapper;
   uint32_t cwd_offset;  /* Offset into graph->cwd_buf.data */

@@ -1494,6 +1494,7 @@ static void test_cleanup_attempt(void) {
        "else clear_token /project/scratch; fi; }"),
       "make_token scratch && { ( builtin exit 0 <config ) || "
       "clear_token scratch; true; } && clear_token scratch",
+      "make_token scratch && ( clear_token scratch )",
       "make_token scratch && { ( exit 0 ); clear_token scratch; }",
       "make_token scratch && { clear_token scratch; exit 0; }",
       "make_token scratch && ! clear_token scratch",
@@ -1516,6 +1517,7 @@ static void test_cleanup_attempt(void) {
       "make_token scratch && clear_token scratch <config",
       ("make_token scratch && { if probe; then exit 0; "
        "else clear_token scratch; fi; }"),
+      "make_token scratch && ( exit 0; clear_token scratch )",
       "make_token scratch && { ( exit 0 ) || clear_token scratch; }",
       "make_token scratch && exec /app/worker || clear_token scratch",
       "make_token scratch | clear_token scratch",
@@ -7371,6 +7373,10 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( command -- verify a || command -- exit 0 <fixture ) && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "( verify b ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( verify a && exit 0 ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! ( verify a ) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
   check(gate, "( command -- verify a ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ( command -- verify a ) && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
@@ -7616,7 +7622,7 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! { verify a; } >log || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
-  check(gate, "(verify a) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "(verify a) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
 
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CASE) == SG_OK);
@@ -12094,7 +12100,7 @@ static void test_proved_setup_umask(void) {
   check_with_limits(gate, "umask 000; emit row >\"$name\"", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; (emit row >vault)", &limits,
-                    SG_EFFECT_NO_MATCH, 0, 0);
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
   st_policy_t *owner = command_policy("emit *");
   rule.first.owner_policy = owner;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -12237,7 +12243,9 @@ static void test_setup_umask_policy(void) {
   check_with_limits(gate, "umask 000; emit row >\"$name\"", &open_limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 000; (emit row >vault)", &open_limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4792);
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; (emit row >vault)", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; true || emit row >vault", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 077; command -- true >vault 2>&1",

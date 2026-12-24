@@ -15486,9 +15486,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     }
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     uint8_t pipe = cmd->status_pipeline;
-    /* An isolated simple command needs a normal-return witness. In
-     * particular, do not project arbitrary builtins or child termination
-     * as ordinary invocations of the enclosing shell. */
+    /* A child simple command needs a certified return or scoped exit.
+     * Unclassified local state changes cannot enter the shared schedule. */
     if (((cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
          cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_builtin_return &&
          !cmd->status_search_return && !cmd->status_shell_exit) ||
@@ -37203,12 +37202,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       bool isolated_list = node->cmd.group_kinds & SHELL_GROUP_SUBSHELL;
-      /* In an isolated list only a resolved search can certify an
-       * external command. Bare lookup remains outside this projection. */
-      if ((in_pipeline || ((!cwd_isolated || isolated_list) &&
-                           command_resume->search_external)) &&
-          (!isolated_list || command_resume->search_external) && command == 0 &&
-          !depth && !expansion_outcomes &&
+      /* A child may perform a bounded pathname or PATH lookup just like
+       * a direct invocation in the parent. Do not infer identity or status. */
+      if ((in_pipeline || isolated_list ||
+           (!cwd_isolated && command_resume->search_external)) &&
+          command == 0 && !depth && !expansion_outcomes &&
           (tokens->count == node->cmd.token_count ||
            node->cmd.status_file_redirections) &&
           outcomes == DEP_STATUS_EITHER &&
@@ -37220,7 +37218,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
         /* Local launch evidence does not depend on a proof of the whole
          * pipeline's status or the behavior of another member. */
-        node->cmd.status_search_return = command_resume->search_external;
+        node->cmd.status_search_return =
+            isolated_list || command_resume->search_external;
       }
       if (effective_builtin) {
         uint8_t certificate = command_resume->builtin_return;
@@ -53648,7 +53647,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (n->cmd.status_search_return &&
           (n->execution_ordinal || n->cmd.status_builtin_return ||
            n->cmd.status_shell_exit ||
-           n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH ||
+           (n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH &&
+            (n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+             !(n->cmd.group_kinds & SHELL_GROUP_SUBSHELL))) ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !dep_foreground_observation(&n->cmd) ||
            !dep_validation_external_return(&n->cmd)))

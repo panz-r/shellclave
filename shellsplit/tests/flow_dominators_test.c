@@ -5053,7 +5053,11 @@ static void uncertified_compounds(void) {
       "( FLAG=value command -- verify a )",
       "( true | false )",
       "( command -- verify a | command -- inspect )",
-      "(verify) && deploy",
+      "(verify *); deploy",
+      "(FLAG=value verify); deploy",
+      "(verify | inspect); deploy",
+      "(verify) | inspect",
+      "(verify \"$arg\") && deploy",
       "command true 8<<<\"$value\" 8<<<known 0<&8 && deploy",
       "builtin true <<EOF && deploy\n$variable\nEOF\n",
       "command true 10<<<data && deploy",
@@ -7600,6 +7604,23 @@ static void isolated_and_submission_exit(void) {
 static void isolated_predicate_routes(void) {
   isolated_and_submission_exit();
   isolated_exit_phase();
+  isolated_status_route("( verify ) && next", SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( verify ) || false", SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( verify; true )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("! ( verify )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( verify <fixture )", SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( verify ) <fixture", SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( verify >receipt )", SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( verify && exit 0 )", SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( verify | [[ -n yes ]] )", SHELL_STATUS_SUCCESS, 1,
+                        0);
+  isolated_status_route("( [[ -n yes ]] | verify )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( if verify; then true; else false; fi )",
+                        SHELL_STATUS_EITHER, 3, 0);
+  isolated_status_route("( case x in x) verify;; esac )", SHELL_STATUS_EITHER,
+                        1, 0);
+  isolated_status_route("( ( verify x ) )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( verify )", SHELL_STATUS_EITHER, 1, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);
