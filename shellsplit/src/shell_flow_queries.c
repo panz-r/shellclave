@@ -829,6 +829,16 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
          forced;
 }
 
+/* A restore depends on the saved state even when a local setter masks
+ * an update on its body path. Do not schedule an unreached return. */
+static inline SHELL_NONNULL(1) void flow_scope_requeue(
+    flow_scheduled_work_t *work, uint16_t at, bool yes, bool no) {
+  if (yes)
+    flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET);
+  if (no)
+    flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
+}
+
 static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     uint32_t *incoming, flow_scheduled_work_t *work) {
@@ -837,13 +847,10 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
       point->kind == SHELL_FLOW_SCOPE_RESTORE
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
           : flow_umask_after(dep, point, incoming[at]);
-  /* An already reached restore depends on the saved parent state even if
-   * a child assignment subsequently masks changes at its own exit. */
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
-    for (uint16_t offset = SHELL_FLOW_SCOPE_SUCCESS_OFFSET;
-         offset <= SHELL_FLOW_SCOPE_FAILURE_OFFSET; ++offset)
-      if (incoming[at + offset] != UINT32_MAX)
-        flow_scheduled_queue(work, at + offset);
+    flow_scope_requeue(
+        work, at, incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET] != UINT32_MAX,
+        incoming[at + SHELL_FLOW_SCOPE_FAILURE_OFFSET] != UINT32_MAX);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -977,8 +984,15 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     shell_flow_soft_limit_range_t *incoming, flow_scheduled_work_t *work,
     shell_flow_soft_limit_resource_t resource) {
+  const shell_flow_point_t *point = &graph->points[at];
   shell_flow_soft_limit_range_t after =
-      flow_soft_limit_after(dep, &graph->points[at], incoming[at], resource);
+      point->kind == SHELL_FLOW_SCOPE_RESTORE
+          ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
+          : flow_soft_limit_after(dep, point, incoming[at], resource);
+  if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
+    flow_scope_requeue(
+        work, at, incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET].upper != 0,
+        incoming[at + SHELL_FLOW_SCOPE_FAILURE_OFFSET].upper != 0);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
