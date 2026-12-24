@@ -483,3 +483,41 @@ check_return(0 TRUE [==[( umask 077; umask -S <missing || [[ $(umask) == 0077 ]]
 check_return(0 FALSE [==[( ulimit -S -c 0; ulimit -Hc >hard-report; [[ $(ulimit -S -c) == 0 ]] )]==])
 check_return(0 FALSE [==[( ulimit -S -c 0; ulimit -Sc >soft-report; [[ -s soft-report && $(ulimit -Sc) == 0 ]] )]==])
 file(REMOVE_RECURSE "${fixture}")
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( true && exit; exit 93 ) || exit 94
+( false || exit; exit 95 )
+[[ $? == 1 ]] || exit 96
+( false || ! builtin exit --; exit 97 )
+[[ $? == 1 ]] || exit 98
+! ( false || command -- exit ) || exit 99
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash child exit control failed (${status}): ${diagnostic}")
+endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( true && exit </dev/null; exit 93 ) || exit 94
+( true && exit 2>/dev/null <'' || exit 7 )
+[[ $? == 7 ]] || exit 95
+( ( false || exit ); true ) || exit 96
+( { false || exit; }; exit 97 )
+[[ $? == 1 ]] || exit 98
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash child exit control failed (${status}): ${diagnostic}")
+endif()
