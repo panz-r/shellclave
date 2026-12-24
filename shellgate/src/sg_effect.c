@@ -5228,6 +5228,26 @@ typedef struct {
   uint8_t owner;
 } keyed_cleanup_memo_t;
 
+typedef struct {
+  const shell_flow_command_index_t *commands;
+  uint16_t count;
+} cleanup_seed_view_t;
+
+/* A cleanup after a raw return cannot be satisfied by the creator
+ * invocation itself, even when it also matches the cleanup role. */
+static SHELL_NONNULL(1) cleanup_seed_view_t
+    cleanup_seeds(const shell_flow_command_index_t *commands, bool any_return) {
+  return (cleanup_seed_view_t){commands,
+                               commands->success_count +
+                                   (any_return ? commands->failure_count : 0u)};
+}
+
+static inline uint16_t cleanup_seed_at(cleanup_seed_view_t seeds, uint16_t j) {
+  uint16_t success = seeds.commands->success_count;
+  return j < success ? seeds.commands->success[j]
+                     : seeds.commands->failure[j - success];
+}
+
 /* A few one-off singleton cuts do not justify building a whole tree.
  * Once promoted, reuse it for both singleton and uncut queries. General
  * cut sets still require the existing reverse worklist. */
@@ -5410,8 +5430,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         file_cleanup_cut(graph, flow, commands, clean, index, subjects, &cut);
     if (error != SG_OK)
       return error;
-    for (uint16_t j = 0; j < commands->success_count; ++j) {
-      uint16_t i = commands->success[j];
+    cleanup_seed_view_t seeds = cleanup_seeds(commands, false);
+    for (uint16_t j = 0; j < seeds.count; ++j) {
+      uint16_t i = cleanup_seed_at(seeds, j);
       const shell_flow_point_t *point = &flow->points[i];
       if (!shell_flow_owner_contains(&creators, point->owner))
         continue;
@@ -6878,17 +6899,17 @@ static inline SHELL_NONNULL(1) bool note_cleanup_stop(uint16_t *sites,
   return first;
 }
 /* Elide only observations that have been answered exactly. A missing
- * cleanup still needs a completing path; a dead-end success is not a
+ * cleanup still needs a completing path; a dead-end return is not a
  * violation. A warm tree can also answer all singleton cuts. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     settle_simple_cleanup(const shell_flow_graph_t *flow,
-                          const shell_flow_command_index_t *commands,
+                          cleanup_seed_view_t seeds,
                           cleanup_flow_index_t *index, const uint16_t *sites,
                           uint8_t *observe, uint8_t *last_pending_key) {
   const shell_flow_point_set_t *uncut = NULL;
   *last_pending_key = 0;
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t at = commands->success[j];
+  for (uint16_t j = 0; j < seeds.count; ++j) {
+    uint16_t at = cleanup_seed_at(seeds, j);
     uint8_t key = observe[at];
     if (!key)
       continue;
@@ -6911,13 +6932,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
 /* Try one missing-stop obligation without first building reverse adjacency.
  * A negative answer is local to this creator; it says nothing about the
  * completions of other creators, including other creations of the same key. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+static SHELL_NONNULL(1, 3, 4, 5) uint16_t
     probe_missing_cleanup_completion(const shell_flow_graph_t *flow,
-                                     const shell_flow_command_index_t *commands,
+                                     cleanup_seed_view_t seeds,
                                      cleanup_flow_index_t *index,
                                      const uint16_t *sites, uint8_t *observe) {
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t at = commands->success[j];
+  for (uint16_t j = 0; j < seeds.count; ++j) {
+    uint16_t at = cleanup_seed_at(seeds, j);
     uint8_t key = observe[at];
     if (!key || sites[key])
       continue;
@@ -6957,10 +6978,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   uint8_t observe[SHELL_FLOW_MAX_POINTS], stop[SHELL_FLOW_MAX_POINTS];
   memset(observe, 0, size);
-  /* A creation obligation begins at a reachable raw success, not at
-   * setup or invocation. This already excludes certified failures. */
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t at = commands->success[j];
+  cleanup_seed_view_t seeds = cleanup_seeds(commands, false);
+  /* Seed the selected reached return phases, never descriptor setup. */
+  for (uint16_t j = 0; j < seeds.count; ++j) {
+    uint16_t at = cleanup_seed_at(seeds, j);
     uint8_t owner = flow->points[at].owner;
     uint8_t key = classified_route_key(graph, owner, &step->rule.first, &keys,
                                        &storage, &error, subjects, true);
@@ -6998,7 +7019,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 
   if (!index->reverse_ready && stopped_keys != keys.count) {
     uint16_t early =
-        probe_missing_cleanup_completion(flow, commands, index, sites, observe);
+        probe_missing_cleanup_completion(flow, seeds, index, sites, observe);
     if (early != SHELL_FLOW_NO_POINT) {
       witness = flow->points[early].owner;
       goto done;
@@ -7019,8 +7040,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     }
     const shell_flow_point_set_t *bypass =
         cleanup_bypass(flow, index, sites[1] ? &cuts : NULL, single);
-    for (uint16_t j = 0; j < commands->success_count; ++j) {
-      uint16_t id = commands->success[j];
+    for (uint16_t j = 0; j < seeds.count; ++j) {
+      uint16_t id = cleanup_seed_at(seeds, j);
       if (!observe[id])
         continue;
       if (cleanup_has_bypass(index, bypass, id, single)) {
@@ -7034,8 +7055,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t last_pending_key = keys.count;
   if (index->completion_ready ||
       (index->reverse_ready && stopped_keys != keys.count)) {
-    uint16_t simple = settle_simple_cleanup(flow, commands, index, sites,
-                                            observe, &last_pending_key);
+    uint16_t simple = settle_simple_cleanup(flow, seeds, index, sites, observe,
+                                            &last_pending_key);
     if (simple != SHELL_FLOW_NO_POINT)
       witness = flow->points[simple].owner;
     if (simple != SHELL_FLOW_NO_POINT || !last_pending_key)
