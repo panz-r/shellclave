@@ -6364,6 +6364,25 @@ static void test_shared_key_route(void) {
     CHECK(n > 0 && (size_t)n < sizeof sequence - used);
     check(gate, sequence, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
   }
+  sg_effect_rule_t file = rule;
+  file.second = original;
+  file.first.kind = file.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  file.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &file, 1) == SG_OK);
+  check(gate, "publish_job A; archive_job /project/A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "archive_job ./A; publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A; archive_job /other/A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then publish_job A; else archive_job /project/A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A; archive_job \"$file\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A | archive_job /project/A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A | probe", SG_EFFECT_NO_MATCH, 0, 0);
+  file.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &file, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);

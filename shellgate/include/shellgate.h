@@ -822,7 +822,11 @@ typedef enum {
    * exit status. A possible pair (including unresolved keys), or an
    * unsupported flow with both roles possibly present, contributes UNKNOWN
    * with the configured outcome. This is per route and analysis unit, not
-   * the graph-wide scope join and not a claim about actual utility effects. */
+   * the graph-wide scope join and not a claim about actual utility effects.
+   * For two path-free COMMAND_FILE_OPERAND roles use JOIN_FILE instead.
+   * Compare normalized absolute lexical identities using each invocation's
+   * modeled CWD. An unresolved identity may coincide with either role.
+   * This neither resolves aliases on disk nor tests file contents. */
   SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
   /* Two COMMAND_KEY clauses, no join: consumer first, producer second.
    * Each modeled route to a selected consumer must have a successful

@@ -718,6 +718,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
+      r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+    return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND && !r->first.path &&
+           !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
       r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
       (r->first.kind == SG_EFFECT_COMMAND_KEY &&
@@ -7526,7 +7531,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
-/* Project both roles into one exact byte-key table. An exhausted table
+/* Project both roles into one lexical file or exact byte-key table. Exhaustion
  * becomes wildcard evidence, never evidence that a pair is disjoint. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     collect_key_exclusion(const shell_dep_graph_t *graph,
@@ -7544,8 +7549,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint16_t at = commands->invocation[j];
     uint8_t owner = flow->points[at].owner;
     for (unsigned r = 0; r < 2; ++r) {
-      uint8_t key = classified_command_key(&graph->nodes[owner], role[r], keys,
-                                           &storage, &error, subjects, true);
+      uint8_t key = classified_route_key(graph, owner, role[r], keys, &storage,
+                                         &error, subjects, true);
       if (error != SG_OK)
         return error;
       if (!key)
@@ -7644,9 +7649,8 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   for (unsigned r = 0; r < 2; ++r) {
     uint16_t i = 0;
     for (; i < graph->node_count; ++i) {
-      sg_effect_operand_bytes_t key;
-      fact_truth_t match = selected_command_key(
-          &graph->nodes[i], role[r], &storage, &key, &error, subjects, NULL);
+      fact_truth_t match = route_occurrence(graph, (uint8_t)i, role[r],
+                                            &storage, &error, subjects);
       if (error != SG_OK)
         return error;
       if (match != FACT_NO)
