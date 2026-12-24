@@ -7989,6 +7989,20 @@ static void isolated_predicate_routes(void) {
                         SHELL_STATUS_EITHER, 2, 0);
   isolated_status_route("( ( false; case x in x) exit;; esac ); true )",
                         SHELL_STATUS_SUCCESS, 3, 0);
+  isolated_status_route("( false; case x in y) true;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false; case x in x) ;; esac; exit )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( true; ! case x in y) false;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( ! case x in x) ;; esac; exit )",
+                        SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( case x in y) true;; esac >receipt; exit )",
+                        SHELL_STATUS_EITHER, 1, 1);
+  isolated_status_route("( ! case x in y) true;; esac >receipt; exit )",
+                        SHELL_STATUS_FAILURE, 1, 1);
+  isolated_status_route("( true; case x in x) exit;; esac <fixture )",
+                        SHELL_STATUS_EITHER, 2, 1);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);

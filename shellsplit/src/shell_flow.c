@@ -192,6 +192,14 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
     return control_pipeline_status_split(recipe)
                ? SHELL_STATUS_EITHER
                : control_pipeline_first_status(recipe);
+  case CONTROL_CASE:
+    if (recipe.case_bodies)
+      return SHELL_STATUS_EITHER;
+    /* A certified no-body selection completes successfully. A failing
+     * compound setup is a separate, non-inverted outcome. */
+    raw = (recipe.flags & CONTROL_NEGATED) ? SHELL_STATUS_FAILURE
+                                           : SHELL_STATUS_SUCCESS;
+    return raw | (setup ? SHELL_STATUS_FAILURE : 0);
   case CONTROL_REDIRECT_ONLY:
     return SHELL_STATUS_EITHER;
   case CONTROL_SCOPED_EXIT:
