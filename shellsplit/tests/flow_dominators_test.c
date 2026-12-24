@@ -7965,6 +7965,30 @@ static void isolated_predicate_routes(void) {
                         SHELL_STATUS_SUCCESS, 2, 0);
   isolated_status_route("( if false; then true; else exit; fi )",
                         SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( false; case x in x) exit;; esac )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( true; case x in x) exit;; esac )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false; case x in y) true;; x) exit;; esac )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( true; case x in y|x) exit;; esac )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false; case x in ?) exit;; esac )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( true; case x in 'x') exit;; esac )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false && true; case x in x) exit;; esac )",
+                        SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( verify; case x in x) exit;; esac )",
+                        SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( true; case x in x) exit; false;; esac; false )",
+                        SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false; case \"$mode\" in x) exit;; *) exit;; esac )",
+                        SHELL_STATUS_FAILURE, 3, 0);
+  isolated_status_route("( false; case \"$mode\" in x) exit;; esac )",
+                        SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( ( false; case x in x) exit;; esac ); true )",
+                        SHELL_STATUS_SUCCESS, 3, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);

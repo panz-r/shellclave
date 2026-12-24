@@ -385,8 +385,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           ++leaf;
           uint16_t body_failure =
               (recipe.flags & CONTROL_TRAILING_EMPTY) ? success : failure;
-          work[count++] = control_job(job, body, success, body_failure,
-                                      SHELL_STATUS_EITHER);
+          /* The certified selector and patterns only dispatch. They do
+           * not replace the status seen by a directly selected arm. */
+          work[count++] =
+              control_job(job, body, success, body_failure, invoked);
         }
         if (remaining)
           return false;

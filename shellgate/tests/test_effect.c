@@ -7554,6 +7554,11 @@ static void test_prior_success(void) {
   check(gate, "( false; exit; verify a ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( true; exit; verify a ) && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS &
+                                          ~SHELL_FEAT_CASE) == SG_OK);
+  check(gate, "( false; case x in x) exit;; esac; verify a ) && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( verify b ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( verify a && exit 0 ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ( verify a ) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
