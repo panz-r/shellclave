@@ -3210,6 +3210,22 @@ static void launch_stdin_basic(void) {
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("( ( worker ) ) <input", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("( worker <input 0<&- )", true) ==
+        SHELL_DEP_LAUNCH_STDIN_NO_READ);
+  CHECK(launch_stdin("( worker <<<data )", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("( worker ) <<<data", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("( worker ) 3<<<first 0<&3 3<&-", true) ==
+        SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
+  CHECK(launch_stdin("( worker </dev/stdin )", true) ==
+        SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
+  CHECK(launch_stdin("( [[ -n yes ]] | worker )", true) ==
+        SHELL_DEP_LAUNCH_STDIN_PIPE);
+  CHECK(launch_stdin("probe | ( worker ) <input", true) == 0);
+  CHECK(launch_stdin("( worker ) <input &", true) == 0);
+  CHECK(launch_stdin("( exec 3<input; worker )", true) == 0);
+  CHECK(launch_stdin("( exit 0; worker <input )", true) == 0);
   CHECK(launch_stdin("worker", false) == 0);
   CHECK(launch_stdin("worker <input", false) == 0);
   CHECK(launch_stdin("worker", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);

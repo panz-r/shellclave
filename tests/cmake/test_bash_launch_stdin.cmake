@@ -46,6 +46,12 @@ check_stdin("diagnostic" [=[{ printf 'diagnostic
 
 # Only the fixed reference Bash subprocess is invoked. Its descriptor
 # observations confirm aliasing, independent rebinding, and closed input.
+check_stdin("outer" [=[( ( "$BASH" -p -c 'IFS= read -r line; printf %s "$line"' ) ) <<<outer]=])
+check_stdin("inner" [=[( "$BASH" -p -c 'IFS= read -r line; printf %s "$line"' <<<inner ) <<<outer]=])
+check_stdin("child/parent" [=[{ ( "$BASH" -p -c 'IFS= read -r line; printf %s "$line"' ) <<<child
+    IFS= read -r line
+    printf '/%s' "$line"
+  } <<<parent]=])
 check_stdin("first/second" [=[command -- "$BASH" -p -c '
   IFS= read -r first
   IFS= read -r second <&8

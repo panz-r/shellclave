@@ -137,6 +137,7 @@ static void test_explicit_launch_stdin(void) {
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_stdin = true;
   const char *const covered[] = {
+      "( worker --batch ) <params",   "( { command worker --batch; } ) <params",
       "worker --batch <params",       "worker --batch </dev/null",
       "worker --batch 3<params 0<&3", "{ worker --batch; } <params",
       "producer | worker --batch",    "producer >sink | worker --batch",
@@ -146,6 +147,8 @@ static void test_explicit_launch_stdin(void) {
     check_with_limits(gate, covered[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
   const char *const unproved[] = {
       "worker --batch",
+      "( worker --batch )",
+      "( worker --batch <params 0<&- )",
       "worker --batch 0<&-",
       "producer | worker --batch 0<&-",
   };
@@ -163,6 +166,8 @@ static void test_explicit_launch_stdin(void) {
                     "if probe; then exec <left || exit 1; "
                     "else exec <right || exit 1; fi; worker --batch",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( worker --batch ) <\"$path\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
   const char no_capture[] = "worker --batch <params";
   CHECK(shell_dep_graph_parse(no_capture, sizeof no_capture - 1u, "/project",
                               NULL, &graph) == SHELL_DEP_OK);
