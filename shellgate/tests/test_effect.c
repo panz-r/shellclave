@@ -1492,6 +1492,8 @@ static void test_cleanup_attempt(void) {
       "make_token scratch && clear_token ./scratch",
       ("make_token scratch && { if probe; then clear_token scratch; "
        "else clear_token /project/scratch; fi; }"),
+      "make_token scratch && { ( builtin exit 0 <config ) || "
+      "clear_token scratch; true; } && clear_token scratch",
       "make_token scratch && { ( exit 0 ); clear_token scratch; }",
       "make_token scratch && { clear_token scratch; exit 0; }",
       "make_token scratch && ! clear_token scratch",
@@ -7365,6 +7367,10 @@ static void test_prior_success(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "( exit 0; command -- verify a ) && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
+  check(gate, "( command -- verify a && builtin exit 0 ) && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( command -- verify a || command -- exit 0 <fixture ) && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "( command -- verify a ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ( command -- verify a ) && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
