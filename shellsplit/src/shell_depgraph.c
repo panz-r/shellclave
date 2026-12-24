@@ -14267,6 +14267,17 @@ static SHELL_NONNULL(1) bool dep_scoped_builtin_shape(
          dep_foreground_observation(cmd) && dep_pipeline_builtin_shape(cmd);
 }
 
+/* All child setters and exits share this source admission. A wrapper is
+ * allowed only when its decoded target, argv, and physical setup are as
+ * complete as a direct invocation. */
+static SHELL_NONNULL(1) bool dep_scoped_builtin_source(
+    const shell_dep_cmd_t *cmd, uint32_t first, uint32_t argc,
+    uint8_t stopped) {
+  return first == 0 && !stopped &&
+         (argc == cmd->token_count || cmd->status_file_redirections) &&
+         dep_scoped_builtin_shape(cmd);
+}
+
 /* A resolved command search can reach an external target; builtin-only
  * wrappers, lookup queries, and replacement do not share that contract.
  * Both callers already have the effective target from the shared decoder. */
@@ -37319,11 +37330,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                    dep_token_static_equals(effective_builtin, "umask");
       dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
                                     : (dep_umask_mode_t){0};
-      bool child_mask = mode.transition >= SHELL_DEP_UMASK_TRANSFER &&
-                        command == 0 && !expansion_outcomes &&
-                        (tokens->count == node->cmd.token_count ||
-                         node->cmd.status_file_redirections) &&
-                        dep_scoped_builtin_shape(&node->cmd);
+      bool child_mask =
+          mode.transition >= SHELL_DEP_UMASK_TRANSFER &&
+          dep_scoped_builtin_source(&node->cmd, command, tokens->count,
+                                    expansion_outcomes);
       if (umask && !depth && !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           exec_analysis.kind == DEP_EXEC_NONE &&
@@ -37582,11 +37592,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (!depth && !cwd_isolated && dep_foreground_transfer(&node->cmd) &&
             node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
           node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
-        else if (!depth && !cwd_isolated && !expansion_outcomes &&
-                 command == 0 &&
-                 (tokens->count == node->cmd.token_count ||
-                  node->cmd.status_file_redirections) &&
-                 dep_scoped_builtin_shape(&node->cmd))
+        else if (!depth && !cwd_isolated &&
+                 dep_scoped_builtin_source(&node->cmd, command, tokens->count,
+                                           expansion_outcomes))
           node->cmd.status_shell_exit = dep_child_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
           uint8_t expanded = dep_expansion_status(&parse_context, source_event,
