@@ -49,11 +49,12 @@ static inline SHELL_NONNULL(1) uint32_t
   return i;
 }
 
-/* Known exit of the nearest child shell is not a submission termination
+/* Certified exit of the nearest child shell is not a submission termination
  * or a state transfer into its parent. */
 static inline bool shell_dep_child_exit(uint8_t kind) {
   return kind == SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS ||
-         kind == SHELL_DEP_SHELL_EXIT_CHILD_FAILURE;
+         kind == SHELL_DEP_SHELL_EXIT_CHILD_FAILURE ||
+         kind == SHELL_DEP_SHELL_EXIT_CHILD_INCOMING;
 }
 
 /* Static setup can track local numeric bindings in two packed access

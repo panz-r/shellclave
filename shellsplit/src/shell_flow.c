@@ -248,10 +248,17 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage, ++invoke);
           control_link(out, stage, failure);
         }
-        control_link(out, invoke,
-                     (recipe.flags & CONTROL_RETURNS_SUCCESS)
-                         ? job.child_success
-                         : job.child_failure);
+        uint8_t status = shell_flow_returning_mask(recipe.flags);
+        if (!status)
+          status = connector == CONTROL_ON_SUCCESS   ? SHELL_STATUS_SUCCESS
+                   : connector == CONTROL_ON_FAILURE ? SHELL_STATUS_FAILURE
+                                                     : SHELL_STATUS_EITHER;
+        if (status & SHELL_STATUS_SUCCESS)
+          control_link(out, invoke, job.child_success);
+        if ((status & SHELL_STATUS_FAILURE) &&
+            (!(status & SHELL_STATUS_SUCCESS) ||
+             job.child_failure != job.child_success))
+          control_link(out, invoke, job.child_failure);
         continue;
       }
       if (recipe.kind <= CONTROL_MUST_EXIT) {

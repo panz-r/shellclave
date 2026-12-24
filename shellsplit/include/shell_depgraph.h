@@ -637,6 +637,9 @@ typedef enum {
   SHELL_DEP_SHELL_EXIT_MUST,
   SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS,
   SHELL_DEP_SHELL_EXIT_CHILD_FAILURE,
+  /* The exact builtin has no status operand. The child's incoming lane
+   * determines the exit; the retained recipe alone asserts no value. */
+  SHELL_DEP_SHELL_EXIT_CHILD_INCOMING,
 } shell_dep_shell_exit_t;
 
 /* Positive certificate for an ordinary invocation's possible raw returns.

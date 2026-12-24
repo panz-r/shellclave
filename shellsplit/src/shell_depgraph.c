@@ -14253,14 +14253,16 @@ static SHELL_NONNULL(1) uint8_t
   return outcomes;
 }
 
-/* Project only fixed explicit child exits. An omitted status depends on
- * the incoming lane; syntax or expansion failures are not bypass proofs. */
+/* Certify only a pure terminating body. The absence of a status operand
+ * uses the incoming lane; expansion and returning failures stay outside. */
 static uint8_t dep_child_exit_class(uint8_t outcomes) {
   switch (outcomes) {
   case DEP_STATUS_TERMINAL_SUCCESS:
     return SHELL_DEP_SHELL_EXIT_CHILD_SUCCESS;
   case DEP_STATUS_TERMINAL_FAILURE:
     return SHELL_DEP_SHELL_EXIT_CHILD_FAILURE;
+  case DEP_STATUS_EXIT_INCOMING:
+    return SHELL_DEP_SHELL_EXIT_CHILD_INCOMING;
   default:
     return SHELL_DEP_SHELL_EXIT_NONE;
   }

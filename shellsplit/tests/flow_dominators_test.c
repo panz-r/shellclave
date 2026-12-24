@@ -1574,8 +1574,10 @@ static void explicit_exit_routes(void) {
   }
 
   static const char *isolated[] = {
-      "(exit 1) & later", "(exit); later",         "exit 1 | later",
-      "exit 1 & later",   "command exit 1; later",
+      "(exit 1) & later",
+      "exit 1 | later",
+      "exit 1 & later",
+      "command exit 1; later",
   };
   for (size_t t = 0; t < sizeof isolated / sizeof *isolated; ++t) {
     const char *source = isolated[t];
@@ -5071,7 +5073,6 @@ static void uncertified_compounds(void) {
       "( exit 0 | [[ -n yes ]] )",
       "( builtin exit 0; true ) & next",
       "( command -v exit )",
-      "( [[ -n x ]]; exit )",
       "( [[ -n x ]]; cd /project )",
       "( export KEY=x; command -- verify a )",
       "( exec /bin/true; false )",
@@ -7917,6 +7918,31 @@ static void isolated_predicate_routes(void) {
                         1, 0);
   isolated_status_route("( ( verify x ) )", SHELL_STATUS_EITHER, 1, 0);
   isolated_status_route("( verify )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( true && exit )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false || exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( verify && exit )", SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( verify || exit )", SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( false || exit -- )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( false || command -- exit )", SHELL_STATUS_FAILURE, 2,
+                        0);
+  isolated_status_route("! ( false || builtin exit )", SHELL_STATUS_SUCCESS, 2,
+                        0);
+  isolated_status_route("( false || ! exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( false || exit ) || true", SHELL_STATUS_SUCCESS, 3,
+                        0);
+  isolated_status_route("( false || exit ) && true", SHELL_STATUS_FAILURE, 2,
+                        0);
+  isolated_status_route("( true && exit; false )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( true && exit <fixture || false )",
+                        SHELL_STATUS_EITHER, 3, 1);
+  isolated_status_route("( false || command exit <fixture )",
+                        SHELL_STATUS_FAILURE, 2, 1);
+  isolated_status_route("( ( false || exit ); true )", SHELL_STATUS_SUCCESS, 3,
+                        0);
+  isolated_status_route("( { false || exit; }; true )", SHELL_STATUS_FAILURE, 2,
+                        0);
+  isolated_status_route("( true && exit <<<'text' )", SHELL_STATUS_EITHER, 2,
+                        1);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);
