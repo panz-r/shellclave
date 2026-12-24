@@ -1472,6 +1472,7 @@ static void test_cleanup_attempt(void) {
   add_command_pattern(commands, "clear_token --late *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true *");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "exec /app/worker");
@@ -1749,6 +1750,45 @@ static void test_cleanup_attempt(void) {
   after_return.second = after_return.first;
   CHECK(sg_gate_set_effect_rules(gate, &after_return, 1) == SG_OK);
   check(gate, "make_token alpha", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 168);
+  /* A cleaner with a possible nonzero return cuts the attempt proof,
+   * but not the stricter proof. Exercise both cache keys in one evaluation. */
+  sg_effect_rule_t success_rule = rule;
+  success_rule.id = 169;
+  success_rule.cleanup_requires_success = true;
+  sg_effect_rule_t stop_modes[] = {rule, success_rule};
+  CHECK(sg_gate_set_effect_rules(gate, stop_modes, 2) == SG_OK);
+  check(gate, "make_token alpha && clear_token alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 169);
+  st_policy_t *always = command_policy("true *");
+  const sg_effect_operand_model_t always_clean = {
+      .shape_policy = always,
+      .command = OPERAND_TEXT("true"),
+      .argument = 1,
+  };
+  success_rule.second.owner_policy = always;
+  success_rule.second.operand_model = &always_clean;
+  CHECK(sg_gate_set_effect_rules(gate, &success_rule, 1) == SG_OK);
+  check(gate, "make_token alpha && ! true ./alpha", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "make_token alpha && true alpha <config", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 169);
+  check(gate,
+        "make_token alpha && make_token beta && { true alpha; true beta; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 169);
+  check(gate, "make_token alpha; make_token beta; true alpha; true beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* A raw success shared by creator and cleaner never discharges its
+   * own obligation. Cover the singleton and multi-key proof engines. */
+  success_rule.first = success_rule.second;
+  CHECK(sg_gate_set_effect_rules(gate, &success_rule, 1) == SG_OK);
+  check(gate, "true alpha", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 169);
+  check(gate, "true alpha; true beta", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 169);
+  success_rule.first.path = success_rule.second.path = "/project/alpha";
+  success_rule.first.path_length = success_rule.second.path_length =
+      sizeof("/project/alpha") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &success_rule, 1) == SG_OK);
+  check(gate, "true alpha", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 169);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(always);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);

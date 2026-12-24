@@ -697,6 +697,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (output_open_kind(r->first.kind)) {
+    if (r->cleanup_requires_success)
+      return false;
     if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -5299,7 +5301,7 @@ typedef struct {
   const sg_effect_clause_t *create, *cleanup;
   uint16_t spent;
   uint8_t owner;
-  bool any_return;
+  bool any_return, requires_success;
 } keyed_cleanup_memo_t;
 
 typedef struct {
@@ -5436,6 +5438,21 @@ typedef struct {
   uint16_t singleton;
 } cleanup_cut_t;
 
+/* A return can both discharge an earlier obligation and create a new one.
+ * The latter must see a later cleanup, not its own raw success. */
+static SHELL_NONNULL(1, 2) bool creator_cleanup_bypass(
+    const shell_flow_graph_t *flow, const cleanup_flow_index_t *index,
+    const shell_flow_point_set_t *bypass, uint16_t at, uint16_t singleton,
+    bool requires_success) {
+  if (!requires_success)
+    return cleanup_has_bypass(index, bypass, at, singleton);
+  const shell_flow_point_t *point = &flow->points[at];
+  for (uint16_t j = 0; j < point->successor_count; ++j)
+    if (cleanup_has_bypass(index, bypass, point->successor[j], singleton))
+      return true;
+  return false;
+}
+
 /* The seeds may be raw command returns or descriptor setup. In either
  * case only an invocation with a proven declared operand cuts a route. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
@@ -5513,8 +5530,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       return SG_ERR_TRUNC;
     *visits += size;
     cleanup_cut_t cut;
-    error = file_cleanup_cut(graph, flow, cleanup_stops(commands, false), clean,
-                             index, subjects, &cut);
+    error = file_cleanup_cut(
+        graph, flow,
+        cleanup_stops(commands, step->rule.cleanup_requires_success), clean,
+        index, subjects, &cut);
     if (error != SG_OK)
       return error;
     cleanup_seed_view_t seeds = cleanup_seeds(
@@ -5525,7 +5544,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       const shell_flow_point_t *point = &flow->points[i];
       if (!shell_flow_owner_contains(&creators, point->owner))
         continue;
-      if (cleanup_has_bypass(index, cut.bypass, i, cut.singleton)) {
+      if (creator_cleanup_bypass(flow, index, cut.bypass, i, cut.singleton,
+                                 step->rule.cleanup_requires_success)) {
         witness = point->owner;
         break;
       }
@@ -7000,7 +7020,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     settle_simple_cleanup(const shell_flow_graph_t *flow,
                           cleanup_seed_view_t seeds,
                           cleanup_flow_index_t *index, const uint16_t *sites,
-                          uint8_t *observe, uint8_t *last_pending_key) {
+                          uint8_t *observe, uint8_t *last_pending_key,
+                          bool requires_success) {
   const shell_flow_point_set_t *uncut = NULL;
   *last_pending_key = 0;
   for (uint16_t j = 0; j < seeds.count; ++j) {
@@ -7017,7 +7038,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     if (!site && !index->completion_ready && !uncut)
       uncut = cleanup_bypass(flow, index, NULL, SHELL_FLOW_NO_POINT);
     uint16_t single = site ? site - 1u : SHELL_FLOW_NO_POINT;
-    if (cleanup_has_bypass(index, uncut, at, single))
+    if (creator_cleanup_bypass(flow, index, uncut, at, single,
+                               requires_success))
       return at;
     observe[at] = 0;
   }
@@ -7101,7 +7123,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint16_t sites[SHELL_DEP_MAX_NODES + 1u];
   uint8_t stopped_keys = 0;
   memset(sites, 0, (keys.count + 1u) * sizeof(*sites));
-  cleanup_stop_span_t stops = cleanup_stops(commands, false);
+  cleanup_stop_span_t stops =
+      cleanup_stops(commands, step->rule.cleanup_requires_success);
   for (uint16_t j = 0; j < stops.count; ++j) {
     uint16_t p = stops.points[j];
     uint8_t key =
@@ -7141,7 +7164,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       uint16_t id = cleanup_seed_at(seeds, j);
       if (!observe[id])
         continue;
-      if (cleanup_has_bypass(index, bypass, id, single)) {
+      if (creator_cleanup_bypass(flow, index, bypass, id, single,
+                                 step->rule.cleanup_requires_success)) {
         witness = flow->points[id].owner;
         break;
       }
@@ -7152,8 +7176,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t last_pending_key = keys.count;
   if (index->completion_ready ||
       (index->reverse_ready && stopped_keys != keys.count)) {
-    uint16_t simple = settle_simple_cleanup(flow, seeds, index, sites, observe,
-                                            &last_pending_key);
+    uint16_t simple = settle_simple_cleanup(
+        flow, seeds, index, sites, observe, &last_pending_key,
+        step->rule.cleanup_requires_success);
     if (simple != SHELL_FLOW_NO_POINT)
       witness = flow->points[simple].owner;
     if (simple != SHELL_FLOW_NO_POINT || !last_pending_key)
@@ -7169,7 +7194,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     ensure_flow_schedule(flow, reached, schedule);
   ensure_cleanup_exits(flow, index);
   uint16_t point;
-  if (cached_flow_order(schedule)) {
+  if (step->rule.cleanup_requires_success) {
+    if (!cached_flow_order(schedule))
+      ensure_cleanup_reverse(flow, index);
+    point = shell_flow_label_exit_after_stop(
+        flow, schedule->ready ? &schedule->value : NULL, &index->reverse,
+        &index->exit_points, observe, stop, last_pending_key);
+  } else if (cached_flow_order(schedule)) {
     point = shell_flow_label_exit_bypass_ordered(flow, &schedule->value.order,
                                                  &index->exit_points, observe,
                                                  stop, last_pending_key);
@@ -7207,7 +7238,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   uint8_t witness;
   bool any_return =
       step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  bool requires_success = step->rule.cleanup_requires_success;
   if (memo->create && any_return == memo->any_return &&
+      requires_success == memo->requires_success &&
       equal_route_selector(create, memo->create) &&
       equal_route_selector(clean, memo->cleanup)) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
@@ -7221,8 +7254,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                               schedule, visits, &witness, subjects);
     if (error != SG_OK)
       return error;
-    *memo = (keyed_cleanup_memo_t){create, clean, (uint16_t)(*visits - before),
-                                   witness, any_return};
+    *memo = (keyed_cleanup_memo_t){
+        create,  clean,      (uint16_t)(*visits - before),
+        witness, any_return, requires_success};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
