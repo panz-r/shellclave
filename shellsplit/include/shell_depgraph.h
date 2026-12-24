@@ -924,7 +924,9 @@ typedef struct {
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
   uint8_t launch_stdin_routes;
-  /* Relation between modeled write bindings, not observed writes. */
+  /* Relation between modeled write bindings, not observed writes. Also
+   * collected for certified direct builtin emitters; no external launch
+   * or output contents are implied by this field. */
   uint8_t launch_output_relation;
   /* A certified if-list or case-flow marker. Zero means no marker. */
   uint8_t if_status_entry;

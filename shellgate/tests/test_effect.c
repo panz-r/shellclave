@@ -11767,6 +11767,7 @@ static void test_declared_diagnostic_separation(void) {
   add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *producer = command_policy("emit_json");
+  add_command_pattern(producer, "printf * *");
   sg_effect_rule_t rule = {.id = 4845,
                            .outcome = SG_VERDICT_DENY,
                            .action = SG_EFFECT_REQUIRE,
@@ -11775,6 +11776,10 @@ static void test_declared_diagnostic_separation(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_output_relation = true;
+  check_with_limits(gate, "( printf '%s' row >data 2>diag )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( printf '%s' row >data 2>&1 )", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4845);
   check_with_limits(gate, "( emit_json >data 2>diag )", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "( emit_json ) >data 2>diag", &limits,

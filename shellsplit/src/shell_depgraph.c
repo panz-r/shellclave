@@ -20145,12 +20145,14 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
   return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-/* Search launch evidence requires a local invocation certificate; the
- * surrounding pipeline's aggregate outcome is a separate fact. */
-static SHELL_NONNULL(1, 2) bool dep_launch_bindings_supported(
-    const shell_dep_cmd_t *cmd, const dep_route_state_t *state) {
-  return !state->truncated && !cmd->backgrounded &&
-         (cmd->status_search_return || dep_direct_external(cmd));
+/* A certified direct data emitter has a modeled post-setup output view.
+ * Do not turn that view into file or stdin evidence for external launch. */
+static SHELL_NONNULL(1) bool dep_builtin_output_command(
+    const shell_dep_cmd_t *cmd) {
+  return cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         shell_source_static_builtin_kind(cmd->tokens[0], cmd->token_lens[0]) ==
+             SHELL_SOURCE_BUILTIN_PRINTF;
 }
 
 static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
@@ -20260,8 +20262,13 @@ static void dep_publish_launch_bindings(
     const dep_route_state_t *state, bool files, bool stdin_routes,
     bool output_relation, uint8_t *documents) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  if (!dep_launch_bindings_supported(cmd, state))
+  if (state->truncated || cmd->backgrounded)
     return;
+  if (!cmd->status_search_return && !dep_direct_external(cmd)) {
+    if (!output_relation || !dep_builtin_output_command(cmd))
+      return;
+    files = stdin_routes = false;
+  }
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
   uint32_t comparable = 0;
@@ -20608,8 +20615,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       }
       bool input = context->capture_launch_stdin && untimed &&
                    (in_shell || child_launch);
-      bool output = context->capture_launch_output_relation && untimed &&
-                    (in_shell || child_launch);
+      bool output =
+          context->capture_launch_output_relation && untimed &&
+          (in_shell || child_launch ||
+           (scope == DEP_LAUNCH_SCOPE_CHILD && command->status_builtin_return));
       if (files || input || output)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,
