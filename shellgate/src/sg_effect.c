@@ -707,7 +707,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (output_open_kind(r->first.kind)) {
-    if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+    if ((r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
+         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS) &&
         r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
       return !r->first.path && !r->second.path &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);

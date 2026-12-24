@@ -784,7 +784,10 @@ typedef enum {
    * setup failure without proving the opens occurred. Source evaluation
    * requests capture; missing retained capture, uncertified setup, or
    * unresolved selected identity contributes UNKNOWN. A fixed exact
-   * selector names at most one possible identity within that scope. */
+   * selector names at most one possible identity within that scope.
+   * For path-free outputs, a path-free COMMAND_FILE_OPERAND second clause
+   * with JOIN_FILE includes declared command targets in this same
+   * distinct-key budget. Its attempt is counted only if invoked. */
   SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
   /* first consumes the declared file, second produces it on raw successful
    * return. Both are COMMAND_FILE_OPERAND and join is JOIN_FILE. Configure

@@ -10926,6 +10926,20 @@ static void test_mixed_file_attempt_budget(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, ": >a >./a; modify_fixture /project/a", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  /* The distinct-key policy shares the stream, but aliases count
+   * once rather than once per setup or invocation. */
+  rule.action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >a; modify_fixture ./a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a; modify_fixture b", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4829);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >a >b; modify_fixture ./b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a >b; modify_fixture c", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
   rule.join = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
