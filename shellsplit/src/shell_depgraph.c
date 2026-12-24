@@ -3655,6 +3655,17 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
   return DEP_CD_OPERAND;
 }
 
+/* An absolute logical target has no CDPATH or operand-expansion route.
+ * Keep both raw returns: the filesystem still determines success. Path is
+ * present only for DEP_CD_OPERAND, as established by cd_target. */
+static uint8_t dep_cd_logical_return(dep_cd_target_t kind,
+                                     const dep_token_t *path, bool physical) {
+  return kind == DEP_CD_OPERAND && !physical &&
+                 dep_token_static_starts_with(path, '/')
+             ? SHELL_DEP_RETURN_EITHER
+             : SHELL_DEP_RETURN_UNPROVED;
+}
+
 /* Locate the command word after leading assignments and redirections. A
  * wrapper-aware builtin classification must start here: `NAME=x command cd`
  * still changes the invoking shell's CWD, while redirect operands never do.
@@ -13574,6 +13585,12 @@ static SHELL_NONNULL(1, 2) uint8_t
     dep_static_builtin_argv_return(const dep_token_t *target,
                                    const dep_token_list_t *tokens,
                                    uint32_t command) {
+  if (dep_token_static_equals(target, "cd")) {
+    const dep_token_t *operand;
+    bool physical;
+    dep_cd_target_t kind = cd_target(tokens, command, &operand, &physical);
+    return dep_cd_logical_return(kind, operand, physical);
+  }
   if (dep_token_static_equals(target, "umask")) {
     dep_umask_mode_t mode = dep_umask_mode(tokens, command);
     if (mode.bad_operand ||
@@ -14663,8 +14680,14 @@ static SHELL_NONNULL(1) uint16_t
   if (!dep_foreground_observation(cmd) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
     return SHELL_DEP_ENV_OPAQUE;
-  if (cmd->status_builtin_return)
+  if (cmd->status_builtin_return) {
+    uint32_t i = cmd->effective_command_token;
+    if (i < cmd->token_count && cmd->tokens[i] &&
+        dep_token_static_equals(
+            &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "cd"))
+      return SHELL_DEP_ENV_OPAQUE;
     return SHELL_DEP_ENV_PRESERVE;
+  }
   if (cmd->status_search_return)
     return SHELL_DEP_ENV_EXTERNAL;
   bool child = (cmd->group_kinds & SHELL_GROUP_SUBSHELL) != 0;
@@ -35955,10 +35978,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &dynamic_command, &exec_persistent,
                                            &effective_wrapper,
                                            &current_redirects, NULL);
+    bool is_cd =
+        effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     locals->command_resume.builtin_return =
-        effective_builtin ? dep_static_builtin_argv_return(
-                                effective_builtin, tokens, effective_command)
-                          : SHELL_DEP_RETURN_UNPROVED;
+        effective_builtin && !is_cd
+            ? dep_static_builtin_argv_return(effective_builtin, tokens,
+                                             effective_command)
+            : SHELL_DEP_RETURN_UNPROVED;
     shell_test_program_t *builtin_test = NULL;
     if (effective_builtin && !dynamic_command &&
         dep_builtin_is_test(shell_source_static_builtin_kind(
@@ -35975,8 +36001,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     if (effective_builtin && dep_token_static_equals(effective_builtin, "exec"))
       exec_analysis =
           dep_analyze_exec(tokens, effective_command, exec_persistent);
-    bool is_cd =
-        effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     const dep_token_t *cd_operand = NULL;
     bool cd_physical = false;
     dep_cd_target_t cd_target_kind = DEP_CD_INVALID;
@@ -35984,6 +36008,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       cd_target_kind =
           cd_target(tokens, effective_command, &cd_operand, &cd_physical);
       range_cd_writes[si] = cd_target_kind != DEP_CD_INVALID;
+      locals->command_resume.builtin_return =
+          dep_cd_logical_return(cd_target_kind, cd_operand, cd_physical);
     }
 
     /* An enclosing isolated group owns its own mutable CWD state. Only a
@@ -46683,7 +46709,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
     return cmd->status_builtin_return ==
            dep_test_builtin_return(dep_retained_test_literal_return(cmd));
   }
-  if (dep_token_static_equals(&target, "shopt") ||
+  if (dep_token_static_equals(&target, "cd") ||
+      dep_token_static_equals(&target, "shopt") ||
       dep_token_static_equals(&target, "set") ||
       dep_token_static_equals(&target, "umask") ||
       dep_token_static_equals(&target, "ulimit") ||

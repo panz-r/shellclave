@@ -4355,6 +4355,46 @@ static void category_origin_certificates(void) {
                         "OTHER", false);
 }
 
+static void cwd_command_route(void) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  const char source[] = "cd '/project/work' && next_step";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == 2 && phases.success_count == 2 &&
+        phases.failure_count == 2);
+  uint8_t owner = flow.points[phases.invocation[0]].owner;
+  uint8_t next = flow.points[phases.invocation[1]].owner;
+  CHECK(dep.nodes[owner].cmd.status_builtin_return == SHELL_DEP_RETURN_EITHER);
+  CHECK(dep.nodes[next].cmd.cwd_known);
+  CHECK(!strcmp(dep.cwd_buf.data + dep.nodes[next].cmd.cwd_offset,
+                "/project/work"));
+  uint16_t target = phases.invocation[1];
+  shell_flow_forward_index(&flow, phases.success[0], &reached);
+  CHECK(shell_flow_point_contains(&reached, target));
+  shell_flow_forward_index(&flow, phases.failure[0], &reached);
+  CHECK(!shell_flow_point_contains(&reached, target));
+
+  const char *const unproved[] = {
+      "cd \"$directory\" && next_step",
+      "cd -P /project/work && next_step",
+      "cd workspace && next_step",
+  };
+  for (size_t j = 0; j < sizeof unproved / sizeof *unproved; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(unproved[j], strlen(unproved[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(!shell_flow_graph_build(&dep, &flow));
+  }
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -11908,6 +11948,7 @@ int main(void) {
   replacement_routes();
   compact_routes();
   command_phase_index();
+  cwd_command_route();
   lowered_scalar_history();
   lowered_scalar_history_entry();
   lowered_for_list_snapshot_origin();

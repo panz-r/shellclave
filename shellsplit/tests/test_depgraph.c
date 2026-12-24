@@ -17411,6 +17411,12 @@ TEST(validation_rejects_hidden_contradictory_builtin_owner) {
   graph.nodes[first].cmd.effective_command_token = 0;
   graph.nodes[first].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
   graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  /* Hiding the effective command also discards its derived return
+   * certificate. Keeping that certificate on an unknown owner is invalid. */
+  ASSERT(graph.nodes[first].cmd.status_builtin_return ==
+         SHELL_DEP_RETURN_EITHER);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[first].cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }

@@ -6056,8 +6056,12 @@ static void test_keyed_verification_reset(void) {
         0);
   check(gate, "verify_job A && cd /project/other && publish_job A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
-  /* A retained CWD does not certify the intervening control shape. */
   check(gate, "verify_job A && cd /project/other && publish_job /project/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/other && verify_job A && publish_job /project/other/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/other; verify_job A && publish_job /project/other/A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
   check(gate, "verify_job A && revise_job ./A && publish_job /project/A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
