@@ -14391,6 +14391,60 @@ static void test_declared_expanded_operand(void) {
   st_policy_free(shape);
 }
 
+static void test_declared_data_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("collect_items * *");
+  add_command_pattern(commands, "collect_items *");
+  add_command_pattern(commands, "collect_items * * *");
+  add_command_pattern(commands, "false");
+  st_policy_t *owner = command_policy("collect_items * *");
+  add_command_pattern(owner, "collect_items *");
+  add_command_pattern(owner, "collect_items * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("collect_items"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 7313,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA,
+                .argument_marker = "--",
+                .argument_marker_length = 2,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -- -literal --data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -- ''", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --mode -- -literal", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7313);
+  check(gate, "collect_items --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 7313);
+  check(gate, "collect_items -- \"$payload\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 7313);
+  check(gate, "false && collect_items --mode input", SG_EFFECT_NO_MATCH, 0, 0);
+  field_resolution_t fields = {.argv = "2:-x,2:-y,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  const char source[] = "collect_items -- $fields";
+  size_t size = sg_gate_evaluate_size_hint(sizeof source - 1);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH && fields.calls == 1);
+  free(buffer);
+  model.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_declared_data_argument(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -18885,6 +18939,7 @@ int main(void) {
   test_expanded_file_tree();
   test_invocation_cwd_file_tree();
   test_declared_data_argument();
+  test_declared_data_tail();
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
   test_disjoint_background_output_sets();

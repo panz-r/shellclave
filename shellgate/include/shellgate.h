@@ -532,6 +532,12 @@ typedef enum {
    * diagnostic check to inherited sinks. No claim about logging or
    * the eventual destination of that descriptor. */
   SG_EFFECT_STDERR_INHERITED_ROUTE,
+  /* Unary REQUIRE. In the admitted invocation shape, the exact marker
+   * immediately before the declared fixed logical tail must introduce
+   * all remaining fields as data. The tail has at least one field;
+   * an expansion may contribute several. The policy author certifies
+   * the marker is not an option value or a marker-shaped data field. */
+  SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA,
 } sg_effect_kind_t;
 
 typedef struct {

@@ -130,8 +130,10 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ARG_IS_DATA || literal_source_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ARGV_TAIL || declared_setting_kind(kind) ||
+  return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
+         literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+         declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          protected_parameter_kind(kind) ||
          kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
@@ -493,6 +495,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->file_prefix.length && !model->operand_prefix.length &&
            !model->no_file.length && !model->unresolved_prefix.length &&
            !model->source_spelling.length && !model->literal_fallback.length;
+  }
+  if (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA) {
+    sg_effect_operand_bytes_t marker = {c->argument_marker,
+                                        c->argument_marker_length};
+    return c->owner_policy && marker.length && valid_operand_bytes(marker) &&
+           model->argument >= 2u && plain_file_model(model);
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     sg_effect_operand_bytes_t marker = {c->argument_marker,
@@ -3668,8 +3676,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) effect_argv_scope_t frame_modeled_argv(
              : EFFECT_ARGV_INEXACT;
 }
 
-/* The predecessor, when requested, is the root role of the installed
- * workspace relation. It is returned by the same frame walk. */
+/* The predecessor, when requested, supplies the validated root role
+ * or data marker. It is returned by the same frame walk. */
 static SHELL_NONNULL(1, 2, 3, 4) bool framed_modeled_tail(
     const sg_effect_operand_model_t *model, const unsigned char *argv,
     const effect_argv_cursor_t *cursor, shell_netstring_view_t *first,
@@ -3780,12 +3788,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (shape == FACT_YES) {
     shell_netstring_view_t field, root;
     bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+    bool data_tail = clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA;
     if (framed_modeled_tail(model, argv, &cursor, &field,
-                            workspace ? &root : NULL)) {
+                            workspace || data_tail ? &root : NULL)) {
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (workspace)
         proof = workspace_tail_test(subjects->graph, &node->cmd, &root, &field,
                                     tail);
+      else if (data_tail)
+        proof = same_operand_word(
+                    root.payload, root.payload_length,
+                    (sg_effect_operand_bytes_t){clause->argument_marker,
+                                                clause->argument_marker_length})
+                    ? FACT_YES
+                    : FACT_NO;
       else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
         proof = path_tail_tree_test(subjects->graph, &node->cmd, clause->path,
                                     &field, tail, clause->path_length, false);
@@ -3859,6 +3875,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     switch (clause->kind) {
     case SG_EFFECT_COMMAND_ARGV_TAIL:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
+    case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
