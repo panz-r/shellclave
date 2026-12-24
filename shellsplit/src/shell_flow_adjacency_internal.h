@@ -2,6 +2,7 @@
 #define SHELL_FLOW_ADJACENCY_INTERNAL_H
 
 #include "shell_flow.h"
+#include "shell_status_internal.h"
 
 typedef struct {
   const uint16_t *points;
@@ -32,5 +33,18 @@ enum {
   SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE,
   SHELL_FLOW_PIPE_SETUP_EDGE_COUNT,
 };
+
+/* Scoped state entry and restore ports use one consecutive triplet. */
+enum {
+  SHELL_FLOW_SCOPE_SUCCESS_OFFSET = 1u,
+  SHELL_FLOW_SCOPE_FAILURE_OFFSET = 2u,
+};
+
+static inline uint16_t shell_flow_scope_entry_id(uint16_t restore,
+                                                 uint8_t status) {
+  return restore - (status == SHELL_STATUS_SUCCESS
+                        ? SHELL_FLOW_SCOPE_SUCCESS_OFFSET
+                        : SHELL_FLOW_SCOPE_FAILURE_OFFSET);
+}
 
 #endif

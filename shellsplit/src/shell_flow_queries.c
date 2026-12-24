@@ -236,7 +236,7 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
   memset(out->invoked, 0, sizeof out->invoked);
   memset(out->invocation_anchors, 0, sizeof out->invocation_anchors);
   memset(out->setup_status, 0, sizeof out->setup_status);
-  /* The builder emits at most one point of each kind per dependency owner. */
+  /* The builder emits at most one point per indexed phase and owner. */
   for (uint16_t i = 0; i < graph->point_count; ++i) {
     const shell_flow_point_t *point = &graph->points[i];
     uint8_t kind = point->kind;

@@ -341,6 +341,25 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       }
       if (!body)
         return false;
+      if (recipe.kind == CONTROL_SUBSHELL && shape->scoped_state) {
+        uint16_t entry = stage + setup;
+        uint16_t yes = entry + SHELL_FLOW_SCOPE_SUCCESS_OFFSET;
+        uint16_t no = entry + SHELL_FLOW_SCOPE_FAILURE_OFFSET;
+        if (setup) {
+          control_link(out, stage, entry);
+          control_link(out, stage, setup_failure);
+        }
+        control_link(out, entry, b->base[body - 1u]);
+        control_link(out, yes, success);
+        control_link(out, no, failure);
+        if (++scheduled > shape->stage_count)
+          return false;
+        control_list_job_t nested = control_job(job, body, yes, no);
+        nested.child_success = yes;
+        nested.child_failure = no;
+        work[count++] = nested;
+        continue;
+      }
       control_link(out, stage, b->base[body - 1u]);
       /* Setup precedes both branch selection and brace body execution.
        * Failure is not the successful no-arm result of a conditional. */
@@ -420,6 +439,22 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
                                                  .kind = SHELL_FLOW_PREDICATE,
                                                  .returning_status = status};
+      continue;
+    }
+    if (recipe.kind == CONTROL_SUBSHELL && shape->scoped_state) {
+      if (setup)
+        out->points[used++] = (shell_flow_point_t){
+            .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_SCOPE_ENTRY};
+      out->points[used++] =
+          (shell_flow_point_t){.owner = (uint8_t)i,
+                               .kind = SHELL_FLOW_SCOPE_RESTORE,
+                               .returning_status = SHELL_STATUS_SUCCESS};
+      out->points[used++] =
+          (shell_flow_point_t){.owner = (uint8_t)i,
+                               .kind = SHELL_FLOW_SCOPE_RESTORE,
+                               .returning_status = SHELL_STATUS_FAILURE};
       continue;
     }
     if (recipe.kind >= CONTROL_LIST) {

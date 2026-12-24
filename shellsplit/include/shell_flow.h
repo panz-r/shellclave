@@ -33,6 +33,10 @@ typedef enum {
   SHELL_FLOW_PREDICATE,
   /* A completed synchronous pipeline's continuation; owner is its head. */
   SHELL_FLOW_PIPELINE_STATUS,
+  /* An admitted isolated state scope after successful group setup, and its
+   * status-preserving returns to the parent. Neither is a command return. */
+  SHELL_FLOW_SCOPE_ENTRY,
+  SHELL_FLOW_SCOPE_RESTORE,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -41,8 +45,9 @@ typedef struct {
   uint8_t kind;  /* shell_flow_point_kind_t */
   uint8_t owner; /* Source depgraph node, or SHELL_FLOW_NO_OWNER. */
   /* Nonzero SHELL_STATUS_* mask on PREDICATE and PIPELINE_STATUS points,
-   * after the relevant status inversion. Other kinds leave it zero;
-   * raw invocation returns keep their dedicated point kinds. A common
+   * after the relevant status inversion. On SCOPE_RESTORE it selects the
+   * child result before the enclosing group inversion. Other kinds leave it
+   * zero; raw invocation returns keep their dedicated point kinds. A common
    * continuation may share one outgoing edge for both possible outcomes.
    * This is not a numeric exit code or proof that this point is reached. */
   uint8_t returning_status;
