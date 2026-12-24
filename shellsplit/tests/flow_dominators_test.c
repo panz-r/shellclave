@@ -4400,6 +4400,40 @@ static void cwd_command_route(void) {
         !strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset, paths[j]));
   }
 
+  const char *rejected[] = {
+      "cd --help && next_step",
+      "cd '' && next_step",
+      "cd /one /two && next_step",
+      "cd -Q / && next_step",
+      "builtin cd -- /one /two && next_step",
+  };
+  for (size_t j = 0; j < sizeof rejected / sizeof *rejected; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(rejected[j], strlen(rejected[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == 1 && phases.failure_count == 1 &&
+          !phases.success_count);
+    owner = flow.points[phases.invocation[0]].owner;
+    CHECK(dep.nodes[owner].cmd.status_builtin_return ==
+          SHELL_DEP_RETURN_FAILURE);
+  }
+  static const char recovery[] = "cd /one /two || next_step";
+  CHECK(shellsplit_test_dep_graph_parse(recovery, sizeof recovery - 1,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == 2);
+  owner = flow.points[phases.invocation[1]].owner;
+  CHECK(dep.nodes[owner].cmd.cwd_known);
+  CHECK(
+      !strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset, "/project"));
+
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
   const char child[] = "( [[ -n x ]]; cd /project/child ) && next_step";

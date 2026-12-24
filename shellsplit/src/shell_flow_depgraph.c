@@ -452,13 +452,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
           shell_dep_setup_fd(e->target_fd) && e->target_fd != e->source_fd)))
       continue;
-    /* A certified foreground cd already transfers CWD in the dependency
-     * model. Its retained self edge is not another status stage. */
+    /* The certified cd's path state is owned by the dependency model,
+     * even if its raw return cannot change directory. */
     if (e->type == SHELL_EDGE_CWD && e->from == e->to &&
         e->dir == SHELL_DIR_FORWARD && !e->flags &&
         from->type == SHELL_NODE_CMD && stage[e->from] == CONTROL_STAGE &&
         model->stages[e->from].kind == CONTROL_RETURN &&
-        from->cmd.status_builtin_return == SHELL_DEP_RETURN_EITHER)
+        from->cmd.status_builtin_return)
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))

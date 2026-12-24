@@ -3684,6 +3684,25 @@ static uint8_t dep_cd_logical_return(dep_cd_target_t kind,
              : SHELL_DEP_RETURN_UNPROVED;
 }
 
+/* Only literal invalid argv certifies a raw rejection here. The CWD
+ * parser also identifies some invalid expansion-dependent forms, which
+ * cannot independently certify a returning flow stage. */
+static SHELL_NONNULL(1) uint8_t
+    dep_cd_return(const dep_token_list_t *tokens, uint32_t command,
+                  dep_cd_target_t kind, const dep_token_t *path,
+                  bool physical) {
+  if (kind != DEP_CD_INVALID)
+    return dep_cd_logical_return(kind, path, physical);
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (shell_source_argument_has_dynamic_syntax(word->start, word->len))
+      return SHELL_DEP_RETURN_UNPROVED;
+  }
+  return SHELL_DEP_RETURN_FAILURE;
+}
+
 /* Locate the command word after leading assignments and redirections. A
  * wrapper-aware builtin classification must start here: `NAME=x command cd`
  * still changes the invoking shell's CWD, while redirect operands never do.
@@ -13607,7 +13626,7 @@ static SHELL_NONNULL(1, 2) uint8_t
     const dep_token_t *operand;
     bool physical;
     dep_cd_target_t kind = cd_target(tokens, command, &operand, &physical);
-    return dep_cd_logical_return(kind, operand, physical);
+    return dep_cd_return(tokens, command, kind, operand, physical);
   }
   if (dep_token_static_equals(target, "umask")) {
     dep_umask_mode_t mode = dep_umask_mode(tokens, command);
@@ -14700,7 +14719,8 @@ static SHELL_NONNULL(1) uint16_t
     return SHELL_DEP_ENV_OPAQUE;
   if (cmd->status_builtin_return) {
     uint32_t i = cmd->effective_command_token;
-    if (i < cmd->token_count && cmd->tokens[i] &&
+    if (cmd->status_builtin_return != SHELL_DEP_RETURN_FAILURE &&
+        i < cmd->token_count && cmd->tokens[i] &&
         dep_token_static_equals(
             &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "cd"))
       return SHELL_DEP_ENV_CWD;
@@ -36026,8 +36046,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       cd_target_kind =
           cd_target(tokens, effective_command, &cd_operand, &cd_physical);
       range_cd_writes[si] = cd_target_kind != DEP_CD_INVALID;
-      locals->command_resume.builtin_return =
-          dep_cd_logical_return(cd_target_kind, cd_operand, cd_physical);
+      locals->command_resume.builtin_return = dep_cd_return(
+          tokens, effective_command, cd_target_kind, cd_operand, cd_physical);
     }
 
     /* An enclosing isolated group owns its own mutable CWD state. Only a
