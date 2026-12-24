@@ -426,6 +426,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
+  if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
+    return false;
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
            !model->operand_prefix.length && !model->no_file.length &&
@@ -500,7 +502,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   }
   if (c->kind == SG_EFFECT_COMMAND_KEY)
     return c->owner_policy && !c->path && !c->path_length &&
-           !model->no_file.length;
+           (model->strip_key_suffix == (model->key_suffix.length != 0));
   if (destination_kind(c->kind))
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
@@ -922,6 +924,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
   return a == b ||
          (a->shape_policy == b->shape_policy && a->argument == b->argument &&
           a->from_end == b->from_end &&
+          a->strip_key_suffix == b->strip_key_suffix &&
           equal_operand_bytes(a->command, b->command) &&
           equal_operand_bytes(a->file_prefix, b->file_prefix) &&
           equal_operand_bytes(a->no_file, b->no_file) &&
@@ -4831,6 +4834,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   if (!modeled_operand_bytes(model, storage->data, &selection, &key->length))
     return FACT_UNKNOWN;
   key->data = storage->data + model->operand_prefix.length;
+  const sg_effect_operand_bytes_t suffix = model->key_suffix;
+  if (suffix.length) {
+    if (key->length <= suffix.length ||
+        memcmp(key->data + key->length - suffix.length, suffix.data,
+               suffix.length))
+      return FACT_UNKNOWN;
+    key->length -= suffix.length;
+  }
   if (slot)
     *slot = selection.slot;
   return FACT_YES;

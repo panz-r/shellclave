@@ -539,9 +539,11 @@ typedef struct {
  * shape. A matching unresolved_prefix leaves the interpretation unknown (e.g.
  * ambiguous option spellings); it is tested before extraction. For a
  * destination, use operand_prefix, leave no_file empty, and treat a missing or
- * different prefix as an unproved destination. Retry keys likewise use
- * operand_prefix with no_file empty. Absent, empty, opaque or out-of-bound
- * keys do not prove that the selected attempt is unique.
+ * different prefix as an unproved destination. COMMAND_KEY uses
+ * operand_prefix and may also strip key_suffix from the same operand
+ * when strip_key_suffix is set. Both boundaries must match without
+ * overlap and leave a nonempty key.
+ * An unproved key cannot establish uniqueness, order, or equality.
  *
  * All byte spans are copied at installation, at most
  * SG_EFFECT_MAX_OPERAND_TEXT bytes each, with no embedded NUL. Empty
@@ -569,6 +571,7 @@ typedef struct {
   union {
     sg_effect_operand_bytes_t no_file;
     sg_effect_operand_bytes_t rejecting_marker;
+    sg_effect_operand_bytes_t key_suffix; /* COMMAND_KEY only. */
   };
   union {
     sg_effect_operand_bytes_t unresolved_prefix;
@@ -578,6 +581,7 @@ typedef struct {
   };
   uint32_t argument;
   bool from_end;
+  bool strip_key_suffix; /* COMMAND_KEY only; requires nonempty key_suffix. */
 } sg_effect_operand_model_t;
 
 typedef enum {

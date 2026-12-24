@@ -5826,6 +5826,28 @@ static void test_prior_command_key(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "verify_job A && probe >out && publish_job A", SG_EFFECT_NO_MATCH,
         0, 0);
+  sg_effect_operand_model_t signed_key = {
+      .shape_policy = verifier,
+      .command = OPERAND_TEXT("verify_job"),
+      .argument = 1,
+      .key_suffix = OPERAND_TEXT(".sig"),
+      .strip_key_suffix = true,
+  };
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_KEY,
+                                     .owner_policy = verifier,
+                                     .operand_model = &signed_key};
+  rule.first.operand_model = &consume;
+  consume.argument = 1;
+  consume.from_end = false;
+  consume.operand_prefix = (sg_effect_operand_bytes_t){0};
+  consume.unresolved_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job report.sig && publish_job report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "verify_job report && publish_job report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job other.sig && publish_job report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
@@ -15259,6 +15281,23 @@ static void test_declared_lock_update_key(void) {
   check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4860);
 
+  char ending[] = ".lock";
+  lock.key_suffix = (sg_effect_operand_bytes_t){ending, sizeof ending - 1};
+  lock.strip_key_suffix = true;
+  update.argument = 0;
+  update.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("--key=");
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  ending[0] = '_';
+  check(gate, "guard_fixture --lock=alpha.lock update_fixture --key=alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha.lock.lock update_fixture --key=alpha",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4860);
+  check(gate, "guard_fixture --lock=alpha_lock update_fixture --key=alpha",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4860);
+  check(gate, "guard_fixture --lock=.lock update_fixture --key=lock",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4860);
+  check(gate, "guard_fixture --lock='a b.lock' inspect_fixture '--key=a b'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4861);
   sg_gate_free(gate);
   st_policy_free(updater);
   st_policy_free(shape);
