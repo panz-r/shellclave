@@ -7334,7 +7334,43 @@ static void expect_isolated_output_relation(const char *source, bool capture,
     CHECK(owner->launch_files[i] == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
 }
 
+static void wrapped_builtin_outputs(void) {
+  static const struct {
+    const char *source;
+    uint8_t relation;
+  } cases[] = {
+      {"( builtin printf '%s' row ) >data 2>&1",
+       SHELL_DEP_LAUNCH_OUTPUT_SHARED},
+      {"( command -- echo row ) >data 2>diag",
+       SHELL_DEP_LAUNCH_OUTPUT_SEPARATE},
+      {"( command printf -v target '%s' row ) >data 2>&1", 0},
+  };
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = limits.capture_launch_stdin =
+      limits.capture_launch_output_relation = true;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          &limits, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned commands = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      if (graph.nodes[i].type != SHELL_NODE_CMD)
+        continue;
+      const shell_dep_cmd_t *cmd = &graph.nodes[i].cmd;
+      CHECK(cmd->launch_output_relation == cases[t].relation);
+      CHECK(!cmd->launch_stdin_routes);
+      for (unsigned j = 0; j < SHELL_DEP_LAUNCH_FD_COUNT; ++j)
+        CHECK(cmd->launch_files[j] == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+      ++commands;
+    }
+    CHECK(commands == 1);
+  }
+}
+
 static void searched_launch_bindings(void) {
+  wrapped_builtin_outputs();
   expect_isolated_output_relation("( command -- worker ) >data 2>diag", false,
                                   0);
   expect_isolated_output_relation("( command -- worker ) >data 2>&1", true,

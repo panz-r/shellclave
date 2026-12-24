@@ -20148,17 +20148,19 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
   return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-/* A certified direct data emitter has a modeled post-setup output view.
+/* A certified data emitter has a modeled post-setup output view.
+ * The resolved builtin target is already an in-range retained argv word.
  * Do not turn that view into file or stdin evidence for external launch. */
 static SHELL_NONNULL(1) bool dep_builtin_output_command(
     const shell_dep_cmd_t *cmd) {
-  return cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
-         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         (shell_source_static_builtin_kind(cmd->tokens[0],
-                                           cmd->token_lens[0]) ==
-              SHELL_SOURCE_BUILTIN_PRINTF ||
-          shell_source_word_static_equals(cmd->tokens[0], cmd->token_lens[0],
-                                          "echo"));
+  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER)
+    return false;
+  uint32_t target = cmd->effective_command_token;
+  const char *word = cmd->tokens[target];
+  uint32_t length = cmd->token_lens[target];
+  return shell_source_static_builtin_kind(word, length) ==
+             SHELL_SOURCE_BUILTIN_PRINTF ||
+         shell_source_word_static_equals(word, length, "echo");
 }
 
 static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
@@ -53895,7 +53897,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             !n->cmd.token_count || !n->cmd.effective_command_known ||
             n->cmd.backgrounded ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-            unsupported_wrapped_launch)))
+            (unsupported_wrapped_launch &&
+             (n->cmd.effective_command_token >= n->cmd.token_count ||
+              !n->cmd.tokens[n->cmd.effective_command_token] ||
+              !dep_builtin_output_command(&n->cmd))))))
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
       if (n->cmd.status_background_path_opens &&
