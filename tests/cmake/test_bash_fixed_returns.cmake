@@ -738,3 +738,25 @@ test "$(umask)" = "$mask" || exit 124
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash report reports failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+type -P || exit 131
+builtin type --type || exit 132
+type -- || exit 133
+hash -p /dev/null shellclave_reference_fixture || exit 134
+before=$(hash -t shellclave_reference_fixture)
+hash -l >/dev/null || exit 135
+test "$(hash -t -- shellclave_reference_fixture)" = "$before" || exit 136
+hash -t shellclave_reference_missing 2>/dev/null && exit 137
+test "$(hash -t shellclave_reference_fixture)" = "$before" || exit 138
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash lookup reports failed (${status}): ${diagnostic}")
+endif()

@@ -8519,6 +8519,10 @@ static void test_umask_policy(void) {
   check(gate, "( umask 077; pwd -L; times; create )", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( umask 022; pwd -L; times; create )", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4791);
+  check(gate, "( umask 077; hash -t tool; type -P; create )",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( umask 022; hash -l; type -t; create )", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4791);
   check(gate, "( umask 077; builtin umask -S; create )", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "( umask 022; builtin umask -S; create )", SG_EFFECT_MATCH,
