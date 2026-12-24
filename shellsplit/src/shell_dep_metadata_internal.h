@@ -162,13 +162,18 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
          limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN;
 }
 
-/* Model state only in the child that owns the setter. Scope ports are
- * shared by the umask and resource projections. */
+static inline uint16_t shell_dep_env_operation(uint16_t effect) {
+  return effect & ~SHELL_DEP_ENV_NAME_BITS;
+}
+
+/* Model state only in the child that owns the setter. The analysis
+ * domains share the same scope ports. */
 static inline SHELL_NONNULL(1) bool shell_dep_child_state_transfer(
     const shell_dep_cmd_t *cmd) {
   return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
          (cmd->status_umask >= SHELL_DEP_UMASK_TRANSFER ||
-          shell_dep_soft_limit_exact(cmd->status_soft_limit));
+          shell_dep_soft_limit_exact(cmd->status_soft_limit) ||
+          shell_dep_env_operation(cmd->status_env));
 }
 
 /* A certified head participates in a status list; the remaining members

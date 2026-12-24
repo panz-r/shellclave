@@ -14380,14 +14380,17 @@ static SHELL_NONNULL(1) uint16_t
     return SHELL_DEP_ENV_PRESERVE;
   if (cmd->status_search_return)
     return SHELL_DEP_ENV_EXTERNAL;
-  if (!dep_foreground_transfer(cmd))
+  bool child = (cmd->group_kinds & SHELL_GROUP_SUBSHELL) != 0;
+  if (child ? (!dep_scoped_builtin_shape(cmd) || cmd->has_redirections ||
+               cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+            : !dep_foreground_transfer(cmd))
     return SHELL_DEP_ENV_OPAQUE;
   uint32_t head = cmd->effective_command_token;
   if (!dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS || head >= cmd->token_count ||
       !cmd->tokens[head] || !cmd->token_lens[head])
     return SHELL_DEP_ENV_OPAQUE;
-  if (dep_direct_external(cmd))
+  if (!child && dep_direct_external(cmd))
     return SHELL_DEP_ENV_EXTERNAL;
 
   /* Only these reached Bash builtins can establish a scalar transfer.
@@ -14397,6 +14400,10 @@ static SHELL_NONNULL(1) uint16_t
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
   uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
+  if (child)
+    return export_target && remaining == 2
+               ? dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT)
+               : SHELL_DEP_ENV_OPAQUE;
   if (remaining >= 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
     const dep_token_t option = {cmd->tokens[head + 1u],
                                 cmd->token_lens[head + 1u]};
@@ -37299,12 +37306,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           }
         }
       }
-      if (limits->capture_launch_env && !depth &&
+      if (limits->capture_launch_env && !depth && !in_pipeline &&
           (!cwd_isolated ||
            (isolated_list && (node->cmd.status_builtin_return ||
-                              node->cmd.status_search_return))) &&
-          execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
-          execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE)
+                              node->cmd.status_search_return)) ||
+           (exec_analysis.kind == DEP_EXEC_NONE &&
+            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
+                                      expansion_outcomes))))
         node->cmd.status_env = dep_environment_stage(&node->cmd);
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") && !depth &&

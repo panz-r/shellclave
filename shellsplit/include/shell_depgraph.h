@@ -449,7 +449,7 @@ typedef struct {
   bool capture_launch_stdin;
   /* Retain output FILE opens even when their byte use also has an edge. */
   bool capture_output_opens;
-  /* Retain bounded current-shell export and external launch certificates. */
+  /* Retain bounded scoped export and external launch certificates. */
   bool capture_launch_env;
   /* Retain the fd-1/fd-2 relation from the same post-setup route journal. */
   bool capture_launch_output_relation;
@@ -834,9 +834,9 @@ typedef struct {
    * Commandless pipeline redirects to fd 0 are not certified: Bash may detach
    * setup from the pipeline member’s status. */
   bool status_redirect_only;
-  /* Static invocation environment certificate. A name-changing opcode
-   * includes the length of the identifier prefix on its retained operand.
-   * Isolated, imported and lowered commands do not export this fact. */
+  /* Static invocation environment certificate. A single-operand mutation
+   * retains the identifier length. A child mutation is local to that
+   * synchronous scope; only a raw successful return proves the update. */
   uint16_t status_env;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */

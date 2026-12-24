@@ -1107,7 +1107,15 @@ static inline uint8_t flow_env_after(const shell_flow_point_t *point,
 static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
     uint8_t *incoming, flow_scheduled_work_t *work) {
-  uint8_t after = flow_env_after(&graph->points[at], actions, incoming[at]);
+  const shell_flow_point_t *point = &graph->points[at];
+  uint8_t after =
+      point->kind == SHELL_FLOW_SCOPE_RESTORE
+          ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
+          : flow_env_after(point, actions, incoming[at]);
+  if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
+    flow_scope_requeue(work, at,
+                       incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET] != 0,
+                       incoming[at + SHELL_FLOW_SCOPE_FAILURE_OFFSET] != 0);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t i = 0; i < next.count; ++i) {
     uint16_t to = next.points[i];
@@ -1170,13 +1178,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
      * bounded child shell transfers an export change into the parent. */
     if (shell_dep_pipeline_invocation(cmd) ||
         shell_dep_child_exit(cmd->status_shell_exit) ||
-        shell_dep_child_state_transfer(cmd))
+        (shell_dep_child_state_transfer(cmd) &&
+         !shell_dep_env_operation(effect)))
       continue;
     if (!effect) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;
     }
-    uint16_t operation = effect & ~SHELL_DEP_ENV_NAME_BITS;
+    uint16_t operation = shell_dep_env_operation(effect);
     if (!operation)
       continue;
     uint32_t operand =
