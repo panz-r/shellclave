@@ -191,10 +191,15 @@ static bool soft_limit_kind(sg_effect_kind_t kind) {
   return soft_limit_resource(kind) != SHELL_FLOW_SOFT_LIMIT_COUNT;
 }
 
+static bool executable_path_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE;
+}
+
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE || soft_limit_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE || cwd_kind(kind);
+         executable_path_kind(kind) || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -481,7 +486,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
-  if (c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE)
+  if (executable_path_kind(c->kind))
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
   if (soft_limit_kind(c->kind))
@@ -663,8 +668,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-      soft_limit_kind(r->second.kind) ||
-      r->second.kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
+      soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
     return false;
   if (umask_kind(r->first.kind))
@@ -678,8 +682,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-      soft_limit_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
+      soft_limit_kind(r->first.kind) || executable_path_kind(r->first.kind) ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -1984,8 +1987,15 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!decode_arg(cmd, cmd->effective_command_token, word, sizeof(word),
                   &length, NULL))
     return FACT_UNKNOWN;
-  if (!length || word[0] != '/')
+  if (!length)
     return FACT_NO;
+  if (word[0] != '/') {
+    if (clause->kind != SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE ||
+        !memchr(word, '/', length))
+      return FACT_NO;
+    if (!cmd->cwd_known || !cmd->cwd_absolute)
+      return FACT_UNKNOWN;
+  }
   shell_dep_doc_t request = operand_file_document(cmd, word, (uint32_t)length);
   char path[SG_EFFECT_MAX_PATH + 1u];
   shell_dep_file_identity_t identity;
@@ -2008,7 +2018,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                 c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT
                                     ? SHELL_DEP_LAUNCH_STDIN_EXPLICIT
                                     : (uint8_t)c->allowed_stdin_routes);
-  if (c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE)
+  if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;

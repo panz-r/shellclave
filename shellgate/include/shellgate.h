@@ -461,6 +461,11 @@ typedef enum {
    * With the diagnostic pipe join, the shape declares the whole suffix
    * relevant to diagnostics. The same bounded scalar copy proof applies. */
   SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER,
+  /* Like EXECUTABLE_REQUEST_IN_TREE, also accept an explicit relative
+   * pathname (which must contain '/') against a proved absolute invocation
+   * CWD. A bare PATH search, parent components, unknown CWD or an unresolved
+   * effective command cannot establish lexical containment. */
+  SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

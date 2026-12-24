@@ -16667,6 +16667,53 @@ static void test_approved_executable_request(void) {
   st_policy_free(owner);
 }
 
+static void test_explicit_relative_executable_request(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("./worker");
+  const char *selected[] = {"./toolchain/worker",
+                            "./toolchain/nested/worker",
+                            "./toolchain/alias/../worker",
+                            "./toolchain/worker/",
+                            "/project/toolchain",
+                            "worker",
+                            "command *",
+                            "command -v *",
+                            "builtin *",
+                            "exec *"};
+  for (size_t i = 0; i < sizeof selected / sizeof *selected; ++i)
+    add_command_pattern(owner, selected[i]);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 4913,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE,
+                .path = "/project/toolchain",
+                .path_length = sizeof("/project/toolchain") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "./toolchain/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command ./toolchain/nested/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec ./toolchain/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PATH=/toolchain/bin worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4913);
+  check(gate, "./toolchain/worker/", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4913);
+  check(gate, "./toolchain/alias/../worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4913);
+  check(gate, "command -v ./worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4913);
+  check(gate, "builtin printf", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4913);
+  check(gate, "./worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4913);
+  check(gate, "cd /project/toolchain && ./worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/toolchain; ./worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4913);
+  check(gate, "/project/toolchain", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4913);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_source_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -17858,6 +17905,7 @@ int main(void) {
   test_retained_slice_tail_view();
   test_dynamic_for_list_origin();
   test_approved_executable_request();
+  test_explicit_relative_executable_request();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
   test_declared_verification_setting_fallback();
