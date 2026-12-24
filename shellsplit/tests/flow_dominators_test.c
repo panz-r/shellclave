@@ -6900,7 +6900,69 @@ static void expect_search_launch(const char *source, uint8_t stdin_routes,
         !memcmp(node->doc.path, path, node->doc.path_len));
 }
 
+static void expect_isolated_aux_state(const char *source, bool capture,
+                                      uint16_t expected) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = capture;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  const shell_dep_cmd_t *owner = searched_worker(&graph);
+  CHECK(!owner->launch_stdin_routes);
+  if (expected == SHELL_DEP_LAUNCH_FILE_UNKNOWN ||
+      expected == SHELL_DEP_LAUNCH_FILE_NONE) {
+    CHECK(owner->launch_files[0] == expected);
+    return;
+  }
+  uint16_t file = owner->launch_files[0];
+  CHECK(file > 0 && file <= graph.node_count);
+  const shell_dep_node_t *node = &graph.nodes[file - 1u];
+  CHECK(node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE);
+  CHECK(node->doc.path_len == 5 && !memcmp(node->doc.path, "input", 5));
+}
+
 static void searched_launch_bindings(void) {
+  expect_isolated_aux_state("( exec 3<input; command worker )", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("probe | ( command worker 3<input )", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( command worker 3<input ) &", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( exit 0; command worker 3<input )", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( [[ -n yes ]] | command worker 3<input )", true,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( command worker ) 3<input", false,
+                            SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  expect_isolated_aux_state("( command worker ) 3<input", true, 1);
+
+  expect_search_launch("( command worker ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("( command worker 3<input )",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("( command worker ) <params 9<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
+  expect_search_launch("( command worker 9<inner ) <params 9<outer",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 9, "inner");
+  expect_search_launch("( command worker <inner ) <params 3<outer",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, "outer");
+  expect_search_launch("( ( command -p worker ) ) 5<input",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 5, "input");
+  expect_search_launch("( { builtin command -- worker; } ) 7>trace",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 7, "trace");
+  expect_search_launch("( command worker ) 8<>input",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 8, "input");
+  expect_search_launch("( command worker ) 8>trace 9>&8-",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 9, "trace");
+  expect_search_launch("( command worker ) 8>trace 9>&8-",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 8, NULL);
+  expect_search_launch("( command worker 3<input 3<&- ) <params",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, NULL);
+  expect_search_launch("( if [[ -n yes ]]; then command worker; fi ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
+  expect_search_launch("( case x in x) command worker;; esac ) 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_INHERITED, 3, "input");
   expect_search_launch("command -- worker <params 9<input",
                        SHELL_DEP_LAUNCH_STDIN_FILE, 9, "input");
   expect_search_launch("command worker", SHELL_DEP_LAUNCH_STDIN_INHERITED, 0,

@@ -52,6 +52,9 @@ check_stdin("child/parent" [=[{ ( "$BASH" -p -c 'IFS= read -r line; printf %s "$
     IFS= read -r line
     printf '/%s' "$line"
   } <<<parent]=])
+check_stdin("outer" [=[( ( "$BASH" -p -c 'IFS= read -r line <&3; printf %s "$line"' ) ) 3<<<outer]=])
+check_stdin("inner" [=[( "$BASH" -p -c 'IFS= read -r line <&3; printf %s "$line"' 3<<<inner ) 3<<<outer]=])
+check_stdin("moved/closed" [=[( "$BASH" -p -c 'IFS= read -r line <&9; printf %s "$line"; if ! { : <&8; } 2>/dev/null; then printf /closed; fi' ) 8<<<moved 9<&8-]=])
 check_stdin("first/second" [=[command -- "$BASH" -p -c '
   IFS= read -r first
   IFS= read -r second <&8

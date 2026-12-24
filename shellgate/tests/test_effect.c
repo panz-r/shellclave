@@ -5145,6 +5145,14 @@ static void test_aux_fd_handoff(void) {
     CHECK(!(edge->type == SHELL_EDGE_READ && edge->to == handoff.first_owner &&
             edge->target_fd == 3));
   }
+  check_with_limits(gate, "( inspect ) 3<fixture", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 127);
+  check_with_limits(gate, "( inspect 3<other ) 3<fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( inspect 3<fixture 3<&- )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( other ) 3<fixture; inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "exec 3<fixture && exec 3<&- && inspect", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "exec 3<other && inspect", &limits,
@@ -5249,10 +5257,8 @@ static void test_aux_fd_handoff(void) {
   static const char *uncertain[] = {
       "if other; then exec 3<fixture; else exec 3<other; fi; inspect",
       "case \"$mode\" in a) exec 3<fixture;; *) exec 3<other;; esac; inspect",
-      "exec 3<fixture && (case a in a) inspect;; esac)",
       "exec 3<fixture && case a in a) inspect;; esac | other",
       "exec 3<fixture && case a in a) inspect;; esac &",
-      "exec 3<fixture && ( { inspect; }; )",
       "exec 3<fixture && { inspect; } | other",
       "exec 3<fixture && { inspect | other; }",
       "exec 3<fixture && { other | inspect; }",
@@ -5262,6 +5268,11 @@ static void test_aux_fd_handoff(void) {
   for (size_t i = 0; i < sizeof uncertain / sizeof *uncertain; ++i)
     check_with_limits(gate, uncertain[i], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 127);
+
+  check_with_limits(gate, "exec 3<fixture && (case a in a) inspect;; esac)",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
+  check_with_limits(gate, "exec 3<fixture && ( { inspect; }; )", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
 
   /* The ordinary borrowed graph has no requested launch evidence. */
   CHECK(shell_dep_graph_parse("inspect", sizeof("inspect") - 1, "/project",

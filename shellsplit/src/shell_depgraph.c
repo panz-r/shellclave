@@ -3893,7 +3893,7 @@ static int32_t dep_range_group(const shell_pipeline_index_t *index,
 enum {
   DEP_LAUNCH_SCOPE_NONE,
   DEP_LAUNCH_SCOPE_PARENT,
-  DEP_LAUNCH_SCOPE_CHILD_STDIN,
+  DEP_LAUNCH_SCOPE_CHILD,
 };
 
 typedef struct {
@@ -15667,7 +15667,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
 }
 
 /* Project launch scope in parent-first order after the status census.
- * Synchronous isolated bodies can expose input without introducing their
+ * Synchronous isolated bodies can expose launch bindings without introducing
  * local descriptor transitions into the parent's launch proof. */
 static SHELL_NONNULL(1, 2, 3) void dep_launch_list_scopes(
     const shell_dep_graph_t *graph, const dep_parse_context_t *context,
@@ -15690,10 +15690,11 @@ static SHELL_NONNULL(1, 2, 3) void dep_launch_list_scopes(
       continue;
     }
     uint32_t owner = context->group_node[i];
-    if (context->capture_launch_stdin && owner != UINT32_MAX &&
+    if ((context->capture_launch_stdin || context->capture_launch_fds) &&
+        owner != UINT32_MAX &&
         (graph->nodes[owner].group.status_stage_count ||
          graph->nodes[owner].group.status_case_empty))
-      exec->launch_scope = DEP_LAUNCH_SCOPE_CHILD_STDIN;
+      exec->launch_scope = DEP_LAUNCH_SCOPE_CHILD;
   }
 }
 
@@ -20325,15 +20326,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                           ? DEP_LAUNCH_SCOPE_PARENT
                           : group_exec[control_group].launch_scope;
       bool in_shell = scope == DEP_LAUNCH_SCOPE_PARENT;
+      bool child_launch =
+          scope == DEP_LAUNCH_SCOPE_CHILD && command->status_search_return;
       bool untimed = command->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
       bool files = context->capture_launch_fds &&
                    (control_group < 0 ||
-                    (in_shell && untimed &&
+                    ((in_shell || child_launch) && untimed &&
                      pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
                      pipeline->range_successor[range] != SHELL_TYPE_PIPELINE));
       bool input = context->capture_launch_stdin && untimed &&
-                   (in_shell || (scope == DEP_LAUNCH_SCOPE_CHILD_STDIN &&
-                                 command->status_search_return));
+                   (in_shell || child_launch);
       bool output =
           context->capture_launch_output_relation && in_shell && untimed;
       if (files || input || output)
