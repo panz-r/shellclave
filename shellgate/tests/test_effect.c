@@ -7591,6 +7591,10 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( type -t verify && deploy )", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
+  check(gate, "( verify a && { help -d verify; deploy; } )", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "( help -d verify && deploy )", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
   check(gate, "( verify b ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( verify a && exit 0 ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ( verify a ) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,

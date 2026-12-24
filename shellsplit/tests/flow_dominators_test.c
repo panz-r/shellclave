@@ -5978,6 +5978,16 @@ static void printed_option_routes(void) {
   literal_builtin_route("help", "help -- -all", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   unproved_builtin_report("help \"$topic\"");
+  literal_builtin_route("help", "[[ -n ready ]] | help -d true",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("help", "help true | [[ -z ready ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
+  literal_builtin_route("help", "( help -s true; exit )",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("help", "command -- help -s true >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("help", "builtin help -d true", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
   literal_builtin_route("help", "help true -s", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   literal_builtin_route("help", "help -- -s", SHELL_DEP_RETURN_EITHER, 1, 0,

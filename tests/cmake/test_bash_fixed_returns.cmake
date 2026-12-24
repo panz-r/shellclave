@@ -808,3 +808,22 @@ test "$PWD" = "$before" || exit 155
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash dirs reports failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+help -d true >/dev/null || exit 161
+command -- help -s -- true >/dev/null || exit 162
+( builtin help -d shellclave_reference_missing 2>/dev/null; exit )
+[[ $? == 1 ]] || exit 163
+( help -s true 2>/dev/null <''; exit )
+[[ $? == 1 ]] || exit 164
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash help reports failed (${status}): ${diagnostic}")
+endif()
