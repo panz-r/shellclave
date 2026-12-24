@@ -811,9 +811,10 @@ typedef enum {
    * requests capture; missing retained capture, uncertified setup, or
    * unresolved selected identity contributes UNKNOWN. A fixed exact
    * selector names at most one possible identity within that scope.
-   * For path-free outputs, a path-free COMMAND_FILE_OPERAND second clause
-   * with JOIN_FILE includes declared command targets in this same
-   * distinct-key budget. Its attempt is counted only if invoked. */
+   * A path-free COMMAND_FILE_OPERAND second clause with JOIN_FILE
+   * includes declared command targets in the first clause's exact, tree,
+   * outside-tree or unrestricted lexical scope. Its attempt is counted
+   * only if invoked. */
   SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
   /* first consumes the declared file, second produces it on raw successful
    * return. Both are COMMAND_FILE_OPERAND and join is JOIN_FILE. Configure
@@ -950,9 +951,10 @@ typedef enum {
    * output capture or a possible open without modeled setup is UNKNOWN.
    * Source evaluation requests capture. This bounds modeled attempts,
    * not runtime open success or actual file identity.
-   * For path-free OUTPUT_OPEN[_NONAPPEND], an optional path-free
-   * COMMAND_FILE_OPERAND second clause with JOIN_FILE includes declared
-   * command attempts in the same bound, grouped by the lexical path.
+   * For OUTPUT_OPEN[_NONAPPEND], an optional path-free COMMAND_FILE_OPERAND
+   * second clause with JOIN_FILE includes declared command attempts in
+   * the open selector's lexical scope, grouped by that same path. A
+   * possible command match with an unknown multi-path key cannot pass.
    * A setup and its later selected invocation are separate attempts;
    * a failed setup does not count an invocation that it prevented. */
   SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,

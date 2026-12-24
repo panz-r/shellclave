@@ -733,8 +733,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
          r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS) &&
         r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
-      return !r->first.path && !r->second.path &&
-             r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
+      return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+             valid_clause(&r->second);
     if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -6564,10 +6564,32 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         return error;
       if (match == FACT_NO)
         continue;
-      uint8_t label =
-          flow && match == FACT_YES
-              ? classified_file_target(graph, doc, &stream->keys, true)
-              : 0;
+      effect_file_key_t key;
+      if (match == FACT_YES) {
+        key.length = FILE_KEY_UNREAD;
+        resolve_file_key(graph, doc, &key);
+      } else {
+        key.length = FILE_KEY_UNKNOWN;
+        key.has_parent_component = false;
+      }
+      fact_truth_t scope =
+          clause->path ? test_file_identity(key.bytes, key.length,
+                                            key.has_parent_component, clause)
+                       : FACT_YES;
+      if (scope == FACT_NO)
+        continue;
+      uint8_t label = 0;
+      if (flow && exact) {
+        /* Unknown occurrences can compete for the single selected key.
+         * Charge this possibility without asserting their actual path. */
+        if (!fixed_label)
+          fixed_label = route_key_label(&stream->keys, clause->path,
+                                        (uint16_t)clause->path_length);
+        label = fixed_label;
+      } else if (flow && scope == FACT_YES && match == FACT_YES &&
+                 key.length != FILE_KEY_UNKNOWN) {
+        label = route_key_label(&stream->keys, key.bytes, (uint16_t)key.length);
+      }
       if (!label || label == UINT8_MAX) {
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK;

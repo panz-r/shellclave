@@ -11000,6 +11000,38 @@ static void test_mixed_file_attempt_budget(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, ": >a >b; modify_fixture c", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  /* The first clause scopes both kinds of attempt. A separate command
+   * outside that scope must neither spend the bound nor be rekeyed. */
+  rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  rule.max_attempts = 1;
+  rule.first.path = "/project/a";
+  rule.first.path_length = sizeof("/project/a") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >a; modify_fixture ./a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, ": >a; modify_fixture b; modify_fixture b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a; modify_fixture \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(gate, "modify_fixture \"$target\"", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/stage";
+  rule.first.path_length = sizeof("/project/stage") - 1;
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >stage/a; modify_fixture stage/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  check_with_limits(
+      gate, ": >stage/a; modify_fixture stage2/a; modify_fixture stage2/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "modify_fixture \"$target\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ": >stage/a; modify_fixture stage/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >stage2/a; modify_fixture stage2/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4829);
   rule.join = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
