@@ -118,6 +118,8 @@ check_return(0 TRUE [==[umask 0077; ( umask 0000; exit 0 ) <missing || [[ $(umas
 check_return(0 FALSE [==[umask 0007; ( builtin umask g=o; [[ $(umask) == 0077 ]] ) && [[ $(umask) == 0007 ]]]==])
 check_return(0 TRUE [==[umask 0077; ( command -p umask 0000 <missing || [[ $(umask) == 0077 ]] ) && [[ $(umask) == 0077 ]]]==])
 check_return(0 FALSE [==[umask 0022; ( command -- umask go= <present && [[ $(umask) == 0077 ]] ) && [[ $(umask) == 0022 ]]]==])
+check_return(0 FALSE [==[before=$(ulimit -S -c); ( ulimit -S -c 0 && [[ $(ulimit -S -c) == 0 ]] ) && [[ $(ulimit -S -c) == "$before" ]]]==])
+check_return(0 FALSE [==[before=$(ulimit -S -f); ( ( ulimit -S -f 0 && exit 7 ) || [[ $(ulimit -S -f) == "$before" ]] ) && [[ $(ulimit -S -f) == "$before" ]]]==])
 check_return(0 FALSE "true --help")
 check_return(1 FALSE "false --help")
 check_return(0 FALSE ": -n ordinary text")

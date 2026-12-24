@@ -8207,11 +8207,50 @@ static void expect_scoped_limit(const char *source,
   CHECK(found == 1);
 }
 
+static void scoped_limit_uses_shared_scope_ports(void) {
+  const char source[] = "( true ); ( ulimit -S -c 0 && worker ); ( true )";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t cfg;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &cfg));
+  unsigned enters = 0, restores = 0;
+  for (uint16_t i = 0; i < cfg.point_count; ++i) {
+    enters += cfg.points[i].kind == SHELL_FLOW_SCOPE_ENTRY;
+    restores += cfg.points[i].kind == SHELL_FLOW_SCOPE_RESTORE;
+  }
+  CHECK(enters == 1 && restores == 2);
+}
+
 static void numeric_umask_facts(void) {
+  scoped_limit_uses_shared_scope_ports();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
   expect_scoped_limit(
       "ulimit -S -t 7 && { ( ulimit -S -t 19 && exit 7 ) || worker; }",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( ulimit -S -t 7 && { ( ulimit -S -t 19 ); worker; } )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("( ulimit -S -t 7 && { ulimit -S -t 19 && worker; } )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
+  expect_scoped_limit(
+      "( if probe; then ulimit -S -t 4; else ulimit -S -t 7; fi && worker )",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 5, 8);
+  expect_scoped_limit("( ulimit -S -t 7 ); worker", SHELL_FLOW_SOFT_LIMIT_CPU,
+                      1, UINT32_MAX);
+  expect_scoped_limit("( ulimit -S -t 7; worker )", SHELL_FLOW_SOFT_LIMIT_CPU,
+                      1, UINT32_MAX);
+  expect_scoped_limit("ulimit -S -t 11 && ( ulimit -S -t 7; worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 12);
+  expect_scoped_limit("( ulimit -S -c 0 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CORE, 1, 1);
+  expect_scoped_limit("( ulimit -S -f 1 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_FSIZE, 2, 2);
+  expect_scoped_limit("ulimit -S -t 7 && ( ulimit -S -n 64 && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit(
+      "ulimit -S -t 7 && { ( ulimit -S -t 19 && true ) <fixture || worker; }",
       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("( ulimit -S -t 7 && worker )", SHELL_FLOW_SOFT_LIMIT_CPU,
                       8, 8);
@@ -8405,6 +8444,10 @@ static void umask_preserves_scope(void) {
       "( umask \"$mode\"; create )",
       "( umask -S 077; create )",
       "( umask 077 | create )",
+      "( ulimit -H -n 64; create )",
+      "( ulimit -n 64; create )",
+      "( ulimit -S -t unlimited; create )",
+      "( ulimit -S -t \"$value\"; create )",
       "umask 077 | create",
       "umask 077 & create",
       "time umask go-rwx; create",
