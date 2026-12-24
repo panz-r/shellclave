@@ -192,7 +192,8 @@ static inline SHELL_NONNULL(1) uint8_t
      * aggregate truth only; the graph adapter still requires coverage
      * for every retained dependency edge. */
     if (!cmd->conditional_expression || cmd->conditional_operand_count ||
-        truth == SHELL_CONDITIONAL_UNKNOWN)
+        (truth == SHELL_CONDITIONAL_UNKNOWN &&
+         !cmd->conditional_status_covered))
       return 0;
     return shell_flow_observation_flags(cmd) |
            shell_flow_predicate_flags(truth, negated);

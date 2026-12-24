@@ -48,6 +48,7 @@ static SHELL_NONNULL(1, 3) void dep_condition_reference(const char *name,
 typedef struct {
   uint32_t end;
   uint8_t status;
+  bool covered;
 } dep_condition_result_t;
 
 static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
@@ -69,6 +70,20 @@ static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
   }
   return &map->guards[match - 1];
 }
+/* Known scalar results and selected observation-only unknowns are normal
+ * returns. Name queries stay out of this proof: an invocation may consult
+ * indirect variable state. An unresolved numeric expression may error. */
+static bool dep_condition_flow_primary(shell_conditional_predicate_t predicate,
+                                       bool known) {
+  return !shell_conditional_name_query(predicate) &&
+         (known || shell_conditional_file(predicate) ||
+          shell_dep_conditional_file_comparison(predicate) ||
+          predicate == SHELL_CONDITIONAL_TERMINAL ||
+          predicate == SHELL_CONDITIONAL_OPTION_SET ||
+          predicate == SHELL_CONDITIONAL_POSITIONAL_SET ||
+          shell_conditional_order(predicate));
+}
+
 typedef struct {
   const shell_conditional_primary_t *primary;
   const dep_process_guard_t *guard;
@@ -210,6 +225,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   bool known = qualified && shell_conditional_evaluate(
                                 ctx->context->cmd, primary, operation->values,
                                 &truth, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  result->covered = qualified && !operation->operands[0].dynamic &&
+                    !operation->operands[1].dynamic &&
+                    dep_condition_flow_primary(primary->predicate, known);
   shell_test_set_condition_result(ctx->program, operation->index, known, truth);
   if (shell_source_scratch_exhausted())
     return SHELL_DEP_ETRUNC;
@@ -241,7 +259,7 @@ typedef struct dep_condition_frame {
   const dep_process_guard_t *guard;
   const shell_condition_node_t *node;
   dep_condition_step_t step;
-  bool active;
+  bool active, left_covered;
   uint8_t left_status;
 } dep_condition_frame_t;
 
@@ -330,6 +348,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
             conjunction ? DEP_STATUS_MAY_FAIL : DEP_STATUS_MAY_SUCCEED;
         if (top->step == DEP_CONDITION_LEFT) {
           top->left_status = operation->result.status;
+          top->left_covered = operation->result.covered;
           operation->index = top->node->right;
           operation->active = top->active && (operation->result.status & enter);
           operation->guard = top->guard;
@@ -348,6 +367,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
           descend = true;
           break;
         }
+        operation->result.covered =
+            top->left_covered &&
+            (!(top->left_status & enter) || operation->result.covered);
         operation->result.status =
             (top->left_status & skip) |
             ((top->left_status & enter) ? operation->result.status : 0);
@@ -371,6 +393,17 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   *result = operation->result;
   return SHELL_DEP_OK;
+}
+
+/* The source walker already accounted for short-circuit and coverage.
+ * All consumers of the public certificate use this same result. */
+static SHELL_NONNULL(1) void dep_condition_publish_flow(
+    const dep_condition_operation_t *operation) {
+  const dep_condition_context_t *ctx = &operation->context;
+  shell_dep_cmd_t *cmd = &ctx->graph->nodes[ctx->owner].cmd;
+  cmd->conditional_status_covered =
+      !ctx->depth && !cmd->conditional_operand_count && !cmd->backgrounded &&
+      operation->result.covered;
 }
 
 static SHELL_NONNULL(1) void dep_condition_operation_end(

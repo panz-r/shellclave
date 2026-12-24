@@ -7366,6 +7366,45 @@ static void compound_predicate_outcomes(void) {
   }
 }
 
+static void expect_compound_runtime_routes(const char *source,
+                                           unsigned invocations,
+                                           unsigned setups, unsigned files,
+                                           unsigned comparisons) {
+  static shell_dep_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  unsigned covered = 0, observed_files = 0, observed_compares = 0;
+  for (uint32_t i = 0; i < graph.node_count; i++) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type == SHELL_NODE_CMD &&
+        node->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+        node->cmd.conditional_status_covered) {
+      CHECK(node->cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+      ++covered;
+    }
+  }
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    observed_files += graph.edges[i].type == SHELL_EDGE_FILE_TEST;
+    observed_compares += graph.edges[i].type == SHELL_EDGE_FILE_COMPARE;
+  }
+  CHECK(covered > 0 && observed_files == files &&
+        observed_compares == comparisons);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == invocations && phases.setup_count == setups);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+}
+
+static void compound_runtime_outcomes(void) {
+  expect_compound_runtime_routes("[[ -e receipt && -f artifact ]]", 0, 0, 2, 0);
+}
+
 static void redirected_metadata_predicates(void) {
   const char *const scripts[] = {"[[ -f config ]] >receipt",
                                  "[[ a -nt b ]] 2>>trace",
@@ -10320,6 +10359,7 @@ int main(void) {
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();
+  compound_runtime_outcomes();
   aggregate_passive_observations();
   aggregate_pipeline_boundary();
   redirected_metadata_predicates();

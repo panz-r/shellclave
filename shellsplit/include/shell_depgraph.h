@@ -789,6 +789,10 @@ typedef struct {
    * A single numeric primary with this flag has unknown truth; a compound
    * condition can have a known aggregate result. */
   bool conditional_arithmetic_unresolved;
+  /* A source-literal compound can return a Boolean status on every
+   * represented route, independently of whether that status is known.
+   * Covers predicate evaluation only, not pathname setup or file identity. */
+  bool conditional_status_covered;
   const char *arithmetic_expression; /* Borrowed content for ARITHMETIC. */
   uint32_t arithmetic_expression_length;
   shell_arithmetic_truth_t arithmetic_truth;

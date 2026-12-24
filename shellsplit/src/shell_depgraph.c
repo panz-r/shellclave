@@ -35812,6 +35812,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.conditional_negated = false;
     node->cmd.conditional_unresolved = false;
     node->cmd.conditional_arithmetic_unresolved = false;
+    node->cmd.conditional_status_covered = false;
     for (unsigned operand = 0; operand < 2; ++operand) {
       node->cmd.conditional_operands[operand] = NULL;
       node->cmd.conditional_operand_lengths[operand] = 0;
@@ -36123,6 +36124,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               &condition_operation->primary.expansion.walk.nested.child;
           return DEP_GRAPH_PENDING;
         }
+        if (condition_error == SHELL_DEP_OK)
+          dep_condition_publish_flow(condition_operation);
         dep_condition_operation_end(condition_operation);
         shell_source_stack_rewind(condition_mark);
         locals->resume = DEP_GRAPH_RESUME_NONE;
@@ -37042,6 +37045,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         locals->pending_status = SHELL_DEP_OK;
         return DEP_GRAPH_PENDING;
       }
+      if (error == SHELL_DEP_OK)
+        dep_condition_publish_flow(condition_operation);
       dep_condition_operation_end(condition_operation);
       shell_source_stack_rewind(condition_mark);
       if (error != SHELL_DEP_OK)
@@ -37084,11 +37089,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         }
       }
-      if (conditional_command)
+      if (conditional_command) {
         node->cmd.conditional_truth =
             test_status == DEP_STATUS_MAY_SUCCEED ? SHELL_CONDITIONAL_TRUE
             : test_status == DEP_STATUS_MAY_FAIL  ? SHELL_CONDITIONAL_FALSE
                                                   : SHELL_CONDITIONAL_UNKNOWN;
+        /* Known results already have their own route proof. */
+        node->cmd.conditional_status_covered &=
+            test_status == DEP_STATUS_EITHER &&
+            !node->cmd.conditional_unresolved &&
+            !node->cmd.conditional_arithmetic_unresolved;
+      }
     }
 
     /* A builtin-only lookup that finds no builtin fails without running
@@ -47230,6 +47241,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
   shell_conditional_value_t values[2] = {{0}, {0}};
   bool known = shell_conditional_evaluate(source, &primary, values, truth,
                                           SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  if (cmd->conditional_status_covered) {
+    *total = dep_condition_flow_primary(primary.predicate, known);
+    return known;
+  }
   *total = known || shell_conditional_file(primary.predicate) ||
            (primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
             primary.predicate <= SHELL_CONDITIONAL_FILE_SAME) ||
@@ -47403,7 +47418,7 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
     bool prepared) {
   if (!prepared)
-    return true;
+    return !cmd->conditional_status_covered;
   if (condition->frame != SHELL_CONDITIONAL_COMPLETE ||
       condition->after != cmd->conditional_expression_length + 6)
     return false;
@@ -47414,9 +47429,12 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
   bool truth = false, total = false;
   bool known = dep_walk_conditional_reachability(
       cmd, condition, condition->root, NULL, &truth, &total, NULL);
-  known &= !shell_source_scratch_exhausted();
+  bool complete = !shell_source_scratch_exhausted();
+  known &= complete;
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
+  if (cmd->conditional_status_covered && (!complete || !total || known))
+    return false;
   return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
                                                     : SHELL_CONDITIONAL_FALSE);
 }
@@ -53301,8 +53319,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                  i);
         }
       }
+      if (n->cmd.conditional_status_covered &&
+          (ordinal || n->cmd.backgrounded || n->cmd.conditional_operand_count ||
+           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+           n->cmd.conditional_unresolved ||
+           n->cmd.conditional_arithmetic_unresolved))
+        dep_validation_error(&r, "CMD node %u: inconsistent status coverage",
+                             i);
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
-          n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
+          (n->cmd.conditional_status_covered ||
+           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN)) {
         shell_conditional_predicate_t predicate = n->cmd.conditional_predicate;
         if (!n->cmd.conditional_operand_count &&
             !dep_compound_truth_valid(&n->cmd, &conditional_plan,
@@ -53369,7 +53395,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.conditional_predicate != SHELL_CONDITIONAL_PREDICATE_NONE ||
             n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
             n->cmd.conditional_unresolved ||
-            n->cmd.conditional_arithmetic_unresolved))) {
+            n->cmd.conditional_arithmetic_unresolved ||
+            n->cmd.conditional_status_covered))) {
         dep_validation_error(&r, "CMD node %u: inactive expression metadata",
                              i);
       }

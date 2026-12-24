@@ -114,7 +114,10 @@ typedef struct {
  * redirect-only stage, instead of a command invocation. The original owner is
  * recorded at the setup point, with aggregate status covering both possible
  * outcomes. No ordering among co-running stages or numeric status is
- * established. Unknown truth keeps both routes. The dependency graph's executor
+ * established. A source-literal compound predicate with covered Boolean
+ * status keeps both routes when its truth is unknown. Its individual
+ * metadata observations are dependencies, not invocation or setup points.
+ * The dependency graph's executor
  * preconditions still apply; no runtime option or variable value is assumed
  * for queries the producer could not resolve.
  * A literal continuation can sequence nonempty bodies across
