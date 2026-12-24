@@ -8167,6 +8167,17 @@ static void numeric_umask_facts(void) {
       {"umask 077; ( umask 000; create ) <fixture", 0000},
       {"umask 077; ( umask 000; true ) <fixture || create", 0077},
       {"umask 027; ( ( umask 077; exit 7 ); true ); create", 0027},
+      {"( umask 022; umask go=; create )", 0077},
+      {"umask 007; ( umask g=o; create )", 0077},
+      {"umask 077; ( umask go=r; create )", 0033},
+      {"umask 777; ( umask u=rwx; create )", 0077},
+      {"( umask 007; builtin umask g=o; create )", 0077},
+      {"( command -p umask -- 077; create )", 0077},
+      {"( umask 022; command -- umask go= && create )", 0077},
+      {"umask 077; ( umask 000 <fixture || create )", 0077},
+      {"umask 022; ( builtin umask 077 <fixture && create )", 0077},
+      {"umask 077; ( umask 022 >vault ); create", 0077},
+      {"( umask 022; umask -- go=; create )", 0077},
       {"umask 077; create", 0077},
       {"umask 000; create", 0000},
       {"umask -- '0077' && create", 0077},
@@ -8322,6 +8333,9 @@ static void umask_preserves_scope(void) {
   got = last_umask("(umask 077); create");
   CHECK(!got.set && !got.clear);
   const char *const scripts[] = {
+      "( umask \"$mode\"; create )",
+      "( umask -S 077; create )",
+      "( umask 077 | create )",
       "umask 077 | create",
       "umask 077 & create",
       "time umask go-rwx; create",

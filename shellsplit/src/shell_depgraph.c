@@ -12298,7 +12298,7 @@ static SHELL_NONNULL(1) uint32_t
 
 typedef struct {
   uint32_t transition;
-  bool bad_operand, numeric;
+  bool bad_operand;
 } dep_umask_mode_t;
 
 /* The same operand scan drives syntax error detection and the transition
@@ -12345,8 +12345,7 @@ static SHELL_NONNULL(1) dep_umask_mode_t
     if (operand.numeric)
       return (dep_umask_mode_t){
           .transition = dep_umask_transfer(operand.value, SHELL_DEP_UMASK_BITS ^
-                                                              operand.value),
-          .numeric = true};
+                                                              operand.value)};
     return (dep_umask_mode_t){
         .transition = dep_umask_symbolic_transfer(&operand.symbolic)};
   }
@@ -37309,12 +37308,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                    dep_token_static_equals(effective_builtin, "umask");
       dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
                                     : (dep_umask_mode_t){0};
-      bool child_mask =
-          mode.numeric && command == 0 && !expansion_outcomes &&
-          tokens->count == node->cmd.token_count &&
-          !node->cmd.has_redirections &&
-          node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-          dep_scoped_builtin_shape(&node->cmd);
+      bool child_mask = mode.transition >= SHELL_DEP_UMASK_TRANSFER &&
+                        command == 0 && !expansion_outcomes &&
+                        (tokens->count == node->cmd.token_count ||
+                         node->cmd.status_file_redirections) &&
+                        dep_scoped_builtin_shape(&node->cmd);
       if (umask && !depth && !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           exec_analysis.kind == DEP_EXEC_NONE &&
@@ -46466,9 +46464,7 @@ static SHELL_NONNULL(1) bool dep_validation_umask(
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       cmd->effective_command_token >= cmd->token_count ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS ||
-      !(child ? (!cmd->has_redirections &&
-                 cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-                 dep_scoped_builtin_shape(cmd))
+      !(child ? dep_scoped_builtin_shape(cmd)
               : (dep_foreground_transfer(cmd) &&
                  dep_builtin_return_wrapper(cmd->effective_command_wrapper))) ||
       !dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
@@ -46476,7 +46472,8 @@ static SHELL_NONNULL(1) bool dep_validation_umask(
                                "umask"))
     return false;
   dep_umask_mode_t mode = dep_umask_mode(&argv, cmd->effective_command_token);
-  return cmd->status_umask == mode.transition && (!child || mode.numeric);
+  return cmd->status_umask == mode.transition &&
+         (!child || mode.transition >= SHELL_DEP_UMASK_TRANSFER);
 }
 
 static SHELL_NONNULL(1) bool dep_validation_soft_limits(

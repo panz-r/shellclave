@@ -4138,6 +4138,9 @@ static void test_proved_launch_environment_presence(void) {
   check_with_limits(gate,
                     "unset -v TRACK && ( builtin exit 0 <fixture ); build",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TRACK=demo && ( umask 077; command -- build )",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
   check_with_limits(gate, "export TRACK=demo && ( true ) && build", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 613);
   check_with_limits(gate, "unset -v TRACK && ( command -- build )", &limits,
@@ -8346,6 +8349,8 @@ static void test_umask_policy(void) {
   check(gate, "umask 077; ( umask 000 ); create", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( umask 077; create ); create", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4791);
+  check(gate, "( umask 007; builtin umask g=o; create )", SG_EFFECT_NO_MATCH, 0,
+        0);
   check(gate, "(umask 077); create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "umask 077; probe", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "umask go=; create", SG_EFFECT_NO_MATCH, 0, 0);
@@ -12309,6 +12314,12 @@ static void test_setup_umask_policy(void) {
   CHECK(graph.edges[bad.first_edge].type == SHELL_EDGE_FD_OPEN);
   CHECK(graph.edges[bad.first_edge].from == bad.first_owner);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4792);
+  check_with_limits(gate, "umask 000; ( umask 077 >vault )", &open_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 000; ( umask go=; emit row >vault )",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077; ( umask 000 ); emit row >vault",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; umask 077 >vault", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   check_with_limits(gate, "umask 077; umask 000 >vault", &open_limits,

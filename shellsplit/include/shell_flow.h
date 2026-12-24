@@ -74,8 +74,8 @@ typedef struct {
  * establish exact state; a setup failure never runs the builtin.
  * Resolved umask invocations with a retained mutation fact may use the
  * same wrappers; an opaque mutation gives no precise mask or return status.
- * Certified direct numeric child setters use scope ports to restore the
- * parent's accumulated facts before its continuation.
+ * Certified literal child setters, including supported wrappers and local
+ * setup, use scope ports to restore the parent's facts before continuation.
  * Supported local tests route status, not command invocation. These
  * include resolved string, pattern and numeric comparisons, static option
  * and presence queries, terminal and filesystem metadata queries, and
