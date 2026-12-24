@@ -7575,6 +7575,12 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( case skipped in checked) verify a;; esac ) && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "( case x in x) false;; esac; exit ) && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( case x in x) true;; esac; exit ) && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "( case x in x) verify a && exit 0;; esac; exit ) && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( verify b ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( verify a && exit 0 ) && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ( verify a ) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
