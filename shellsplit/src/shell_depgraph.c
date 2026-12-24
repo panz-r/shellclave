@@ -13514,6 +13514,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
+  if (dep_token_static_equals(target, "type") &&
+      dep_type_without_names(tokens, command))
+    return SHELL_DEP_RETURN_SUCCESS;
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -37461,10 +37464,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "type") &&
-          dep_type_without_names(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_SUCCEED;
-      if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "caller") &&
           (dep_caller_bad_frame(tokens, effective_command) ||
            dep_bad_short_options(tokens, effective_command, "", false, NULL)))
@@ -46543,7 +46542,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "umask") ||
       dep_token_static_equals(&target, "ulimit") ||
       dep_token_static_equals(&target, "pwd") ||
-      dep_token_static_equals(&target, "times")) {
+      dep_token_static_equals(&target, "times") ||
+      dep_token_static_equals(&target, "type")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==

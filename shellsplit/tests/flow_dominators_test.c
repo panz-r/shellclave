@@ -5949,6 +5949,22 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("type", "[[ -z ready ]] | type -f",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("type", "( type -a; exit )", SHELL_DEP_RETURN_SUCCESS,
+                        2, 0, true, false);
+  literal_builtin_route("type", "type -p <fixture", SHELL_DEP_RETURN_SUCCESS, 1,
+                        1, true, true);
+  literal_builtin_route("type", "type --", SHELL_DEP_RETURN_SUCCESS, 1, 0, true,
+                        false);
+  literal_builtin_route("type", "builtin type --type", SHELL_DEP_RETURN_SUCCESS,
+                        1, 0, true, false);
+  literal_builtin_route("type", "type -P", SHELL_DEP_RETURN_SUCCESS, 1, 0, true,
+                        false);
+  literal_builtin_route("type", "type -t", SHELL_DEP_RETURN_SUCCESS, 1, 0, true,
+                        false);
+  literal_builtin_route("type", "type", SHELL_DEP_RETURN_SUCCESS, 1, 0, true,
+                        false);
   unproved_builtin_report("times \"$option\"");
   unproved_builtin_report("pwd \"$mode\"");
   unproved_builtin_report("pwd -P");
