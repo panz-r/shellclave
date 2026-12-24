@@ -5303,6 +5303,20 @@ typedef struct {
 } keyed_cleanup_memo_t;
 
 typedef struct {
+  const uint16_t *points;
+  uint16_t count;
+} cleanup_stop_span_t;
+
+static SHELL_NONNULL(1) cleanup_stop_span_t
+    cleanup_stops(const shell_flow_command_index_t *commands,
+                  bool requires_success) {
+  return requires_success
+             ? (cleanup_stop_span_t){commands->success, commands->success_count}
+             : (cleanup_stop_span_t){commands->invocation,
+                                     commands->invocation_count};
+}
+
+typedef struct {
   const shell_flow_command_index_t *commands;
   uint16_t count;
 } cleanup_seed_view_t;
@@ -5424,10 +5438,9 @@ typedef struct {
 
 /* The seeds may be raw command returns or descriptor setup. In either
  * case only an invocation with a proven declared operand cuts a route. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     file_cleanup_cut(const shell_dep_graph_t *graph,
-                     const shell_flow_graph_t *flow,
-                     const shell_flow_command_index_t *commands,
+                     const shell_flow_graph_t *flow, cleanup_stop_span_t stops,
                      const sg_effect_clause_t *clean,
                      cleanup_flow_index_t *index,
                      command_subject_index_t *subjects, cleanup_cut_t *out) {
@@ -5436,8 +5449,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   sg_error_t error = SG_OK;
   unsigned count = 0;
   uint16_t first = SHELL_FLOW_NO_POINT;
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t i = commands->invocation[j];
+  for (uint16_t j = 0; j < stops.count; ++j) {
+    uint16_t i = stops.points[j];
     uint8_t owner = flow->points[i].owner;
     fact_truth_t cleanup =
         file_role_match(graph, owner, clean, &storage, &error, subjects);
@@ -5500,8 +5513,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       return SG_ERR_TRUNC;
     *visits += size;
     cleanup_cut_t cut;
-    error =
-        file_cleanup_cut(graph, flow, commands, clean, index, subjects, &cut);
+    error = file_cleanup_cut(graph, flow, cleanup_stops(commands, false), clean,
+                             index, subjects, &cut);
     if (error != SG_OK)
       return error;
     cleanup_seed_view_t seeds = cleanup_seeds(
@@ -6620,7 +6633,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                uint16_t *edge_out) {
   cleanup_cut_t cut;
   sg_error_t error =
-      file_cleanup_cut(graph, flow, commands, clean, exits, subjects, &cut);
+      file_cleanup_cut(graph, flow, cleanup_stops(commands, false), clean,
+                       exits, subjects, &cut);
   if (error != SG_OK)
     return error;
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
@@ -7087,8 +7101,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint16_t sites[SHELL_DEP_MAX_NODES + 1u];
   uint8_t stopped_keys = 0;
   memset(sites, 0, (keys.count + 1u) * sizeof(*sites));
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t p = commands->invocation[j];
+  cleanup_stop_span_t stops = cleanup_stops(commands, false);
+  for (uint16_t j = 0; j < stops.count; ++j) {
+    uint16_t p = stops.points[j];
     uint8_t key =
         classified_route_key(graph, flow->points[p].owner, &step->rule.second,
                              &keys, &storage, &error, subjects, false);
@@ -7115,8 +7130,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     shell_flow_point_set_t cuts = {0};
     uint16_t single = SHELL_FLOW_NO_POINT;
     if (sites[1] == CLEANUP_MANY_STOPS) {
-      project_nonzero_phase(commands->invocation, stop,
-                            commands->invocation_count, &cuts);
+      project_nonzero_phase(stops.points, stop, stops.count, &cuts);
     } else if (sites[1]) {
       single = sites[1] - 1u;
       shell_flow_point_insert(&cuts, single);
