@@ -4418,6 +4418,14 @@ static void test_effective_launch_environment(void) {
                     "export VERIFY=on && cd /project/other && "
                     "VERIFY=\"$input\" publish_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && (cd /project/other "
+                    "&& publish_fixture) && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=off && (cd /project/other)"
+                    " && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "publish_fixture", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 60100);
   CHECK(shell_dep_graph_validate(&graph).valid);
@@ -6087,6 +6095,14 @@ static void test_keyed_verification_reset(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
         "cd ../project/other && verify_job A && publish_job /project/other/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job /project/other/A && (cd ./other && publish_job A)",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job A && (cd ./other) && publish_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job /project/other/A && (cd ./other) && publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A && (cd ./other && publish_job A)",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
   check(gate, "verify_job A && revise_job ./A && publish_job /project/A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);

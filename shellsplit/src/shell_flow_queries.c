@@ -1181,7 +1181,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
     if (shell_dep_pipeline_invocation(cmd) ||
         shell_dep_child_exit(cmd->status_shell_exit) ||
         (shell_dep_child_state_transfer(cmd) &&
-         !shell_dep_env_operation(effect)))
+         !shell_dep_env_operation(effect) && effect != SHELL_DEP_ENV_CWD))
       continue;
     if (!effect || (effect == SHELL_DEP_ENV_CWD && cwd_name)) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;

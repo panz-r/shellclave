@@ -4400,6 +4400,26 @@ static void cwd_command_route(void) {
         !strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset, paths[j]));
   }
 
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char child[] = "( [[ -n x ]]; cd /project/child ) && next_step";
+  CHECK(shellsplit_test_dep_graph_parse(child, sizeof child - 1, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == 2);
+  owner = flow.points[phases.invocation[0]].owner;
+  next = flow.points[phases.invocation[1]].owner;
+  CHECK(dep.nodes[owner].cmd.status_env == SHELL_DEP_ENV_CWD);
+  CHECK(!strcmp(dep.cwd_buf.data + dep.nodes[next].cmd.cwd_offset, "/project"));
+  unsigned restores = 0;
+  for (uint16_t at = 0; at < flow.point_count; ++at)
+    if (flow.points[at].kind == SHELL_FLOW_SCOPE_RESTORE)
+      ++restores;
+  CHECK(restores == 2);
+
   const char *const unproved[] = {
       "cd \"$directory\" && next_step", "cd -P /project/work && next_step",
       "cd workspace && next_step",      "cd .hidden && next_step",
@@ -5132,7 +5152,7 @@ static void uncertified_compounds(void) {
       "( exit 0 | [[ -n yes ]] )",
       "( builtin exit 0; true ) & next",
       "( command -v exit )",
-      "( [[ -n x ]]; cd /project )",
+      "( [[ -n x ]]; cd \"$target\" )",
       "( export KEY=x; command -- verify a )",
       "( exec /bin/true; false )",
       "( command -- verify \"$arg\" )",
