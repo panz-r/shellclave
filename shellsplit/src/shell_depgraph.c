@@ -13563,6 +13563,11 @@ static SHELL_NONNULL(1) bool dep_static_argv_tail(
 static SHELL_NONNULL(1) bool dep_caller_bad_frame(
     const dep_token_list_t *tokens, uint32_t command);
 
+static SHELL_NONNULL(1) bool dep_dirs_invalid_first(
+    const dep_token_list_t *tokens, uint32_t command);
+static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
+    const dep_token_list_t *tokens, uint32_t command);
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13605,9 +13610,13 @@ static SHELL_NONNULL(1, 2) uint8_t
       return SHELL_DEP_RETURN_FAILURE;
     return dep_caller_report_return(tokens, command);
   }
-  if (dep_token_static_equals(target, "dirs") &&
-      dep_dirs_report(tokens, command))
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "dirs")) {
+    if (dep_dirs_invalid_first(tokens, command) ||
+        dep_dirs_bad_operand(tokens, command))
+      return SHELL_DEP_RETURN_FAILURE;
+    if (dep_dirs_report(tokens, command))
+      return SHELL_DEP_RETURN_EITHER;
+  }
   if (dep_token_static_equals(target, "hash") &&
       dep_hash_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -37619,13 +37628,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
              dep_shopt_option_conflict(tokens, effective_command)))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "dirs")) {
-        if (dep_dirs_invalid_first(tokens, effective_command) ||
-            dep_dirs_bad_operand(tokens, effective_command))
-          outcomes = DEP_STATUS_MAY_FAIL;
-        else if (dep_dirs_clear_only(tokens, effective_command))
-          outcomes = DEP_STATUS_MAY_SUCCEED;
-      }
+          dep_token_static_equals(effective_builtin, "dirs") &&
+          dep_dirs_clear_only(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       /* The empty direct wrapper returns without looking up any target. */
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
