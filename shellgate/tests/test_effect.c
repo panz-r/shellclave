@@ -7835,6 +7835,11 @@ static void test_fixed_builtin_prior_success(void) {
         SG_VERDICT_DENY, 479);
   check(gate, "test -o braceexpand <fixture || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "test ready '<' ready && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test ready '<' ready || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
+  check(gate, "! test ready '>' ready && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "test ready && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "test 2 -gt 1 && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "test '' || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);

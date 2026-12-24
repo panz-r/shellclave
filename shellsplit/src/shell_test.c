@@ -16,6 +16,7 @@ enum {
   TEST_EMPTY,
   TEST_EQUAL,
   TEST_NOT_EQUAL,
+  TEST_STRICT_ORDER,
 #define FILE_COMPARISON_OPERATION(kind, name, ordinal, spelling)               \
   TEST_FILE_##kind,
   SHELL_FILE_COMPARISONS(FILE_COMPARISON_OPERATION)
@@ -179,6 +180,8 @@ static SHELL_NONNULL(1) uint16_t primary(shell_test_program_t *p, size_t op,
       kind = TEST_EQUAL;
     else if (is_word(p, op, "!="))
       kind = TEST_NOT_EQUAL;
+    else if (is_word(p, op, "<") || is_word(p, op, ">"))
+      kind = TEST_STRICT_ORDER;
 #define FILE_COMPARISON_PRIMARY(suffix, name, ordinal, spelling)               \
   else if (is_word(p, op, spelling)) {                                         \
     kind = TEST_FILE_##suffix;                                                 \
@@ -2484,6 +2487,18 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                                                  : SHELL_TEST_FALSE;
       break;
     }
+    case TEST_STRICT_ORDER: {
+      const shell_test_value_t *b = &p->words[n.right];
+      /* A counted test may use byte order or locale collation. Identical
+       * valid text has neither strict order in either interpretation. */
+      bool identical =
+          a->known && b->known && a->value_length == b->value_length &&
+          shell_test_span_equal(a->value, b->value, a->value_length) &&
+          shell_scalar_valid_literal_utf8(a->value, a->value_length);
+      result =
+          identical ? SHELL_TEST_FALSE : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+      break;
+    }
     case TEST_PRESENT: {
       bool name = a->known && shell_word_scalar_name(a->value, a->value_length);
       if (shell_source_resource_error() != SHELL_OK)
@@ -3149,6 +3164,7 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
     case TEST_EMPTY:
     case TEST_EQUAL:
     case TEST_NOT_EQUAL:
+    case TEST_STRICT_ORDER:
     case TEST_OPTION_FALSE:
     case TEST_OPTION_TRUE:
     case TEST_NOT:

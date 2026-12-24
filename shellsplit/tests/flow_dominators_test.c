@@ -5881,6 +5881,36 @@ static void literal_builtin_route(const char *builtin, const char *source,
 }
 
 static void quiet_option_routes(void) {
+  literal_builtin_route("test", "test ready '<' ready",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("[", "[ 'work tree' '>' 'work tree' ]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test a '<' B", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("test", "test same \\< same", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("[", "[ '' '>' '' ]", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("test", "test 'räv' '<' 'räv'",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test $'\\xff' '<' $'\\xff'",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "test ! ready '>' ready",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "! command -- test ready '>' ready",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("test", "test '(' x '<' x ')'",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("[", "[ a '>' B -a -z nonempty ]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test a '<' B -o -n fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("test", "builtin test ready '<' ready <input || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 1, true, true);
+  literal_builtin_route("test", "test ready '<' ready | [[ x == x ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("[", "[[ x == x ]] | [ a '>' B ]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("shopt", "shopt -q", SHELL_DEP_RETURN_SUCCESS, 1, 0,
                         true, false);
   literal_builtin_route("shopt", "shopt -qo --", SHELL_DEP_RETURN_SUCCESS, 1, 0,
