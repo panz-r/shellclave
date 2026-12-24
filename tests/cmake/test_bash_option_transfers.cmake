@@ -106,3 +106,27 @@ if : | shopt -q failglob; then exit 99; fi
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash quiet option probe failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+set -eu
+shopt -s globasciiranges
+shopt -u nullglob
+initial=$BASHOPTS
+shopt -p >/dev/null
+shopt -po braceexpand >/dev/null
+if builtin shopt -p -- nullglob >/dev/null; then exit 101; fi
+shopt -q globasciiranges
+[[ $BASHOPTS == "$initial" ]] || exit 102
+shopt -u globasciiranges
+if shopt -q globasciiranges; then exit 103; fi
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash option listing control failed (${status}): ${diagnostic}")
+endif()

@@ -12881,7 +12881,7 @@ static SHELL_NONNULL(2) bool dep_option_query_byte(unsigned char byte,
 static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true, quiet = false, set_namespace = false;
-  bool any_unknown = false, any_failing = false;
+  bool any_unknown = false, any_failing = false, invalid_name = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12911,21 +12911,20 @@ static SHELL_NONNULL(1) uint8_t
       continue;
     }
     options = false;
-    if (!any_failing) {
-      shell_bash_option_state_t state =
-          word.length > DEP_WORD_HEAD
-              ? SHELL_BASH_OPTION_INVALID
-              : shell_bash_option_state(word.head, word.length, set_namespace,
-                                        SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
-      any_failing =
-          state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
-      any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
-    }
+    shell_bash_option_state_t state =
+        word.length > DEP_WORD_HEAD
+            ? SHELL_BASH_OPTION_INVALID
+            : shell_bash_option_state(word.head, word.length, set_namespace,
+                                      SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+    invalid_name |= state == SHELL_BASH_OPTION_INVALID;
+    any_failing |= state == SHELL_BASH_OPTION_OFF;
+    any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
   }
-  if (!quiet)
-    return SHELL_DEP_RETURN_UNPROVED;
-  if (any_failing)
+  /* A disabled or invalid name fails even when Bash prints a report. */
+  if (invalid_name || any_failing)
     return SHELL_DEP_RETURN_FAILURE;
+  if (!quiet)
+    return SHELL_DEP_RETURN_EITHER;
   /* A quiet query with no names has no output and no failing operand.
    * For a recognized but environment-dependent name, retain both raw
    * returns. That is different from not certifying the command shape. */

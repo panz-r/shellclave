@@ -5929,6 +5929,33 @@ static void literal_builtin_route(const char *builtin, const char *source,
   CHECK(matches == 1u);
 }
 
+static void printed_option_routes(void) {
+  literal_builtin_route("shopt", "shopt -po unsup_shell_option && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "shopt -p braceexpand",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "shopt", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("shopt", "shopt -p -- nullglob >receipt || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 1, true, true);
+  literal_builtin_route("shopt", "builtin shopt '-po' braceexpand",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("shopt", "( command -- shopt -p -o pipefail ) && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "( shopt nullglob extquote )",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "shopt -po pipefail nounset && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "[[ x == x ]] | shopt -p nullglob",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "! shopt -p nullglob && next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -p | [[ a == a ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("shopt", "! [[ a == a ]] | shopt -p",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+}
+
 static void quiet_option_routes(void) {
   literal_builtin_route("test", "test ready '<' ready",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
@@ -11035,6 +11062,7 @@ int main(void) {
   component_capacity();
   occurrence_planes();
   fixed_builtin_points();
+  printed_option_routes();
   quiet_option_routes();
   read_only_umask_routes();
   read_only_limit_routes();
