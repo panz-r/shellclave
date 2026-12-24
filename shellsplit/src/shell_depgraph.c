@@ -12878,13 +12878,8 @@ static SHELL_NONNULL(2) bool dep_option_query_byte(unsigned char byte,
 /* Query only, never an option transfer. Decode the original static word
  * once, and use the same pinned namespaces as Bash invocation analysis.
  * All options precede the first operand; after -- a dash starts a name. */
-static SHELL_NONNULL(1, 2) uint8_t
-    dep_static_builtin_argv_status(const dep_token_t *target,
-                                   const dep_token_list_t *tokens,
-                                   uint32_t command) {
-  uint8_t status = dep_static_command_status(target);
-  if (status != DEP_STATUS_EITHER || !dep_token_static_equals(target, "shopt"))
-    return status;
+static SHELL_NONNULL(1) uint8_t
+    dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true, quiet = false, set_namespace = false;
   bool any_unknown = false, any_failing = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
@@ -12896,14 +12891,14 @@ static SHELL_NONNULL(1, 2) uint8_t
      * expression is not an exact argument, even without parameter reads. */
     if (!shell_source_visit_static_argument(operand->start, operand->len,
                                             dep_option_query_byte, &word))
-      return DEP_STATUS_EITHER;
+      return SHELL_DEP_RETURN_UNPROVED;
     if (options && word.length > 1u && word.head[0] == '-') {
       if (word.length == 2u && word.head[1] == '-') {
         options = false;
         continue;
       }
       if (word.length > DEP_WORD_HEAD)
-        return DEP_STATUS_EITHER;
+        return SHELL_DEP_RETURN_UNPROVED;
       for (size_t j = 1; j < word.length; ++j) {
         char flag = word.head[j];
         if (flag == 'q')
@@ -12911,7 +12906,7 @@ static SHELL_NONNULL(1, 2) uint8_t
         else if (flag == 'o')
           set_namespace = true;
         else if (flag != 'p')
-          return DEP_STATUS_EITHER;
+          return SHELL_DEP_RETURN_UNPROVED;
       }
       continue;
     }
@@ -12928,11 +12923,13 @@ static SHELL_NONNULL(1, 2) uint8_t
     }
   }
   if (!quiet)
-    return DEP_STATUS_EITHER;
+    return SHELL_DEP_RETURN_UNPROVED;
   if (any_failing)
-    return DEP_STATUS_MAY_FAIL;
-  /* A quiet query with no names has no output and no failing operand. */
-  return any_unknown ? DEP_STATUS_EITHER : DEP_STATUS_MAY_SUCCEED;
+    return SHELL_DEP_RETURN_FAILURE;
+  /* A quiet query with no names has no output and no failing operand.
+   * For a recognized but environment-dependent name, retain both raw
+   * returns. That is different from not certifying the command shape. */
+  return any_unknown ? SHELL_DEP_RETURN_EITHER : SHELL_DEP_RETURN_SUCCESS;
 }
 
 static inline bool dep_builtin_is_test(shell_source_builtin_kind_t kind) {
@@ -13482,8 +13479,9 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "ulimit") &&
       dep_ulimit_query(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  return dep_exact_builtin_return(
-      dep_static_builtin_argv_status(target, tokens, command));
+  if (dep_token_static_equals(target, "shopt"))
+    return dep_shopt_query_return(tokens, command);
+  return dep_exact_builtin_return(dep_static_command_status(target));
 }
 
 /* A single resource's digit-leading amount must be entirely decimal.
