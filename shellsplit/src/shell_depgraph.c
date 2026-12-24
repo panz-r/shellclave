@@ -13577,9 +13577,15 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "umask") &&
       dep_umask_mode(tokens, command).query)
     return SHELL_DEP_RETURN_EITHER;
-  if (dep_token_static_equals(target, "ulimit") &&
-      dep_ulimit_query(tokens, command))
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "ulimit")) {
+    /* The only recognized option errors here are reached before any
+     * resource operand: a later resource mutation need not be reversible. */
+    if (dep_bad_short_options(tokens, command, "aSHPRTbcdefiklmnpqrstuvwx",
+                              false, "PRTbcdefiklmnpqrstuvwx"))
+      return SHELL_DEP_RETURN_FAILURE;
+    if (dep_ulimit_query(tokens, command))
+      return SHELL_DEP_RETURN_EITHER;
+  }
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
   if (dep_token_static_equals(target, "echo") &&
@@ -37651,14 +37657,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "command") &&
           dep_bad_short_options(tokens, command, "pvV", false, NULL))
-        outcomes = DEP_STATUS_MAY_FAIL;
-      /* Admit all target-dependent resource letters when looking only
-       * for definitely invalid flags; each resource option may own a value. */
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "ulimit") &&
-          dep_bad_short_options(tokens, effective_command,
-                                "aSHPRTbcdefiklmnpqrstuvwx", false,
-                                "PRTbcdefiklmnpqrstuvwx"))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&

@@ -5949,6 +5949,16 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("ulimit", "ulimit -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("ulimit", "builtin ulimit -S -Z",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "( command -- ulimit -Q; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("ulimit", "[[ -n ready ]] | ulimit -Q",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "! ulimit -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
   literal_builtin_route("hash", "hash -p", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
   literal_builtin_route("hash", "hash -p /toolchain/bin/worker",
