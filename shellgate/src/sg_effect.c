@@ -211,7 +211,8 @@ static bool soft_limit_kind(sg_effect_kind_t kind) {
 
 static bool executable_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE;
+         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS;
 }
 
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
@@ -795,6 +796,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (soft_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
@@ -979,6 +983,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
   if (file_tree_requirement_kind(rule->first.kind) ||
+      rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
       source_tail_kind(rule->first.kind))
@@ -2119,7 +2124,7 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!length)
     return FACT_NO;
   if (word[0] != '/') {
-    if (clause->kind != SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE ||
+    if (clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
         !memchr(word, '/', length))
       return FACT_NO;
     if (!cmd->cwd_known || !cmd->cwd_absolute)
@@ -2131,7 +2136,14 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!resolved_effect_path(graph, &request, path, &identity) ||
       identity.has_parent_component)
     return FACT_UNKNOWN;
-  if (identity.requires_directory || identity.length <= clause->path_length)
+  if (identity.requires_directory)
+    return FACT_NO;
+  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
+    return identity.length == clause->path_length &&
+                   !memcmp(path, clause->path, identity.length)
+               ? FACT_YES
+               : FACT_NO;
+  if (identity.length <= clause->path_length)
     return FACT_NO;
   return path_in_lexical_tree(path, identity.length, clause->path,
                               clause->path_length)

@@ -518,6 +518,13 @@ typedef enum {
    * Equality with the root counts as inside. No runtime aliases or
    * proof that the utility stays in the working directory is implied. */
   SG_EFFECT_COMMAND_FILE_IN_CWD_TREE,
+  /* Unary REQUIRE or DENY_IF. Require the exact explicit lexical
+   * executable request in path, not every request in a directory.
+   * A slash-bearing relative request can use a proved absolute CWD.
+   * Bare lookup, builtin-only dispatch and directory spellings are
+   * proved not to make this request; unresolved operands are unknown.
+   * This neither resolves PATH nor verifies executable identity. */
+  SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS,
 } sg_effect_kind_t;
 
 typedef struct {

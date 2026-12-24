@@ -17420,6 +17420,54 @@ static void test_approved_executable_request(void) {
   st_policy_free(owner);
 }
 
+static void test_exact_executable_request(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("/project/bin/worker");
+  add_command_pattern(commands, "./bin/worker");
+  add_command_pattern(commands, "./worker");
+  add_command_pattern(commands, "/project/bin/other");
+  add_command_pattern(commands, "/project/bin/worker/");
+  add_command_pattern(commands, "command -- /project/bin/worker");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "cd ./bin");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  /* Exclude the directory-setup command from the executable selector. */
+  st_policy_t *subject = command_policy("/project/bin/worker");
+  add_command_pattern(subject, "/project/bin/other");
+  add_command_pattern(subject, "/project/bin/worker/");
+  add_command_pattern(subject, "./bin/worker");
+  add_command_pattern(subject, "./worker");
+  add_command_pattern(subject, "worker");
+  add_command_pattern(subject, "command -- /project/bin/worker");
+  sg_effect_rule_t rule = {
+      .id = 60603,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS,
+                .path = "/project/bin/worker",
+                .path_length = sizeof("/project/bin/worker") - 1,
+                .owner_policy = subject},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "/project/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- /project/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./bin && ./worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./bin; ./worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60603);
+  check(gate, "/project/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
+  check(gate, "/project/bin/worker/", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
+  check(gate, "worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd ./bin; ./worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "/project/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 static void test_explicit_relative_executable_request(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -18762,6 +18810,7 @@ int main(void) {
   test_approved_executable_request();
   test_cwd_tree_request();
   test_explicit_relative_executable_request();
+  test_exact_executable_request();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
