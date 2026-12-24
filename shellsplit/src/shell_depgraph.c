@@ -13574,9 +13574,15 @@ static SHELL_NONNULL(1, 2) uint8_t
     dep_static_builtin_argv_return(const dep_token_t *target,
                                    const dep_token_list_t *tokens,
                                    uint32_t command) {
-  if (dep_token_static_equals(target, "umask") &&
-      dep_umask_mode(tokens, command).query)
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "umask")) {
+    dep_umask_mode_t mode = dep_umask_mode(tokens, command);
+    if (mode.bad_operand ||
+        (mode.transition == SHELL_DEP_UMASK_UNKNOWN &&
+         dep_bad_short_options(tokens, command, "Sp", false, NULL)))
+      return SHELL_DEP_RETURN_FAILURE;
+    if (mode.query)
+      return SHELL_DEP_RETURN_EITHER;
+  }
   if (dep_token_static_equals(target, "ulimit")) {
     /* The only recognized option errors here are reached before any
      * resource operand: a later resource mutation need not be reversible. */
@@ -37619,11 +37625,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
       if (effective_builtin &&
-          ((umask && (mode.bad_operand ||
-                      (mode.transition == SHELL_DEP_UMASK_UNKNOWN &&
-                       dep_bad_short_options(tokens, effective_command, "Sp",
-                                             false, NULL)))) ||
-           (dep_token_static_equals(effective_builtin, "jobs") &&
+          ((dep_token_static_equals(effective_builtin, "jobs") &&
             (dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
                                    NULL) ||
              dep_jobs_option_conflict(tokens, effective_command))) ||

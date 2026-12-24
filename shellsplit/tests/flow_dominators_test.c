@@ -5949,6 +5949,16 @@ static void unproved_builtin_report(const char *source) {
 }
 
 static void printed_option_routes(void) {
+  literal_builtin_route("umask", "umask 09", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("umask", "builtin umask -Q", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("umask", "( command -- umask 09; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("umask", "[[ -n ready ]] | umask 09",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("umask", "! umask -Q", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        true, false);
   literal_builtin_route("ulimit", "ulimit -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
   literal_builtin_route("ulimit", "builtin ulimit -S -Z",
