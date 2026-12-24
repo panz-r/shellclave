@@ -22,6 +22,22 @@ enum {
   SHELL_TEST_TRUE = 2u,
   SHELL_TEST_ERROR_RESULT = 4u
 };
+/* An admitted decimal positional test does not inspect variable state.
+ * Index zero names the shell or script; positive indices depend on argv. */
+static inline unsigned shell_test_positional_status(intmax_t index) {
+  return index < 0    ? SHELL_TEST_FALSE
+         : index == 0 ? SHELL_TEST_TRUE
+                      : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
+/* The caller has accepted the accumulator as a signed decimal intmax_t. */
+static inline intmax_t shell_test_number_value(shell_test_number_t number) {
+  return !number.negative ? (intmax_t)number.magnitude
+         : number.magnitude == (uintmax_t)INTMAX_MAX + 1u
+             ? INTMAX_MIN
+             : -(intmax_t)number.magnitude;
+}
+
 typedef struct {
   const char *source, *value;
   size_t length, value_length;
@@ -51,11 +67,7 @@ static inline SHELL_NONNULL(1, 2) bool shell_test_set_value(
   value->value_length = length;
   value->known = true;
   value->number = number.digits && !number.invalid;
-  value->integer = !value->number     ? 0
-                   : !number.negative ? (intmax_t)number.magnitude
-                   : number.magnitude == (uintmax_t)INTMAX_MAX + 1u
-                       ? INTMAX_MIN
-                       : -(intmax_t)number.magnitude;
+  value->integer = value->number ? shell_test_number_value(number) : 0;
   return true;
 }
 /* Either span may be NULL only for zero length. Identical immutable spans

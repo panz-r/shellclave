@@ -25,6 +25,7 @@ enum {
   SHELL_NUMERIC_COMPARISONS(NUMERIC_OPERATION)
 #undef NUMERIC_OPERATION
   TEST_PRESENT,
+  TEST_POSITIONAL,
 #define FILE_OPERATION(kind, name, ordinal, spelling, alias) TEST_FILE_##kind,
   SHELL_FILE_PREDICATES(FILE_OPERATION)
 #undef FILE_OPERATION
@@ -196,7 +197,7 @@ static SHELL_NONNULL(1) uint16_t primary(shell_test_program_t *p, size_t op,
   } else if (is_word(p, op, "-o")) {
     kind = test_option_operation(&p->words[left], p->clean_options);
   } else if (is_word(p, op, "-v")) {
-    kind = TEST_PRESENT;
+    kind = p->words[left].number ? TEST_POSITIONAL : TEST_PRESENT;
   }
 #define FILE_PRIMARY(kind_name, name, ordinal, spelling, alias)                \
   else if (is_word(p, op, spelling) ||                                         \
@@ -2499,6 +2500,9 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
           identical ? SHELL_TEST_FALSE : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
       break;
     }
+    case TEST_POSITIONAL:
+      result = shell_test_positional_status(a->integer);
+      break;
     case TEST_PRESENT: {
       bool name = a->known && shell_word_scalar_name(a->value, a->value_length);
       if (shell_source_resource_error() != SHELL_OK)
@@ -3165,6 +3169,7 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
     case TEST_EQUAL:
     case TEST_NOT_EQUAL:
     case TEST_STRICT_ORDER:
+    case TEST_POSITIONAL:
     case TEST_OPTION_FALSE:
     case TEST_OPTION_TRUE:
     case TEST_NOT:

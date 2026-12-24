@@ -1051,12 +1051,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     }
     shell_source_scratch_release(mark);
     if (condition->predicate == SHELL_CONDITIONAL_POSITIONAL_SET) {
-      /* Bash tests a decimal index against the number of arguments. Zero
-       * is always present; positive indices depend on execution state.
-       * Do not infer argument counts or narrow overflowing decimal names. */
-      if (!number.digits || number.invalid || number.magnitude != 0)
+      if (!number.digits || number.invalid)
         return false;
-      *truth = !condition->negated;
+      unsigned status =
+          shell_test_positional_status(shell_test_number_value(number));
+      if (status == (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
+        return false;
+      *truth = (status == SHELL_TEST_TRUE) != condition->negated;
       return true;
     }
     if (number.digits && !number.invalid &&

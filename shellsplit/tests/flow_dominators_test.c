@@ -5911,6 +5911,22 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
   literal_builtin_route("[", "[[ x == x ]] | [ a '>' B ]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("test", "test -v 0", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("[", "[ -v 000 ]", SHELL_DEP_RETURN_SUCCESS, 1, 0, true,
+                        false);
+  literal_builtin_route("test", "command -- test -v +0",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("[", "builtin [ -v -0 ]", SHELL_DEP_RETURN_SUCCESS, 1,
+                        0, true, false);
+  literal_builtin_route("test", "test -v ' 0 '", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("test", "test -v -1", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  literal_builtin_route("[", "[ -v -9223372036854775808 ]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test -v 1", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
   literal_builtin_route("shopt", "shopt -q", SHELL_DEP_RETURN_SUCCESS, 1, 0,
                         true, false);
   literal_builtin_route("shopt", "shopt -qo --", SHELL_DEP_RETURN_SUCCESS, 1, 0,
