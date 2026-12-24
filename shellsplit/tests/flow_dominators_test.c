@@ -9095,7 +9095,12 @@ static void wrapped_env_bounded_forms(void) {
 
 static void wrapped_env_scope_boundary(void) {
 
-  CHECK(wrapper_env_fact("(command export TRACK=demo)", true) == 0);
+  /* A synchronous child establishes its own transfer. The restore port,
+   * not absence of a local certificate, prevents escape to the parent. */
+  CHECK(wrapper_env_fact("(command export TRACK=demo)", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("(command export TRACK=demo)", false) == 0);
+  CHECK(wrapper_env_fact("(command export TRACK=$value)", true) == 0);
   CHECK(wrapper_env_fact("command export TRACK=demo | true", true) == 0);
   CHECK(wrapper_env_fact("command export TRACK=demo &", true) == 0);
   /* A temporary prefix can be restored after the builtin returns. A

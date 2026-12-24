@@ -14381,9 +14381,7 @@ static SHELL_NONNULL(1) uint16_t
   if (cmd->status_search_return)
     return SHELL_DEP_ENV_EXTERNAL;
   bool child = (cmd->group_kinds & SHELL_GROUP_SUBSHELL) != 0;
-  if (child ? (!dep_scoped_builtin_shape(cmd) || cmd->has_redirections ||
-               cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
-            : !dep_foreground_transfer(cmd))
+  if (child ? !dep_scoped_builtin_shape(cmd) : !dep_foreground_transfer(cmd))
     return SHELL_DEP_ENV_OPAQUE;
   uint32_t head = cmd->effective_command_token;
   if (!dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
@@ -14400,10 +14398,6 @@ static SHELL_NONNULL(1) uint16_t
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
   uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
-  if (child)
-    return export_target && remaining == 2
-               ? dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT)
-               : SHELL_DEP_ENV_OPAQUE;
   if (remaining >= 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
     const dep_token_t option = {cmd->tokens[head + 1u],
                                 cmd->token_lens[head + 1u]};
