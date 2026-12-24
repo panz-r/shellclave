@@ -525,6 +525,13 @@ typedef enum {
    * proved not to make this request; unresolved operands are unknown.
    * This neither resolves PATH nor verifies executable identity. */
   SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS,
+  /* A represented fd-2 output route to any inherited descriptor,
+   * including redirected stderr on inherited stdout. No path, owner
+   * requirement beyond the optional ordinary selector, or peer policy.
+   * For protected-parameter REQUIRE with JOIN_OWNER this scopes the
+   * diagnostic check to inherited sinks. No claim about logging or
+   * the eventual destination of that descriptor. */
+  SG_EFFECT_STDERR_INHERITED_ROUTE,
 } sg_effect_kind_t;
 
 typedef struct {

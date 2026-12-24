@@ -17093,6 +17093,33 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4915);
   check_source_fields(gate, "diagnose_fixture --message literal 2>log", buffer,
                       bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t inherited = file;
+  inherited.id = 4916;
+  inherited.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_STDERR_INHERITED_ROUTE};
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_source_fields(gate, "diagnose_fixture --message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&1",
+                      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  /* A failed open can diagnose through inherited stderr before it
+   * replaces that descriptor. A prior close removes this route. */
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log",
+                      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&- 2>log", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&-",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" |& "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "diagnose_fixture --message \"$OTHER_LABEL\"",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4916);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);
