@@ -12,6 +12,7 @@ typedef struct {
   shell_flow_graph_t *out;
   const control_shape_t *shape;
   uint16_t terminated;
+  bool observes_incoming;
   uint16_t base[SHELL_DEP_MAX_NODES];
 } control_builder_t;
 
@@ -173,6 +174,41 @@ static SHELL_NONNULL(1) uint16_t
   return used;
 }
 
+/* Summarize only normal continuation, using the same normalized status
+ * ports as linking. An exit never contributes an ordinary raw return.
+ * Compound results not available in the local recipe stay conservative. */
+static uint8_t control_ordinary_completion(control_stage_t recipe) {
+  bool setup = recipe.flags & CONTROL_SETUP;
+  uint8_t raw;
+  switch (recipe.kind) {
+  case CONTROL_RETURN:
+  case CONTROL_PREDICATE:
+    raw = shell_flow_returning_mask(recipe.flags);
+    break;
+  case CONTROL_REDIRECT_ONLY:
+    return SHELL_STATUS_EITHER;
+  case CONTROL_SCOPED_EXIT:
+  case CONTROL_MUST_EXIT:
+    if (!setup)
+      return 0;
+    /* Only setup may continue; the actual child exit took its own port. */
+    raw = SHELL_STATUS_FAILURE;
+    break;
+  case CONTROL_MAY_EXIT:
+    raw = SHELL_STATUS_FAILURE;
+    break;
+  default:
+    return SHELL_STATUS_EITHER;
+  }
+  if (setup && recipe.kind != CONTROL_PREDICATE)
+    raw |= SHELL_STATUS_FAILURE;
+  if (recipe.flags & CONTROL_NEGATED)
+    raw = shell_status_invert(raw);
+  if (setup && recipe.kind == CONTROL_PREDICATE)
+    raw |= SHELL_STATUS_FAILURE;
+  return raw;
+}
+
 /* A status-list head is scheduled once; all its stages then share the two
  * enclosing continuations. The explicit worklist bounds stack use even for
  * deeply nested conditionals. */
@@ -189,6 +225,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   unsigned count = 1, scheduled = 1, emitted = 0;
   while (count) {
     control_list_job_t job = work[--count];
+    uint8_t incoming = SHELL_STATUS_EITHER;
     for (uint8_t id = job.head; id; id = shape->next[id - 1u]) {
       uint32_t i = id - 1u;
       uint16_t stage = b->base[i];
@@ -208,6 +245,13 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                      connector == CONTROL_ON_SUCCESS ? failure : success);
 
       control_stage_t recipe = shape->stages[i];
+      uint8_t accepts = connector == CONTROL_ON_SUCCESS   ? SHELL_STATUS_SUCCESS
+                        : connector == CONTROL_ON_FAILURE ? SHELL_STATUS_FAILURE
+                                                          : SHELL_STATUS_EITHER;
+      uint8_t invoked = incoming & accepts;
+      if (b->observes_incoming)
+        incoming = (incoming & (uint8_t)~accepts) |
+                   (invoked ? control_ordinary_completion(recipe) : 0u);
       bool setup = recipe.flags & CONTROL_SETUP;
       /* Foreground compound setup can fail before the dispatcher, so
        * its failure bypasses both the body and normal result inversion. */
@@ -250,9 +294,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         }
         uint8_t status = shell_flow_returning_mask(recipe.flags);
         if (!status)
-          status = connector == CONTROL_ON_SUCCESS   ? SHELL_STATUS_SUCCESS
-                   : connector == CONTROL_ON_FAILURE ? SHELL_STATUS_FAILURE
-                                                     : SHELL_STATUS_EITHER;
+          status = invoked ? invoked : accepts;
         if (status & SHELL_STATUS_SUCCESS)
           control_link(out, invoke, job.child_success);
         if ((status & SHELL_STATUS_FAILURE) &&
@@ -426,6 +468,8 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     control_stage_t recipe = shape->stages[i];
     if (recipe.kind == CONTROL_NONE)
       continue;
+    build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
+                               !shell_flow_returning_mask(recipe.flags);
     if (control_conditional(shape->connector[i]))
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;

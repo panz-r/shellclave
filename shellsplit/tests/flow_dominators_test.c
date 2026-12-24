@@ -7918,6 +7918,7 @@ static void isolated_predicate_routes(void) {
                         1, 0);
   isolated_status_route("( ( verify x ) )", SHELL_STATUS_EITHER, 1, 0);
   isolated_status_route("( verify )", SHELL_STATUS_EITHER, 1, 0);
+  isolated_status_route("( [[ -n x ]]; exit )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( true && exit )", SHELL_STATUS_SUCCESS, 2, 0);
   isolated_status_route("( false || exit )", SHELL_STATUS_FAILURE, 2, 0);
   isolated_status_route("( verify && exit )", SHELL_STATUS_EITHER, 2, 0);
@@ -7943,6 +7944,15 @@ static void isolated_predicate_routes(void) {
                         0);
   isolated_status_route("( true && exit <<<'text' )", SHELL_STATUS_EITHER, 2,
                         1);
+  isolated_status_route("( true; exit )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( false; exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( ! true; exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( false && true; exit )", SHELL_STATUS_FAILURE, 2, 0);
+  isolated_status_route("( true || false; exit )", SHELL_STATUS_SUCCESS, 2, 0);
+  isolated_status_route("( verify; exit )", SHELL_STATUS_EITHER, 2, 0);
+  isolated_status_route("( [[ -z ready ]]; exit )", SHELL_STATUS_FAILURE, 1, 0);
+  isolated_status_route("( true <fixture; exit )", SHELL_STATUS_EITHER, 2, 1);
+  isolated_status_route("( [[ -f ready ]]; exit )", SHELL_STATUS_EITHER, 1, 0);
   isolated_status_route("( exit 0 )", SHELL_STATUS_SUCCESS, 1, 0);
   isolated_status_route("( exit 1 )", SHELL_STATUS_FAILURE, 1, 0);
   isolated_status_route("( exit 0; false )", SHELL_STATUS_SUCCESS, 1, 0);
