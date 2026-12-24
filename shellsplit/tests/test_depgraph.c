@@ -21876,6 +21876,11 @@ TEST(lowered_loop_nullglob_query) {
          SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x y; do set '+o' >out; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do set -- new; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 

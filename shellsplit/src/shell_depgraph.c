@@ -33972,6 +33972,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
             if (!dep_loop_help_topic(&tokens.tokens[topic]))
               goto failed;
         }
+      } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
+        if (!dep_set_option_report(&tokens, command_word))
+          goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
         if (!dep_shopt_query_return(&tokens, command_word))
@@ -50497,6 +50500,11 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return false;
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
+  if (dep_token_static_equals(&target, "set")) {
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_set_option_report(&argv, 0);
+  }
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
@@ -53660,6 +53668,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                        dep_token_static_equals(&word, "history") ||
                        dep_token_static_equals(&word, "hash") ||
                        dep_token_static_equals(&word, "shopt") ||
+                       dep_token_static_equals(&word, "set") ||
                        dep_token_static_equals(&word, "help") ||
                        dep_token_static_equals(&word, "umask");
           }
