@@ -70,17 +70,18 @@ static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
   }
   return &map->guards[match - 1];
 }
-/* Known scalar results and selected observation-only unknowns are normal
- * returns. Name queries stay out of this proof: an invocation may consult
- * indirect variable state. An unresolved numeric expression may error. */
+/* A literal -R consults a variable's nameref attribute without
+ * dereferencing its target. Keep -v name outside the certificate; ordinary
+ * presence can consult indirect state. Unresolved arithmetic may error. */
 static bool dep_condition_flow_primary(shell_conditional_predicate_t predicate,
                                        bool known) {
-  return !shell_conditional_name_query(predicate) &&
+  return predicate != SHELL_CONDITIONAL_VARIABLE_SET &&
          (known || shell_conditional_file(predicate) ||
           shell_dep_conditional_file_comparison(predicate) ||
           predicate == SHELL_CONDITIONAL_TERMINAL ||
           predicate == SHELL_CONDITIONAL_OPTION_SET ||
           predicate == SHELL_CONDITIONAL_POSITIONAL_SET ||
+          predicate == SHELL_CONDITIONAL_VARIABLE_NAMEREF ||
           shell_conditional_order(predicate));
 }
 

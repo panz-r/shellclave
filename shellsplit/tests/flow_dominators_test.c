@@ -7422,6 +7422,11 @@ static void compound_runtime_outcomes(void) {
   expect_compound_runtime_routes("[[ (-n yes || -e \"$path\") && -e receipt ]]",
                                  0, 0, 1, 0);
   expect_compound_runtime_routes("[[ -f receipt && 2 -gt 1 ]]", 0, 0, 1, 0);
+  expect_compound_runtime_routes("[[ -R setting && -e receipt ]]", 0, 0, 1, 0);
+  expect_compound_runtime_routes("[[ ! (-R setting || -e receipt) ]]", 0, 0, 1,
+                                 0);
+  expect_compound_runtime_routes(
+      "[[ -d workspace ]] | [[ -R setting && -f receipt ]]", 0, 0, 2, 0);
   expect_compound_runtime_routes("[[ -e receipt && -f artifact ]]", 0, 0, 2, 0);
 }
 
