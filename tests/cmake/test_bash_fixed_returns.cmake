@@ -693,3 +693,26 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash case completion failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+( if false; then false; fi; exit ) || exit 111
+( if false; then true; elif true; then false; else true; fi; exit )
+[[ $? == 1 ]] || exit 112
+( if exit 7; then true; else true; fi; exit )
+[[ $? == 7 ]] || exit 113
+( ! if true; then false; fi; exit ) || exit 114
+( ! if true; then false; fi 2>/dev/null <''; exit )
+[[ $? == 1 ]] || exit 115
+( if if true; then false; fi; then true; else false; fi; exit )
+[[ $? == 1 ]] || exit 116
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash if completion failed (${status}): ${diagnostic}")
+endif()
