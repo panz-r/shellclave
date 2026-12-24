@@ -3332,14 +3332,21 @@ static fact_truth_t setting_satisfies(setting_evidence_t value) {
                                      : FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 2) setting_evidence_t
+    setting_value_evidence(const sg_effect_clause_t *clause,
+                           const unsigned char *value, size_t length) {
+  sg_effect_operand_bytes_t required = {clause->setting_value,
+                                        clause->setting_value_length};
+  return same_operand_word(value, length, required) ? SETTING_MATCH
+                                                    : SETTING_MISMATCH;
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
     scan_explicit_setting(const sg_effect_clause_t *clause,
                           const unsigned char *frames, size_t length) {
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
-  sg_effect_operand_bytes_t required = {clause->setting_value,
-                                        clause->setting_value_length};
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool separate_value = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool expect_value = false;
@@ -3347,20 +3354,24 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_evidence_t last = SETTING_ABSENT;
+  const unsigned char *last_value = NULL;
+  size_t last_length = 0;
   for (;;) {
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE)
-      return expect_value ? SETTING_UNPROVED : last;
+      return expect_value ? SETTING_UNPROVED
+             : last_value
+                 ? setting_value_evidence(clause, last_value, last_length)
+                 : last;
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
     if (separate_value) {
       if (expect_value) {
         if (!field.payload_length)
           return SETTING_UNPROVED;
-        last = same_operand_word(field.payload, field.payload_length, required)
-                   ? SETTING_MATCH
-                   : SETTING_MISMATCH;
+        last_value = field.payload;
+        last_length = field.payload_length;
         expect_value = false;
       } else {
         expect_value =
@@ -3382,10 +3393,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     size_t value_length = field.payload_length - prefix.length;
     if (!value_length)
       return SETTING_UNPROVED;
-    last =
-        same_operand_word(field.payload + prefix.length, value_length, required)
-            ? SETTING_MATCH
-            : SETTING_MISMATCH;
+    last_value = field.payload + prefix.length;
+    last_length = value_length;
   }
 }
 
