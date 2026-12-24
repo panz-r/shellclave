@@ -760,3 +760,26 @@ test "$(hash -t shellclave_reference_fixture)" = "$before" || exit 138
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash lookup reports failed (${status}): ${diagnostic}")
 endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+declare -f shellclave_reference_fn >/dev/null && exit 141
+shellclave_reference_fn() { printf '%s' called; }
+test "$(type -t shellclave_reference_fn)" = function || exit 142
+test "$(type --type true)" = builtin || exit 143
+type -P shellclave_reference_missing >/dev/null 2>&1 && exit 144
+type -- -t >/dev/null 2>&1 && exit 145
+builtin type -- true >/dev/null || exit 146
+( command -- type -P shellclave_reference_missing 2>/dev/null; exit )
+[[ $? == 1 ]] || exit 147
+test "$(type -t shellclave_reference_fn)" = function || exit 148
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash type reports failed (${status}): ${diagnostic}")
+endif()

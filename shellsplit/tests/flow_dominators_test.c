@@ -5960,6 +5960,12 @@ static void printed_option_routes(void) {
   literal_builtin_route("type", "! type -Z", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         true, false);
   unproved_builtin_report("type \"$which\"");
+  literal_builtin_route("type", "( type -P verify; exit )",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("type", "command -- type -P verify >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("type", "builtin type -- verify",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("type", "type -t verify another",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("type", "type ''", SHELL_DEP_RETURN_EITHER, 1, 0, true,
