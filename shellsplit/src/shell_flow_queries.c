@@ -1168,6 +1168,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
   uint8_t table[256];
   if (exact)
     memset(table, 0, sizeof table);
+  bool cwd_name = (length == 3 && !memcmp(name, "PWD", 3)) ||
+                  (length == 6 && !memcmp(name, "OLDPWD", 6));
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
   uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
@@ -1181,7 +1183,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
         (shell_dep_child_state_transfer(cmd) &&
          !shell_dep_env_operation(effect)))
       continue;
-    if (!effect) {
+    if (!effect || (effect == SHELL_DEP_ENV_CWD && cwd_name)) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;
     }

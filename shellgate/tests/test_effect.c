@@ -4378,6 +4378,7 @@ static void test_effective_launch_environment(void) {
   add_command_pattern(commands, "command -- export * *");
   add_command_pattern(commands, "builtin unset -v * *");
   add_command_pattern(commands, "unset -v * *");
+  add_command_pattern(commands, "cd /project/other");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "false");
   st_policy_t *owner = command_policy("publish_fixture");
@@ -4400,6 +4401,23 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && cd /project/other && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=off && cd /project/other && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && { cd /project/other || "
+                    "publish_fixture; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on; cd /project/other && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && cd /project/other && "
+                    "VERIFY=\"$input\" publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "publish_fixture", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 60100);
   CHECK(shell_dep_graph_validate(&graph).valid);

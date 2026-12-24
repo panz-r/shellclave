@@ -14685,7 +14685,7 @@ static SHELL_NONNULL(1) uint16_t
     if (i < cmd->token_count && cmd->tokens[i] &&
         dep_token_static_equals(
             &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "cd"))
-      return SHELL_DEP_ENV_OPAQUE;
+      return SHELL_DEP_ENV_CWD;
     return SHELL_DEP_ENV_PRESERVE;
   }
   if (cmd->status_search_return)

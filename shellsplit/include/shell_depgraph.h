@@ -674,6 +674,8 @@ enum {
   SHELL_DEP_ENV_OPAQUE = 0,
   SHELL_DEP_ENV_PRESERVE,
   SHELL_DEP_ENV_EXTERNAL,
+  /* A certified cd may change PWD/OLDPWD; no other export is written. */
+  SHELL_DEP_ENV_CWD,
   SHELL_DEP_ENV_NAME_BITS = (1u << 14) - 1u,
   SHELL_DEP_ENV_EXPORT = 1u << 14,
   SHELL_DEP_ENV_REMOVE_EXPORT = 2u << 14,
