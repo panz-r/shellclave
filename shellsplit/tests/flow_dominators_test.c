@@ -5941,6 +5941,16 @@ static void quiet_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
   literal_builtin_route("[", "! [[ x == x ]] | builtin [ -v 1 ]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("true", "[[ -e receipt && -f artifact ]] | true",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("false", "false | [[ -e receipt && -f artifact ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, true);
+  literal_builtin_route(
+      "test", "[[ -e receipt && -f artifact ]] | command -- test -e present",
+      SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("true",
+                        "true <fixture | [[ -e receipt && -f artifact ]]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
   literal_builtin_route("shopt", "shopt -q", SHELL_DEP_RETURN_SUCCESS, 1, 0,
                         true, false);
   literal_builtin_route("shopt", "shopt -qo --", SHELL_DEP_RETURN_SUCCESS, 1, 0,
@@ -6296,6 +6306,8 @@ static void literal_return_preserves_file_observation(void) {
 static void literal_metadata_unmodeled(void) {
   static const char *const scripts[] = {
       "C=stage test -e present | [[ x == x ]]",
+      "[[ -e receipt && -f artifact ]] | test first | test second",
+      "true | [[ -e receipt && -f artifact ]] <fixture",
       "test -e present | test ready",
       "test malformed -eq 1 | [[ x == x ]]",
       "test -e \"$path\" | [[ x == x ]]",
@@ -7427,6 +7439,13 @@ static void compound_runtime_outcomes(void) {
                                  0);
   expect_compound_runtime_routes(
       "[[ -d workspace ]] | [[ -R setting && -f receipt ]]", 0, 0, 2, 0);
+  expect_compound_runtime_routes(
+      "[[ -d workspace ]] | [[ -e receipt && -f artifact ]]", 0, 0, 3, 0);
+  expect_compound_runtime_routes(
+      "[[ -e input || -e backup ]] | [[ -e receipt && -f artifact ]]", 0, 0, 4,
+      0);
+  expect_compound_runtime_routes(
+      "! [[ -d workspace ]] | [[ -e receipt && -f artifact ]]", 0, 0, 3, 0);
   expect_compound_runtime_routes("[[ -e receipt && -f artifact ]]", 0, 0, 2, 0);
 }
 
@@ -9613,6 +9632,8 @@ static void expect_pipeline_grade(const char *source,
 }
 
 static void pipeline_masking_grade_raw(void) {
+  expect_pipeline_grade("false | [[ -e receipt && -f artifact ]]",
+                        SHELL_FLOW_PIPELINE_RAW_FAILURE, "false", NULL);
   expect_pipeline_grade("false | [[ a == a ]]", SHELL_FLOW_PIPELINE_RAW_FAILURE,
                         "false", "false");
   expect_pipeline_grade("false | [[ -e probe ]]",
@@ -9622,6 +9643,8 @@ static void pipeline_masking_grade_raw(void) {
 }
 
 static void pipeline_masking_grade_setup(void) {
+  expect_pipeline_grade("true <fixture | [[ -e receipt && -f artifact ]]",
+                        SHELL_FLOW_PIPELINE_SETUP_FAILURE, "true", NULL);
   expect_pipeline_grade("true <fixture | [[ a == a ]]",
                         SHELL_FLOW_PIPELINE_SETUP_FAILURE, "true", "true");
   expect_pipeline_grade("true <fixture | [[ -e fixture ]]",

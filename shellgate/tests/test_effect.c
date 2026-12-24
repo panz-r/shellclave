@@ -16559,6 +16559,8 @@ static void test_pipe_failure_different_tail_status(void) {
   CHECK(!strncmp(graph.nodes[got.first_owner].cmd.tokens[0], "false", 5));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 1900);
   check(gate, "false | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false | [[ -e receipt && -f artifact ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 1900);
   check(gate, "false | [[ -e fixture ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         1900);
   sg_gate_free(gate);
@@ -16913,6 +16915,8 @@ static void test_pipe_proved_raw_masking(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "false | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 3100);
+  check(gate, "false | [[ -e receipt && -f artifact ]]", SG_EFFECT_NO_MATCH, 0,
+        0);
   check(gate, "false | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! false | [[ a != a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 3100);
