@@ -14366,6 +14366,16 @@ static void test_output_file_matches_declared_operand(void) {
   check_with_limits(
       gate, "exec 3>>logs/run && cd ./logs && emit_fixture --output=run",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>>other", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>>sub/../other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_fixture --output=\"$target\" 3>>other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>./logs/run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
   rule.first.auxiliary_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

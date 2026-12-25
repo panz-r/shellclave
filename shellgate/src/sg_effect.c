@@ -163,11 +163,14 @@ static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE;
 }
 
-static bool file_requirement_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_IS ||
-         kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+static bool operand_file_binding_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
-         kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
+         kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
+}
+
+static bool file_requirement_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IS || operand_file_binding_kind(kind) ||
          env_workspace_operand_kind(kind) || file_tree_requirement_kind(kind);
 }
 
@@ -1655,10 +1658,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT ||
       auxiliary_disjoint_kind(r->second.kind) ||
       ((destination_kind(r->first.kind) ||
-        r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
-        r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
-        r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
-        r->first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND) &&
+        r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
@@ -1826,6 +1826,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   }
   if (file_tree_requirement_kind(r->first.kind) ||
+      operand_file_binding_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -2261,6 +2262,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (scoped_origin_rule(rule))
     return SG_FLOW_SCOPED_ORIGIN;
   if (file_tree_requirement_kind(rule->first.kind) ||
+      operand_file_binding_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
