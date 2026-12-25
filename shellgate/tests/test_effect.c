@@ -27734,6 +27734,33 @@ static void test_declared_last_setting_set(void) {
   check_with_limits(gate,
                     "PROFILE=modern transport_fixture peer input --profile=old",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4919);
+  model.window_short_option_clusters = true;
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-p");
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,7:--label,");
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--legacy,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer -xpold --inherit",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer -xpold -xL "
+                    "--inherit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer -xpstrict -xL "
+                    "--legacy",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer -xpstrict -xLtag "
+                    "--legacy",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-I,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,");
   model.setting_marker_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("5:input,6:modern,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

@@ -1346,11 +1346,32 @@ static bool long_window_marker(sg_effect_operand_bytes_t marker) {
 
 static SHELL_NONNULL(1) bool valid_cluster_setting_window(
     const sg_effect_operand_model_t *model) {
+  if (!model->window_short_option_clusters)
+    return true;
   sg_effect_operand_bytes_t stop = model->setting_stop_marker;
-  return !model->window_short_option_clusters ||
-         (!model->setting_marker_values.length &&
-          !model->setting_fallback_markers.length &&
-          (!stop.length || long_window_marker(stop)));
+  if (stop.length && !long_window_marker(stop))
+    return false;
+  const sg_effect_operand_bytes_t lists[2] = {model->setting_marker_values,
+                                              model->setting_fallback_markers};
+  for (unsigned list = 0; list < 2; ++list) {
+    if (!valid_operand_bytes(lists[list]))
+      return false;
+    shell_netstring_iter_t iter;
+    shell_netstring_iter_init(&iter, lists[list].data, lists[list].length);
+    shell_netstring_view_t field;
+    shell_netstring_status_t status;
+    while ((status = shell_netstring_iter_next(&iter, &field)) ==
+           SHELL_NETSTRING_OK) {
+      if (!long_window_marker((sg_effect_operand_bytes_t){
+              (const char *)field.payload, field.payload_length}) ||
+          (list == 0 &&
+           shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK))
+        return false;
+    }
+    if (status != SHELL_NETSTRING_DONE)
+      return false;
+  }
+  return true;
 }
 
 static SHELL_NONNULL(1) bool valid_setting_value_marker(
