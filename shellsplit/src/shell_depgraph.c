@@ -20409,9 +20409,9 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
              : SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
 }
 
-/* A representative preserves not just lexical identity but the opening
- * mode requested by every retained alternative. Strict descriptor facts
- * (such as auxiliary FD provenance) still require one common occurrence. */
+/* Only the lexical identity is represented by this document. Mode is
+ * projected independently. Strict auxiliary FD provenance still requires
+ * one common occurrence. */
 static SHELL_NONNULL(1) uint16_t
     dep_merge_output_documents(const shell_dep_graph_t *graph, uint16_t left,
                                uint16_t right) {
@@ -20422,26 +20422,51 @@ static SHELL_NONNULL(1) uint16_t
     return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
   const shell_dep_doc_t *a = &graph->nodes[left - 1u].doc;
   const shell_dep_doc_t *b = &graph->nodes[right - 1u].doc;
-  return a->path_open_mode == b->path_open_mode &&
-                 a->path_open_mode != SHELL_DEP_PATH_OPEN_NONE &&
-                 dep_launch_output_documents(graph, a, b) ==
-                     SHELL_DEP_LAUNCH_OUTPUT_SHARED
+  return dep_launch_output_documents(graph, a, b) ==
+                 SHELL_DEP_LAUNCH_OUTPUT_SHARED
              ? left
              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 2, 4) uint16_t
+typedef struct {
+  uint16_t document;
+  uint8_t modes;
+} dep_launch_write_t;
+
+static SHELL_NONNULL(1) uint8_t
+    dep_launch_write_mode(const shell_dep_graph_t *graph, uint16_t file) {
+  if (!file)
+    return SHELL_DEP_LAUNCH_WRITE_UNKNOWN;
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return SHELL_DEP_LAUNCH_WRITE_NONE;
+  switch (graph->nodes[file - 1u].doc.path_open_mode) {
+  case SHELL_DEP_PATH_OPEN_TRUNCATE:
+    return SHELL_DEP_LAUNCH_WRITE_TRUNCATE;
+  case SHELL_DEP_PATH_OPEN_APPEND:
+    return SHELL_DEP_LAUNCH_WRITE_APPEND;
+  case SHELL_DEP_PATH_OPEN_READ_WRITE:
+    return SHELL_DEP_LAUNCH_WRITE_READ_WRITE;
+  default:
+    return SHELL_DEP_LAUNCH_WRITE_UNKNOWN;
+  }
+}
+
+/* One scan publishes both grades. Distinct supported paths don't erase a
+ * common mode, and a mode disagreement doesn't erase a common path. */
+static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
     dep_launch_output_direction(const shell_dep_graph_t *graph,
                                 const shell_dep_edge_t *edges, uint32_t count,
                                 const dep_route_set_t *routes) {
   if (routes->truncated || !routes->count)
-    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-  uint16_t result =
-      dep_launch_file_for_route(graph, edges, count, routes->routes[0]);
-  for (uint32_t j = 1; result && j < routes->count; ++j)
-    result = dep_merge_output_documents(
-        graph, result,
-        dep_launch_file_for_route(graph, edges, count, routes->routes[j]));
+    return (dep_launch_write_t){.modes = SHELL_DEP_LAUNCH_WRITE_UNKNOWN};
+  dep_launch_write_t result = {0};
+  for (uint32_t j = 0; j < routes->count; ++j) {
+    uint16_t file =
+        dep_launch_file_for_route(graph, edges, count, routes->routes[j]);
+    result.document =
+        j ? dep_merge_output_documents(graph, result.document, file) : file;
+    result.modes |= dep_launch_write_mode(graph, file);
+  }
   return result;
 }
 
@@ -20497,7 +20522,7 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
     dep_launch_output_at_root(const shell_dep_graph_t *graph,
                               const shell_dep_edge_t *edges, uint32_t count,
                               const dep_route_journal_t *journal, uint32_t root,
-                              bool compare, uint16_t *files) {
+                              bool compare, dep_launch_write_t *files) {
   dep_route_set_t data = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(1),
                                               DEP_FD_ACCESS_WRITE);
   dep_route_set_t diagnostics = dep_fd_raw_root_fact(
@@ -20566,7 +20591,7 @@ static void dep_publish_launch_bindings(
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
     if (output_relation || output_files) {
-      uint16_t current[2];
+      dep_launch_write_t current[2];
       cmd->launch_output_relation |= dep_launch_output_at_root(
           graph, edges, edge_count, journal, root, output_relation,
           output_files ? current : NULL);
@@ -20575,13 +20600,16 @@ static void dep_publish_launch_bindings(
       if (output_files) {
         for (unsigned i = 0; i < 2; ++i) {
           if (first_output)
-            cmd->launch_output_files[i] = current[i];
+            cmd->launch_output_files[i] = current[i].document;
           else
             cmd->launch_output_files[i] = dep_merge_output_documents(
-                graph, cmd->launch_output_files[i], current[i]);
+                graph, cmd->launch_output_files[i], current[i].document);
+          cmd->launch_output_modes[i] |= current[i].modes;
         }
         output_files =
-            cmd->launch_output_files[0] || cmd->launch_output_files[1];
+            cmd->launch_output_files[0] || cmd->launch_output_files[1] ||
+            cmd->launch_output_modes[0] != SHELL_DEP_LAUNCH_WRITE_ALL ||
+            cmd->launch_output_modes[1] != SHELL_DEP_LAUNCH_WRITE_ALL;
         first_output = false;
       }
     }
@@ -22378,6 +22406,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_stdin_routes = 0;
       node->cmd.launch_stdin_file = 0;
       node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
+      node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
       node->cmd.launch_output_relation = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
@@ -36370,6 +36399,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.launch_stdin_routes = 0;
     node->cmd.launch_stdin_file = 0;
     node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
+    node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
     node->cmd.launch_output_relation = 0;
     node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
     node->cmd.arithmetic_expression = NULL;
@@ -38668,6 +38698,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.launch_stdin_routes = 0;
         node->cmd.launch_stdin_file = 0;
         node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
+        node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
         node->cmd.launch_output_relation = 0;
       }
       if (node->cmd.status_pipeline)
@@ -54185,6 +54216,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: inconsistent stdin file", i);
       for (unsigned slot = 0; slot < 2; ++slot) {
         uint16_t file = n->cmd.launch_output_files[slot];
+        uint8_t modes = n->cmd.launch_output_modes[slot];
+        if ((modes & ~SHELL_DEP_LAUNCH_WRITE_ALL) || (file && !modes) ||
+            (file == SHELL_DEP_LAUNCH_FILE_NONE &&
+             modes != SHELL_DEP_LAUNCH_WRITE_NONE))
+          dep_validation_error(&r, "CMD node %u: inconsistent output mode", i);
         if (file && file != SHELL_DEP_LAUNCH_FILE_NONE &&
             (file > g->node_count ||
              g->nodes[file - 1u].type != SHELL_NODE_DOC ||
@@ -54193,7 +54229,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       }
       if ((n->cmd.launch_output_relation & ~SHELL_DEP_LAUNCH_OUTPUT_ALL) ||
           ((n->cmd.launch_output_relation || n->cmd.launch_output_files[0] ||
-            n->cmd.launch_output_files[1]) &&
+            n->cmd.launch_output_files[1] || n->cmd.launch_output_modes[0] ||
+            n->cmd.launch_output_modes[1]) &&
            (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
             !n->cmd.token_count || !n->cmd.effective_command_known ||
             n->cmd.backgrounded ||

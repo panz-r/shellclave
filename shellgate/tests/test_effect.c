@@ -12955,7 +12955,7 @@ static void test_common_lexical_output_across_alternative_opens(void) {
   add_command_pattern(commands, "probe");
   st_policy_t *owner = command_policy("audit_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_rule_t rule = {
+  sg_effect_rule_t rule = {
       .id = 60142,
       .action = SG_EFFECT_REQUIRE,
       .outcome = SG_VERDICT_DENY,
@@ -12981,6 +12981,30 @@ static void test_common_lexical_output_across_alternative_opens(void) {
                     "if probe; then exec 2>>log || exit 1; "
                     "else exec 2>>./other || exit 1; fi; audit_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60142);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>log || exit 1; "
+                    "else exec 2>>other || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 2>log || exit 1; "
+                    "else exec 2>other || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60142);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>log || exit 1; "
+                    "else exec 2>other || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60142);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.first.path = "/project/logs";
+  rule.first.path_length = sizeof("/project/logs") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>logs/run || exit 1; "
+                    "else exec 2>./logs/run || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

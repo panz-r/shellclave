@@ -629,8 +629,9 @@ typedef enum {
    * an uncertain binding or lexical identity, and a non-file sink cannot
    * discharge this requirement. This does not claim that bytes are written. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
-  /* Unary REQUIRE. The selected fd 1 or 2 must be supplied by a common
-   * append-mode pathname redirect. An optional exact lexical path limits
+  /* Unary REQUIRE. The selected fd 1 or 2 must be supplied by an
+   * append-mode pathname redirect on every modeled alternative. The
+   * filenames may differ unless an optional exact lexical path limits
    * the destination. This checks the surviving launch binding, not other
    * opens of the path, actual writes, or runtime file identity. Request
    * capture_launch_output_files on a retained graph. */

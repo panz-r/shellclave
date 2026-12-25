@@ -2521,17 +2521,22 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
     return lexical_launch_files_distinct(g, cmd, c, keys);
   if (launch_output_file_kind(c->kind)) {
-    uint16_t file = cmd->launch_output_files[c->output_descriptor - 1u];
+    unsigned fd = c->output_descriptor - 1u;
+    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND) {
+      uint8_t modes = cmd->launch_output_modes[fd];
+      if (!modes || (modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN))
+        return FACT_UNKNOWN;
+      if (!(modes & SHELL_DEP_LAUNCH_WRITE_APPEND))
+        return FACT_NO;
+      if (modes != SHELL_DEP_LAUNCH_WRITE_APPEND)
+        return FACT_UNKNOWN;
+      if (!c->path)
+        return FACT_YES;
+    }
+    uint16_t file = cmd->launch_output_files[fd];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
       return FACT_NO;
-    if (!file)
-      return FACT_UNKNOWN;
-    const shell_dep_doc_t *doc = &g->nodes[file - 1u].doc;
-    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND &&
-        doc->path_open_mode != SHELL_DEP_PATH_OPEN_APPEND)
-      return doc->path_open_mode == SHELL_DEP_PATH_OPEN_NONE ? FACT_UNKNOWN
-                                                             : FACT_NO;
-    return retained_path_test(g, c, file - 1u, keys);
+    return file ? retained_path_test(g, c, file - 1u, keys) : FACT_UNKNOWN;
   }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;

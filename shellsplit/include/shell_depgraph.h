@@ -938,9 +938,13 @@ typedef struct {
    * one-based document, NONE, and UNKNOWN encoding as launch_files.
    * For capture_launch_output_files, covers modeled external launches
    * and certified builtin emitters. A representative can denote several
-   * ordinary opens with the same absolute lexical identity and original
-   * mode; it is not evidence that they are one setup, or that bytes flow. */
+   * ordinary opens with the same absolute lexical identity. It is not
+   * evidence that they are one setup, have one mode, or transfer bytes. */
   uint16_t launch_output_files[2];
+  /* Per-descriptor union of original write-open requests in the same
+   * captured alternatives. Zero means unavailable capture. Separate
+   * from lexical equality: the same path can have different modes. */
+  uint8_t launch_output_modes[2];
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
@@ -1140,6 +1144,18 @@ typedef enum {
   SHELL_DEP_PATH_OPEN_APPEND,
   SHELL_DEP_PATH_OPEN_READ_WRITE,
 } shell_dep_path_open_mode_t;
+
+enum {
+  SHELL_DEP_LAUNCH_WRITE_UNKNOWN = 1u << SHELL_DEP_PATH_OPEN_NONE,
+  SHELL_DEP_LAUNCH_WRITE_TRUNCATE = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
+  SHELL_DEP_LAUNCH_WRITE_APPEND = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  SHELL_DEP_LAUNCH_WRITE_READ_WRITE = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE,
+  SHELL_DEP_LAUNCH_WRITE_NONE = 1u << (SHELL_DEP_PATH_OPEN_READ_WRITE + 1u),
+  SHELL_DEP_LAUNCH_WRITE_ALL =
+      SHELL_DEP_LAUNCH_WRITE_UNKNOWN | SHELL_DEP_LAUNCH_WRITE_TRUNCATE |
+      SHELL_DEP_LAUNCH_WRITE_APPEND | SHELL_DEP_LAUNCH_WRITE_READ_WRITE |
+      SHELL_DEP_LAUNCH_WRITE_NONE,
+};
 
 /**
  * DOC node - a data artifact
