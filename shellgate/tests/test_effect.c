@@ -20302,6 +20302,80 @@ static void test_matching_relative_staging_and_publish_operands(void) {
   st_policy_free(owner);
 }
 
+static void test_relative_operand_matches_surviving_launch_binding(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exec");
+  st_policy_t *owner = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t declared = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60187,
+      .action = SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = owner,
+                .operand_model = &declared,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                 .owner_policy = owner,
+                 .output_descriptor = 2,
+                 .path = "/project/release",
+                 .path_length = sizeof("/project/release") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate, "publish_fixture stage/nested/a 2>release/nested/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "publish_fixture stage/nested/a 2>release/nested/a 2>release/other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60187);
+  check_with_limits(
+      gate, "publish_fixture stage/nested/a 2>release/other 2>release/nested/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "publish_fixture stage/a 2>release-old/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60187);
+  check_with_limits(gate, "publish_fixture stage/a 2>release/sub/../a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60187);
+  check_with_limits(gate, "publish_fixture stage/a 2>&-", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60187);
+  check_with_limits(gate,
+                    "exec 3>release/a && cd ./stage && publish_fixture a 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char retained[] = "publish_fixture stage/a 2>release/a";
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 60187);
+
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.second.output_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_output_files = false;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "publish_fixture stage/a <release/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "publish_fixture stage/a <release/a <release/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60187);
+  check_with_limits(gate, "publish_fixture stage/a </dev/null", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60187);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_declared_lock_update_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24703,6 +24777,7 @@ int main(void) {
   test_declared_helper_argv_tail();
   test_declared_helper_output_scope();
   test_matching_relative_staging_and_publish_operands();
+  test_relative_operand_matches_surviving_launch_binding();
   test_declared_lock_update_key();
   test_declared_setting_environment_fallback();
   test_declared_last_verification_setting();

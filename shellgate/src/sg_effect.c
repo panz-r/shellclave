@@ -1351,6 +1351,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       (launch_output_file_kind(r->second.kind) &&
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+          r->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
           creator_cleanup_action(r->action) || combined_open_budget(r)) &&
@@ -1528,6 +1529,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                            valid_path_components(r->second.path,
                                                  r->second.path_length, true)
                      : !r->first.path && !r->second.path;
+    if (relative && route_binding_kind(r->second.kind))
+      return r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
+             r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND && paths &&
+             (r->second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+              r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
+             r->first.owner_policy == r->second.owner_policy &&
+             valid_clause(&r->second);
     return r->join == SG_EFFECT_JOIN_OPERANDS && r->first.kind == kind &&
            r->second.kind == kind && paths &&
            r->first.owner_policy == r->second.owner_policy &&
@@ -7289,6 +7297,44 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   return equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
 }
 
+/* The second role is an observed surviving file on the same invocation.
+ * A descriptor copy may borrow an older open's identity, so compare the
+ * retained document, not the command's current CWD or the last redirection. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
+    relative_binding_violation(const shell_dep_graph_t *graph,
+                               const sg_effect_rule_t *rule, uint8_t owner,
+                               operand_storage_t *storage,
+                               command_subject_index_t *subjects,
+                               sg_error_t *error) {
+  effect_file_key_t scratch;
+  file_projection_t projected =
+      memo_file_projection(graph, rule->first.operand_model, owner, storage,
+                           &scratch, error, subjects, NULL);
+  if (projected.outside)
+    return FACT_NO;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint16_t docs;
+  if (launch_input_binding_kind(rule->second.kind))
+    docs = launch_binding_documents(common_launch_input_document(cmd),
+                                    cmd->launch_stdin_alternatives);
+  else {
+    unsigned lane = rule->second.output_descriptor - 1u;
+    docs = launch_binding_documents(cmd->launch_output_files[lane],
+                                    cmd->launch_output_alternatives[lane]);
+  }
+  fact_truth_t proof = launch_file_matches_operand(graph, docs, &projected,
+                                                   subjects->document_keys,
+                                                   &rule->first, &rule->second);
+  if (proof == FACT_YES)
+    return FACT_NO;
+  if (*error != SG_OK || !direct_operand_owner(cmd))
+    return FACT_UNKNOWN;
+  fact_truth_t subject = modeled_operand_subject(
+      node, &rule->first, projected.shape, error, subjects);
+  return requirement_violation(subject, proof);
+}
+
 /* Both operand projections are owned by the current invocation. Check
  * the actual decoded slots, not the declaration's direction or address. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
@@ -7303,6 +7349,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT ||
       step->rule.action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  bool relative_binding =
+      step->rule.action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS &&
+      route_binding_kind(step->rule.second.kind);
   bool keys = key_operand_relation(step->rule.action);
   uint32_t next = 0;
   for (;;) {
@@ -7320,6 +7369,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         continue;
       violation = framed_argv_requirement(node, &step->rule.first, &first,
                                           &error, subjects);
+    } else if (relative_binding) {
+      violation = relative_binding_violation(graph, &step->rule, (uint8_t)owner,
+                                             &first, subjects, &error);
     } else if (keys) {
       violation = key_operand_relation_violation(
           &graph->nodes[owner], &step->rule, &first, &second, &error, subjects);
@@ -11903,7 +11955,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         break;
       continue;
     }
-    if (step->rule.join & SG_EFFECT_JOIN_OPERANDS) {
+    if ((step->rule.join & SG_EFFECT_JOIN_OPERANDS) ||
+        step->rule.action ==
+            SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
       bool decided = false;
       error =
           eval_operand_pair(step, graph, queries && modeled ? &commands : NULL,

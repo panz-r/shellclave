@@ -1632,6 +1632,10 @@ typedef enum {
    * root. The operands must be distinct logical fields naming strict
    * descendants with the same nonempty lexical subpath. Unproved operand
    * paths do not discharge the requirement.
+   * Alternatively choose a final COMMAND_STDIN_FILE_IN_TREE or
+   * COMMAND_OUTPUT_FILE_IN_TREE second role, with JOIN_OWNER | JOIN_FILE.
+   * For that form, path on each side still sets its own root. Every
+   * represented final binding must match; missing capture stays unknown.
    * Useful for a staging and publication tree mirror. This is not a
    * guarantee of atomic replacement, file identity, or actual effects. */
   SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS,
