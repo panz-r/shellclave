@@ -979,6 +979,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->relative_environment_root && !env_workspace_kind(c->kind))
+    return false;
   if (c->operand_model)
     return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
   if (operand_kind(c->kind))
@@ -2347,15 +2349,15 @@ static SHELL_NONNULL(1, 3, 4) document_key_view_t
                                scratch->has_parent_component};
 }
 
-/* Both operands are normalized absolute paths without parent components.
- * The filesystem is not consulted. The canonical slash root has no next
- * separator to check. */
+/* Both operands are canonical paths with the same anchoring, without
+ * parent components. The absolute slash root has no next separator to
+ * check. The filesystem is not consulted. */
 static SHELL_NONNULL(1, 3) bool path_in_lexical_tree(const char *path,
                                                      size_t length,
                                                      const char *root,
                                                      size_t root_length) {
   return length >= root_length && !memcmp(path, root, root_length) &&
-         (length == root_length || root_length == 1 ||
+         (length == root_length || (root_length == 1 && root[0] == '/') ||
           path[root_length] == '/');
 }
 
@@ -6048,15 +6050,61 @@ static SHELL_NONNULL(2) fact_truth_t
   return FACT_YES;
 }
 
+typedef struct {
+  sg_effect_operand_bytes_t base, relative;
+  fact_truth_t valid;
+} launch_environment_root_t;
+
+/* A relative declaration is eligible only when its invocation supplies a
+ * proved canonical anchor. Retain two spans rather than joining a path or
+ * resolving any runtime aliases. */
+static launch_environment_root_t
+project_environment_root(sg_effect_operand_bytes_t root,
+                         sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+  if (valid_path_components(root.data, root.length, true))
+    return (launch_environment_root_t){.base = root, .valid = FACT_YES};
+  if (!relative_enabled || !root.length || root.data[0] == '/' ||
+      !canonical_workspace_path_entry(root.data, root.length))
+    return (launch_environment_root_t){.valid = FACT_NO};
+  if (!cwd.data)
+    return (launch_environment_root_t){.valid = FACT_UNKNOWN};
+  sg_effect_operand_bytes_t tail = root;
+  if (root.length == 1 && root.data[0] == '.')
+    tail = (sg_effect_operand_bytes_t){0};
+  else if (root.length > 2 && root.data[0] == '.' && root.data[1] == '/')
+    tail = (sg_effect_operand_bytes_t){root.data + 2, root.length - 2u};
+  return (launch_environment_root_t){cwd, tail, FACT_YES};
+}
+
 static fact_truth_t launch_path_in_env_tree(document_key_view_t path,
-                                            sg_effect_operand_bytes_t root,
+                                            launch_environment_root_t root,
                                             bool strict) {
-  if (!root.length || !valid_path_components(root.data, root.length, true))
-    return FACT_NO;
-  if (path.length == FILE_KEY_UNKNOWN || path.parent)
+  if (root.valid != FACT_YES)
+    return root.valid;
+  if (path.length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
-  return file_tree_membership(path.path, path.length, false, root.data,
-                              root.length, strict);
+  bool relative = root.relative.length != 0;
+  fact_truth_t base =
+      file_tree_membership(path.path, path.length, path.parent, root.base.data,
+                           root.base.length, strict || relative);
+  if (!relative || base != FACT_YES)
+    return base;
+  size_t skip = root.base.length + (root.base.length != 1u);
+  size_t length = path.length - skip;
+  return (!strict || length > root.relative.length) &&
+                 path_in_lexical_tree(path.path + skip, length,
+                                      root.relative.data, root.relative.length)
+             ? FACT_YES
+             : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    canonical_command_cwd(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd) {
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+  return valid_path_components(cwd.data, cwd.length, true)
+             ? cwd
+             : (sg_effect_operand_bytes_t){0};
 }
 
 /* Universal proof and a known mismatch are dual here. If a join retains
@@ -6075,7 +6123,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     fact_truth_t predicate =
         env_workspace_kind(clause->kind)
             ? launch_path_in_env_tree(
-                  path, bytes,
+                  path,
+                  project_environment_root(
+                      bytes, (sg_effect_operand_bytes_t){wanted, wanted_length},
+                      clause->relative_environment_root),
                   clause->kind ==
                       SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
         : env_path_list_kind(clause->kind)
@@ -6094,23 +6145,22 @@ static SHELL_NONNULL(1, 2) fact_truth_t
 /* Root and descriptor summaries are independently widened. Test their
  * product rather than guessing that alternatives are correlated. This
  * scratch is acquired only when a compact multi-path witness is needed. */
-static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
-    workspace_binding_alternatives(const shell_dep_graph_t *graph,
-                                   const sg_effect_clause_t *clause,
-                                   const shell_flow_env_alternatives_t *roots,
-                                   uint16_t alternatives,
-                                   document_key_context_t *keys) {
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const shell_flow_env_alternatives_t *roots, uint16_t alternatives,
+    document_key_context_t *keys, sg_effect_operand_bytes_t cwd) {
   effect_file_key_t scratch;
   document_key_view_t first =
       retained_document_key(graph, (uint8_t)alternatives - 1u, keys, &scratch);
   fact_truth_t verdict =
-      launch_environment_predicate(clause, roots, first, NULL, 0);
+      launch_environment_predicate(clause, roots, first, cwd.data, cwd.length);
   uint8_t second = (uint8_t)(alternatives >> 8);
   if (!second || verdict == FACT_UNKNOWN)
     return verdict;
   document_key_view_t other =
       retained_document_key(graph, second - 1u, keys, &scratch);
-  return launch_environment_predicate(clause, roots, other, NULL, 0) == verdict
+  return launch_environment_predicate(clause, roots, other, cwd.data,
+                                      cwd.length) == verdict
              ? verdict
              : FACT_UNKNOWN;
 }
@@ -6131,17 +6181,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
                              const shell_dep_cmd_t *cmd,
                              const shell_flow_env_alternatives_t *roots,
                              path_tail_t *tail, uint32_t *visits,
-                             sg_error_t *error) {
+                             sg_error_t *error, bool relative_enabled) {
   if (roots->opaque_value)
     return FACT_UNKNOWN;
   fact_truth_t result[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  launch_environment_root_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  sg_effect_operand_bytes_t cwd = relative_enabled
+                                      ? canonical_command_cwd(graph, cmd)
+                                      : (sg_effect_operand_bytes_t){0};
   uint8_t active = 0;
   for (uint8_t j = 0; j < roots->count; ++j) {
     shell_flow_env_literal_t root = roots->literals[j];
-    bool canonical =
-        root.length && valid_path_components(root.data, root.length, true);
-    result[j] = canonical ? FACT_YES : FACT_NO;
-    active += canonical;
+    declared[j] = project_environment_root(
+        (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
+        relative_enabled);
+    result[j] = declared[j].valid;
+    active += result[j] == FACT_YES;
   }
   shell_dep_doc_t doc;
   fact_truth_t field;
@@ -6154,12 +6209,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
     key.length = FILE_KEY_UNREAD;
     resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
     for (uint8_t j = 0; j < roots->count; ++j) {
-      if (result[j] == FACT_NO)
+      if (result[j] == FACT_NO || declared[j].valid != FACT_YES)
         continue;
-      shell_flow_env_literal_t root = roots->literals[j];
-      fact_truth_t contained =
-          file_tree_membership(key.bytes, key.length, key.has_parent_component,
-                               root.data, root.length, false);
+      fact_truth_t contained = launch_path_in_env_tree(
+          (document_key_view_t){key.bytes, key.length,
+                                key.has_parent_component},
+          declared[j], false);
       if (contained < result[j])
         result[j] = contained;
       active -= contained == FACT_NO;
@@ -6199,8 +6254,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   shell_flow_env_alternatives_t roots = launch_env_alternatives(
       local, index->active_inherited[0], owner, storage);
   return requirement_violation(
-      subject, workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
-                                        visits, error));
+      subject,
+      workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail, visits,
+                               error, clause->relative_environment_root));
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.
@@ -6454,18 +6510,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       shell_flow_env_alternatives_t actual = launch_env_alternatives(
           index->latest[0][i], inherited, (uint8_t)i, storage);
       sg_effect_operand_bytes_t wanted = {value, value_length};
-      if (cwd_path_list) {
-        wanted = command_cwd_bytes(graph, &node->cmd);
-        if (wanted.data &&
-            !valid_path_components(wanted.data, wanted.length, true))
-          wanted = (sg_effect_operand_bytes_t){0};
-      }
-      predicate = path_alternatives && path_alternatives != UINT16_MAX
-                      ? workspace_binding_alternatives(graph, c, &actual,
-                                                       path_alternatives,
-                                                       subjects->document_keys)
-                      : launch_environment_predicate(
-                            c, &actual, path, wanted.data, wanted.length);
+      if (cwd_path_list || c->relative_environment_root)
+        wanted = canonical_command_cwd(graph, &node->cmd);
+      predicate =
+          path_alternatives && path_alternatives != UINT16_MAX
+              ? workspace_binding_alternatives(graph, c, &actual,
+                                               path_alternatives,
+                                               subjects->document_keys, wanted)
+              : launch_environment_predicate(c, &actual, path, wanted.data,
+                                             wanted.length);
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;

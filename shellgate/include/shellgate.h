@@ -1028,6 +1028,11 @@ typedef struct {
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.
    * The selected consumer endpoint is still stdin. */
   uint8_t pipe_producer_descriptor;
+  /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
+   * (or .) in the named effective value can be anchored at the invocation's
+   * proved CWD. A missing CWD leaves that comparison unknown; unresolved
+   * parent components are not accepted as a directory declaration. */
+  bool relative_environment_root;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.
