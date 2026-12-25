@@ -1209,9 +1209,10 @@ typedef enum {
   SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST,
   /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
    * REQUIRE_PRIOR_RETURN, with JOIN_FILE and an exact pathname open or
-   * a declared exact file operand first role. Select one passive unary
-   * metadata predicate by
-   * file_predicate_flag. The pathname comes from the first role. */
+   * a declared exact file operand first role. Select one certified unary
+   * metadata predicate by file_predicate_flag; bounded test/[ forms are
+   * included alongside passive [[ ]]. The pathname comes from the first role.
+   */
   SG_EFFECT_FILE_PREDICATE_RESULT,
   /* A setting fallback profile with a policy-authored default that applies
    * only when every named variable is proved absent. An empty present value

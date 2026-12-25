@@ -10520,10 +10520,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
     return;
   if (!memo->test || memo->comparison != comparison) {
     if (comparison)
-      shell_flow_file_comparison_index_build(graph, flow, reached, &memo->index,
-                                             &memo->operands);
+      shell_flow_file_test_comparison_index_build(
+          graph, flow, reached, &memo->index, &memo->operands);
     else
-      shell_flow_file_predicate_index_build(graph, flow, reached, &memo->index);
+      shell_flow_file_test_index_build(graph, flow, reached, &memo->index);
     memo->comparison = comparison;
   }
   shell_flow_edge_cuts_t cuts = {0};
@@ -10554,8 +10554,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
       continue;
     const shell_flow_point_t *point = &flow->points[at];
     for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint8_t status = shell_flow_file_predicate_edge_status(
-          &graph->nodes[owner].cmd, point, e);
+      uint8_t status = shell_flow_file_test_edge_status(
+          &graph->nodes[owner].cmd, flow, at, e);
       if (status && !(status & ~outcomes))
         shell_flow_point_insert(&cuts.edge[e], at);
     }

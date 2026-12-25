@@ -30486,6 +30486,16 @@ static void test_file_observation_before_declared_operand(void) {
         SG_VERDICT_DENY, 60701);
   check(gate, "[[ -f other ]] && fixture_use artifact", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60701);
+  check(gate, "test -f artifact && fixture_use artifact", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "[ -f artifact ] && fixture_use artifact", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "test ! -f artifact || fixture_use artifact", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "test ! -f artifact && fixture_use artifact", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60701);
+  check(gate, "test -f artifact <missing || fixture_use artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60701);
   check(gate, "fixture_use other", SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.kind = SG_EFFECT_FILE_COMPARISON_RESULT;
   rule.second.file_predicate_flag = SHELL_FILE_COMPARE_NEWER;
@@ -30495,6 +30505,14 @@ static void test_file_observation_before_declared_operand(void) {
   check(gate, "[[ artifact -nt baseline ]] && fixture_use artifact",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ baseline -nt artifact ]] && fixture_use artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60701);
+  check(gate, "test artifact -nt baseline && fixture_use artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[ ! artifact -nt baseline ] || fixture_use artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test baseline -nt artifact && fixture_use artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60701);
+  check(gate, "test artifact -nt baseline <missing || fixture_use artifact",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60701);
   sg_gate_free(gate);
   st_policy_free(owner);
