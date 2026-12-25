@@ -30081,6 +30081,37 @@ static void test_declared_root_before_movable_target_delimiter(void) {
   check(gate, "clean_fixture job --label -- -- outside", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60742);
   check(gate, "clean_fixture job first -- outside", SG_EFFECT_NO_MATCH, 0, 0);
+  targets.window_positional_data = true;
+  rule.action = SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture job --label -- job/a /project/job/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean_fixture job --label -- outside /project/job/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job job/a -- job/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label --", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60742);
+  rule.action = SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture job --label -- outside", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label --", SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t scoped = rule;
+  scoped.action = SG_EFFECT_REQUIRE;
+  scoped.join = 0;
+  scoped.second = (sg_effect_clause_t){0};
+  scoped.first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE;
+  scoped.first.path = "/project/job";
+  scoped.first.path_length = sizeof("/project/job") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check(gate, "clean_fixture job --label -- job/a /project/job/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean_fixture job --label -- job/a job-other/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60742);
   targets.path_window_marker = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   targets.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
