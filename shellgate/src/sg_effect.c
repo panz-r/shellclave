@@ -433,8 +433,13 @@ static bool launch_output_binding_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
 }
 
+static bool auxiliary_route_binding_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+}
+
 static bool route_binding_kind(sg_effect_kind_t kind) {
-  return launch_input_binding_kind(kind) || launch_output_binding_kind(kind);
+  return launch_input_binding_kind(kind) || launch_output_binding_kind(kind) ||
+         auxiliary_route_binding_kind(kind);
 }
 
 static SHELL_NONNULL(1) bool lexical_route_role(
@@ -571,7 +576,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
       launch_file_tree_kind(clause->kind) ||
       clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
-      launch_output_mode_tree_kind(clause->kind))
+      launch_output_mode_tree_kind(clause->kind) ||
+      auxiliary_route_binding_kind(clause->kind))
     return SG_EFFECT_PATH_IN_TREE;
   return (graph_file_kind(clause->kind) ||
           clause->kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
@@ -1365,6 +1371,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
            c->path && valid_path_components(c->path, c->path_length, true);
+  if (auxiliary_route_binding_kind(c->kind))
+    return c->owner_policy && c->auxiliary_descriptor &&
+           valid_auxiliary_selector(c) && c->path &&
+           valid_path_components(c->path, c->path_length, true);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
@@ -2542,7 +2552,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
-        step->rule.first.kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT)
+        step->rule.first.kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT ||
+        auxiliary_route_binding_kind(step->rule.first.kind) ||
+        auxiliary_route_binding_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT)
       plan->launch_captures |=
@@ -3910,6 +3922,26 @@ static SHELL_NONNULL(1, 2,
   return true;
 }
 
+/* A selected auxiliary role exposes one document, not a byte use or
+ * an inherited descriptor outside the graph's tracking contract. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    project_auxiliary_route_binding(const shell_dep_graph_t *graph,
+                                    const shell_dep_cmd_t *cmd,
+                                    const sg_effect_clause_t *clause,
+                                    document_key_context_t *keys,
+                                    effect_file_key_t *scratch,
+                                    document_key_view_t *view) {
+  uint32_t slot = clause->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+  uint16_t file = cmd->launch_files[slot];
+  fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
+  if (selected == FACT_NO || file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+    return selected;
+  *view = retained_document_key(graph, file - 1u, keys, scratch);
+  fact_truth_t scope =
+      test_file_identity(view->path, view->length, view->parent, clause);
+  return selected < scope ? selected : scope;
+}
+
 /* Both fixed and invocation-relative roots use the same normalized
  * post-setup document alternatives. The original open owns the CWD
  * used to resolve each file. A missing file is not an escaping file. */
@@ -3918,6 +3950,12 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                              const shell_dep_cmd_t *cmd,
                              const sg_effect_clause_t *clause,
                              bool allow_nonfile, document_key_context_t *keys) {
+  if (auxiliary_route_binding_kind(clause->kind)) {
+    effect_file_key_t scratch;
+    document_key_view_t view;
+    return project_auxiliary_route_binding(graph, cmd, clause, keys, &scratch,
+                                           &view);
+  }
   bool input = clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
                clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
   unsigned fd = input ? 0u : clause->output_descriptor - 1u;
@@ -8929,7 +8967,8 @@ static SHELL_NONNULL(1,
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (!pathname_budget_kind(a->kind) ||
           a->path_open_modes == b->path_open_modes) &&
-         (a->kind != SG_EFFECT_AUX_FD_FILE_SLOT ||
+         ((a->kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
+           !auxiliary_route_binding_kind(a->kind)) ||
           (a->auxiliary_descriptor == b->auxiliary_descriptor &&
            a->auxiliary_open_modes == b->auxiliary_open_modes)) &&
          scope_path_match(a) == scope_path_match(b) &&
@@ -10105,6 +10144,9 @@ static SHELL_NONNULL(1,
          (a->kind == SG_EFFECT_COMMAND ||
           (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
                ? scope_path_match(a) == scope_path_match(b)
+           : auxiliary_route_binding_kind(a->kind)
+               ? a->auxiliary_descriptor == b->auxiliary_descriptor &&
+                     a->auxiliary_open_modes == b->auxiliary_open_modes
            : route_binding_kind(a->kind)
                ? (!launch_output_binding_kind(a->kind) ||
                   a->output_descriptor == b->output_descriptor)
@@ -10358,6 +10400,15 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
     return FACT_NO;
+  if (auxiliary_route_binding_kind(selector->kind)) {
+    fact_truth_t scope = project_auxiliary_route_binding(
+        graph, &node->cmd, selector, subjects->document_keys, scratch, view);
+    if (scope == FACT_NO)
+      return FACT_NO;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, selector->owner_policy, error);
+    return subject < scope ? subject : scope;
+  }
   uint16_t file =
       launch_input_binding_kind(selector->kind)
           ? common_launch_input_document(&node->cmd)
@@ -12073,6 +12124,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 static SHELL_NONNULL(1, 2) uint16_t
     retained_binding_alternatives(const shell_dep_cmd_t *cmd,
                                   const sg_effect_clause_t *selector) {
+  if (auxiliary_route_binding_kind(selector->kind))
+    return 0; /* The current auxiliary capture has no finite union. */
   return launch_input_binding_kind(selector->kind)
              ? cmd->launch_stdin_alternatives
              : cmd->launch_output_alternatives[selector->output_descriptor -

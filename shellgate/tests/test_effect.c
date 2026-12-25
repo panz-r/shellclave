@@ -15981,6 +15981,25 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   CHECK(inspect_owner < graph.node_count);
   shell_flow_graph_t aliased;
   CHECK(shell_flow_graph_build(&graph, &aliased));
+  rule.second.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+  rule.second.auxiliary_descriptor = 3;
+  rule.second.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture 3<private/./a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60151);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture 3>private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture 4<private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "exec 3<private/a && use_fixture_path private/a && inspect_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60151);
+  rule.second.auxiliary_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(inspect);

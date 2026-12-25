@@ -1050,6 +1050,12 @@ typedef enum {
    * count once. Unresolved slots/modes can increase the upper bound; no
    * equality of filesystem objects is inferred. */
   SG_EFFECT_AUX_FD_DISTINCT_FILE_COUNT,
+  /* A single modeled auxiliary pathname binding in a canonical lexical
+   * tree. Select fd 3–9 and optionally the original open modes. The
+   * binding can act as a resource key in route policies or a required
+   * capability on the selected launch. Request capture_launch_fds for a
+   * retained graph. This does not claim that the program uses the fd. */
+  SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
