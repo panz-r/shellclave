@@ -66,20 +66,25 @@ static bool env_literal_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
 }
 
+static bool effective_env_profile_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE ||
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET;
+}
+
 static bool env_profile_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
-         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+         effective_env_profile_kind(kind);
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
-         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE ||
+         effective_env_profile_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
 }
 
 static bool unary_env_kind(sg_effect_kind_t kind) {
   return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE ||
+         effective_env_profile_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
 }
 
@@ -358,21 +363,6 @@ static bool valid_env_profile(const char *spec, size_t length) {
   return true;
 }
 
-/* The first '=' separates the profile from the logical expected bytes.
- * ':' and '=' inside that value have no framing significance. */
-static bool valid_effective_env_profile(const char *text, size_t length) {
-  if (!text ||
-      length > (ENV_PREFIX_WIDTH + 1u) * (SG_EFFECT_MAX_OPERAND_TEXT + 1u) - 1u)
-    return false;
-  const char *separator = memchr(text, '=', length);
-  if (!separator)
-    return false;
-  size_t profile = (size_t)(separator - text);
-  sg_effect_operand_bytes_t value = {separator + 1u, length - profile - 1u};
-  return value.length && valid_operand_bytes(value) &&
-         valid_env_profile(text, profile);
-}
-
 /* Installation rejects NULL, malformed names, embedded NULs and
  * assignments whose name or value exceeds the operand bound. */
 static bool valid_env_assignment(const char *p, size_t n) {
@@ -413,6 +403,25 @@ static bool valid_setting_set(sg_effect_operand_bytes_t frames) {
         memchr(field.payload, 0, field.payload_length))
       return false;
   }
+}
+
+/* The first '=' separates names from a literal or a framed value set. */
+static bool valid_effective_env_profile(const char *text, size_t length,
+                                        bool is_set) {
+  size_t max_value =
+      is_set ? EFFECT_SETTING_SET_LIMIT * (SG_EFFECT_MAX_OPERAND_TEXT + 5u)
+             : SG_EFFECT_MAX_OPERAND_TEXT;
+  if (!text ||
+      length > ENV_PREFIX_WIDTH * (SG_EFFECT_MAX_OPERAND_TEXT + 1u) + max_value)
+    return false;
+  const char *separator = memchr(text, '=', length);
+  if (!separator)
+    return false;
+  size_t profile = (size_t)(separator - text);
+  sg_effect_operand_bytes_t value = {separator + 1u, length - profile - 1u};
+  return valid_env_profile(text, profile) &&
+         (is_set ? valid_setting_set(value)
+                 : value.length && valid_operand_bytes(value));
 }
 
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
@@ -551,10 +560,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
                              c->environment_precedence_length);
-  if (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE)
+  if (effective_env_profile_kind(c->kind))
     return c->owner_policy && !c->required_umask &&
-           valid_effective_env_profile(c->environment_precedence,
-                                       c->environment_precedence_length);
+           valid_effective_env_profile(
+               c->environment_precedence, c->environment_precedence_length,
+               c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
   if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE) {
     const char *name = c->environment_assignment;
     size_t length = c->environment_assignment_length;
@@ -1276,7 +1286,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           layered ? &step->rule.second : &step->rule.first;
       const char *profile = clause->environment_precedence;
       size_t length = clause->environment_precedence_length;
-      if (clause->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE)
+      if (effective_env_profile_kind(clause->kind))
         length = (size_t)((const char *)memchr(profile, '=', length) - profile);
       size_t n = split_env_profile(profile, length, names);
       step->env_profile_count = (uint8_t)n;
@@ -4393,7 +4403,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
   bool path_list = c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
-  bool profile = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+  bool profile = effective_env_profile_kind(c->kind);
   const char *value = NULL;
   size_t value_length = 0;
   sg_error_t error;
@@ -4404,7 +4414,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                    (size_t)(value - c->environment_precedence);
     error = prepare_effective_profile(
         step, graph, names, index,
-        (sg_effect_operand_bytes_t){value, value_length}, visits, false);
+        (sg_effect_operand_bytes_t){value, value_length}, visits,
+        c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
   } else {
     const char *name =
         need_absence ? c->environment_name : c->environment_assignment;

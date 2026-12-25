@@ -4846,6 +4846,53 @@ static void test_effective_launch_environment(void) {
   st_policy_free(commands);
 }
 
+static void test_effective_environment_precedence_set(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("transport_fixture");
+  add_command_pattern(commands, "export * *");
+  st_policy_t *owner = command_policy("transport_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  char spec[] = "PRIMARY:FALLBACK=6:strict,6:modern,";
+  sg_effect_rule_t rule = {
+      .id = 60112,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
+                .owner_policy = owner,
+                .environment_precedence = spec,
+                .environment_precedence_length = sizeof(spec) - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  spec[19] = 'X'; /* Installing preserves the original value bytes. */
+  check_with_limits(gate, "PRIMARY=strict transport_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY='' FALLBACK=modern && transport_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=legacy FALLBACK=modern transport_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60112);
+  check_with_limits(gate, "PRIMARY=$unknown FALLBACK=modern transport_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60112);
+  spec[19] = 's';
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "PRIMARY=$unknown FALLBACK=legacy transport_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=legacy transport_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60112);
+  static const char malformed[] = "PRIMARY:FALLBACK=6:strict,9:modern,";
+  rule.first.environment_precedence = malformed;
+  rule.first.environment_precedence_length = sizeof(malformed) - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_effective_environment_precedence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19087,6 +19134,7 @@ int main(void) {
   test_requested_file_tree();
   test_required_explicit_environment();
   test_effective_environment_precedence();
+  test_effective_environment_precedence_set();
   test_launch_environment_absence();
   test_effective_launch_environment();
   test_proved_launch_environment_presence();

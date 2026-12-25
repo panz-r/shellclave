@@ -544,6 +544,11 @@ typedef enum {
    * member outside the root. The suffix must be nonempty and its
    * shape policy must certify all the fields as requested paths. */
   SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE,
+  /* Unary REQUIRE or DENY_IF. Select the same effective, highest-priority
+   * nonempty known value as ENV_EFFECTIVE_PRECEDENCE, but represent the
+   * allowed values after '=' as one to eight nonempty netstrings. A missing
+   * or unresolved winner does not prove a mismatch. */
+  SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -656,9 +661,10 @@ typedef struct {
      * source predicates. */
     const char *protected_parameter;
     /* Colon-separated distinct Bash identifiers, highest priority first.
-     * EFFECTIVE_PRECEDENCE appends '=' and the required nonempty value.
-     * Each name and the optional value are bounded by
-     * SG_EFFECT_MAX_OPERAND_TEXT. Copied on install. */
+     * EFFECTIVE_PRECEDENCE appends '=' and the required nonempty value;
+     * its IN_SET variant frames each allowed value after '='. Each name
+     * and individual value are bounded by SG_EFFECT_MAX_OPERAND_TEXT.
+     * Copied on install. */
     const char *environment_precedence;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;
