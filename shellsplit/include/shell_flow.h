@@ -404,15 +404,6 @@ void shell_flow_file_metadata_index_build(
     shell_flow_file_comparison_operands_t *operands)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
-/* edge is a FILE_TEST or FILE_COMPARE edge in dep. For comparisons,
- * operands must be the table populated by this metadata census; it may
- * be NULL for unary tests. source_literal requires the direct spelling
- * rather than a later resolved path for a unary invoked builtin. */
-bool shell_flow_file_metadata_literal_edge(
-    const shell_dep_graph_t *dep, const shell_dep_edge_t *edge,
-    const shell_flow_file_comparison_operands_t *operands, bool source_literal)
-    SHELL_NONNULL(1, 2);
-
 /* For a passive conditional CMD with an indexed file metadata primary, map
  * wanted original metadata outcomes (a SHELL_STATUS_* mask) to body results
  * that guarantee the primary ran and matched. Internal ! is included;
@@ -792,6 +783,24 @@ uint8_t shell_flow_pipeline_file_metadata_group_body_results(
     const shell_dep_graph_t *dep,
     const shell_flow_pipeline_status_index_t *index, uint8_t owner,
     uint8_t wanted) SHELL_NONNULL(1, 2);
+
+/* Sparse original observations of indexed metadata groups. The two
+ * kinds share storage without copying edge payloads. Unary edges start
+ * at zero; comparisons start at the last slot and proceed backwards. */
+typedef struct {
+  uint16_t edge[SHELL_DEP_MAX_EDGES];
+  uint16_t unary_count, comparison_count;
+} shell_flow_metadata_group_index_t;
+
+/* The indexes and operands belong to the same unchanged dep graph.
+ * out is separate writable storage. O(owners + edges), omitting the
+ * edge scan when there is no represented group. No CFG walk. */
+void shell_flow_metadata_group_index_build(
+    const shell_dep_graph_t *dep,
+    const shell_flow_file_predicate_index_t *direct,
+    const shell_flow_pipeline_status_index_t *pipeline,
+    const shell_flow_file_comparison_operands_t *operands,
+    shell_flow_metadata_group_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 5);
 
 /* Completion masks conditional on the requested raw result of each
  * represented passive pipeline body. body_status is one of

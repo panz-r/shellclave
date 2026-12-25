@@ -11239,6 +11239,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
 
 typedef struct {
   shell_flow_file_predicate_index_t index;
+  shell_flow_metadata_group_index_t groups;
   shell_flow_file_comparison_operands_t operands;
   uint16_t pipeline_edges[SHELL_DEP_MAX_NODES];
   shell_flow_point_set_t uncovered;
@@ -11296,21 +11297,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
       (!comparison || same_required_path(memo->test, test)))
     return SG_OK;
   if (!memo->index_ready) {
+    /* Bound the shared comparison, standalone, and pipeline census walks.
+     * Policies with no possible selected operation never start this work. */
+    unsigned charge = 4u * graph->edge_count + 2u * graph->node_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
     shell_flow_file_metadata_index_build(graph, flow, reached, &memo->index,
                                          &memo->operands);
     shell_flow_pipeline_file_metadata_index_build(
         graph, pipeline, memo->pipeline_edges, &memo->operands);
+    shell_flow_metadata_group_index_build(graph, &memo->index, pipeline,
+                                          &memo->operands, &memo->groups);
     memo->index_ready = true;
   }
   shell_flow_edge_cuts_t cuts = {0};
-  bool group = false;
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
-  uint8_t tail_group[SHELL_DEP_MAX_NODES];
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     uint16_t at = memo->index.point[owner];
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-    if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] == UINT16_MAX)
-      group = true;
     if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
                                 &graph->edges[memo->index.edge[owner]], path,
@@ -11322,9 +11327,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
           shell_flow_point_insert(&cuts.edge[e], at);
       }
     }
-    tail_group[owner] = shell_flow_pipeline_file_metadata_group_body_results(
-        graph, pipeline, (uint8_t)owner, outcomes);
-    group |= tail_group[owner] != 0;
     uint16_t tail_edge = memo->pipeline_edges[owner];
     if (tail_edge != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
@@ -11337,40 +11339,36 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
         shell_flow_owner_insert(&raw_failure, (uint8_t)owner);
     }
   }
-  /* A group certificate allows each matching original observation to
-   * qualify the same raw-body lane. Do not select only the first test or
-   * any result reached by short-circuiting the group. */
-  if (group) {
-    if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += graph->edge_count;
-    for (uint16_t i = 0; i < graph->edge_count; ++i) {
-      const shell_dep_edge_t *edge = &graph->edges[i];
-      uint32_t owner = edge->from;
-      uint16_t at = memo->index.point[owner];
-      bool standalone =
-          at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] == UINT16_MAX;
-      if ((!standalone && !tail_group[owner]) ||
-          edge->type !=
-              (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST) ||
-          !shell_flow_file_metadata_literal_edge(graph, edge, &memo->operands,
-                                                 true) ||
-          !prior_file_test_matches(graph, keys, &memo->operands, edge, path,
-                                   test, comparison))
-        continue;
-      if (tail_group[owner] & SHELL_STATUS_SUCCESS)
-        shell_flow_owner_insert(&raw_success, (uint8_t)owner);
-      if (tail_group[owner] & SHELL_STATUS_FAILURE)
-        shell_flow_owner_insert(&raw_failure, (uint8_t)owner);
-      if (!standalone)
-        continue;
-      const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-      const shell_flow_point_t *point = &flow->points[at];
-      for (uint8_t e = 0; e < point->successor_count; ++e) {
-        uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
-        if (status && !(status & ~outcomes))
-          shell_flow_point_insert(&cuts.edge[e], at);
-      }
+  /* The sparse census retained only original literal observations of
+   * eligible owners. Alternate unary/comparison rules share it. */
+  uint16_t group_count =
+      comparison ? memo->groups.comparison_count : memo->groups.unary_count;
+  if (group_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += group_count;
+  for (uint16_t i = 0; i < group_count; ++i) {
+    uint16_t id =
+        memo->groups.edge[comparison ? SHELL_DEP_MAX_EDGES - 1u - i : i];
+    const shell_dep_edge_t *edge = &graph->edges[id];
+    if (!prior_file_test_matches(graph, keys, &memo->operands, edge, path, test,
+                                 comparison))
+      continue;
+    uint8_t owner = (uint8_t)edge->from;
+    uint8_t tail = shell_flow_pipeline_file_metadata_group_body_results(
+        graph, pipeline, owner, outcomes);
+    if (tail & SHELL_STATUS_SUCCESS)
+      shell_flow_owner_insert(&raw_success, owner);
+    if (tail & SHELL_STATUS_FAILURE)
+      shell_flow_owner_insert(&raw_failure, owner);
+    uint16_t at = memo->index.point[owner];
+    if (at == SHELL_FLOW_NO_POINT || memo->index.edge[owner] != UINT16_MAX)
+      continue;
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    const shell_flow_point_t *point = &flow->points[at];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
+      if (status && !(status & ~outcomes))
+        shell_flow_point_insert(&cuts.edge[e], at);
     }
   }
   if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)
@@ -11464,13 +11462,6 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     uint32_t *visits, sg_effect_result_t *best, int *rank,
     const shell_flow_pipeline_status_index_t *pipeline) {
   const sg_effect_clause_t *target = &step->rule.first;
-  if (flow && !memo->index_ready) {
-    unsigned charge = 2u * graph->edge_count + graph->node_count;
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += charge;
-  }
-
   if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       target->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     unsigned charge = graph->node_count + (flow ? 3u * flow->point_count : 0u);

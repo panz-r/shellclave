@@ -8825,6 +8825,19 @@ static void passive_tail_metadata_census(void) {
   shell_flow_file_metadata_index_build(&dep, &flow, &reached, &standalone,
                                        &operands);
   shell_flow_pipeline_file_metadata_index_build(&dep, &index, edges, &operands);
+  shell_flow_metadata_group_index_t groups;
+  shell_flow_metadata_group_index_build(&dep, &standalone, &index, &operands,
+                                        &groups);
+  CHECK(groups.unary_count == 2 && !groups.comparison_count);
+  for (uint16_t i = 0; i < groups.unary_count; ++i) {
+    const shell_dep_edge_t *edge = &dep.edges[groups.edge[i]];
+    CHECK(edge->type == SHELL_EDGE_FILE_TEST);
+    CHECK(!shell_flow_pipeline_file_metadata_group_body_results(
+        &dep, &index, (uint8_t)edge->from, SHELL_STATUS_SUCCESS));
+    CHECK(shell_flow_pipeline_file_metadata_group_body_results(
+              &dep, &index, (uint8_t)edge->from, SHELL_STATUS_FAILURE) ==
+          SHELL_STATUS_FAILURE);
+  }
   unsigned count = 0;
   for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
     if (edges[owner] == UINT16_MAX)

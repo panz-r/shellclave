@@ -273,7 +273,7 @@ flow_file_metadata_edge_kind(shell_dep_edge_type_t type) {
                                            : 0;
 }
 
-bool shell_flow_file_metadata_literal_edge(
+static SHELL_NONNULL(1, 2) bool flow_literal_metadata_edge(
     const shell_dep_graph_t *dep, const shell_dep_edge_t *edge,
     const shell_flow_file_comparison_operands_t *operands,
     bool source_literal) {
@@ -329,9 +329,9 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
         kind != flow_file_metadata_kind(&dep->nodes[test->from].cmd,
                                         include_certified))
       continue;
-    if (shell_flow_file_metadata_literal_edge(
-            dep, test, operands,
-            flow->points[out->point[test->from]].kind == SHELL_FLOW_INVOKE))
+    if (flow_literal_metadata_edge(dep, test, operands,
+                                   flow->points[out->point[test->from]].kind ==
+                                       SHELL_FLOW_INVOKE))
       out->edge[test->from] = e;
   }
   for (uint32_t owner = 0; owner < dep->node_count; ++owner)
@@ -871,7 +871,7 @@ void shell_flow_pipeline_file_metadata_index_build(
         !shell_dep_pipeline_tail(cmd->status_pipeline) ||
         kind != flow_file_metadata_kind(cmd, true))
       continue;
-    if (shell_flow_file_metadata_literal_edge(dep, edge, operands, true))
+    if (flow_literal_metadata_edge(dep, edge, operands, true))
       edges_by_owner[edge->from] = e;
   }
 }
@@ -889,6 +889,39 @@ uint8_t shell_flow_pipeline_file_metadata_group_body_results(
       !(flow_file_metadata_group_truth(cmd) & wanted))
     return 0;
   return flow_file_metadata_group_lane(cmd);
+}
+
+void shell_flow_metadata_group_index_build(
+    const shell_dep_graph_t *dep,
+    const shell_flow_file_predicate_index_t *direct,
+    const shell_flow_pipeline_status_index_t *pipeline,
+    const shell_flow_file_comparison_operands_t *operands,
+    shell_flow_metadata_group_index_t *out) {
+  out->unary_count = out->comparison_count = 0;
+  shell_flow_owner_set_t owners = {0};
+  bool any = false;
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    if ((direct->point[owner] != SHELL_FLOW_NO_POINT &&
+         direct->edge[owner] == UINT16_MAX) ||
+        shell_flow_pipeline_file_metadata_group_body_results(
+            dep, pipeline, owner, SHELL_STATUS_EITHER)) {
+      shell_flow_owner_insert(&owners, owner);
+      any = true;
+    }
+  }
+  if (!any)
+    return;
+  for (uint16_t i = 0; i < dep->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &dep->edges[i];
+    unsigned kind = flow_file_metadata_edge_kind(edge->type);
+    if (!kind || !shell_flow_owner_contains(&owners, (uint8_t)edge->from) ||
+        !flow_literal_metadata_edge(dep, edge, operands, true))
+      continue;
+    if (kind == SHELL_DEP_TEST_FILE_UNARY)
+      out->edge[out->unary_count++] = i;
+    else
+      out->edge[SHELL_DEP_MAX_EDGES - 1u - out->comparison_count++] = i;
+  }
 }
 
 void shell_flow_pipeline_passive_body_status_build(
