@@ -2158,8 +2158,8 @@ typedef enum {
    * declare a path-free operand or operand tail. Writes can instead use
    * a final output-file binding; reads can use a final stdin-file binding.
    * In those forms the binding's lexical scope applies and surviving
-   * file capture is needed on retained graphs. A finite set of stdin
-   * candidates proves independence only when no candidate collides.
+   * file capture is needed on retained graphs. Finite file binding sets
+   * prove independence only when no in-scope candidate collides.
    * A possible overlap need not occur. A supported standalone
    * asynchronous launch may also select an auxiliary binding, with explicit
    * read or write modes appropriate to the declared role. Mixed selectors work

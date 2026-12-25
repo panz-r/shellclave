@@ -11802,16 +11802,23 @@ typedef struct {
 
 typedef struct {
   route_keys_t keys;
-  uint8_t owner_for_label[SHELL_DEP_MAX_NODES];
+  uint8_t possible_owner[SHELL_DEP_MAX_NODES];
+  uint8_t certain_owner[SHELL_DEP_MAX_NODES];
 } background_paths_t;
 
-/* Writers populate the arena first. A read can then look up its key
- * without inserting or retaining readers. Multiple writers to the
- * same key already conflict, so one writer witness per key suffices. */
-static SHELL_NONNULL(4, 5) fact_truth_t
-    background_record_key(document_key_view_t view, uint32_t owner, bool read,
-                          background_paths_t *paths,
-                          background_output_memo_t *memo) {
+static SHELL_NONNULL(1) void background_open_unproved(
+    background_output_memo_t *memo, uint32_t owner, uint32_t other);
+
+/* Writers populate the arena first. A read can look up its key without
+ * inserting or retaining readers. A finite alternative names a known
+ * key but only possibly uses it; preserve that distinction in the same
+ * index. Once different possible owners share a key its possible overlap
+ * is already recorded, so one witness of each confidence suffices. */
+static SHELL_NONNULL(5, 6) fact_truth_t
+    background_record_graded_key(document_key_view_t view, uint32_t owner,
+                                 bool read, bool certain,
+                                 background_paths_t *paths,
+                                 background_output_memo_t *memo) {
   if (view.length == FILE_KEY_UNKNOWN || view.parent)
     return FACT_UNKNOWN;
   uint8_t before = paths->keys.count;
@@ -11821,16 +11828,34 @@ static SHELL_NONNULL(4, 5) fact_truth_t
   if (!label)
     return read ? FACT_NO : FACT_UNKNOWN;
   if (label > before) {
-    paths->owner_for_label[label - 1u] = (uint8_t)owner;
+    paths->possible_owner[label - 1u] = (uint8_t)owner;
+    paths->certain_owner[label - 1u] =
+        certain ? (uint8_t)owner : SHELL_FLOW_NO_OWNER;
     return FACT_NO;
   }
-  uint32_t earlier = paths->owner_for_label[label - 1u];
-  if (earlier == owner)
-    return FACT_NO;
-  memo->first = earlier;
-  memo->second = owner;
-  memo->conflict = FACT_YES;
-  return FACT_YES;
+  uint8_t certain_owner = paths->certain_owner[label - 1u];
+  if (certain && certain_owner != SHELL_FLOW_NO_OWNER &&
+      certain_owner != owner) {
+    memo->first = certain_owner;
+    memo->second = owner;
+    memo->conflict = FACT_YES;
+    return FACT_YES;
+  }
+  uint8_t earlier = paths->possible_owner[label - 1u];
+  if (earlier != owner)
+    background_open_unproved(memo, owner, earlier);
+  else if (certain_owner != SHELL_FLOW_NO_OWNER && certain_owner != owner)
+    background_open_unproved(memo, owner, certain_owner);
+  if (!read && certain)
+    paths->certain_owner[label - 1u] = (uint8_t)owner;
+  return FACT_NO;
+}
+
+static SHELL_NONNULL(4, 5) fact_truth_t
+    background_record_key(document_key_view_t view, uint32_t owner, bool read,
+                          background_paths_t *paths,
+                          background_output_memo_t *memo) {
+  return background_record_graded_key(view, owner, read, true, paths, memo);
 }
 
 static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
@@ -12083,16 +12108,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
   return subject < scope ? subject : scope;
 }
 
-/* A finite set of possible stdin paths can rule out a collision
- * without pretending every path is acquired by this background reader.
- * Probe the existing writer arena; do not retain a second reader index. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) fact_truth_t
-    background_stdin_choices(const shell_dep_graph_t *graph,
-                             const sg_effect_clause_t *selector, uint32_t owner,
-                             command_subject_index_t *subjects,
-                             uint32_t *visits, background_paths_t *paths,
-                             background_output_memo_t *memo, bool *unresolved,
-                             sg_error_t *error) {
+/* Finite binding sets can rule out a collision without treating each
+ * alternative pathname as an unconditional role. Use the same writer
+ * arena and normal lexical scope for either direction. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) fact_truth_t
+    background_binding_choices(const shell_dep_graph_t *graph,
+                               const sg_effect_clause_t *selector,
+                               uint32_t owner,
+                               command_subject_index_t *subjects,
+                               uint32_t *visits, background_paths_t *paths,
+                               background_output_memo_t *memo, uint16_t choices,
+                               bool read, bool *unresolved, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   fact_truth_t selected =
       memoized_command_test(subjects, node, selector->owner_policy, error);
@@ -12100,8 +12126,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) fact_truth_t
   if (selected == FACT_NO || *error != SG_OK)
     return selected;
   bool any = false;
-  for (uint16_t files = node->cmd.launch_stdin_alternatives; files;
-       files >>= 8) {
+  for (; choices; choices >>= 8) {
     if (*visits == SG_EFFECT_MAX_VISITS) {
       *error = SG_ERR_TRUNC;
       return FACT_UNKNOWN;
@@ -12109,17 +12134,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) fact_truth_t
     ++*visits;
     effect_file_key_t scratch;
     document_key_view_t view = retained_document_key(
-        graph, (uint8_t)files - 1u, subjects->document_keys, &scratch);
+        graph, (uint8_t)choices - 1u, subjects->document_keys, &scratch);
     fact_truth_t scope = bound_route_scope(graph, &node->cmd, selector, &view);
     if (scope == FACT_NO)
       continue;
     any = true;
-    background_output_memo_t witness = {0};
-    fact_truth_t collision =
-        background_record_key(view, owner, true, paths, &witness);
-    if (collision == FACT_YES)
-      background_open_unproved(memo, owner, witness.first);
-    *unresolved |= collision == FACT_UNKNOWN;
+    *unresolved |= background_record_graded_key(view, owner, read, false, paths,
+                                                memo) == FACT_UNKNOWN;
   }
   return any ? selected : FACT_NO;
 }
@@ -12134,12 +12155,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                              bool read, background_output_memo_t *memo,
                              bool *unresolved, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
-  uint16_t choices = launch_input_binding_kind(selector->kind) && read
-                         ? node->cmd.launch_stdin_alternatives
-                         : 0;
+  uint16_t choices =
+      read && launch_input_binding_kind(selector->kind)
+          ? node->cmd.launch_stdin_alternatives
+      : !read && launch_output_binding_kind(selector->kind)
+          ? node->cmd
+                .launch_output_alternatives[selector->output_descriptor - 1u]
+          : 0;
   if (choices != UINT16_MAX && choices >> 8)
-    return background_stdin_choices(graph, selector, owner, subjects, visits,
-                                    paths, memo, unresolved, error);
+    return background_binding_choices(graph, selector, owner, subjects, visits,
+                                      paths, memo, choices, read, unresolved,
+                                      error);
   if (route_binding_kind(selector->kind)) {
     effect_file_key_t scratch;
     document_key_view_t view = {.length = FILE_KEY_UNKNOWN};

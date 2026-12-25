@@ -23081,7 +23081,7 @@ static void test_background_captured_access_for_independent_roles(void) {
   st_policy_free(reader);
 }
 
-static void test_background_reader_finite_stdin_choices(void) {
+static void test_background_finite_stdio_choices(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -23134,6 +23134,31 @@ static void test_background_reader_finite_stdin_choices(void) {
                     "if probe; then exec 3<only/a || exit 1; "
                     "else exec 3<b || exit 1; fi; "
                     "write_fixture 2>b & read_fixture <&3 &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.path = "/project";
+  rule.second.path_length = sizeof("/project") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 3>a || exit 1; "
+                    "else exec 3>>b || exit 1; fi; "
+                    "write_fixture 2>&3 & read_fixture <c &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 3>a || exit 1; "
+                    "else exec 3>>b || exit 1; fi; "
+                    "write_fixture 2>&3 & read_fixture <b &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60646);
+  check_with_limits(gate,
+                    "if probe; then exec 3>a || exit 1; "
+                    "else exec 3>>b || exit 1; fi; "
+                    "write_fixture 2>&3 & write_fixture 2>b & "
+                    "read_fixture <b &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60646);
+  check_with_limits(gate,
+                    "if probe; then exec 3>a || exit 1; "
+                    "else exec 3>>b || exit 1; fi; "
+                    "write_fixture 2>&3 & write_fixture 2>c & "
+                    "read_fixture <d &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
@@ -31377,7 +31402,7 @@ int main(void) {
   test_background_path_access_separates_readers_and_writers();
   test_background_captured_access_for_independent_roles();
   test_background_roles_with_surviving_file_bindings();
-  test_background_reader_finite_stdin_choices();
+  test_background_finite_stdio_choices();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
