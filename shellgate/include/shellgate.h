@@ -2622,11 +2622,13 @@ typedef struct {
    * compared status is still its enclosing pipeline's normal result.
    * Zero places no phase condition. */
   uint8_t pipeline_completion_phase; /* sg_effect_pipeline_completion_phase_t */
-  /* For metadata prerequisites of declared file operands/tails: also
-   * invalidate either observed pathname on represented shell output
-   * opens or file routes. Opens count before completion, even if a later
-   * setup action fails. Requires output-open capture on retained graphs.
-   * This is lexical and does not infer actual writes or runtime identity. */
+  /* For metadata prerequisites of declared file operands/tails or input
+   * opens: also invalidate either observed pathname on represented shell
+   * output opens or file routes. Opens count before completion, even if a
+   * later setup action fails. A conflicting output in the input's own setup
+   * blocks proof without assuming an ordering inside that setup phase.
+   * Requires output-open capture on retained graphs. This is lexical and
+   * does not infer actual writes or runtime identity. */
   bool metadata_reset_on_output;
   /* Equal/different same-invocation command keys only. Interpret each
    * selected key as an absolute lexical pathname after stripping authored

@@ -2443,7 +2443,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->metadata_reset_on_output &&
       (!file_observation_kind(r->second.kind) ||
        (r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
-        r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL)))
+        r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
+        r->first.kind != SG_EFFECT_INPUT_OPEN)))
     return false;
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
        !passive_pipeline_open_rule(r) && !combined_open_budget(r) &&
@@ -12207,8 +12208,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
   *visits += charge;
   bool by_occurrence = target->setup_path_at_open_cwd ||
                        scope_path_match(target) != SG_EFFECT_PATH_EXACT;
-  const metadata_reset_query_t reset = {step->rule.invalidator, NULL, phases,
-                                        subjects};
+  const metadata_reset_query_t reset = {
+      step->rule.invalidator,
+      step->rule.metadata_reset_on_output ? opens : NULL, phases, subjects};
   setup_open_span_t span = setup_open_target_span(graph, target, phases, opens);
   uint16_t setup_point[SHELL_DEP_MAX_NODES];
   if (flow) {

@@ -32007,6 +32007,36 @@ static void test_file_predicate_before_exact_open(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.file_predicate_flag |= SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  rule.metadata_reset_on_output = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char guarded[] = "[[ -f artifact ]] && worker <artifact";
+  CHECK(shell_dep_graph_parse(guarded, sizeof(guarded) - 1u, "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t incomplete;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &incomplete) ==
+        SG_OK);
+  CHECK(incomplete.status == SG_EFFECT_UNKNOWN && incomplete.rule_id == 60302);
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "[[ -f artifact ]] && worker <artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ -f artifact ]] && { true >artifact; worker "
+                    "<artifact; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate,
+                    "[[ -f artifact ]] && { true >other; worker "
+                    "<artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f artifact ]] && worker >artifact <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate,
+                    "[[ -f artifact ]] && { true >artifact; [[ -f "
+                    "artifact ]] && worker <artifact; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_OUTPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
