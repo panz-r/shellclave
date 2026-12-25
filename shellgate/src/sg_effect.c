@@ -301,6 +301,34 @@ static bool open_budget_action(sg_effect_action_t action) {
          distinct_target_cap(action);
 }
 
+enum {
+  OPEN_BUDGET_READ = 1u << SHELL_DEP_PATH_OPEN_READ,
+  OPEN_BUDGET_WRITE =
+      (1u << SHELL_DEP_PATH_OPEN_APPEND) | (1u << SHELL_DEP_PATH_OPEN_TRUNCATE),
+  OPEN_BUDGET_RDWR = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE,
+  OPEN_BUDGET_MODES = OPEN_BUDGET_READ | OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR,
+};
+
+/* Capture only directions that can contribute to the installed selector.
+ * Combined opens are still one original document when both are captured. */
+static SHELL_NONNULL(1) uint8_t
+    open_budget_captures(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_INPUT_OPEN)
+    return SG_CAPTURE_INPUT_OPENS;
+  if (output_open_kind(clause->kind))
+    return SG_CAPTURE_OUTPUT_OPENS;
+  if (clause->kind != SG_EFFECT_PATHNAME_OPEN_BUDGET)
+    return 0;
+  uint16_t modes =
+      clause->path_open_modes ? clause->path_open_modes : OPEN_BUDGET_MODES;
+  return ((modes & (OPEN_BUDGET_READ | OPEN_BUDGET_RDWR))
+              ? SG_CAPTURE_INPUT_OPENS
+              : 0u) |
+         ((modes & (OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR))
+              ? SG_CAPTURE_OUTPUT_OPENS
+              : 0u);
+}
+
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_INPUT_OPEN ||
          kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
@@ -555,6 +583,9 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
 
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
+    return false;
+  if (c->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET &&
+      (c->path_open_modes & ~OPEN_BUDGET_MODES))
     return false;
   sg_effect_path_match_t match = scope_path_match(c);
   if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
@@ -1493,16 +1524,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->setup_umask = true;
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
       plan->setup_fsize = true;
+    plan->launch_captures |= open_budget_captures(&step->rule.first);
     if (plan->setup_umask || plan->setup_fsize ||
-        output_open_kind(step->rule.first.kind) ||
-        step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
         step->rule.action ==
             SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
-    if (step->rule.first.kind == SG_EFFECT_INPUT_OPEN ||
-        step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET)
-      plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
@@ -6083,6 +6110,8 @@ static SHELL_NONNULL(1,
                      2) bool same_phase_selector(const sg_effect_clause_t *a,
                                                  const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         (a->kind != SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+          a->path_open_modes == b->path_open_modes) &&
          scope_path_match(a) == scope_path_match(b) &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length));
@@ -7579,12 +7608,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_route_stream_t *stream, const sg_effect_clause_t *operand) {
   stream->count = 0;
   stream->unproved = UINT16_MAX;
-  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
-  bool both = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET;
-  bool only_operands = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
-  if (input || both)
+  uint8_t captures = open_budget_captures(clause);
+  bool input = (captures & SG_CAPTURE_INPUT_OPENS) != 0;
+  bool output = (captures & SG_CAPTURE_OUTPUT_OPENS) != 0;
+  uint16_t modes = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET
+                       ? clause->path_open_modes
+                       : 0;
+  if (input)
     index_input_opens(graph, phases, opens);
-  else if (!only_operands)
+  else if (output)
     index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
@@ -7595,10 +7627,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
   sg_error_t error = SG_OK;
-  uint16_t begin = input ? opens->count : 0;
-  uint16_t end = only_operands
-                     ? 0u
-                     : opens->count + (input || both ? opens->input_count : 0u);
+  uint16_t begin = input && !output ? opens->count : 0;
+  uint16_t end =
+      input || output ? opens->count + (input ? opens->input_count : 0u) : 0;
   for (uint16_t slot = begin; slot < end; ++slot) {
     bool read = slot >= opens->count;
     uint16_t i = opens->edges[slot];
@@ -7608,6 +7639,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     if (seen[document])
       continue;
     seen[document] = 1;
+    uint8_t mode = graph->nodes[document].doc.path_open_mode;
+    if (modes && mode != SHELL_DEP_PATH_OPEN_NONE && !(modes & (1u << mode)))
+      continue;
+
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
     fact_truth_t path =
@@ -7622,7 +7657,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     if (owner == FACT_NO)
       continue;
     fact_truth_t phase = (fact_truth_t)opens->phase_truth[slot];
-    if (phase != FACT_YES || (!exact && path == FACT_UNKNOWN)) {
+    if (phase != FACT_YES || (!exact && path == FACT_UNKNOWN) ||
+        (modes && mode == SHELL_DEP_PATH_OPEN_NONE)) {
       stream->unproved = i;
       return SG_OK;
     }
@@ -7826,11 +7862,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      flow_schedule_cache_t *schedule, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
-  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
-  bool both = step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET;
-  bool only_operands = step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL;
-  if (((input || both) && !graph->input_opens_captured) ||
-      (!input && !only_operands && !graph->output_opens_captured)) {
+  uint8_t captures = open_budget_captures(&step->rule.first);
+  bool only_operands = !captures;
+  if (((captures & SG_CAPTURE_INPUT_OPENS) && !graph->input_opens_captured) ||
+      ((captures & SG_CAPTURE_OUTPUT_OPENS) && !graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;

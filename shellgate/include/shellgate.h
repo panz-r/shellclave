@@ -843,6 +843,11 @@ typedef struct {
   union {
     /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
     uint8_t auxiliary_descriptor;
+    /* PATHNAME_OPEN_BUDGET only. Zero selects every original mode;
+     * otherwise use bits 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,
+     * TRUNCATE,READ_WRITE}. Declared argv roles are separate attempts
+     * and are not filtered by shell redirect modes. */
+    uint16_t path_open_modes;
   };
 } sg_effect_clause_t;
 
