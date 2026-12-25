@@ -1569,10 +1569,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) {
-    if ((!marked_data_kind(c->kind) &&
-         c->kind != SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) ||
-        !c->argument_marker ||
-        !setting_option_shaped(c->argument_marker, c->argument_marker_length))
+    sg_effect_operand_bytes_t marker;
+    if (scalar_window)
+      marker = model->data_window_marker;
+    else if (marked_data_kind(c->kind) ||
+             c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)
+      marker = (sg_effect_operand_bytes_t){c->argument_marker,
+                                           c->argument_marker_length};
+    else
+      return false;
+    if (!marker.data || !setting_option_shaped(marker.data, marker.length))
       return false;
   }
   if (named_setting_window || direct_marker_window) {
