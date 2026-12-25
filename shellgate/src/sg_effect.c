@@ -10581,18 +10581,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8) sg_error_t
       return error;
   }
   shell_flow_edge_cuts_t cuts = {0};
-  for (uint16_t at = 0; at < flow->point_count; ++at) {
-    const shell_flow_point_t *point = &flow->points[at];
-    if (point->kind != SHELL_FLOW_PIPELINE_STATUS ||
-        !shell_flow_point_contains(reached, at) ||
-        !shell_flow_owner_contains(&selected, point->owner))
-      continue;
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint8_t cmpl = shell_flow_returning_edge_status(point, e);
-      if (cmpl && !(cmpl & ~outcomes))
-        shell_flow_point_insert(&cuts.edge[e], at);
-    }
-  }
+  shell_flow_pipeline_continuation_cuts(flow, reached, status, &selected,
+                                        outcomes, &cuts);
   shell_flow_point_set_t roots = {0};
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
