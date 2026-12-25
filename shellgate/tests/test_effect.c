@@ -17695,8 +17695,11 @@ static void test_protected_launch_environment_output_scope(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *fixture = command_policy("render_env_fixture");
+  st_policy_t *sink = command_policy("observe_environment");
   st_policy_t *shell = command_policy("export *");
   add_command_pattern(shell, "unset *");
+  add_command_pattern(shell, "observe_other");
+  CHECK(sg_gate_add_policy_borrowed(gate, sink, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, fixture, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, shell, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -17752,7 +17755,36 @@ static void test_protected_launch_environment_output_scope(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.owner_policy = shell;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+      .peer_policy = sink,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t edge_hit = check_with_limits(
+      gate, "LEAF=fixture render_env_fixture | observe_environment", &limits,
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 60166);
+  CHECK(edge_hit.first_edge < graph.edge_count);
+  CHECK(edge_hit.first_owner == graph.edges[edge_hit.first_edge].from);
+  CHECK(edge_hit.second_owner == graph.edges[edge_hit.first_edge].to);
+  check_with_limits(gate, "LEAF=fixture render_env_fixture | observe_other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "LEAF=fixture render_env_fixture >report | observe_environment",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_PIPE_STDERR_TO_STDIN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "LEAF=fixture render_env_fixture | observe_environment",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "LEAF=fixture render_env_fixture |& observe_environment",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60166);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "render_env_fixture |& observe_environment", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60166);
   sg_gate_free(gate);
+  st_policy_free(sink);
   st_policy_free(shell);
   st_policy_free(fixture);
 }

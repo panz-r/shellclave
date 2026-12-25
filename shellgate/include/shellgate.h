@@ -271,8 +271,10 @@ typedef enum {
    * inherited facts. No value or downstream process behavior is inferred. With
    * JOIN_OWNER, an optional same-owner COMMAND_OUTPUT_FILE_IN_TREE or
    * COMMAND_OUTPUT_ROUTES clause limits the check to a represented output
-   * descriptor and route. The owner policy defines the invocation; this
-   * does not claim that a utility reports or even reads that variable.
+   * descriptor and route. A PIPE_STDOUT_TO_STDIN or PIPE_STDERR_TO_STDIN
+   * second clause instead selects a represented route to its peer_policy
+   * and omits the second owner_policy. The first owner policy defines the
+   * producer; this does not claim that it reports or reads the variable.
    */
   SG_EFFECT_COMMAND_ENV_ABSENT,
   /* A nonempty logical argv operand supplies a byte key. The owner

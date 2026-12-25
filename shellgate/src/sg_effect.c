@@ -998,6 +998,11 @@ static bool operand_pair_requirement(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
 }
 
+static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
+         kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+}
+
 static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_STDERR_FILE_ROUTE ||
          kind == SG_EFFECT_STDERR_INHERITED_ROUTE;
@@ -1007,8 +1012,7 @@ static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
          (rule->action == SG_EFFECT_REQUIRE ||
           rule->action == SG_EFFECT_DENY_IF) &&
-         (rule->second.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
-          rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN ||
+         (direct_pipe_output_kind(rule->second.kind) ||
           stderr_nonpipe_kind(rule->second.kind)) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
@@ -1326,6 +1330,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->first.environment_assignment_length);
   if (unary_env_kind(r->second.kind))
     return false;
+  if (r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT &&
+      direct_pipe_output_kind(r->second.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           r->join == SG_EFFECT_JOIN_OWNER && !r->second.owner_policy &&
+           r->second.peer_policy && valid_clause(&r->second);
   if (env_absence_kind(r->first.kind) && r->second.kind != SG_EFFECT_NONE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
@@ -5003,7 +5012,16 @@ typedef struct {
   uint64_t stderr_outputs[2][(SHELL_DEP_MAX_EDGES + 63u) / 64u];
   bool ready, mates_ready, direct_stdin_ready, stderr_outputs_ready;
   unsigned stderr_output_mask;
+  /* Latest positive environment scope, reusing the underlying stream index.
+   * Edge+1 names a witness; the high bit means only possible membership. */
+  const st_policy_t *environment_peer;
+  uint16_t environment_edge[SHELL_DEP_MAX_NODES];
+  uint8_t environment_lane;
 } pipe_endpoint_index_t;
+
+enum { ENV_PIPE_SCOPE_UNKNOWN = UINT16_C(0x8000) };
+_Static_assert(SHELL_DEP_MAX_EDGES < ENV_PIPE_SCOPE_UNKNOWN,
+               "environment edge witness fits");
 
 static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
     const shell_dep_graph_t *graph, pipe_endpoint_index_t *pipes) {
@@ -5709,13 +5727,62 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       subject, workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
                                         visits, error));
 }
+/* Each candidate consumes one visit even when its peer proof is cached.
+ * Select at most one witness per source, upgrading possible to certain.
+ * Missing edges do not invent a peer or assert that bytes were emitted. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+    prepare_environment_pipe(const env_flow_context_t *ctx,
+                             const sg_effect_clause_t *scope,
+                             pipe_endpoint_index_t *pipes,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  pipe_endpoint_prepare(graph, pipes);
+  uint8_t lane = scope->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+  uint16_t count = pipes->streams.count[lane];
+  if (count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += count;
+  if (pipes->environment_peer == scope->peer_policy &&
+      pipes->environment_lane == lane)
+    return SG_OK;
+  pipes->environment_peer = scope->peer_policy;
+  pipes->environment_lane = lane;
+  memset(pipes->environment_edge, 0,
+         graph->node_count * sizeof(*pipes->environment_edge));
+  for (uint16_t pos = 0; pos < count; ++pos) {
+    uint16_t id = shell_dep_pipe_stream_edge(&pipes->streams, lane, pos);
+    const shell_dep_edge_t *edge = &graph->edges[id];
+    uint16_t *old = &pipes->environment_edge[edge->from];
+    if ((*old && !(*old & ENV_PIPE_SCOPE_UNKNOWN)) ||
+        (ctx->reachable && shell_flow_command_invocation_status(
+                               ctx->reachable, (uint8_t)edge->to) ==
+                               SHELL_FLOW_INVOCATION_UNREACHED))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t peer = memoized_command_test(subjects, &graph->nodes[edge->to],
+                                              scope->peer_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (peer == FACT_NO)
+      continue;
+    if (graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)
+      peer = FACT_UNKNOWN;
+    if (!*old || peer == FACT_YES)
+      *old = (uint16_t)((id + 1u) |
+                        (peer == FACT_UNKNOWN ? ENV_PIPE_SCOPE_UNKNOWN : 0));
+  }
+  return SG_OK;
+}
+
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
                       const env_flow_context_t *ctx, env_prefix_index_t *index,
                       command_subject_index_t *subjects, uint32_t *visits,
                       sg_effect_result_t *best, int *rank, bool *decided,
-                      file_projection_cache_t *file_cache) {
+                      file_projection_cache_t *file_cache,
+                      pipe_endpoint_index_t *pipes) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_flow_graph_t *flow = ctx->flow;
   const shell_flow_command_index_t *reachable = ctx->reachable;
@@ -5730,6 +5797,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   const char *value = NULL;
   size_t value_length = 0;
   sg_error_t error;
+  bool pipe_scope =
+      need_absence && direct_pipe_output_kind(step->rule.second.kind);
+  if (pipe_scope) {
+    error = prepare_environment_pipe(ctx, &step->rule.second, pipes, subjects,
+                                     visits);
+    if (error != SG_OK)
+      return error;
+  }
   if (profile) {
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
     value = compiled_env_profile(step, c->environment_precedence, names) + 1u;
@@ -5785,7 +5860,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         (report && node->cmd.status_env != SHELL_DEP_ENV_EXPORT_REPORT))
       continue;
     fact_truth_t scope = FACT_YES;
-    if (need_absence && step->rule.second.kind != SG_EFFECT_NONE) {
+    uint32_t edge = UINT32_MAX;
+    uint32_t peer = UINT32_MAX;
+    if (pipe_scope) {
+      uint16_t witness = pipes->environment_edge[i];
+      if (!witness || (proof_only && (witness & ENV_PIPE_SCOPE_UNKNOWN)))
+        continue;
+      scope = witness & ENV_PIPE_SCOPE_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
+      edge = (uint32_t)(witness & ~ENV_PIPE_SCOPE_UNKNOWN) - 1u;
+      peer = graph->edges[edge].to;
+    } else if (need_absence && step->rule.second.kind != SG_EFFECT_NONE) {
       scope =
           property_test(graph, &step->rule.second, i, subjects->document_keys);
       if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
@@ -5913,8 +5997,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         subject == FACT_YES && predicate == FACT_NO && scope == FACT_YES
             ? FACT_YES
             : FACT_UNKNOWN;
-    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
-             UINT32_MAX);
+    consider(best, rank, step, violation, edge, UINT32_MAX, i, peer);
     if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -10282,6 +10365,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
   file_cache.model = NULL;
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
+  pipes.environment_peer = NULL;
   pipes.mates_ready = false;
   pipes.direct_stdin_ready = false;
   pipes.stderr_outputs_ready = false;
@@ -10641,7 +10725,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
       else
         error = eval_required_env(
             step, &context, &env_prefix, &subjects, &visits, &best, &rank,
-            &decided, plan->file_projection_reuse ? &file_cache : NULL);
+            &decided, plan->file_projection_reuse ? &file_cache : NULL, &pipes);
       if (error != SG_OK)
         return error;
       if (decided)
