@@ -883,6 +883,11 @@ typedef enum {
    * contribute at most one possible capability per launch. Request capture
    * on retained graphs for more than this pessimistic bound. */
   SG_EFFECT_AUX_FD_FILE_SLOT,
+  /* Separate inherited Bash soft limits: -r is a real-time priority level,
+   * -R is real-time execution time in microseconds. Neither attests to
+   * successful scheduling, total CPU usage or elapsed wall-clock time. */
+  SG_EFFECT_COMMAND_RTPRIO_SOFT_LIMIT,
+  SG_EFFECT_COMMAND_RTTIME_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -987,7 +992,9 @@ typedef struct {
     uint32_t maximum_core_file_kib;       /* Inclusive KiB for CORE. */
     uint32_t maximum_message_queue_bytes; /* Inclusive bytes for MSGQUEUE. */
     uint32_t maximum_pending_signals;     /* Inclusive count for SIGPENDING. */
-    uint32_t maximum_file_size_kib;       /* Inclusive KiB for FSIZE. */
+    uint32_t maximum_realtime_priority;   /* Inclusive level for RTPRIO. */
+    uint32_t maximum_realtime_microseconds; /* Inclusive usec for RTTIME. */
+    uint32_t maximum_file_size_kib;         /* Inclusive KiB for FSIZE. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */

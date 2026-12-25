@@ -9853,6 +9853,49 @@ static void test_inherited_fsize_soft_limit(void) {
                              "-f");
 }
 
+static void test_inherited_realtime_soft_limits(void) {
+  check_inherited_size_limit(SG_EFFECT_COMMAND_RTPRIO_SOFT_LIMIT, 0, 60193,
+                             "-r");
+  check_inherited_size_limit(SG_EFFECT_COMMAND_RTTIME_SOFT_LIMIT, 1000, 60194,
+                             "-R");
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "worker");
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_rule_t limits[] = {
+      {.id = 60193,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_RTPRIO_SOFT_LIMIT,
+                 .maximum_realtime_priority = 0,
+                 .owner_policy = worker}},
+      {.id = 60194,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_RTTIME_SOFT_LIMIT,
+                 .maximum_realtime_microseconds = 1000,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "ulimit -Sr 0 && ulimit -SR 1000 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -R -S 1000 && ulimit -Sr 0 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -Sr 0 && ulimit -St 1 && worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60194);
+  check(gate, "ulimit -SR 1000 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60193);
+  check(gate, "ulimit -Sr 0 && ulimit -SR 1001 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60194);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_inherited_ipc_soft_limits(void) {
   check_inherited_size_limit(SG_EFFECT_COMMAND_MSGQUEUE_SOFT_LIMIT, 4096, 60181,
                              "-q");
@@ -24103,6 +24146,7 @@ int main(void) {
   test_inherited_process_soft_limit();
   test_inherited_fsize_soft_limit();
   test_inherited_ipc_soft_limits();
+  test_inherited_realtime_soft_limits();
   test_distinct_size_limit_seeds();
   test_inherited_core_soft_limit();
   test_inherited_data_soft_limit();

@@ -13481,11 +13481,14 @@ static unsigned dep_ulimit_resource_code(unsigned char selector) {
       ['l' - 'a'] = SHELL_FLOW_SOFT_LIMIT_MEMLOCK + 1,
       ['q' - 'a'] = SHELL_FLOW_SOFT_LIMIT_MSGQUEUE + 1,
       ['i' - 'a'] = SHELL_FLOW_SOFT_LIMIT_SIGPENDING + 1,
+      ['r' - 'a'] = SHELL_FLOW_SOFT_LIMIT_RTPRIO + 1,
       ['c' - 'a'] = SHELL_FLOW_SOFT_LIMIT_CORE + 1,
       ['d' - 'a'] = SHELL_FLOW_SOFT_LIMIT_DATA + 1,
       ['s' - 'a'] = SHELL_FLOW_SOFT_LIMIT_STACK + 1,
       ['v' - 'a'] = SHELL_FLOW_SOFT_LIMIT_AS + 1,
   };
+  if (selector == 'R')
+    return SHELL_FLOW_SOFT_LIMIT_RTTIME;
   if (selector < 'a' || selector > 'z')
     return SHELL_FLOW_SOFT_LIMIT_COUNT;
   uint8_t resource = resources[selector - 'a'];
