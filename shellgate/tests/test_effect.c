@@ -19317,6 +19317,30 @@ static void test_declared_setting_environment_fallback(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60121);
   rule.second.environment_precedence_length = sizeof("PRIMARY:FALLBACK=") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+  rule.second.environment_precedence = "PRIMARY:FALLBACK";
+  rule.second.environment_precedence_length = sizeof("PRIMARY:FALLBACK") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "PRIMARY='' FALLBACK=on verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate, "unset PRIMARY && export FALLBACK=on && verify_layered peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PRIMARY='' FALLBACK=on verify_layered peer --verify=on",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t empties[] = {rule, rule};
+  empties[0].second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  empties[1].id = 60121;
+  CHECK(sg_gate_set_effect_rules(gate, empties, 2) == SG_OK);
+  check_with_limits(gate, "PRIMARY='' FALLBACK=on verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60121);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "PRIMARY='' verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate, "verify_layered peer", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);

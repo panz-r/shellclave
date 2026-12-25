@@ -764,6 +764,10 @@ typedef enum {
    * and must exclude flag bundles whose other meaning competes with this
    * attached spelling. No utility grammar is guessed. */
   SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET,
+  /* Layered setting fallback in NAME:NAME[:NAME...] order. Unlike
+   * ENV_PRECEDENCE, a present empty value wins and is compared in its own
+   * right. Only proved absence skips a name; opaque values remain unknown. */
+  SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1308,15 +1312,15 @@ typedef enum {
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
   /* First is a guarded LAST_SETTING or LAST_MARKER predicate; second
-   * is COMMAND_ENV_PRECEDENCE or COMMAND_ENV_PRECEDENCE_DEFAULT with the
-   * same owner_policy, no join or
+   * is COMMAND_ENV_PRECEDENCE, COMMAND_ENV_PRECEDENCE_DEFAULT, or
+   * COMMAND_ENV_PRECEDENCE_KEEP_EMPTY with the same owner_policy, no join or
    * invalidator. Only exact argv
    * in the declared direct invocation shape can prove the explicit option
    * is absent and consult the environment. Nonempty explicit assignments
    * take priority; empty or unresolved assignments never fall through.
    * Check the selected environment value against the same required bytes
-   * or finite set, skipping only proven absent or empty higher-priority
-   * launch names.
+   * or finite set. Skip proved absent or empty higher-priority names unless
+   * the policy distinguishes a present empty value with KEEP_EMPTY.
    * DENY_IF with this same clause pair restricts only a proved mismatch
    * after the same precedence scan. It does not restrict missing or opaque
    * settings. Retained graphs need capture_launch_env for inherited proof.
