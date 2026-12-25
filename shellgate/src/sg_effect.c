@@ -6308,14 +6308,19 @@ static SHELL_NONNULL(4) shell_flow_env_alternatives_t
   return out;
 }
 
-/* Inspect only rows that can win. Any present, nonempty alternative
- * contributes its own verdict; an absent or empty alternative leaves the
- * next name in scope. Across names this is an overapproximation, which
- * cannot invent a proof by borrowing distinct branches' constraints. */
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
-    effective_env_profile_test(const env_flow_context_t *ctx,
+typedef fact_truth_t (*effective_env_value_test_t)(
+    sg_effect_operand_bytes_t value, const void *context);
+
+/* Reduce each potentially winning value before the next row reuses its
+ * bytes. An opaque winner cannot authorize a fallback on the same route.
+ * Bindings across names are independently widened, never coalesced. */
+static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
+    effective_env_winners_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
-                               uint32_t *visits, sg_error_t *error) {
+                               uint32_t *visits, sg_error_t *error,
+                               effective_env_value_test_t test,
+                               const void *test_context, bool keeps_empty,
+                               fact_truth_t fallback_grade) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   bool fallback = true;
   unsigned grades = 0;
@@ -6333,25 +6338,39 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     fallback = values.may_be_absent;
     for (uint8_t j = 0; j < values.count; ++j) {
       shell_flow_env_literal_t value = values.literals[j];
-      if (!value.length && !index->profile_keeps_empty) {
+      if (!value.length && !keeps_empty) {
         fallback = true;
         continue;
       }
-      fact_truth_t result = compare_setting_value(
-          (sg_effect_operand_bytes_t){value.data, value.length},
-          index->expected_profile);
+      fact_truth_t result = test(
+          (sg_effect_operand_bytes_t){value.data, value.length}, test_context);
+      if (result == FACT_UNKNOWN)
+        return FACT_UNKNOWN;
       grades |= 1u << result;
       if (grades == ((1u << FACT_YES) | (1u << FACT_NO)))
         return FACT_UNKNOWN;
     }
   }
-  /* An authored default is another alternative, not a way to override an
-   * earlier opaque name. Without a declaration its grade is unknown. */
   if (fallback)
-    grades |= 1u << index->profile_fallback_grade;
+    grades |= 1u << fallback_grade;
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(2) fact_truth_t
+    test_effective_setting(sg_effect_operand_bytes_t value, const void *test) {
+  return compare_setting_value(value, *(const setting_test_t *)test);
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    effective_env_profile_test(const env_flow_context_t *ctx,
+                               env_prefix_index_t *index, uint8_t owner,
+                               uint32_t *visits, sg_error_t *error) {
+  return effective_env_winners_test(
+      ctx, index, owner, visits, error, test_effective_setting,
+      &index->expected_profile, index->profile_keeps_empty,
+      (fact_truth_t)index->profile_fallback_grade);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
