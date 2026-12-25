@@ -8935,6 +8935,12 @@ static void read_only_limit_routes(void) {
                         true, true);
   literal_builtin_route("ulimit", "( ulimit -a )", SHELL_DEP_RETURN_EITHER, 1,
                         0, true, true);
+  literal_builtin_route("ulimit", "( command -- ulimit '-aH' >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("ulimit", "builtin ulimit -S -a -n --",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("ulimit", "ulimit '-HaS' | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
   literal_builtin_route("ulimit", "( ulimit -S )", SHELL_DEP_RETURN_EITHER, 1,
                         0, true, true);
   literal_builtin_route("ulimit", "( ulimit -H )", SHELL_DEP_RETURN_EITHER, 1,
@@ -9757,6 +9763,9 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -Sn32 && { ulimit -aH >report; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
+
   expect_scoped_limit("ulimit -Sn32 && { trap -p EXIT >report; worker; }",
                       SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
   expect_scoped_limit("ulimit -St7 && { alias release_tool || worker; }",

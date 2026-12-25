@@ -13603,16 +13603,19 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
 enum { DEP_ULIMIT_SET_WORDS = 4, DEP_ULIMIT_REPORT_WORDS = 8 };
 
 /* A report may list several resource selectors, but no selector may carry
- * an attached amount or consume a separate amount. The per-word parser also
- * distinguishes a cluster of mode flags from bytes after a resource letter.
+ * an attached amount or consume a separate amount. Bash also accepts the
+ * all-resources flag alongside soft/hard selectors, even within one word.
  * This classifies no mutation, not the report's bytes or exit status. */
 static SHELL_NONNULL(1) bool dep_ulimit_query_words(
     const dep_token_t *const *words, unsigned count) {
-  if (count == 1 && dep_token_static_equals(words[0], "-a"))
-    return true;
   for (unsigned i = 0; i < count; ++i) {
     if (dep_token_static_equals(words[i], "--"))
       return i + 1u == count;
+    dep_short_options_t flags = {.allowed = "aSH"};
+    if (shell_source_visit_static_argument(words[i]->start, words[i]->len,
+                                           dep_short_option_byte, &flags) &&
+        flags.phase == 2 && !flags.bad)
+      continue;
     dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
     if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
                                             dep_ulimit_selector_byte, &word) ||
