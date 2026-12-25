@@ -1406,6 +1406,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
   if (creator_cleanup_action(r->action) &&
+      r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    return r->join == SG_EFFECT_JOIN_FILE &&
+           (lexical_route_role(&r->second) ||
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           valid_clause(&r->second);
+  if (creator_cleanup_action(r->action) &&
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       lexical_route_role(&r->first))
     return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
@@ -9953,10 +9959,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                          const uint16_t *offsets, const uint8_t *labels,
                          command_subject_index_t *subjects, uint16_t *witness,
                          bool observe_after_stop) {
-  uint64_t labels_by_owner[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+  bool multiple = clean->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  union {
+    uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+    uint8_t single[SHELL_FLOW_MAX_POINTS];
+  } roles;
   sg_error_t error =
-      project_open_tail_keys(graph, flow, stop.points, stop.count, clean, keys,
-                             subjects, labels_by_owner, NULL);
+      multiple
+          ? project_open_tail_keys(graph, flow, stop.points, stop.count, clean,
+                                   keys, subjects, roles.tail, NULL)
+          : project_open_key_phases(graph, flow, stop.points, stop.count, clean,
+                                    keys, subjects, roles.single, false);
   if (error != SG_OK)
     return error;
   ensure_flow_schedule(flow, reached, schedule);
@@ -9974,12 +9987,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     memset(masks, 0, flow->point_count * sizeof(*masks));
     for (uint16_t j = 0; j < stop.count; ++j) {
       uint16_t point = stop.points[j];
-      masks[point] = labels_by_owner[lane][flow->points[point].owner];
+      masks[point] = multiple ? roles.tail[lane][flow->points[point].owner]
+                              : shell_flow_label_bit(roles.single[point], base);
     }
     *witness = observe_after_stop
                    ? shell_flow_mask_exit_after_stop(
                          flow, &schedule->value, reverse, &exits->exit_points,
-                         NULL, labels, masks, (uint8_t)base, keys->count)
+                         offsets, labels, masks, (uint8_t)base, keys->count)
                    : shell_flow_sparse_mask_exit_bypass(
                          flow, &schedule->value, reverse, &exits->exit_points,
                          offsets, labels, masks, (uint8_t)base, keys->count);
@@ -10636,6 +10650,123 @@ static SHELL_NONNULL(1, 3, 4, 5) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
+/* Each raw return observes the same creator argv. Resolve its associated
+ * members once, and emit the bounded label span only at a possible return
+ * that can reach a selected completion. Never infer creation on setup failure.
+ */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+    batch_creator_cleanup_witness(const sg_effect_step_t *step,
+                                  const shell_dep_graph_t *graph,
+                                  const shell_flow_graph_t *flow,
+                                  const shell_flow_command_index_t *commands,
+                                  const shell_flow_point_set_t *reached,
+                                  cleanup_flow_index_t *exits,
+                                  flow_schedule_cache_t *schedule,
+                                  uint32_t *visits, uint8_t *owner_out,
+                                  command_subject_index_t *subjects) {
+  *owner_out = SHELL_FLOW_NO_OWNER;
+  sg_error_t error = SG_OK;
+  operand_storage_t storage;
+  if (!flow) {
+    if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->node_count;
+    for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+      unsigned char argv[EFFECT_ARGV_CAPACITY];
+      path_tail_t tail;
+      fact_truth_t subject =
+          select_file_tail(&graph->nodes[owner], &step->rule.first, &storage,
+                           subjects, argv, &tail, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject != FACT_NO) {
+        *owner_out = (uint8_t)owner;
+        break;
+      }
+    }
+    return SG_OK;
+  }
+  unsigned charge = 2u * flow->point_count + 2u * SHELL_DEP_MAX_NODES;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  const shell_flow_point_set_t *live = cleanup_uncut(flow, exits);
+  cleanup_seed_view_t seeds = cleanup_seeds(
+      commands,
+      step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
+  shell_flow_point_set_t active = {0};
+  uint8_t starts[SHELL_DEP_MAX_NODES], counts[SHELL_DEP_MAX_NODES];
+  memset(counts, UINT8_MAX, sizeof counts);
+  uint8_t source_labels[SHELL_DEP_MAX_NODES];
+  uint16_t used = 0;
+  route_keys_t keys;
+  route_keys_init(&keys);
+  for (uint16_t j = 0; j < seeds.count; ++j) {
+    uint16_t at = cleanup_seed_at(seeds, j);
+    if (!shell_flow_point_contains(live, at))
+      continue;
+    shell_flow_point_insert(&active, at);
+    uint8_t owner = flow->points[at].owner;
+    if (counts[owner] != UINT8_MAX)
+      continue;
+    counts[owner] = 0;
+    starts[owner] = (uint8_t)used;
+    unsigned char argv[EFFECT_ARGV_CAPACITY];
+    path_tail_t tail;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    fact_truth_t role = select_file_tail(node, &step->rule.first, &storage,
+                                         subjects, argv, &tail, &error);
+    if (error != SG_OK)
+      return error;
+    if (role == FACT_NO)
+      continue;
+    if (role != FACT_YES) {
+      *owner_out = owner;
+      return SG_OK;
+    }
+    shell_dep_doc_t doc;
+    fact_truth_t field;
+    while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+      uint8_t label =
+          field == FACT_YES
+              ? classified_file_target(graph, &doc, &keys, true, true)
+              : ROUTE_KEY_UNRESOLVED;
+      if (label == ROUTE_KEY_UNRESOLVED || used == SHELL_DEP_MAX_NODES) {
+        *owner_out = owner;
+        return SG_OK;
+      }
+      source_labels[used++] = label;
+      ++counts[owner];
+    }
+  }
+  if (!used)
+    return SG_OK;
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint8_t observe[2u * SHELL_DEP_MAX_NODES];
+  uint8_t owners[2u * SHELL_DEP_MAX_NODES];
+  uint16_t next = 0;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    offsets[at] = next;
+    if (!shell_flow_point_contains(&active, at))
+      continue;
+    uint8_t owner = flow->points[at].owner;
+    uint8_t count = counts[owner];
+    memcpy(observe + next, source_labels + starts[owner], count);
+    memset(owners + next, owner, count);
+    next += count;
+  }
+  offsets[flow->point_count] = next;
+  uint16_t witness;
+  error = batch_cleanup_bypass(
+      graph, flow, reached,
+      cleanup_stops(commands, step->rule.cleanup_requires_success),
+      &step->rule.second, exits, schedule, &keys, offsets, observe, subjects,
+      &witness, true);
+  if (error == SG_OK && witness != SHELL_FLOW_NO_POINT)
+    *owner_out = owners[witness];
+  return error;
+}
+
 /* Only the creating invocation can supply a lexical key. Intern it once
  * even if its successful and failed returns both seed cleanup. A cleanup
  * for any other key cannot discharge this selected obligation. */
@@ -10649,6 +10780,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           flow_schedule_cache_t *schedule, uint32_t *visits,
                           uint8_t *owner_out,
                           command_subject_index_t *subjects) {
+  if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    return batch_creator_cleanup_witness(step, graph, flow, commands, reached,
+                                         index, schedule, visits, owner_out,
+                                         subjects);
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -11947,6 +12082,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                   &setup_opens, &open_attempts, &cleanup_index,
                                   &schedule, &visits, &best, &rank, &subjects);
       } else if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
+                 step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
                  route_binding_kind(step->rule.first.kind) ||
                  (modeled && !step->rule.first.path))
         error =

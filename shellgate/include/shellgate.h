@@ -1526,7 +1526,10 @@ typedef enum {
    * the first role's live lexical file binding instead. Declare the
    * cleanup's path-free FILE_OPERAND and use JOIN_FILE. Capture that
    * launch binding on retained graphs. For cleanup from descriptor
-   * setup instead, use REQUIRE_CLEANUP_ATTEMPT with an open selector. */
+   * setup instead, use REQUIRE_CLEANUP_ATTEMPT with an open selector.
+   * For a command creator, COMMAND_FILE_TAIL selects a batch of lexical
+   * targets. Every selected member carries its own obligation on the same
+   * return phase. A single or batch cleanup role may discharge them. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN,
 
   /* Two COMMAND clauses with borrowed owner policies, no join or
