@@ -466,6 +466,66 @@ static bool valid_setting_set(sg_effect_operand_bytes_t frames) {
 }
 
 /* The first '=' separates names from a literal or a framed value set. */
+enum { PIPE_ENV_CLASS_LIMIT = 4, PIPE_ENV_VALUE_LIMIT = 32 };
+
+typedef struct {
+  sg_effect_operand_bytes_t bytes;
+  uint8_t class_id;
+} pipe_env_value_t;
+
+/* The small install-time grammar is also the projection for a cold
+ * comparison. Only installation needs width and disjointness checks;
+ * no names, options or collation equivalence are built into the engine. */
+static SHELL_NONNULL(2) uint8_t
+    pipe_env_classes(sg_effect_operand_bytes_t spec,
+                     pipe_env_value_t out[PIPE_ENV_VALUE_LIMIT],
+                     bool validate) {
+  const size_t max_bytes =
+      PIPE_ENV_CLASS_LIMIT *
+      (EFFECT_SETTING_SET_LIMIT * (SG_EFFECT_MAX_OPERAND_TEXT + 5u) + 8u);
+  if (validate && (!spec.data || !spec.length || spec.length > max_bytes))
+    return 0;
+  shell_netstring_iter_t groups;
+  shell_netstring_iter_init(&groups, (const unsigned char *)spec.data,
+                            spec.length);
+  unsigned id = 0, count = 0;
+  for (;;) {
+    shell_netstring_view_t group;
+    shell_netstring_status_t status =
+        shell_netstring_iter_next(&groups, &group);
+    if (status == SHELL_NETSTRING_DONE)
+      return (uint8_t)count;
+    ++id;
+    if (status != SHELL_NETSTRING_OK || (validate && id > PIPE_ENV_CLASS_LIMIT))
+      return 0;
+    shell_netstring_iter_t members;
+    shell_netstring_iter_init(&members, group.payload, group.payload_length);
+    unsigned group_count = 0;
+    for (;;) {
+      shell_netstring_view_t value;
+      status = shell_netstring_iter_next(&members, &value);
+      if (status == SHELL_NETSTRING_DONE)
+        break;
+      ++group_count;
+      if (status != SHELL_NETSTRING_OK ||
+          (validate &&
+           (group_count > EFFECT_SETTING_SET_LIMIT || !value.payload_length ||
+            value.payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
+            memchr(value.payload, 0, value.payload_length))))
+        return 0;
+      sg_effect_operand_bytes_t bytes = {(const char *)value.payload,
+                                         value.payload_length};
+      if (validate)
+        for (unsigned j = 0; j < count; ++j)
+          if (equal_operand_bytes(bytes, out[j].bytes))
+            return 0;
+      out[count++] = (pipe_env_value_t){bytes, (uint8_t)id};
+    }
+    if (validate && !group_count)
+      return 0;
+  }
+}
+
 static bool valid_effective_env_profile(const char *text, size_t length,
                                         bool is_set) {
   size_t max_value =
@@ -792,6 +852,15 @@ static bool diagnostic_origin_rule(const sg_effect_rule_t *rule) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
+  if (classes.length) {
+    pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
+    if (r->action != SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE ||
+        !pipe_env_classes(classes, members, true))
+      return false;
+  } else if (classes.data) {
+    return false;
+  }
   if (r->cleanup_exits && (!creator_cleanup_action(r->action) ||
                            (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
@@ -1376,7 +1445,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     if (!valid_rule(&rules[i]))
       return SG_ERR_INVALID;
-    size_t n = compiled_clause_bytes(&rules[i].first, &models);
+    size_t n = compiled_clause_bytes(&rules[i].first, &models) +
+               rules[i].pipe_environment_classes.length;
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
       second.path = NULL;
@@ -1496,6 +1566,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           compiled_environment_name_length(&step->rule.first);
     }
     compile_clause(&step->rule.first, &model, &paths);
+    copy_operand_bytes(&step->rule.pipe_environment_classes, &paths);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
        * cleanup forms can borrow the one installed key from the selector. */
@@ -3092,6 +3163,9 @@ typedef struct {
   /* Three bits per row, one-based indices. A zero order compares raw
    * explicit values; it never reuses a precedence winner. */
   uint16_t pipe_orders[2];
+  sg_effect_operand_bytes_t pipe_class_spec;
+  pipe_env_value_t pipe_classes[PIPE_ENV_VALUE_LIMIT];
+  uint8_t pipe_class_count;
   /* Zero means untested; otherwise stores fact_truth_t plus one. */
   uint8_t agreement[SHELL_DEP_MAX_EDGES];
   bool agreement_ready;
@@ -3171,6 +3245,8 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   memcpy(index->names, names, count * sizeof(*names));
   index->count = count;
   index->pipe_orders[0] = index->pipe_orders[1] = 0;
+  index->pipe_class_spec = (sg_effect_operand_bytes_t){0};
+  index->pipe_class_count = 0;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->presence_ready = false;
   index->agreement_ready = false;
@@ -5408,9 +5484,55 @@ static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
   return row == UINT8_MAX ? NULL : index->latest[row - 1u][owner];
 }
 
+static int pipe_env_value_order(sg_effect_operand_bytes_t a,
+                                sg_effect_operand_bytes_t b) {
+  if (a.length != b.length)
+    return a.length < b.length ? -1 : 1;
+  return memcmp(a.data, b.data, a.length);
+}
+
+static SHELL_NONNULL(1, 2) int pipe_env_member_order(const void *a,
+                                                     const void *b) {
+  const pipe_env_value_t *left = a, *right = b;
+  return pipe_env_value_order(left->bytes, right->bytes);
+}
+
+static SHELL_NONNULL(1) uint8_t
+    pipe_env_class_id(const env_prefix_index_t *index,
+                      sg_effect_operand_bytes_t value) {
+  uint8_t lo = 0, hi = index->pipe_class_count;
+  while (lo < hi) {
+    uint8_t mid = (uint8_t)(lo + (hi - lo) / 2u);
+    int order = pipe_env_value_order(value, index->pipe_classes[mid].bytes);
+    if (!order)
+      return index->pipe_classes[mid].class_id;
+    if (order < 0)
+      hi = mid;
+    else
+      lo = (uint8_t)(mid + 1u);
+  }
+  return 0;
+}
+
+/* Only active class tables are sorted. Rule spans already passed framing
+ * and disjointness validation during installation. */
+static SHELL_NONNULL(1) void prepare_pipe_env_classes(
+    env_prefix_index_t *index, sg_effect_operand_bytes_t spec) {
+  if (equal_operand_bytes(index->pipe_class_spec, spec))
+    return;
+  index->pipe_class_spec = spec;
+  index->pipe_class_count =
+      spec.length ? pipe_env_classes(spec, index->pipe_classes, false) : 0;
+  qsort(index->pipe_classes, index->pipe_class_count,
+        sizeof(*index->pipe_classes), pipe_env_member_order);
+  index->agreement_ready = false;
+}
+
 /* Either document may be NULL when that endpoint has no proven value. */
-static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
-                                         const shell_dep_doc_t *b) {
+static SHELL_NONNULL(3) fact_truth_t
+    literal_prefix_compatible(const shell_dep_doc_t *a,
+                              const shell_dep_doc_t *b,
+                              const env_prefix_index_t *index) {
   char left[SG_EFFECT_MAX_OPERAND_TEXT], right[SG_EFFECT_MAX_OPERAND_TEXT];
   size_t na, nb;
   if (!a || !b ||
@@ -5418,7 +5540,15 @@ static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
       !shell_dep_doc_write_literal_prefix(b, right, sizeof(right), &nb) ||
       !na || !nb)
     return FACT_UNKNOWN;
-  return na == nb && !memcmp(left, right, na) ? FACT_YES : FACT_NO;
+  if (!index->pipe_class_count)
+    return na == nb && !memcmp(left, right, na) ? FACT_YES : FACT_NO;
+  uint8_t class_id =
+      pipe_env_class_id(index, (sg_effect_operand_bytes_t){left, na});
+  return class_id &&
+                 class_id == pipe_env_class_id(
+                                 index, (sg_effect_operand_bytes_t){right, nb})
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* Use the same command selection and memoized argv checks for every
@@ -5593,6 +5723,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   }
   if (error != SG_OK)
     return error;
+  prepare_pipe_env_classes(index, step->rule.pipe_environment_classes);
 
   uint8_t literal[SHELL_DEP_MAX_NODES];
   memset(literal, EFFECT_SUBJECT_UNTESTED, sizeof(literal));
@@ -5632,7 +5763,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const shell_dep_doc_t *right =
             precedence ? effective_env_prefix(index, owner[1], 1)
                        : index->latest[0][owner[1]];
-        memo = (uint8_t)(literal_prefix_equal(left, right) + 1u);
+        memo = (uint8_t)(literal_prefix_compatible(left, right, index) + 1u);
         index->agreement[i] = memo;
       }
       proof = (fact_truth_t)(memo - 1u);

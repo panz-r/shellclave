@@ -5549,6 +5549,32 @@ static void test_pipe_environment_precedence(void) {
   reverse[0].second.environment_precedence_length =
       sizeof("OUT_ALL:OUT_COLLATE:EXTRA") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, reverse, 1) == SG_ERR_INVALID);
+  char equivalent[] = "12:1:C,5:POSIX,,4:1:X,,";
+  paired.pipe_environment_classes =
+      (sg_effect_operand_bytes_t){equivalent, sizeof equivalent - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  equivalent[5] = 'Z'; /* Installed plans own their configuration. */
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=X join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=outside sort_rows | IN_ALL=outside join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=C sort_rows | IN_COLLATE=POSIX join_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 164);
+  static const char split_classes[] = "4:1:C,,8:5:POSIX,,";
+  equivalent[5] = 'C';
+  sg_effect_rule_t classes[] = {paired, paired};
+  classes[1].id = 165;
+  classes[1].pipe_environment_classes =
+      (sg_effect_operand_bytes_t){split_classes, sizeof split_classes - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, classes, 2) == SG_OK);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=POSIX join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 165);
+  static const char repeated[] = "4:1:C,,4:1:C,,";
+  paired.pipe_environment_classes =
+      (sg_effect_operand_bytes_t){repeated, sizeof repeated - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);

@@ -1292,6 +1292,13 @@ typedef struct {
    * modeled completions. A normal-status-only rule intentionally does
    * not cover explicit termination; include TERMINATED to cover it. */
   uint8_t cleanup_exits;
+  /* Optional for REQUIRE_PIPE_ENV_PRECEDENCE. A sequence of up to four
+   * netstrings, each containing one to eight nonempty netstring values.
+   * Values cannot repeat across or within classes. Both explicitly
+   * selected endpoint values must belong to the same declared class.
+   * With no classes the rule compares nonempty values byte for byte.
+   * The text is copied at installation; no utility semantics are implied. */
+  sg_effect_operand_bytes_t pipe_environment_classes;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
