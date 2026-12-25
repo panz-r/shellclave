@@ -839,9 +839,11 @@ typedef enum {
   SG_EFFECT_COMMAND_MEMLOCK_SOFT_LIMIT,
   /* Unary REQUIRE or DENY_IF: no final logical field from the declared fixed
    * index may begin with the supplied nonempty operand_prefix. This supports
-   * data positions in shapes without an option terminator. An exact empty
-   * suffix passes; unresolved argv or unsupported shape is unknown. A shape
-   * policy still owns the utility's actual option grammar. */
+   * data positions in shapes without an option terminator. With an explicit
+   * argument_marker, begin after that independent delimiter instead; use
+   * window_value_options for separate value-taking flags. A proved empty
+   * suffix passes, but a missing delimiter does not. Unresolved argv or shape
+   * is unknown. The shape owns the utility's actual option grammar. */
   SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX,
   /* Unary REQUIRE or DENY_IF: grade the total number of exact fields
    * contributed by all source words from a fixed parser word index onward.

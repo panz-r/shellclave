@@ -20144,6 +20144,25 @@ static void test_data_tail_marker_after_separate_option_values(void) {
   rule.first.argument_marker = "-Lstop";
   rule.first.argument_marker_length = sizeof("-Lstop") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX;
+  rule.first.argument_marker = "--";
+  rule.first.argument_marker_length = 2;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-");
+  model.no_file = (sg_effect_operand_bytes_t){0};
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,2:-L,");
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --label -- -- item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label -metadata -- item", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "collect_items --label -- --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -L -- -- '-item'", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  check(gate, "collect_items --label -- item", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items --label", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        7314);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

@@ -1009,6 +1009,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->window_value_options.length &&
       !(c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+        (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
+         c->argument_marker_length) ||
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
           c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
          c->argument_marker_length) ||
@@ -1169,9 +1171,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->source_spelling.length && !model->literal_fallback.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
-    return c->owner_policy && !c->path && !c->path_length && !model->from_end &&
-           model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length;
+    if (!c->owner_policy || model->from_end || !model->operand_prefix.length ||
+        model->no_file.length || model->unresolved_prefix.length)
+      return false;
+    sg_effect_operand_bytes_t marker = {c->argument_marker,
+                                        c->argument_marker_length};
+    if (!marker.length)
+      return !marker.data;
+    sg_effect_operand_model_t layout = *model;
+    layout.operand_prefix = (sg_effect_operand_bytes_t){0};
+    return valid_operand_bytes(marker) &&
+           valid_tail_marker_option(&layout, marker);
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
       c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER) {
@@ -6087,6 +6097,19 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 
 /* Only the fully framed logical fields participate, so quote removal
  * and split expansion cannot hide a prohibited initial byte sequence. */
+static SHELL_NONNULL(1) fact_truth_t
+    framed_prefix_test(const unsigned char *data, size_t length,
+                       sg_effect_operand_bytes_t prefix) {
+  shell_netstring_view_t field;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, data, length);
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    if (field.payload_length >= prefix.length &&
+        !memcmp(field.payload, prefix.data, prefix.length))
+      return FACT_NO;
+  return FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
     tail_prefix_test(const sg_effect_operand_model_t *model,
                      const unsigned char *argv,
@@ -6096,15 +6119,9 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   shell_netstring_view_t field;
   if (!framed_modeled_tail(model, argv, cursor, &field, NULL))
     return FACT_UNKNOWN;
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, field.record,
-                            cursor->used - (size_t)(field.record - argv));
-  sg_effect_operand_bytes_t prefix = model->operand_prefix;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    if (field.payload_length >= prefix.length &&
-        !memcmp(field.payload, prefix.data, prefix.length))
-      return FACT_NO;
-  return FACT_YES;
+  return framed_prefix_test(field.record,
+                            cursor->used - (size_t)(field.record - argv),
+                            model->operand_prefix);
 }
 
 /* Known absolute identity, with normalized slash boundaries. Include
@@ -6315,12 +6332,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   bool marked_helper =
       (helper_arguments || clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
       marker.length;
+  bool marked_prefix =
+      clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX && marker.length;
   if (shape == FACT_YES &&
       (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
-       marked_helper)) {
+       marked_helper || marked_prefix)) {
     shell_netstring_view_t first;
     size_t index = 0;
-    proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
+    if (marked_prefix) {
+      sg_effect_operand_model_t layout = *model;
+      layout.operand_prefix = (sg_effect_operand_bytes_t){0};
+      proof =
+          option_window_tail(&layout, argv, &cursor, &first, marker, &index);
+      if (proof == FACT_YES)
+        proof = framed_prefix_test(first.record,
+                                   cursor.used - (size_t)(first.record - argv),
+                                   model->operand_prefix);
+      else if (proof == FACT_NO && index == cursor.fields)
+        proof = FACT_YES; /* An explicit delimiter with an empty suffix. */
+    } else {
+      proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
+    }
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
       proof = helper_arguments
