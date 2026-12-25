@@ -2421,6 +2421,8 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->command_keys_are_absolute_paths && !key_operand_relation(r->action))
+    return false;
   if (r->metadata_reset_on_output &&
       (!file_observation_kind(r->second.kind) ||
        (r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
@@ -4623,6 +4625,21 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   out->document = &storage->file;
   out->certainty = FACT_YES;
   return true;
+}
+
+/* A requested absolute argv path uses the shared file-identity decoder
+ * without borrowing a wrapper's CWD for relative path resolution. */
+static SHELL_NONNULL(1, 2, 4) bool absolute_lexical_operand_key(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    sg_effect_operand_bytes_t field, effect_file_key_t *key) {
+  if (!field.length || field.length > SG_EFFECT_MAX_PATH ||
+      field.data[0] != '/' || memchr(field.data, 0, field.length))
+    return false;
+  shell_dep_doc_t doc =
+      operand_file_document(cmd, field.data, (uint32_t)field.length);
+  key->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &doc, key);
+  return key->length != FILE_KEY_UNKNOWN && !key->has_parent_component;
 }
 
 /* ENV_PREFIX certifies a scalar identifier. Its only nonliteral bytes
@@ -10849,12 +10866,35 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   return FACT_YES;
 }
 
+/* Both command models select their own logical field. Normalize only
+ * after independent invocation/shape proof and stripping declared affixes;
+ * in particular do not assume the wrapper and helper share a runtime CWD. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    key_value_violation(const shell_dep_graph_t *graph,
+                        const sg_effect_rule_t *rule,
+                        const shell_dep_cmd_t *cmd, sg_effect_operand_bytes_t a,
+                        sg_effect_operand_bytes_t b) {
+  if (!rule->command_keys_are_absolute_paths)
+    return equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
+  sg_effect_operand_bytes_t paths[] = {a, b};
+  effect_file_key_t keys[2];
+  for (unsigned j = 0; j < 2; ++j) {
+    if (!absolute_lexical_operand_key(graph, cmd, paths[j], &keys[j]))
+      return FACT_UNKNOWN;
+  }
+  return keys[0].length == keys[1].length &&
+                 !memcmp(keys[0].bytes, keys[1].bytes, keys[0].length)
+             ? FACT_NO
+             : FACT_YES;
+}
+
 /* A helper-level key is measured inside the approved helper slice.
  * Observe the outer subject, its two declared grammars and the exact helper
  * suffix from one immutable argv frame. A wrapper flag cannot impersonate
  * a field of the admitted helper, even if its key bytes match. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    helper_key_relation_violation(const shell_dep_node_t *node,
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    helper_key_relation_violation(const shell_dep_graph_t *graph,
+                                  const shell_dep_node_t *node,
                                   const sg_effect_rule_t *rule,
                                   operand_storage_t *storage, sg_error_t *error,
                                   command_subject_index_t *subjects) {
@@ -10925,20 +10965,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   };
   if (!strip_command_key_suffix(&target, helper_model->helper_key_suffix))
     return FACT_UNKNOWN;
-  return equal_operand_bytes(lock_key, target) ? FACT_NO : FACT_YES;
+  return key_value_violation(graph, rule, &node->cmd, lock_key, target);
 }
 
 /* The roles share one declared command subject. Compare the projected
- * bytes (not lexical paths); the two declarations must select different
- * logical fields even when their source spellings differ. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
-    key_operand_relation_violation(const shell_dep_node_t *node,
+ * keys after independent selection; the two declarations must select
+ * different logical fields even when their source spellings differ. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    key_operand_relation_violation(const shell_dep_graph_t *graph,
+                                   const shell_dep_node_t *node,
                                    const sg_effect_rule_t *rule,
                                    operand_storage_t *first,
                                    operand_storage_t *second, sg_error_t *error,
                                    command_subject_index_t *subjects) {
   if (rule->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return helper_key_relation_violation(node, rule, first, error, subjects);
+    return helper_key_relation_violation(graph, node, rule, first, error,
+                                         subjects);
   sg_effect_operand_bytes_t a, b;
   uint32_t left, right;
   fact_truth_t selected = selected_command_key(node, &rule->first, first, &a,
@@ -10951,7 +10993,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   if (left == right)
     return rule->action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER ? FACT_UNKNOWN
                                                                  : FACT_YES;
-  return equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
+  return key_value_violation(graph, rule, &node->cmd, a, b);
 }
 
 /* The second role is an observed surviving file on the same invocation.
@@ -11031,8 +11073,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       violation = relative_binding_violation(graph, &step->rule, (uint8_t)owner,
                                              &first, subjects, &error);
     } else if (keys) {
-      violation = key_operand_relation_violation(
-          &graph->nodes[owner], &step->rule, &first, &second, &error, subjects);
+      violation = key_operand_relation_violation(graph, &graph->nodes[owner],
+                                                 &step->rule, &first, &second,
+                                                 &error, subjects);
     } else {
       effect_fact_t a, b;
       bool projected = project_clause(graph, owner, &step->rule.first, &a,

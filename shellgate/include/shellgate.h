@@ -2616,6 +2616,11 @@ typedef struct {
    * setup action fails. Requires output-open capture on retained graphs.
    * This is lexical and does not infer actual writes or runtime identity. */
   bool metadata_reset_on_output;
+  /* Equal/different same-invocation command keys only. Interpret each
+   * selected key as an absolute lexical pathname after stripping authored
+   * prefixes/suffixes. Relative keys, parent components and unavailable
+   * keys are unknown. No wrapper CWD or runtime file identity is inferred. */
+  bool command_keys_are_absolute_paths;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
