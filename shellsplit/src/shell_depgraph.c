@@ -13662,7 +13662,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_query_words(
 
 /* Return the number of literal spans retained, or capacity + 1 when
  * the complete argument list does not fit the caller's bounded array. */
-static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
+static SHELL_NONNULL(1, 3) unsigned dep_bounded_argument_words(
     const dep_token_list_t *tokens, uint32_t command, const dep_token_t **words,
     unsigned capacity) {
   unsigned count = 0;
@@ -13679,8 +13679,8 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
 static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
                                               uint32_t command) {
   const dep_token_t *words[DEP_ULIMIT_REPORT_WORDS];
-  unsigned count =
-      dep_ulimit_words(tokens, command, words, DEP_ULIMIT_REPORT_WORDS);
+  unsigned count = dep_bounded_argument_words(tokens, command, words,
+                                              DEP_ULIMIT_REPORT_WORDS);
   return count <= DEP_ULIMIT_REPORT_WORDS &&
          dep_ulimit_query_words(words, count);
 }
@@ -13730,7 +13730,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_amount(
     const dep_token_list_t *tokens, uint32_t command) {
   const dep_token_t *words[DEP_ULIMIT_SET_WORDS];
   unsigned count =
-      dep_ulimit_words(tokens, command, words, DEP_ULIMIT_SET_WORDS);
+      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_SET_WORDS);
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   dep_ulimit_amount_t amount;
   return dep_ulimit_setting(words, count, &selector, &amount) ==
@@ -13746,8 +13746,8 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   const dep_token_t *words[DEP_ULIMIT_REPORT_WORDS];
-  unsigned count =
-      dep_ulimit_words(tokens, command, words, DEP_ULIMIT_REPORT_WORDS);
+  unsigned count = dep_bounded_argument_words(tokens, command, words,
+                                              DEP_ULIMIT_REPORT_WORDS);
   if (count > DEP_ULIMIT_REPORT_WORDS)
     return opaque;
   if (dep_ulimit_query_words(words, count))
@@ -13825,6 +13825,34 @@ static SHELL_NONNULL(1) bool dep_set_option_report(
          (dep_token_static_equals(&tokens->tokens[argument], "-o") ||
           dep_token_static_equals(&tokens->tokens[argument], "+o")) &&
          dep_builtin_no_operands(tokens, argument);
+}
+
+/* A single clean-preserving short option or named selector neither
+ * displays state nor changes the argument vector. The shared option
+ * registry owns which values the fixed executor can establish. */
+static SHELL_NONNULL(1) bool dep_set_preserves_clean(
+    const dep_token_list_t *tokens, uint32_t command) {
+  const dep_token_t *words[2];
+  unsigned count = dep_bounded_argument_words(tokens, command, words, 2u);
+  if (!count || count > 2u)
+    return false;
+  shell_shopt_word_t selector = {0};
+  if (!shell_source_visit_static_argument(words[0]->start, words[0]->len,
+                                          shell_shopt_word_byte, &selector) ||
+      selector.length != 2u ||
+      (selector.name[0] != '+' && selector.name[0] != '-'))
+    return false;
+  unsigned char sign = (unsigned char)selector.name[0];
+  unsigned char option = (unsigned char)selector.name[1];
+  if (count == 1u)
+    return shell_bash_set_short_preserves_clean(sign, option);
+  if (option != 'o')
+    return false;
+  shell_shopt_word_t name = {0};
+  return shell_source_visit_static_argument(words[1]->start, words[1]->len,
+                                            shell_shopt_word_byte, &name) &&
+         name.length <= sizeof(name.name) &&
+         shell_bash_set_named_preserves_clean(sign, name.name, name.length);
 }
 
 /* These reports ignore static surplus operands once option scanning
@@ -14188,9 +14216,12 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
   if (dep_token_static_equals(target, "history") &&
       dep_history_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if (dep_token_static_equals(target, "set") &&
-      dep_set_option_report(tokens, command))
-    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "set")) {
+    if (dep_set_option_report(tokens, command))
+      return SHELL_DEP_RETURN_EITHER;
+    if (dep_set_preserves_clean(tokens, command))
+      return SHELL_DEP_RETURN_SUCCESS;
+  }
   if (dep_token_static_equals(target, "wait"))
     return dep_wait_return(tokens, command);
   if (dep_token_static_equals(target, "unset"))
@@ -35011,7 +35042,8 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!dep_loop_help_report(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
-        if (!dep_set_option_report(&tokens, command_word))
+        if (!dep_set_option_report(&tokens, command_word) &&
+            !dep_set_preserves_clean(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
@@ -51592,7 +51624,8 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "set")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_set_option_report(&argv, 0);
+           (dep_set_option_report(&argv, 0) ||
+            dep_set_preserves_clean(&argv, 0));
   }
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;

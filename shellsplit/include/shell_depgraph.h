@@ -1985,7 +1985,9 @@ void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
  * nocasematch, pipefail, noglob, nullglob and failglob disabled, braceexpand
  * and interactive-comments enabled, no startup
  * aliases or traps, no disabled
- * or shadowed modelled builtins, and a frozen `POSIXLY_CORRECT`, `BASH_COMPAT`,
+ * or shadowed modelled builtins. A literal set request preserving a
+ * documented fixed option may be certified as a no-change operation.
+ * The contract also requires a frozen `POSIXLY_CORRECT`, `BASH_COMPAT`,
  * `BASH_XTRACEFD`, and `LC_ALL`. A runtime-expanded command word is
  * intentionally not promoted to one of these builtin roles.
  * Completion and Readline can expand input data as shell source or execute
