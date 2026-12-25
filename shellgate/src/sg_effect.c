@@ -1340,14 +1340,17 @@ static bool setting_option_shaped(const void *data, size_t length) {
   return length > 1u && ((const unsigned char *)data)[0] == '-';
 }
 
+static bool long_window_marker(sg_effect_operand_bytes_t marker) {
+  return marker.data && marker.length >= 2u && !memcmp(marker.data, "--", 2);
+}
+
 static SHELL_NONNULL(1) bool valid_cluster_setting_window(
     const sg_effect_operand_model_t *model) {
   sg_effect_operand_bytes_t stop = model->setting_stop_marker;
   return !model->window_short_option_clusters ||
          (!model->setting_marker_values.length &&
           !model->setting_fallback_markers.length &&
-          (!stop.length ||
-           (stop.data && stop.length >= 2u && !memcmp(stop.data, "--", 2))));
+          (!stop.length || long_window_marker(stop)));
 }
 
 static SHELL_NONNULL(1) bool valid_setting_value_marker(
@@ -1574,7 +1577,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
   bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
                               c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
-  if (((model->window_short_option_clusters && !named_setting_window) ||
+  if (((model->window_short_option_clusters && !named_setting_window &&
+        !direct_marker_window) ||
        (model->setting_stop_at_operand && !named_setting_window &&
         !direct_marker_window && !helper_last_setting_kind(c->kind)))) {
     sg_effect_operand_bytes_t marker;
@@ -1601,6 +1605,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (named_setting_window || direct_marker_window) {
     sg_effect_operand_bytes_t values = model->window_value_options;
     if (!valid_cluster_setting_window(model))
+      return false;
+    if (direct_marker_window && model->window_short_option_clusters &&
+        !((c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT)
+              ? long_window_marker(model->operand_prefix)
+              : long_window_marker(model->accepting_marker) &&
+                    (!model->rejecting_marker.length ||
+                     long_window_marker(model->rejecting_marker))))
       return false;
     if (!valid_window_value_options(values, model->setting_option) ||
         !valid_window_value_options(values, model->setting_short_alias) ||
@@ -1630,8 +1641,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->helper_data_short_option_clusters)) {
     sg_effect_operand_bytes_t marker = model->helper_data_marker;
     if (helper_last_setting_kind(c->kind)) {
-      if (model->helper_data_stop_at_operand ||
-          c->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS)
+      if (model->helper_data_stop_at_operand)
         return false;
     } else if (!marker.data ||
                !setting_option_shaped(marker.data, marker.length) ||
@@ -1717,6 +1727,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                             c->setting_value_length};
       valid_constraint =
           accept.length && reject.length &&
+          (!model->helper_data_short_option_clusters ||
+           (long_window_marker(accept) && long_window_marker(reject) &&
+            (!stop.length || long_window_marker(stop)))) &&
           (!model->setting_stop_at_operand ||
            (setting_option_shaped(accept.data, accept.length) &&
             setting_option_shaped(reject.data, reject.length))) &&
