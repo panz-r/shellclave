@@ -31943,6 +31943,43 @@ static void test_pipe_setup_masking_in_open_working_tree(void) {
   st_policy_free(commands);
 }
 
+static void test_unary_open_rules_filter_original_modes(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 60296,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/log",
+                .path_length = sizeof("/project/log") - 1u,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker 9<>log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60296);
+  check_with_limits(gate, "worker >log", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker >>log", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker 9<>log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60296);
+  check_with_limits(gate, "worker <log", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_OUTPUT_OPEN;
+  rule.action = SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >>log", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60296);
+  check_with_limits(gate, "! [[ a == a ]] | >log", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipe_setup_failure_preservation(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32554,6 +32591,7 @@ int main(void) {
   test_pipe_setup_failure_preservation();
   test_pipe_passive_setup_path_scope();
   test_pipe_setup_masking_in_open_working_tree();
+  test_unary_open_rules_filter_original_modes();
   test_pipeline_required_failure();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();

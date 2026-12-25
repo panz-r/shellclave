@@ -1390,6 +1390,15 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
     return false;
+  if (direct_open_scope_kind(c->kind)) {
+    uint16_t modes = c->kind == SG_EFFECT_INPUT_OPEN
+                         ? OPEN_BUDGET_READ | OPEN_BUDGET_RDWR
+                     : c->kind == SG_EFFECT_OUTPUT_OPEN
+                         ? OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR
+                         : 0u;
+    if (c->path_open_modes & ~modes)
+      return false;
+  }
   if (pathname_budget_kind(c->kind) &&
       (c->path_open_modes & ~OPEN_BUDGET_MODES))
     return false;
@@ -2335,6 +2344,16 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
+       !passive_pipeline_open_rule(r) &&
+       !((r->action == SG_EFFECT_DENY_IF ||
+          r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+         unary_effect_rule(r))) ||
+      (direct_open_scope_kind(r->second.kind) && r->second.path_open_modes) ||
+      (r->invalidator && direct_open_scope_kind(r->invalidator->kind) &&
+       r->invalidator->path_open_modes))
+    return false;
+
   if ((r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL && r->first.path &&
        !file_observation_kind(r->second.kind)) ||
       (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL && r->second.path) ||
@@ -6482,6 +6501,15 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
   index->input_ready = true;
 }
 
+/* A requested original mode can be proved absent, present, or unavailable
+ * in the retained document. Zero imposes no mode constraint. */
+static fact_truth_t original_open_mode_grade(uint8_t mode, uint16_t selected) {
+  return !selected                          ? FACT_YES
+         : mode == SHELL_DEP_PATH_OPEN_NONE ? FACT_UNKNOWN
+         : (selected & (1u << mode))        ? FACT_YES
+                                            : FACT_NO;
+}
+
 /* Use the same reached setup census and lexical document projection
  * as the output side. No invocation or successful-open inference. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -6518,6 +6546,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     const shell_dep_edge_t *edge = &graph->edges[i];
     fact_truth_t truth =
         cached_open_document(graph, opens, clause, edge->from, NULL);
+    fact_truth_t mode = original_open_mode_grade(
+        graph->nodes[edge->from].doc.path_open_mode, clause->path_open_modes);
+    if (mode < truth)
+      truth = mode;
     if (phase < truth)
       truth = phase;
     if (truth == FACT_NO || (proof_only && truth != FACT_YES))
@@ -6565,7 +6597,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   *visits += graph->edge_count;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool truncate = clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
-  if (truncate && !graph->output_opens_captured) {
+  if ((truncate || clause->path_open_modes) && !graph->output_opens_captured) {
     if (!proof_only)
       consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
                UINT32_MAX, UINT32_MAX);
@@ -6606,6 +6638,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     open_key.length = FILE_KEY_UNREAD;
     fact_truth_t truth = cached_open_scope_key(
         graph, opens, clause, j, step->rule.join ? &open_key : NULL);
+    fact_truth_t mode = original_open_mode_grade(
+        graph->nodes[edge->to].doc.path_open_mode, clause->path_open_modes);
+    if (mode < truth)
+      truth = mode;
     if (phase < truth)
       truth = phase;
     if (truth == FACT_NO || (truth == FACT_UNKNOWN && proof_only))
@@ -16520,8 +16556,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     else
       index_setup_opens(graph, phases, opens);
     prepare_open_scope(opens, clause);
-    uint8_t modes =
-        pathname_budget_kind(clause->kind) ? clause->path_open_modes : 0u;
+    uint16_t modes = clause->path_open_modes;
     for (unsigned input = 0; input < 2; ++input) {
       if (!(available &
             (input ? SG_CAPTURE_INPUT_OPENS : SG_CAPTURE_OUTPUT_OPENS)))
@@ -16535,9 +16570,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         if (!shell_flow_owner_contains(owners, owner))
           continue;
         uint32_t doc = input ? edge->from : edge->to;
-        uint8_t mode = graph->nodes[doc].doc.path_open_mode;
-        if (modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
-            !(modes & (1u << mode)))
+        fact_truth_t mode = original_open_mode_grade(
+            graph->nodes[doc].doc.path_open_mode, modes);
+        if (mode == FACT_NO)
           continue;
         fact_truth_t match =
             input ? cached_open_document(graph, opens, clause, doc, NULL)
@@ -16545,7 +16580,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         if (match == FACT_NO ||
             (proof_only &&
              (match != FACT_YES || opens->phase_truth[slot] != FACT_YES ||
-              (modes && mode == SHELL_DEP_PATH_OPEN_NONE))))
+              mode != FACT_YES)))
           continue;
         consider(best, rank, step, proof_only ? FACT_YES : FACT_UNKNOWN, i,
                  UINT32_MAX, owner, UINT32_MAX);
