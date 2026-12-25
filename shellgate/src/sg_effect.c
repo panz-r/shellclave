@@ -11581,7 +11581,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
                            test) != FACT_YES)
       return false;
     left = operands->doc[swapped][edge->to];
-  } else if (edge->flags != flag) {
+  } else if ((edge->flags & ~SHELL_DEP_EDGE_FLAG_METADATA_LANES) != flag) {
     return false;
   }
   document_key_view_t file = retained_document_key(graph, left, keys, &scratch);
@@ -11998,7 +11998,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
       continue;
     const shell_flow_point_t *point = &flow->points[at];
     for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
+      uint8_t status =
+          shell_flow_file_observation_edge_status(cmd, edge, flow, at, e);
       if (status && !(status & ~outcomes))
         shell_flow_point_insert(&cuts.edge[e], at);
     }

@@ -32392,6 +32392,23 @@ static void test_compound_metadata_prerequisite_requires_full_lane(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "[[ -f artifact || -f marker ]] && worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
+  check_with_limits(gate,
+                    "[[ -f artifact && ! -f marker ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ ( ! -f marker || -f reserve ) && -f artifact ]] && "
+                    "worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "! [[ ! -f artifact || -f marker ]] || worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
+  check_with_limits(gate,
+                    "! [[ ! -f artifact || -f marker ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ ! -f marker && -f artifact ]] <config || "
+                    "worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
   check_with_limits(gate, "[[ -f artifact && -f marker ]] || worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
   check_with_limits(
@@ -32410,6 +32427,9 @@ static void test_compound_metadata_prerequisite_requires_full_lane(void) {
   check_with_limits(gate,
                     "[[ -f marker || artifact -nt base ]] && worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
+  check_with_limits(
+      gate, "[[ ! -f marker && base -ot artifact ]] && worker <artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
   rule.second = (sg_effect_clause_t){
       .kind = SG_EFFECT_FILE_PREDICATE_RESULT,
@@ -32424,6 +32444,15 @@ static void test_compound_metadata_prerequisite_requires_full_lane(void) {
                     "[[ ! -f artifact && ! -f marker ]] && worker <artifact",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "[[ -f marker && -f artifact ]] || worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
+  check_with_limits(gate,
+                    "[[ -f artifact || ! -f marker ]] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ ! -f artifact && -f marker ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ -f marker && ! -f artifact ]] || worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
   sg_gate_free(gate);
   st_policy_free(commands);
