@@ -332,6 +332,8 @@ typedef enum {
    * as input by its policy, or to COMMAND_STDIN_FILE_IN_TREE for the
    * selected post-setup stdin file. COMMAND_STDIN_FILE_IN_CWD_TREE can
    * instead scope that stdin path to the invocation's own lexical workspace.
+   * COMMAND_AUX_FILE_IN_TREE can select one surviving auxiliary file and
+   * optional original open modes; this establishes a capability, not a read.
    * COMMAND_FILE_TAIL instead declares every field of a nonempty logical
    * suffix as input; one proved matching field suffices.
    * The paired form detects a command's own

@@ -2335,7 +2335,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (unary_effect_rule(r) ||
             ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
               r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-              launch_input_binding_kind(r->second.kind)) &&
+              launch_input_binding_kind(r->second.kind) ||
+              auxiliary_route_binding_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (setup_path_selector_kind(r->first.kind) &&
@@ -10900,16 +10901,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   const shell_dep_node_t *node = &graph->nodes[edge->from];
   const shell_dep_doc_t *operand = NULL;
   fact_truth_t selected;
-  if (launch_input_binding_kind(input->kind)) {
+  bool auxiliary = auxiliary_route_binding_kind(input->kind);
+  if (auxiliary || launch_input_binding_kind(input->kind)) {
     if (node->type != SHELL_NODE_CMD)
       return FACT_UNKNOWN;
     selected =
         memoized_command_test(subjects, node, input->owner_policy, error);
     if (*error != SG_OK || selected == FACT_NO)
       return selected;
-    uint16_t files =
-        launch_binding_documents(common_launch_input_document(&node->cmd),
-                                 node->cmd.launch_stdin_alternatives);
+    uint16_t files;
+    if (auxiliary) {
+      unsigned slot = input->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+      uint16_t file = node->cmd.launch_files[slot];
+      fact_truth_t mode = select_auxiliary_file(graph, file, input, slot);
+      if (mode == FACT_NO)
+        return FACT_NO;
+      if (mode < selected)
+        selected = mode;
+      files = launch_binding_documents(file, 0);
+    } else {
+      files = launch_binding_documents(common_launch_input_document(&node->cmd),
+                                       node->cmd.launch_stdin_alternatives);
+    }
     if (!files)
       return FACT_NO;
     if (files == UINT16_MAX)
