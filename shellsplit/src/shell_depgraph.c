@@ -36499,8 +36499,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                             !setup_in_pipeline && !range->group_depth;
     bool file_redirections =
         (setup_foreground || setup_background) && !has_inline_input;
-    const bool local_file_bindings = file_redirections && setup_foreground &&
-                                     (setup_in_pipeline || local_setup_owner);
+    const bool local_file_bindings =
+        file_redirections &&
+        (setup_background ||
+         (setup_foreground && (setup_in_pipeline || local_setup_owner)));
     uint32_t background_output_bindings = 0;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
@@ -36515,7 +36517,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             cmd, tokens, kind, &t, local_file_bindings, &files);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
-        if (setup_background && kind != DEP_REDIRECT_IN)
+        /* A local dup, move or close can preserve a complete census
+         * but never creates a new pathname open. */
+        if (setup_background && kind != DEP_REDIRECT_IN &&
+            kind != DEP_REDIRECT_DUP)
           background_output_bindings += shell_popcount64(affected);
       }
     }

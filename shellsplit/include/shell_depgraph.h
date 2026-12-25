@@ -825,9 +825,10 @@ typedef struct {
    * This bit covers only setup. Imported and lowered commands lack it. */
   bool status_file_redirections;
   /* Opt-in output capture certificate for a standalone background simple
-   * command with only bounded literal pathname setup: output bindings plus
-   * one (combined output counts twice); zero means unproved. Compare this
-   * to the retained open census before proving completeness. This is not a
+   * command with bounded literal pathname setup: output opens plus one
+   * (combined output counts twice); zero means unproved. Certifiable local
+   * descriptor copies, moves and closes do not increment the count. Compare
+   * this to the retained open census before proving completeness. This is not a
    * foreground phase or a fact about inherited or group descriptors. */
   uint16_t status_background_path_opens;
   /* Raw outcomes of a certified direct exit or exec replacement, after

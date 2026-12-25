@@ -17215,6 +17215,18 @@ static void test_disjoint_captured_background_outputs(void) {
   check_with_limits(gate,
                     "assemble_capture -- a b >one 2>&1 & "
                     "assemble_capture -- c d >two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_capture -- a b 3>shared 1>&3- 1>&- & "
+                    "assemble_capture -- c d >shared &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate,
+                    "assemble_capture -- a b 3>one 1>&3- 1>&- & "
+                    "assemble_capture -- c d >two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_capture -- a b 2>&1 >one & "
+                    "assemble_capture -- c d >two &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4887);
   check_with_limits(gate, "assemble_capture -- a b >\"$destination\" &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
