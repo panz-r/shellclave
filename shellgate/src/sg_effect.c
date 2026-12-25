@@ -26,6 +26,7 @@ enum {
   SG_FLOW_DECLARED_SETTING = 1u << 11,
   SG_FLOW_DIAGNOSTIC_ORIGIN = 1u << 12,
   SG_FLOW_INPUT_OPEN = 1u << 13,
+  SG_FLOW_SETUP_FSIZE = 1u << 14,
 };
 
 typedef enum {
@@ -57,7 +58,8 @@ typedef struct {
 struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
-  bool setup_umask, file_projection_reuse, exact_environment, source_origins;
+  bool setup_umask, setup_fsize, file_projection_reuse, exact_environment,
+      source_origins;
   bool scalar_origins;
   sg_effect_step_t steps[];
 };
@@ -599,6 +601,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                : (c->path ? valid_path(c->path, c->path_length)
                           : !c->path_length);
   }
+  if (c->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
+    return c->maximum_file_size_kib <= SHELL_DEP_SOFT_LIMIT_MAX &&
+           (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (cwd_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
@@ -723,6 +728,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       file_requirement_kind(r->second.kind) ||
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
+      r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) &&
@@ -832,7 +838,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
     return false;
-  if (umask_kind(r->first.kind))
+  if (umask_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (diagnostic_origin_rule(r))
@@ -1027,6 +1034,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   }
   if (umask_kind(rule->first.kind))
     return SG_FLOW_UMASK;
+  if (rule->first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
+    return SG_FLOW_SETUP_FSIZE;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
   if (declared_setting_kind(rule->first.kind))
@@ -1254,7 +1263,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->count = count;
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
-  plan->setup_umask = false;
+  plan->setup_umask = plan->setup_fsize = false;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
   plan->source_origins = false;
@@ -1277,7 +1286,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       plan->setup_umask = true;
-    if (plan->setup_umask || output_open_kind(step->rule.first.kind) ||
+    if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
+      plan->setup_fsize = true;
+    if (plan->setup_umask || plan->setup_fsize ||
+        output_open_kind(step->rule.first.kind) ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
         step->rule.action ==
             SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED)
@@ -4232,12 +4244,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) fact_truth_t
   return requirement_violation(subject, proof);
 }
 
-static fact_truth_t
-launch_soft_limit_test(const shell_flow_soft_limit_index_t *index,
-                       uint32_t owner, uint32_t minimum, uint32_t maximum) {
-  if (!index)
-    return FACT_UNKNOWN;
-  shell_flow_soft_limit_range_t range = index->launch[owner];
+static fact_truth_t soft_limit_interval(shell_flow_soft_limit_range_t range,
+                                        uint32_t minimum, uint32_t maximum) {
   uint32_t low = minimum + 1u, high = maximum + 1u;
   if (!range.upper)
     return FACT_UNKNOWN;
@@ -4246,6 +4254,70 @@ launch_soft_limit_test(const shell_flow_soft_limit_index_t *index,
   if (range.upper < low || range.lower > high)
     return FACT_NO;
   return FACT_UNKNOWN;
+}
+
+static fact_truth_t
+launch_soft_limit_test(const shell_flow_soft_limit_index_t *index,
+                       uint32_t owner, uint32_t minimum, uint32_t maximum) {
+  return index ? soft_limit_interval(index->launch[owner], minimum, maximum)
+               : FACT_UNKNOWN;
+}
+
+/* Use the output-open census and its setup coverage, not the command's
+ * launch-state range. Missing capture cannot pass a strict rule. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
+    eval_output_setup_limit(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            const shell_flow_command_index_t *phases,
+                            const shell_flow_soft_limit_setup_index_t *limits,
+                            setup_open_index_t *opens,
+                            command_subject_index_t *subjects, uint32_t *visits,
+                            sg_effect_result_t *best, int *rank,
+                            bool *decided) {
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  if (!graph->output_opens_captured) {
+    if (!proof_only)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               UINT32_MAX, UINT32_MAX);
+    return SG_OK;
+  }
+  if (proof_only && !limits)
+    return SG_OK;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  const sg_effect_clause_t *clause = &step->rule.first;
+  index_setup_opens(graph, phases, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    uint16_t id = opens->edges[j];
+    uint32_t owner = graph->edges[id].from;
+    fact_truth_t proof =
+        limits && opens->phase_truth[j] == FACT_YES
+            ? soft_limit_interval(limits->setup[owner], 0,
+                                  clause->maximum_file_size_kib)
+            : FACT_UNKNOWN;
+    if (proof == FACT_YES || (proof_only && proof == FACT_UNKNOWN))
+      continue;
+    fact_truth_t scope = cached_open_scope(graph, opens, clause, j);
+    if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
+                                                 clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (scope < subject)
+      subject = scope;
+    fact_truth_t violation = requirement_violation(subject, proof);
+    consider(best, rank, step, violation, id, UINT32_MAX, owner, UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
 }
 
 /* These installed requirements have one command subject and no second
@@ -8562,6 +8634,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   uint16_t umask_clear[2];
   shell_flow_umask_index_t umask;
   shell_flow_soft_limit_index_t soft_limits[SHELL_FLOW_SOFT_LIMIT_COUNT];
+  shell_flow_soft_limit_setup_index_t setup_fsize;
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
@@ -8890,11 +8963,13 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         break;
       continue;
     }
-    if (queries & SG_FLOW_UNARY_COMMAND) {
+    if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_FSIZE)) {
       const shell_flow_soft_limit_index_t *limit_index = NULL;
-      if (modeled && soft_limit_kind(step->rule.first.kind)) {
+      bool setup_limit = queries & SG_FLOW_SETUP_FSIZE;
+      if (modeled && (setup_limit || soft_limit_kind(step->rule.first.kind))) {
         shell_flow_soft_limit_resource_t resource =
-            soft_limit_resource(step->rule.first.kind);
+            setup_limit ? SHELL_FLOW_SOFT_LIMIT_FSIZE
+                        : soft_limit_resource(step->rule.first.kind);
         if (!limit_seeds_checked) {
           if (commands.success_count > SG_EFFECT_MAX_VISITS - visits)
             return SG_ERR_TRUNC;
@@ -8910,19 +8985,28 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
               return SG_ERR_TRUNC;
             visits += flow.point_count;
             ensure_flow_schedule(&flow, &reached, &schedule);
-            shell_flow_soft_limit_index_build(graph, &flow, &commands,
-                                              &schedule.value, limit_seeds,
-                                              resource, &soft_limits[resource]);
+            shell_flow_soft_limit_index_build_phases(
+                graph, &flow, &commands, &schedule.value, limit_seeds, resource,
+                &soft_limits[resource],
+                resource == SHELL_FLOW_SOFT_LIMIT_FSIZE && plan->setup_fsize
+                    ? &setup_fsize
+                    : NULL);
             limit_indexed |= bit;
           }
           limit_index = &soft_limits[resource];
         }
       }
       bool decided = false;
-      error = eval_required_command(
-          step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
-          &decided, &subjects, &data_form, &pipes,
-          plan->file_projection_reuse ? &file_cache : NULL, limit_index);
+      if (setup_limit)
+        error = eval_output_setup_limit(step, graph, modeled ? &commands : NULL,
+                                        limit_index ? &setup_fsize : NULL,
+                                        &setup_opens, &subjects, &visits, &best,
+                                        &rank, &decided);
+      else
+        error = eval_required_command(
+            step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
+            &decided, &subjects, &data_form, &pipes,
+            plan->file_projection_reuse ? &file_cache : NULL, limit_index);
       if (error != SG_OK)
         return error;
       if (decided)

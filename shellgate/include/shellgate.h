@@ -573,6 +573,13 @@ typedef enum {
    * shape, or lexical identity does not pass. This does not claim that
    * the invocation reads the operand or the descriptor. */
   SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND,
+  /* Unary REQUIRE or DENY_IF. At a represented output pathname open,
+   * test the inherited file-size soft bound against maximum_file_size_kib.
+   * Optional path is an exact lexical identity and optional owner_policy
+   * selects the setup owner. The owner's own ulimit cannot discharge setup.
+   * DENY_IF observes only a proved excessive bound. On retained graphs,
+   * request capture_output_opens; this is not the actual file size. */
+  SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
