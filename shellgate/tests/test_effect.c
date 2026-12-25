@@ -19162,6 +19162,25 @@ static void test_declared_setting_environment_fallback(void) {
   check(gate, "PRIMARY=on verify_layered peer", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "PRIMARY=off verify_layered peer --verify=on", SG_EFFECT_NO_MATCH,
         0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "verify_layered peer", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "export PRIMARY=off && verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate, "unset PRIMARY && export FALLBACK=off && verify_layered peer",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate, "PRIMARY=off verify_layered peer --verify=on",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=off verify_layered peer --verify=", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export PRIMARY=off; else export "
+                    "PRIMARY=on; fi && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.owner_policy = shape;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);

@@ -1290,8 +1290,11 @@ typedef enum {
    * Check the selected environment value against the same required bytes
    * or finite set, skipping only proven absent or empty higher-priority
    * launch names.
-   * Retained graphs need capture_launch_env for inherited proof. No
-   * utility configuration, runtime defaults or actual behavior is inferred. */
+   * DENY_IF with this same clause pair restricts only a proved mismatch
+   * after the same precedence scan. It does not restrict missing or opaque
+   * settings. Retained graphs need capture_launch_env for inherited proof.
+   * No utility configuration, runtime defaults or actual behavior is inferred.
+   */
   SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
 
   /* Same COMMAND_FILE_OPERAND or COMMAND_KEY clauses as

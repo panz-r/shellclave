@@ -162,6 +162,14 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
          setting_set_kind(kind) || kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
 }
 
+static SHELL_NONNULL(1) bool layered_setting_rule(
+    const sg_effect_rule_t *rule) {
+  return rule->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK ||
+         (rule->action == SG_EFFECT_DENY_IF &&
+          declared_setting_kind(rule->first.kind) &&
+          rule->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE);
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
@@ -1133,7 +1141,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            equal_operand_bytes(r->first.operand_model->command,
                                r->second.operand_model->command);
   }
-  if (r->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK)
+  if (layered_setting_rule(r))
     return declared_setting_kind(r->first.kind) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            r->first.setting_value_length &&
@@ -1687,8 +1695,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
-    bool layered =
-        step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+    bool layered = layered_setting_rule(&step->rule);
     bool exact_env = layered || exact_env_kind(step->rule.first.kind);
     plan->exact_environment |= exact_env;
     if (env_absence_kind(step->rule.first.kind) || exact_env)
@@ -5730,8 +5737,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   operand_storage_t storage;
   const shell_dep_graph_t *graph = ctx->graph;
   const sg_effect_clause_t *clause = &step->rule.first;
-  bool layered =
-      step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  bool layered = layered_setting_rule(&step->rule);
   bool profile_ready = false;
   uint32_t next = 0;
   for (;;) {
