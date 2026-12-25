@@ -1046,8 +1046,11 @@ typedef enum {
    * guarantee of successful retry, deduplication, or actual effects. */
   SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS,
   /* First: COMMAND_ENV_PRECEDENCE with 2–4 priority-ordered names and
-   * the producer policy. Second: COMMAND with the consumer policy. No
-   * join or invalidator. Require equal nonempty selected values on each
+   * the producer policy. Second: COMMAND with the consumer policy borrows
+   * the same ordering, or COMMAND_ENV_PRECEDENCE declares its own order.
+   * In the latter form the two lists have at most four names total,
+   * counting repetitions across them. No join or invalidator. Require equal
+   * nonempty selected values on each
    * represented stdout-to-stdin pair. An explicit literal empty value
    * advances to the next name; missing, appended or opaque values block
    * proof at that endpoint. If every name is empty, the choice is unknown.

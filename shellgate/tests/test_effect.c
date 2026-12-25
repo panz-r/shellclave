@@ -5513,6 +5513,42 @@ static void test_pipe_environment_precedence(void) {
         "JOB_ALL=C JOB_COLLATE=alpha sort_rows | "
         "JOB_ALL=C JOB_COLLATE=beta join_rows",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 168);
+  sg_effect_rule_t paired = rule;
+  paired.first.environment_precedence = "OUT_ALL:OUT_COLLATE";
+  paired.first.environment_precedence_length =
+      sizeof("OUT_ALL:OUT_COLLATE") - 1u;
+  paired.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = join,
+      .environment_precedence = "IN_ALL:IN_COLLATE",
+      .environment_precedence_length = sizeof("IN_ALL:IN_COLLATE") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check(gate, "OUT_ALL= OUT_COLLATE=C sort_rows | IN_ALL=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_ALL= OUT_COLLATE=C sort_rows | IN_ALL= IN_COLLATE=POSIX join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=C sort_rows | IN_COLLATE=C join_rows", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=C sort_rows >also.log | IN_ALL=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t reverse[2] = {paired, paired};
+  reverse[0].second.environment_precedence = "OUT_ALL:OUT_COLLATE";
+  reverse[0].second.environment_precedence_length =
+      sizeof("OUT_ALL:OUT_COLLATE") - 1u;
+  reverse[1].id = 165;
+  reverse[1].second.environment_precedence = "OUT_COLLATE:OUT_ALL";
+  reverse[1].second.environment_precedence_length =
+      sizeof("OUT_COLLATE:OUT_ALL") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, reverse, 2) == SG_OK);
+  check(gate, "OUT_ALL=C sort_rows | OUT_ALL=C OUT_COLLATE=POSIX join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 165);
+  reverse[0].second.environment_precedence = "OUT_ALL:OUT_COLLATE:EXTRA";
+  reverse[0].second.environment_precedence_length =
+      sizeof("OUT_ALL:OUT_COLLATE:EXTRA") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, reverse, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);

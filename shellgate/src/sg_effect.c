@@ -987,10 +987,23 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE)
-    return r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
-           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
-           !r->second.required_umask && !r->join && valid_clause(&r->second);
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
+    if (r->first.kind != SG_EFFECT_COMMAND_ENV_PRECEDENCE || r->join ||
+        !r->second.owner_policy || r->second.required_umask ||
+        !valid_clause(&r->second))
+      return false;
+    if (r->second.kind == SG_EFFECT_COMMAND)
+      return true;
+    if (r->second.kind != SG_EFFECT_COMMAND_ENV_PRECEDENCE)
+      return false;
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    return split_env_profile(r->first.environment_precedence,
+                             r->first.environment_precedence_length, names) +
+               split_env_profile(r->second.environment_precedence,
+                                 r->second.environment_precedence_length,
+                                 names) <=
+           ENV_PREFIX_WIDTH;
+  }
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
       r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
     return false;
@@ -1469,6 +1482,15 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->env_cache_width = (uint8_t)n;
       for (size_t j = 0; j < n; ++j)
         step->env_profile_lengths[j] = (uint16_t)names[j].length;
+      if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE &&
+          step->rule.second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE) {
+        size_t right = split_env_profile(
+            step->rule.second.environment_precedence,
+            step->rule.second.environment_precedence_length, names);
+        step->env_profile_count |= (uint8_t)(right << 4);
+        for (size_t j = 0; j < right; ++j)
+          step->env_profile_lengths[n + j] = (uint16_t)names[j].length;
+      }
     } else {
       step->env_name_length =
           compiled_environment_name_length(&step->rule.first);
@@ -3066,7 +3088,10 @@ typedef struct {
   size_t count;
   const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
   /* Zero: untested. 1..count: selected row. UINT8_MAX: unknown. */
-  uint8_t effective[SHELL_DEP_MAX_NODES];
+  uint8_t effective[2][SHELL_DEP_MAX_NODES];
+  /* Three bits per row, one-based indices. A zero order compares raw
+   * explicit values; it never reuses a precedence winner. */
+  uint16_t pipe_orders[2];
   /* Zero means untested; otherwise stores fact_truth_t plus one. */
   uint8_t agreement[SHELL_DEP_MAX_EDGES];
   bool agreement_ready;
@@ -3093,11 +3118,12 @@ typedef struct {
 static SHELL_NONNULL(1, 2, 3) const char *compiled_env_profile(
     const sg_effect_step_t *step, const char *part,
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH]) {
-  for (size_t j = 0; j < step->env_profile_count; ++j) {
+  size_t count = step->env_profile_count & 0x0fu;
+  for (size_t j = 0; j < count; ++j) {
     size_t length = step->env_profile_lengths[j];
     names[j] = (sg_effect_operand_bytes_t){part, length};
     part += length;
-    if (j + 1u < step->env_profile_count)
+    if (j + 1u < count)
       ++part;
   }
   return part;
@@ -3144,8 +3170,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   }
   memcpy(index->names, names, count * sizeof(*names));
   index->count = count;
-  if (count > 1)
-    memset(index->effective, 0, graph->node_count * sizeof(*index->effective));
+  index->pipe_orders[0] = index->pipe_orders[1] = 0;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->presence_ready = false;
   index->agreement_ready = false;
@@ -5361,11 +5386,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
 /* Return the selected literal document, or NULL when an opaque or absent
  * higher-priority setting blocks proof, or the whole profile is empty. */
 static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
-    env_prefix_index_t *index, uint32_t owner) {
-  uint8_t row = index->effective[owner];
+    env_prefix_index_t *index, uint32_t owner, unsigned role) {
+  uint8_t row = index->effective[role][owner];
   if (!row) {
     row = UINT8_MAX;
-    for (size_t j = 0; j < index->count; ++j) {
+    for (uint16_t order = index->pipe_orders[role]; order; order >>= 3) {
+      unsigned j = (order & 7u) - 1u;
       const shell_dep_doc_t *doc = index->latest[j][owner];
       char decoded[SG_EFFECT_MAX_OPERAND_TEXT];
       size_t length;
@@ -5377,7 +5403,7 @@ static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
         break;
       }
     }
-    index->effective[owner] = row;
+    index->effective[role][owner] = row;
   }
   return row == UINT8_MAX ? NULL : index->latest[row - 1u][owner];
 }
@@ -5498,6 +5524,47 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+/* Build one row census for the union of both role profiles, then keep
+ * each role's precedence independently. Same names in a different order
+ * may reuse the census, never the paired comparison. */
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    prepare_pipe_profiles(const sg_effect_step_t *step,
+                          const shell_dep_graph_t *graph,
+                          env_prefix_index_t *index, uint32_t *visits) {
+  sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+  size_t left = step->env_profile_count & 0x0fu, total = left;
+  size_t right = step->env_profile_count >> 4;
+  compiled_env_profile(step, step->rule.first.environment_precedence, names);
+  uint16_t orders[2] = {0, 0};
+  for (size_t j = 0; j < left; ++j)
+    orders[0] |= (uint16_t)((j + 1u) << (3u * j));
+  if (!right)
+    orders[1] = orders[0];
+  const char *part = step->rule.second.environment_precedence;
+  for (size_t j = 0; j < right; ++j) {
+    size_t length = step->env_profile_lengths[left + j], row = 0;
+    sg_effect_operand_bytes_t name = {part, length};
+    while (row < total && !equal_operand_bytes(name, names[row]))
+      ++row;
+    if (row == total)
+      names[total++] = name;
+    orders[1] |= (uint16_t)((row + 1u) << (3u * j));
+    if (j + 1u < right)
+      part += length + 1u;
+  }
+  sg_error_t error = index_env_profile(graph, names, total, index, visits);
+  if (error != SG_OK)
+    return error;
+  for (unsigned role = 0; role < 2; ++role) {
+    if (index->pipe_orders[role] == orders[role])
+      continue;
+    memset(index->effective[role], 0, graph->node_count);
+    index->pipe_orders[role] = orders[role];
+    index->agreement_ready = false;
+  }
+  return SG_OK;
+}
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -5516,12 +5583,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
           : step->rule.first.environment_assignment_length - name_length - 1u;
   sg_error_t error;
   if (precedence) {
-    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-    compiled_env_profile(step, step->rule.first.environment_precedence, names);
-    error =
-        index_env_profile(graph, names, step->env_profile_count, index, visits);
+    error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
     error = index_env_prefixes(graph, name, name_length, index, visits);
+    if (index->pipe_orders[0] || index->pipe_orders[1]) {
+      index->pipe_orders[0] = index->pipe_orders[1] = 0;
+      index->agreement_ready = false;
+    }
   }
   if (error != SG_OK)
     return error;
@@ -5559,10 +5627,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       uint8_t memo = index->agreement[i];
       if (!memo) {
         const shell_dep_doc_t *left =
-            precedence ? effective_env_prefix(index, owner[0])
+            precedence ? effective_env_prefix(index, owner[0], 0)
                        : index->latest[0][owner[0]];
         const shell_dep_doc_t *right =
-            precedence ? effective_env_prefix(index, owner[1])
+            precedence ? effective_env_prefix(index, owner[1], 1)
                        : index->latest[0][owner[1]];
         memo = (uint8_t)(literal_prefix_equal(left, right) + 1u);
         index->agreement[i] = memo;
