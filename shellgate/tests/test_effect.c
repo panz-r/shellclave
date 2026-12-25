@@ -23606,6 +23606,23 @@ static void test_cwd_within_launch_environment_workspace(void) {
   check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "JOB_ROOT=/outside worker", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60137);
+  rule.first.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "JOB_ROOT=/outside:/project worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./jobs && JOB_ROOT=/outside:/project/jobs worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=/project/jobs:/project-other worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "cd ./jobs; JOB_ROOT=/outside:/project/jobs worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./jobs; JOB_ROOT=/outside:/project/jobs worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=/outside:/project-other worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

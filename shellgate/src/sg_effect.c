@@ -106,8 +106,13 @@ static bool env_workspace_output_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST;
 }
 
-static bool env_workspace_kind(sg_effect_kind_t kind) {
+static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+}
+
+static bool env_workspace_kind(sg_effect_kind_t kind) {
+  return env_workspace_cwd_kind(kind) ||
          executable_environment_roots_kind(kind) ||
          env_workspace_operand_kind(kind) || env_workspace_output_kind(kind) ||
          env_workspace_input_kind(kind) || env_workspace_tail_kind(kind);
@@ -6594,7 +6599,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                   clause->relative_environment_root)
         : (clause->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
            clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
-           clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST)
+           clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
+           clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST)
             ? launch_path_in_environment_roots(
                   path, bytes,
                   (sg_effect_operand_bytes_t){wanted, wanted_length},
@@ -6924,7 +6930,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
         return error;
       if (subject == FACT_NO)
         continue;
-    } else if (c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE) {
+    } else if (env_workspace_cwd_kind(c->kind)) {
       sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
       if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
         path = (document_key_view_t){cwd.data, cwd.length, false};

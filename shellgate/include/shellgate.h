@@ -941,6 +941,9 @@ typedef enum {
    * selected fd does not qualify. Only represented lexical paths are tested. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST,
+  /* The proven launch CWD must be at or below a root in every possible
+   * complete effective list. This does not resolve a physical directory. */
+  SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
