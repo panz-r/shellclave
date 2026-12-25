@@ -21480,6 +21480,40 @@ static void test_declared_lock_update_key(void) {
   check(gate, "false && guard_fixture --lock=alpha update_fixture --key=beta",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_operand_model_t helper_key = helper;
+  helper_key.helper_key_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--key=");
+  sg_effect_rule_t bound = rows[0];
+  bound.id = 60245;
+  bound.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_KEY,
+      .owner_policy = owner,
+      .peer_policy = updater,
+      .helper_key_argument = 1,
+      .operand_model = &helper_key,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+  check(gate, "guard_fixture --lock=alpha inspect_fixture --key=alpha",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --key=", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60245);
+  check(gate, "false && guard_fixture --lock=alpha inspect_fixture --key=alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_operand_model_t false_lock = lock;
+  false_lock.operand_prefix = helper_key.helper_key_prefix;
+  false_lock.argument = 3;
+  bound.first.operand_model = &false_lock;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate, "guard_fixture skip update_fixture --key=alpha", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60245);
+  bound.second.helper_key_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t invalid = rows[0];
   invalid.join |= SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);

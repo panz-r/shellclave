@@ -255,7 +255,9 @@ static bool numeric_argv_bounds(sg_effect_kind_t kind) {
 
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_KEY || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         kind == SG_EFFECT_COMMAND_KEY ||
+         kind == SG_EFFECT_COMMAND_HELPER_KEY ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL ||
          kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
          env_workspace_tail_kind(kind) || argv_property_kind(kind);
 }
@@ -907,16 +909,23 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
-  if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+  if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+      c->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
     if (!c->owner_policy || !c->peer_policy)
       return false;
+    sg_effect_operand_model_t location = *model;
+    if (c->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
+      if (!c->helper_key_argument)
+        return false;
+      location.helper_key_prefix = (sg_effect_operand_bytes_t){0};
+    }
     sg_effect_operand_bytes_t marker = {c->argument_marker,
                                         c->argument_marker_length};
     if (marker.length)
       return valid_operand_bytes(marker) &&
-             valid_tail_marker_option(model, marker);
-    return !marker.data && !model->operand_prefix.length &&
-           !model->no_file.length && !model->unresolved_prefix.length;
+             valid_tail_marker_option(&location, marker);
+    return !marker.data && !location.operand_prefix.length &&
+           !location.no_file.length && !location.unresolved_prefix.length;
   }
   if (c->peer_policy)
     return false;
@@ -1661,6 +1670,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
+    return false;
+  if (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
+    return r->action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS &&
+           r->join == SG_EFFECT_JOIN_OPERANDS &&
+           r->first.kind == SG_EFFECT_COMMAND_KEY &&
+           r->first.owner_policy == r->second.owner_policy &&
+           valid_clause(&r->second) &&
+           equal_operand_bytes(r->first.operand_model->command,
+                               r->second.operand_model->command);
   if (operand_pair_requirement(r->action)) {
     sg_effect_kind_t kind = key_operand_relation(r->action)
                                 ? SG_EFFECT_COMMAND_KEY
@@ -7948,6 +7967,24 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   return requirement_violation(subject, proof);
 }
 
+static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
+    const sg_effect_operand_model_t *model, const char *word, size_t length,
+    sg_effect_operand_bytes_t *key) {
+  operand_selection_t selected = {.length = length};
+  if (!modeled_operand_bytes(model, word, &selected, &key->length))
+    return false;
+  key->data = word + model->operand_prefix.length;
+  const sg_effect_operand_bytes_t suffix = model->key_suffix;
+  if (suffix.length) {
+    if (key->length <= suffix.length ||
+        memcmp(key->data + key->length - suffix.length, suffix.data,
+               suffix.length))
+      return false;
+    key->length -= suffix.length;
+  }
+  return true;
+}
+
 /* A selected attempt without a proved key cannot discharge a retry
  * requirement. Keep outside-scope commands separate from unproved keys.
  * On a proved key, the optional slot identifies its actual logical field. */
@@ -7972,20 +8009,80 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       modeled_operand_subject(node, selector, selection.shape, error, subjects);
   if (subject != FACT_YES)
     return subject;
-  if (!modeled_operand_bytes(model, storage->data, &selection, &key->length))
+  if (!project_command_key_bytes(model, storage->data, selection.length, key))
     return FACT_UNKNOWN;
-  key->data = storage->data + model->operand_prefix.length;
-  const sg_effect_operand_bytes_t suffix = model->key_suffix;
-  if (suffix.length) {
-    if (key->length <= suffix.length ||
-        memcmp(key->data + key->length - suffix.length, suffix.data,
-               suffix.length))
-      return FACT_UNKNOWN;
-    key->length -= suffix.length;
-  }
   if (slot)
     *slot = selection.slot;
   return FACT_YES;
+}
+
+/* A helper-level key is measured inside the approved helper slice.
+ * Observe the outer subject, its two declared grammars and the exact helper
+ * suffix from one immutable argv frame. A wrapper flag cannot impersonate
+ * a field of the admitted helper, even if its key bytes match. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    helper_key_relation_violation(const shell_dep_node_t *node,
+                                  const sg_effect_rule_t *rule,
+                                  operand_storage_t *storage, sg_error_t *error,
+                                  command_subject_index_t *subjects) {
+  const sg_effect_clause_t *helper = &rule->second;
+  const sg_effect_operand_model_t *lock_model = rule->first.operand_model;
+  const sg_effect_operand_model_t *helper_model = helper->operand_model;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, lock_model, storage, subjects, argv, &cursor);
+  if (scope != EFFECT_ARGV_EXACT)
+    return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
+  fact_truth_t subject = framed_command_test(node, helper->owner_policy, argv,
+                                             cursor.used, subjects, error);
+  if (subject != FACT_YES || *error != SG_OK)
+    return subject;
+  if (framed_command_test(node, lock_model->shape_policy, argv, cursor.used,
+                          subjects, error) != FACT_YES ||
+      framed_command_test(node, helper_model->shape_policy, argv, cursor.used,
+                          subjects, error) != FACT_YES)
+    return FACT_UNKNOWN;
+  shell_netstring_view_t head;
+  fact_truth_t located =
+      helper->argument_marker_length
+          ? option_window_tail(helper, argv, &cursor, &head)
+      : framed_modeled_tail(helper_model, argv, &cursor, &head, NULL)
+          ? FACT_YES
+          : FACT_UNKNOWN;
+  if (located != FACT_YES)
+    return located == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+  if (!head.payload_length)
+    return FACT_YES;
+  size_t tail = cursor.used - (size_t)(head.record - argv);
+  fact_truth_t allowed =
+      match_effect_argv(helper->peer_policy, head.record, tail, error);
+  if (allowed != FACT_YES)
+    return allowed == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+
+  size_t left = operand_slot_for_width(lock_model, cursor.fields);
+  shell_netstring_view_t lock, requested;
+  if (!left ||
+      !framed_operand_view((const char *)argv, cursor.used, left, &lock,
+                           NULL) ||
+      !framed_operand_view((const char *)head.record, tail,
+                           helper->helper_key_argument, &requested, NULL))
+    return FACT_UNKNOWN;
+  if (lock.record >= head.record)
+    return FACT_YES;
+  sg_effect_operand_bytes_t lock_key;
+  const sg_effect_operand_bytes_t prefix = helper_model->helper_key_prefix;
+  if (!project_command_key_bytes(lock_model, (const char *)lock.payload,
+                                 lock.payload_length, &lock_key) ||
+      requested.payload_length <= prefix.length ||
+      (prefix.length && !operand_prefix((const char *)requested.payload,
+                                        requested.payload_length, prefix)))
+    return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t target = {
+      (const char *)requested.payload + prefix.length,
+      requested.payload_length - prefix.length,
+  };
+  return equal_operand_bytes(lock_key, target) ? FACT_NO : FACT_YES;
 }
 
 /* The roles share one declared command subject. Compare the projected
@@ -7997,6 +8094,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
                                    operand_storage_t *first,
                                    operand_storage_t *second, sg_error_t *error,
                                    command_subject_index_t *subjects) {
+  if (rule->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
+    return helper_key_relation_violation(node, rule, first, error, subjects);
   sg_effect_operand_bytes_t a, b;
   uint32_t left, right;
   fact_truth_t selected = selected_command_key(node, &rule->first, first, &a,

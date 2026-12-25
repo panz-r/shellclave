@@ -962,6 +962,11 @@ typedef enum {
    * effective root list and must have been opened in append mode. The
    * joined mode and path evidence are graded separately. */
   SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST,
+  /* Second role of REQUIRE_EQUAL_COMMAND_KEYS. Locate and match the
+   * declared helper suffix as for COMMAND_ARGV_TAIL, then select its
+   * helper_key_argument (relative to helper argv[0]). The outer key must
+   * be before the helper. No runtime lock or helper execution is proved. */
+  SG_EFFECT_COMMAND_HELPER_KEY,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1024,6 +1029,8 @@ typedef struct {
   };
   union {
     sg_effect_operand_bytes_t unresolved_prefix;
+    /* Optional prefix on COMMAND_HELPER_KEY's selected helper field. */
+    sg_effect_operand_bytes_t helper_key_prefix;
     /* Optional exact parser word spelling for WORD_FIELDS, without
      * removing quotes. A mismatch leaves the obligation unproved. For
      * SOURCE_TAIL_FIELDS this is an optional netstring spelling set. */
@@ -1072,6 +1079,8 @@ typedef struct {
     uint32_t maximum_file_size_kib;         /* Inclusive KiB for FSIZE. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
+    /* COMMAND_HELPER_KEY only: nonzero index within the helper argv. */
+    uint32_t helper_key_argument;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
     /* fd 1 or 2 for output and stdin/output descriptor predicates. */
@@ -1565,7 +1574,8 @@ typedef enum {
    * exact equality of the nonempty selected keys after stripping each
    * declared prefix. Unknown keys cannot pass. This can bind a declared
    * lock key to a declared update key, but does not assert lock ownership,
-   * acquisition, or filesystem identity. */
+   * acquisition, or filesystem identity. With COMMAND_HELPER_KEY as
+   * second role, the exact helper must also match its declared policy. */
   SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS,
 
   /* Same selectors as REQUIRE_DISJOINT_BACKGROUND_OUTPUTS, also considering
