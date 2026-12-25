@@ -240,11 +240,19 @@ static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
 }
 
+/* A helper grammar can project the same named setting as a direct
+ * invocation, but only after its own policy admits the helper. */
+static bool helper_named_setting_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
+}
+
 static SHELL_NONNULL(1) bool layered_setting_rule(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK ||
          (rule->action == SG_EFFECT_DENY_IF &&
-          declared_setting_kind(rule->first.kind) &&
+          (declared_setting_kind(rule->first.kind) ||
+           helper_named_setting_kind(rule->first.kind)) &&
           setting_env_fallback_kind(rule->second.kind));
 }
 
@@ -2239,9 +2247,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (layered_setting_rule(r))
     return (declared_setting_kind(r->first.kind) ||
-            r->first.kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
-            r->first.kind ==
-                SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) &&
+            helper_named_setting_kind(r->first.kind)) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            (r->first.kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
             r->first.kind ==
@@ -6079,12 +6085,14 @@ typedef enum {
   SETTING_ABSENT,
   SETTING_MATCH,
   SETTING_MISMATCH,
+  SETTING_WRONG_HELPER,
 } setting_evidence_t;
 
 static fact_truth_t setting_satisfies(setting_evidence_t value) {
-  return value == SETTING_MATCH      ? FACT_YES
-         : value == SETTING_MISMATCH ? FACT_NO
-                                     : FACT_UNKNOWN;
+  return value == SETTING_MATCH ? FACT_YES
+         : value == SETTING_MISMATCH || value == SETTING_WRONG_HELPER
+             ? FACT_NO
+             : FACT_UNKNOWN;
 }
 
 /* Both argv and environment select one exact value before comparing it.
@@ -6659,7 +6667,7 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
   fact_truth_t peer =
       match_effect_argv(clause->peer_policy, field.record, length, error);
   return peer == FACT_YES  ? helper_setting_evidence(clause, &field, length)
-         : peer == FACT_NO ? SETTING_MISMATCH
+         : peer == FACT_NO ? SETTING_WRONG_HELPER
                            : SETTING_UNPROVED;
 }
 
@@ -8762,6 +8770,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (error != SG_OK)
       return error;
     if (projection.subject == FACT_NO)
+      continue;
+    /* A wrong helper fails the obligation, but its setting grammar does
+     * not apply and therefore cannot prove a setting mismatch. */
+    if (projection.evidence == SETTING_WRONG_HELPER &&
+        step->rule.action == SG_EFFECT_DENY_IF)
       continue;
     fact_truth_t proof = setting_satisfies(projection.evidence);
     if (layered && projection.evidence == SETTING_ABSENT) {

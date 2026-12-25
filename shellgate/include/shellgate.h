@@ -1855,8 +1855,9 @@ typedef enum {
    * the policy distinguishes a present empty value with KEEP_EMPTY.
    * DENY_IF with this same clause pair restricts only a proved mismatch
    * after the same precedence scan. It does not restrict missing or opaque
-   * settings. Retained graphs need capture_launch_env for inherited proof.
-   * No utility configuration, runtime defaults or actual behavior is inferred.
+   * settings or a helper outside the declared grammar. Retained graphs need
+   * capture_launch_env for inherited proof. No utility configuration, runtime
+   * defaults or actual behavior is inferred.
    */
   SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
 
