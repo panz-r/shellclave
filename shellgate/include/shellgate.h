@@ -738,6 +738,11 @@ typedef enum {
    * setup opens do not qualify. No assertion about emitted bytes,
    * filesystem aliases, or other forms of environment reporting. */
   SG_EFFECT_EXPORT_REPORT_ENV_ABSENT,
+  /* Second clause of a layered declared setting only. The profile is
+   * NAME:NAME=literal-default. The authored nonempty default participates
+   * only when every higher setting on that alternative is proved absent
+   * or empty. No executable config or runtime defaults are inferred. */
+  SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1282,7 +1287,8 @@ typedef enum {
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
   /* First is a guarded LAST_SETTING or LAST_MARKER predicate; second
-   * is COMMAND_ENV_PRECEDENCE with the same owner_policy, no join or
+   * is COMMAND_ENV_PRECEDENCE or COMMAND_ENV_PRECEDENCE_DEFAULT with the
+   * same owner_policy, no join or
    * invalidator. Only exact argv
    * in the declared direct invocation shape can prove the explicit option
    * is absent and consult the environment. Nonempty explicit assignments

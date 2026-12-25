@@ -19181,6 +19181,37 @@ static void test_declared_setting_environment_fallback(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.owner_policy = shape;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  rule.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT;
+  rule.second.owner_policy = owner;
+  rule.second.environment_precedence = "PRIMARY:FALLBACK=on";
+  rule.second.environment_precedence_length =
+      sizeof("PRIMARY:FALLBACK=on") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "unset PRIMARY FALLBACK && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY='' FALLBACK='' verify_layered peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=off verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate, "PRIMARY=\"$value\" verify_layered peer", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate, "verify_layered peer", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60120);
+  check_with_limits(gate,
+                    "unset FALLBACK && { if probe; then export PRIMARY=on; "
+                    "else unset PRIMARY; fi; } && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t defaults[] = {rule, rule};
+  defaults[1].id = 60121;
+  defaults[1].second.environment_precedence = "PRIMARY:FALLBACK=off";
+  defaults[1].second.environment_precedence_length =
+      sizeof("PRIMARY:FALLBACK=off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, defaults, 2) == SG_OK);
+  check_with_limits(gate, "unset PRIMARY FALLBACK && verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60121);
+  rule.second.environment_precedence_length = sizeof("PRIMARY:FALLBACK=") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);

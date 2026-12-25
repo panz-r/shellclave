@@ -162,12 +162,17 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
          setting_set_kind(kind) || kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
 }
 
+static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
+         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT;
+}
+
 static SHELL_NONNULL(1) bool layered_setting_rule(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK ||
          (rule->action == SG_EFFECT_DENY_IF &&
           declared_setting_kind(rule->first.kind) &&
-          rule->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE);
+          setting_env_fallback_kind(rule->second.kind));
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
@@ -780,7 +785,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
                              c->environment_precedence_length);
-  if (effective_env_profile_kind(c->kind))
+  if (effective_env_profile_kind(c->kind) ||
+      c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT)
     return c->owner_policy && !c->required_umask &&
            valid_effective_env_profile(
                c->environment_precedence, c->environment_precedence_length,
@@ -1141,11 +1147,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            equal_operand_bytes(r->first.operand_model->command,
                                r->second.operand_model->command);
   }
+  if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT ||
+      (r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT &&
+       !layered_setting_rule(r)))
+    return false;
   if (layered_setting_rule(r))
     return declared_setting_kind(r->first.kind) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            r->first.setting_value_length &&
-           r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
+           setting_env_fallback_kind(r->second.kind) &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
@@ -1719,7 +1729,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           layered ? &step->rule.second : &step->rule.first;
       const char *profile = clause->environment_precedence;
       size_t length = clause->environment_precedence_length;
-      if (effective_env_profile_kind(clause->kind))
+      if (effective_env_profile_kind(clause->kind) ||
+          clause->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT)
         length = (size_t)((const char *)memchr(profile, '=', length) - profile);
       size_t n = split_env_profile(profile, length, names);
       step->env_profile_count = (uint8_t)n;
@@ -3441,6 +3452,7 @@ typedef struct {
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   sg_effect_operand_bytes_t expected_profile;
   bool expected_profile_is_set;
+  uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
    * live for one evaluation and are independent of prefix profile order. */
@@ -3516,6 +3528,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   index->pipe_class_spec = (sg_effect_operand_bytes_t){0};
   index->pipe_class_count = 0;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
+  index->profile_fallback_grade = FACT_UNKNOWN;
   index->presence_ready = false;
   index->agreement_ready = false;
   index->expected_profile = (sg_effect_operand_bytes_t){0};
@@ -5314,10 +5327,10 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
         return FACT_UNKNOWN;
     }
   }
-  /* The complete absence of a modeled current setting leaves the utility's
-   * fallback unspecified; this is neither a rejection nor a proof. */
+  /* An authored default is another alternative, not a way to override an
+   * earlier opaque name. Without a declaration its grade is unknown. */
   if (fallback)
-    return FACT_UNKNOWN;
+    grades |= 1u << index->profile_fallback_grade;
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;
@@ -5326,13 +5339,16 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const sg_effect_operand_bytes_t *names, env_prefix_index_t *index,
-    sg_effect_operand_bytes_t expected, uint32_t *visits, bool is_set) {
+    sg_effect_operand_bytes_t expected, uint32_t *visits, bool is_set,
+    fact_truth_t fallback_grade) {
   sg_error_t error =
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
     return error;
   if (index->expected_profile_is_set != is_set ||
+      index->profile_fallback_grade != fallback_grade ||
       !equal_operand_bytes(index->expected_profile, expected)) {
+    index->profile_fallback_grade = (uint8_t)fallback_grade;
     index->expected_profile = expected;
     index->expected_profile_is_set = is_set;
     memset(index->profile_comparison, 0,
@@ -5551,7 +5567,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     error = prepare_effective_profile(
         step, graph, names, index,
         (sg_effect_operand_bytes_t){value, value_length}, visits,
-        c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
+        c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
+        FACT_UNKNOWN);
   } else {
     bool name_only = need_absence || workspace;
     const char *name =
@@ -5762,13 +5779,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (layered && projection.evidence == SETTING_ABSENT) {
       if (!profile_ready) {
         sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-        compiled_env_profile(step, step->rule.second.environment_precedence,
-                             names);
-        error = prepare_effective_profile(
-            step, graph, names, env,
-            (sg_effect_operand_bytes_t){clause->setting_value,
-                                        clause->setting_value_length},
-            visits, setting_set_kind(clause->kind));
+        const sg_effect_clause_t *profile = &step->rule.second;
+        const char *end =
+            compiled_env_profile(step, profile->environment_precedence, names);
+        bool in_set = setting_set_kind(clause->kind);
+        sg_effect_operand_bytes_t expected = {clause->setting_value,
+                                              clause->setting_value_length};
+        fact_truth_t fallback = FACT_UNKNOWN;
+        if (profile->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT) {
+          size_t prefix = (size_t)(end + 1u - profile->environment_precedence);
+          sg_effect_operand_bytes_t value = {
+              end + 1u, profile->environment_precedence_length - prefix};
+          fallback = allowed_setting_value(value, expected, in_set) ? FACT_YES
+                                                                    : FACT_NO;
+        }
+        error = prepare_effective_profile(step, graph, names, env, expected,
+                                          visits, in_set, fallback);
         if (error != SG_OK)
           return error;
         profile_ready = true;
