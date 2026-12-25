@@ -165,10 +165,11 @@ typedef enum {
   SG_EFFECT_CWD_IS,
   SG_EFFECT_CWD_IS_NOT,
   /* A numeric auxiliary slot in the modeled launch carries the exact
-   * lexical FILE path, for either access direction. LACKS is its negation
-   * within fd 3–9, not a claim about all runtime descriptors. Use REQUIRE
-   * with LACKS to restrict on both a proven handoff and unavailable proof.
-   * For retained graphs, enable shell_dep_limits_t.capture_launch_fds.
+   * lexical FILE path. Set auxiliary_open_modes to narrow the original
+   * redirect modes or auxiliary_descriptor to select one slot. LACKS is its
+   * negation within fd 3–9, not a claim about all runtime descriptors. Use
+   * REQUIRE with LACKS to restrict on both a proven handoff and unavailable
+   * proof. For retained graphs, enable shell_dep_limits_t.capture_launch_fds.
    * Without coverage the test is unknown; no syscall or byte use is inferred.
    */
   SG_EFFECT_AUX_FD_HAS_FILE,
@@ -728,6 +729,10 @@ typedef struct {
     uint16_t allowed_stdin_routes;
     /* fd 1 or 2 for output and stdin/output descriptor predicates. */
     uint16_t output_descriptor;
+    /* AUX_FD_* only. Zero selects every open; otherwise use a bit
+     * union of 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,TRUNCATE,READ_WRITE}.
+     * Unclassified opens cannot prove that they lack a selected mode. */
+    uint8_t auxiliary_open_modes;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
      * Tree modes require a canonical absolute root without parent
      * components. Unknown identities and retained parent components
@@ -797,6 +802,10 @@ typedef struct {
   const st_policy_t *peer_policy;
   /* Required only for operand roles, otherwise NULL. Copied at install. */
   const sg_effect_operand_model_t *operand_model;
+  union {
+    /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
+    uint8_t auxiliary_descriptor;
+  };
 } sg_effect_clause_t;
 
 typedef enum {

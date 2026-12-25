@@ -641,9 +641,22 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (cwd_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
-  if (launch_file_tree_kind(c->kind))
-    return c->path && valid_path_components(c->path, c->path_length, true);
-  if (cwd_kind(c->kind) || launch_file_kind(c->kind))
+  if (launch_file_kind(c->kind)) {
+    const uint8_t modes = (1u << SHELL_DEP_PATH_OPEN_READ) |
+                          (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                          (1u << SHELL_DEP_PATH_OPEN_APPEND) |
+                          (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
+    uint8_t fd = c->auxiliary_descriptor;
+    return !(c->auxiliary_open_modes & ~modes) &&
+           (!fd ||
+            (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
+             fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT)) &&
+           c->path &&
+           (launch_file_tree_kind(c->kind)
+                ? valid_path_components(c->path, c->path_length, true)
+                : valid_path(c->path, c->path_length));
+  }
+  if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
@@ -2311,7 +2324,12 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
   bool lacks = c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
                c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
   shell_flow_owner_set_t checked = {0};
-  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+  uint32_t first = c->auxiliary_descriptor
+                       ? c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST
+                       : 0;
+  uint32_t end =
+      c->auxiliary_descriptor ? first + 1u : SHELL_DEP_LAUNCH_FD_COUNT;
+  for (uint32_t slot = first; slot < end; ++slot) {
     uint16_t file = cmd->launch_files[slot];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
       continue;
@@ -2323,7 +2341,14 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
     if (shell_flow_owner_contains(&checked, document))
       continue;
     shell_flow_owner_insert(&checked, document);
+    uint8_t mode = g->nodes[document].doc.path_open_mode;
+    if (c->auxiliary_open_modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
+        !(c->auxiliary_open_modes & (1u << mode)))
+      continue;
     fact_truth_t matches = retained_path_test(g, c, document, keys);
+    if (matches == FACT_YES && c->auxiliary_open_modes &&
+        mode == SHELL_DEP_PATH_OPEN_NONE)
+      matches = FACT_UNKNOWN;
     if (matches == FACT_YES)
       return lacks ? FACT_NO : FACT_YES;
     unknown |= matches == FACT_UNKNOWN;
