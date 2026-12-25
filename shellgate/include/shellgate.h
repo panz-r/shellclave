@@ -1473,6 +1473,11 @@ typedef struct {
    * argument or outside the window do not select a value. No flag
    * semantics are built in. */
   sg_effect_operand_bytes_t setting_marker_values;
+  /* Zero keeps the integral grammar. Otherwise accept an optional ASCII
+   * fractional part of at most this many digits, up to 18. Compare the
+   * declared requested quantity exactly, without rounding it to base units.
+   * No signs, exponent, or implicit unit syntax is added. */
+  uint8_t maximum_fraction_digits;
 } sg_effect_operand_model_t;
 
 typedef enum {

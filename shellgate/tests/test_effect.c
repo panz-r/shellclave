@@ -26080,6 +26080,37 @@ static void test_declared_deadline_operand(void) {
   model.decimal_units =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,1:1,1:s,1:2,");
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  model.decimal_units = (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,4:1000,");
+  model.maximum_fraction_digits = 3;
+  rules[0].first.minimum_decimal = 1001;
+  rules[0].first.maximum_decimal = 1500;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds 1.001s build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "deadline_fixture --seconds 1.50s build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "deadline_fixture --seconds 1.000s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 1.501s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 1.5000s build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 1.s build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+  char max_unit[64], max_scale[32];
+  int scale_digits = snprintf(max_scale, sizeof(max_scale), "%zu", SIZE_MAX);
+  CHECK(scale_digits > 0);
+  CHECK(snprintf(max_unit, sizeof(max_unit), "1:s,%d:%s,", scale_digits,
+                 max_scale) > 0);
+  model.decimal_units = (sg_effect_operand_bytes_t){max_unit, strlen(max_unit)};
+  rules[0].first.minimum_decimal = 0;
+  rules[0].first.maximum_decimal = SIZE_MAX / 10u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds 0.1s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 0.099s build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  model.maximum_fraction_digits = 0;
   model.decimal_units = (sg_effect_operand_bytes_t){0};
   rules[0].first.minimum_decimal = 1;
   rules[0].first.maximum_decimal = 30;
@@ -26222,6 +26253,14 @@ static void test_declared_deadline_operand(void) {
         SG_VERDICT_DENY, 4893);
   check(gate, "deadline_fixture --seconds=2s build", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4893);
+  model.maximum_fraction_digits = 2;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT=2.00s deadline_fixture build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=2.01s deadline_fixture build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=2.00s deadline_fixture --seconds=2.001s build",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  model.maximum_fraction_digits = 0;
   model.decimal_units = (sg_effect_operand_bytes_t){0};
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
   st_policy_t *short_shape = command_policy("deadline_fixture * build");
