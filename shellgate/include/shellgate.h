@@ -1118,8 +1118,10 @@ typedef enum {
   /* Unary REQUIRE: the last selected marker in the admitted helper argv
    * must be helper_accepting_marker rather than helper_rejecting_marker.
    * helper_data_marker optionally ends the scan; helper_data_value_options
-   * declares unrelated options whose values are not settings. Omission
-   * does not prove a default. */
+   * declares unrelated options whose values are not settings. With a
+   * setting-with-environment fallback, setting_value names the required
+   * logical environment bytes when neither marker was selected.
+   * Otherwise omission does not prove a default. */
   SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS,
   /* Unary REQUIRE: the last explicit named option in the admitted helper
    * must have a value from setting_value's netstring set. Configure
@@ -1844,7 +1846,7 @@ typedef enum {
    * COMMAND_ENV_PRECEDENCE_KEEP_EMPTY with the same owner_policy, no join or
    * invalidator. Only exact argv
    * in the declared direct invocation shape can prove the explicit option
-   * is absent and consult the environment. The helper named-option forms may
+   * is absent and consult the environment. The helper setting forms may
    * be the first clause if the policy declares that the admitted wrapper
    * passes the named environment settings to that exact helper form. An
    * unadmitted helper cannot consult the wrapper's environment.

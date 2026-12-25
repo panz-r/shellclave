@@ -24847,6 +24847,40 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture --deadline=bad",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  sg_effect_operand_model_t verification = model;
+  verification.helper_accepting_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--verify");
+  verification.helper_rejecting_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--insecure");
+  verification.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
+  rule.first.operand_model = &verification;
+  rule.first.setting_value = "on";
+  rule.first.setting_value_length = sizeof("on") - 1u;
+  rule.second.environment_precedence = "VERIFY:VERIFY_DEFAULT";
+  rule.second.environment_precedence_length =
+      sizeof("VERIFY:VERIFY_DEFAULT") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --insecure",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "VERIFY=off launcher_fixture -- inspect_fixture --insecure --verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=off launcher_fixture -- inspect_fixture -- --verify",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "VERIFY=off launcher_fixture -- inspect_fixture --note --verify",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --note",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --insecure",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "VERIFY=off launcher_fixture -- inspect_fixture --note",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);

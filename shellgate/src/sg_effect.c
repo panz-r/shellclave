@@ -240,10 +240,11 @@ static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
 }
 
-/* A helper grammar can project the same named setting as a direct
- * invocation, but only after its own policy admits the helper. */
-static bool helper_named_setting_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
+/* A helper grammar can project the same setting as a direct invocation
+ * after its own policy admits the helper. */
+static bool helper_last_setting_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS ||
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
          kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
 }
 
@@ -252,7 +253,7 @@ static SHELL_NONNULL(1) bool layered_setting_rule(
   return rule->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK ||
          (rule->action == SG_EFFECT_DENY_IF &&
           (declared_setting_kind(rule->first.kind) ||
-           helper_named_setting_kind(rule->first.kind)) &&
+           helper_last_setting_kind(rule->first.kind)) &&
           setting_env_fallback_kind(rule->second.kind));
 }
 
@@ -275,12 +276,6 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
          helper_path_pair_kind(kind);
-}
-
-static bool helper_last_setting_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS ||
-         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
-         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
@@ -1219,7 +1214,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_operand_bytes_t reject = model->helper_rejecting_marker;
       sg_effect_operand_bytes_t stop = model->helper_data_marker;
       sg_effect_operand_bytes_t values = model->helper_data_value_options;
+      sg_effect_operand_bytes_t fallback = {c->setting_value,
+                                            c->setting_value_length};
       valid_constraint = accept.length && reject.length &&
+                         valid_operand_bytes(fallback) &&
                          !equal_operand_bytes(accept, reject) &&
                          !equal_operand_bytes(stop, accept) &&
                          !equal_operand_bytes(stop, reject) &&
@@ -2247,7 +2245,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (layered_setting_rule(r))
     return (declared_setting_kind(r->first.kind) ||
-            helper_named_setting_kind(r->first.kind)) &&
+            helper_last_setting_kind(r->first.kind)) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            (r->first.kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
             r->first.kind ==
