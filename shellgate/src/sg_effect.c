@@ -262,9 +262,10 @@ static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
                      : !span.data;
 }
 
-static bool valid_operand_model(const sg_effect_operand_model_t *m) {
-  return m && m->shape_policy && m->command.length &&
-         (m->from_end || m->argument) && m->argument < SHELL_DEP_MAX_TOKENS &&
+static SHELL_NONNULL(1) bool valid_operand_model(
+    const sg_effect_operand_model_t *m) {
+  return m->shape_policy && m->command.length && (m->from_end || m->argument) &&
+         m->argument < SHELL_DEP_MAX_TOKENS &&
          valid_operand_bytes(m->command) &&
          valid_operand_bytes(m->file_prefix) &&
          valid_operand_bytes(m->no_file) &&
@@ -356,25 +357,29 @@ static SHELL_NONNULL(1) bool plain_file_model(
          !model->literal_fallback.length;
 }
 
-static bool valid_clause(const sg_effect_clause_t *c) {
-  if (operand_kind(c->kind) ? !valid_operand_model(c->operand_model)
-                            : c->operand_model != NULL)
+static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
+  if (!file_kind(c->kind))
     return false;
-  if (pipe_kind(c->kind))
-    return !c->path && !c->path_length;
-  if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
-    return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
-           !c->required_umask;
+  sg_effect_path_match_t match = scope_path_match(c);
+  if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
+    return false;
+  bool tree = match != SG_EFFECT_PATH_EXACT;
+  return c->path ? valid_path_components(c->path, c->path_length, tree)
+                 : !tree && !c->path_length;
+}
+
+static SHELL_NONNULL(1, 2) bool valid_operand_clause(
+    const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
+  if (!valid_operand_model(model))
+    return false;
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
-           !c->operand_model->operand_prefix.length &&
-           !c->operand_model->no_file.length &&
-           !c->operand_model->unresolved_prefix.length;
+           !model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length;
   if (c->peer_policy)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       c->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
-    const sg_effect_operand_model_t *model = c->operand_model;
     bool path_ok =
         c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
@@ -382,7 +387,6 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && path_ok && plain_file_model(model);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS) {
-    const sg_effect_operand_model_t *model = c->operand_model;
     sg_effect_operand_bytes_t value = {c->setting_value,
                                        c->setting_value_length};
     return c->owner_policy && !model->from_end &&
@@ -390,6 +394,64 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !model->unresolved_prefix.length && value.length &&
            valid_operand_bytes(value);
   }
+  if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
+    return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
+           !model->no_file.length;
+  if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
+    return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
+           !model->no_file.length &&
+           (!model->literal_fallback.length || model->source_spelling.length);
+  }
+  if (literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) {
+    bool valid_selector =
+        literal_source_kind(c->kind)
+            ? !c->path && !c->path_length
+            : valid_environment_name(c->protected_parameter,
+                                     c->protected_parameter_length);
+    return c->owner_policy && valid_selector &&
+           (!source_tail_kind(c->kind) || !model->from_end) &&
+           !model->file_prefix.length && !model->operand_prefix.length &&
+           !model->no_file.length && !model->unresolved_prefix.length &&
+           !model->source_spelling.length && !model->literal_fallback.length;
+  }
+  if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
+    sg_effect_operand_bytes_t marker = {c->argument_marker,
+                                        c->argument_marker_length};
+    return c->owner_policy && !model->no_file.length &&
+           !model->unresolved_prefix.length && valid_operand_bytes(marker) &&
+           (!marker.length != !model->operand_prefix.length);
+  }
+  if (c->kind == SG_EFFECT_COMMAND_KEY)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !model->no_file.length;
+  if (destination_kind(c->kind))
+    return c->owner_policy && c->destination_length && !model->no_file.length &&
+           valid_operand_bytes((sg_effect_operand_bytes_t){
+               c->destination, c->destination_length});
+  if (file_requirement_kind(c->kind) && !c->path)
+    return false;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      file_requirement_kind(c->kind))
+    return c->owner_policy && !model->no_file.length &&
+           (c->path ? valid_path_components(c->path, c->path_length,
+                                            c->kind ==
+                                                SG_EFFECT_COMMAND_FILE_IN_TREE)
+                    : !c->path_length);
+  return valid_file_scope(c);
+}
+
+static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->operand_model)
+    return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
+  if (operand_kind(c->kind))
+    return false;
+  if (pipe_kind(c->kind))
+    return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
+    return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
+           !c->required_umask;
+  if (c->peer_policy)
+    return false;
   if (c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
@@ -415,53 +477,6 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                : (c->path ? valid_path(c->path, c->path_length)
                           : !c->path_length);
   }
-  if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
-    return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
-           !c->operand_model->no_file.length;
-  if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
-    const sg_effect_operand_model_t *model = c->operand_model;
-    return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
-           !model->no_file.length &&
-           (!model->literal_fallback.length || model->source_spelling.length);
-  }
-  if (literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) {
-    const sg_effect_operand_model_t *model = c->operand_model;
-    bool valid_selector =
-        literal_source_kind(c->kind)
-            ? !c->path && !c->path_length
-            : valid_environment_name(c->protected_parameter,
-                                     c->protected_parameter_length);
-    return c->owner_policy && valid_selector &&
-           (!source_tail_kind(c->kind) || !model->from_end) &&
-           !model->file_prefix.length && !model->operand_prefix.length &&
-           !model->no_file.length && !model->unresolved_prefix.length &&
-           !model->source_spelling.length && !model->literal_fallback.length;
-  }
-  if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
-    const sg_effect_operand_model_t *model = c->operand_model;
-    sg_effect_operand_bytes_t marker = {c->argument_marker,
-                                        c->argument_marker_length};
-    return c->owner_policy && !model->no_file.length &&
-           !model->unresolved_prefix.length && valid_operand_bytes(marker) &&
-           (!marker.length != !model->operand_prefix.length);
-  }
-  if (c->kind == SG_EFFECT_COMMAND_KEY)
-    return c->owner_policy && !c->path && !c->path_length &&
-           !c->operand_model->no_file.length;
-  if (destination_kind(c->kind))
-    return c->owner_policy && c->destination_length &&
-           !c->operand_model->no_file.length &&
-           valid_operand_bytes((sg_effect_operand_bytes_t){
-               c->destination, c->destination_length});
-  if (file_requirement_kind(c->kind) && !c->path)
-    return false;
-  if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-      file_requirement_kind(c->kind))
-    return c->owner_policy && !c->operand_model->no_file.length &&
-           (c->path ? valid_path_components(c->path, c->path_length,
-                                            c->kind ==
-                                                SG_EFFECT_COMMAND_FILE_IN_TREE)
-                    : !c->path_length);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -480,14 +495,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
       c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
     return c->owner_policy && !c->path && !c->path_length;
-  if (!file_kind(c->kind))
-    return false;
-  sg_effect_path_match_t match = scope_path_match(c);
-  if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
-    return false;
-  bool tree = match != SG_EFFECT_PATH_EXACT;
-  return c->path ? valid_path_components(c->path, c->path_length, tree)
-                 : !tree && !c->path_length;
+  return valid_file_scope(c);
 }
 
 /* A no-join unary rule has no second selector or borrowed model. */
