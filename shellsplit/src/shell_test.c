@@ -3186,6 +3186,21 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
                                                                        : 0;
 }
 
+int8_t shell_test_literal_file_polarity(const shell_test_program_t *program) {
+  shell_test_node_t node = program->nodes[program->root];
+  int8_t polarity = 1;
+  while (node.operation == TEST_NOT) {
+    polarity = -polarity;
+    node = program->nodes[node.left];
+  }
+  return node.operation >= TEST_FILE_EXISTS &&
+                 node.operation <
+                     TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT &&
+                 program->words[node.left].value_length
+             ? polarity
+             : 0;
+}
+
 void shell_test_observe_files(const shell_test_program_t *program,
                               shell_test_file_observer_t observer,
                               void *context) {

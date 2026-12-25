@@ -8274,6 +8274,42 @@ static void ordered_document_predicate_routes(void) {
   }
 }
 
+static void single_literal_builtin_file_polarity(void) {
+  static const struct {
+    const char *source;
+    int8_t polarity;
+  } cases[] = {
+      {"test -f artifact", 1},
+      {"command -- [ ! -e artifact ] && deploy", -1},
+      {"builtin test '(' ! ! -e artifact ')'", 1},
+      {"! test ! -f artifact <receipt", -1},
+      {"test -e ''", 0},
+      {"test -e artifact -o -n fallback", 0},
+      {"test \"$op\" artifact", 0},
+      {"[[ -f artifact ]]", 0},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned found = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.status_file_test_polarity)
+        continue;
+      ++found;
+      CHECK(node->cmd.status_file_test_polarity == cases[i].polarity);
+      CHECK(node->cmd.status_builtin_return == SHELL_DEP_RETURN_EITHER);
+      node->cmd.status_file_test_polarity = -cases[i].polarity;
+      CHECK(!shell_dep_graph_validate(&dep).valid);
+      node->cmd.status_file_test_polarity = cases[i].polarity;
+    }
+    CHECK(found == !!cases[i].polarity);
+  }
+}
+
 static void signed_positional_predicate_routes(void) {
   static const struct {
     const char *source;
@@ -13515,6 +13551,7 @@ int main(void) {
   first_point_overlap();
   literal_local_predicate();
   ordered_document_predicate_routes();
+  single_literal_builtin_file_polarity();
   signed_positional_predicate_routes();
   predicate_edge_result_masks();
   indexed_file_predicate_paths_and_polarity();

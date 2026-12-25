@@ -182,6 +182,11 @@ enum {
  * substituted arguments. */
 unsigned shell_test_literal_return(const shell_test_program_t *program)
     SHELL_NONNULL(1);
+/* Signed raw-result orientation of one nonempty literal unary file test.
+ * Only call after obtaining a literal-return certificate for this program.
+ * Nested argv-level ! inverts the relation; Boolean combinations never do. */
+int8_t shell_test_literal_file_polarity(const shell_test_program_t *program)
+    SHELL_NONNULL(1);
 /* Numeric operand slots of an already admitted concrete grammar. */
 uint64_t shell_test_numeric_operand_mask(const shell_test_program_t *program)
     SHELL_NONNULL(1);

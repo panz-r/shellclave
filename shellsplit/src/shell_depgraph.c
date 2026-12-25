@@ -22940,6 +22940,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+      node->cmd.status_file_test_polarity = 0;
       node->cmd.status_search_return = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
@@ -35202,6 +35203,7 @@ typedef struct {
   uint32_t word, token, document_cursor;
   uint32_t cd_next_cwd_offset;
   uint8_t argv_presence, builtin_return;
+  int8_t builtin_file_test_polarity;
   bool search_external, builtin_export_listing;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
@@ -36737,6 +36739,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool is_cd =
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     locals->command_resume.builtin_export_listing = false;
+    locals->command_resume.builtin_file_test_polarity = 0;
     locals->command_resume.builtin_return =
         effective_builtin && !is_cd
             ? dep_static_builtin_argv_return(
@@ -36751,6 +36754,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_test_program(&route_workspace->tests, effective_builtin->start);
       locals->command_resume.builtin_return =
           dep_test_builtin_return(shell_test_literal_return(builtin_test));
+      if (locals->command_resume.builtin_return)
+        locals->command_resume.builtin_file_test_polarity =
+            shell_test_literal_file_polarity(builtin_test);
     }
     locals->command_resume.search_external =
         effective_builtin &&
@@ -36982,6 +36988,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         range->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+    node->cmd.status_file_test_polarity = 0;
     node->cmd.status_search_return = false;
     node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
     node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
@@ -37423,6 +37430,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .cd_next_cwd_offset = cd_next_cwd_offset,
         .argv_presence = argv_presence,
         .builtin_return = command_resume->builtin_return,
+        .builtin_file_test_polarity =
+            command_resume->builtin_file_test_polarity,
         .builtin_export_listing = command_resume->builtin_export_listing,
         .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
@@ -38387,8 +38396,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           if (bounded_return) {
             if (in_pipeline)
               locals->range_pipeline_candidate[si] = certificate;
-            else
+            else {
               node->cmd.status_builtin_return = certificate;
+              node->cmd.status_file_test_polarity =
+                  command_resume->builtin_file_test_polarity;
+            }
           }
         }
       }
@@ -39228,6 +39240,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+      node->cmd.status_file_test_polarity = 0;
       node->cmd.status_search_return = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
@@ -47490,8 +47503,13 @@ static SHELL_NONNULL(1, 3) bool dep_validation_borrow_argv(
 }
 
 /* Replay static test argv in a bounded retained source operation. */
-static SHELL_NONNULL(1) unsigned dep_retained_test_literal_return(
-    const shell_dep_cmd_t *owner);
+typedef struct {
+  unsigned outcomes;
+  int8_t file_polarity;
+} dep_test_return_observation_t;
+
+static SHELL_NONNULL(1) dep_test_return_observation_t
+    dep_retained_test_literal_return(const shell_dep_cmd_t *owner);
 
 /* Validate this positive certificate only at the retained-graph boundary.
  * Wrapper coherence is checked by the existing effective-target validator. */
@@ -47513,12 +47531,19 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
   if (!target.start || !target.len)
     return false;
   if (dep_persistent_exec_return(cmd))
-    return cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS;
+    return !cmd->status_file_test_polarity &&
+           cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS;
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {
+    dep_test_return_observation_t observed =
+        dep_retained_test_literal_return(cmd);
     return cmd->status_builtin_return ==
-           dep_test_builtin_return(dep_retained_test_literal_return(cmd));
+               dep_test_builtin_return(observed.outcomes) &&
+           cmd->status_file_test_polarity ==
+               (cmd->status_pipeline ? 0 : observed.file_polarity);
   }
+  if (cmd->status_file_test_polarity)
+    return false;
   if (dep_token_static_equals(&target, "cd") ||
       dep_token_static_equals(&target, "shopt") ||
       dep_token_static_equals(&target, "set") ||
@@ -48000,7 +48025,8 @@ static void dep_index_test_comparison(const shell_test_value_t *left,
  * Either output may be omitted; at least one must be requested. */
 static SHELL_NONNULL(1) bool dep_prepare_retained_test(
     const shell_dep_cmd_t *owner, uint32_t target,
-    dep_test_observation_inventory_t *inventory, unsigned *test_result) {
+    dep_test_observation_inventory_t *inventory,
+    dep_test_return_observation_t *test_result) {
   bool bracket = shell_source_static_builtin_kind(owner->tokens[target],
                                                   owner->token_lens[target]) ==
                  SHELL_SOURCE_BUILTIN_BRACKET;
@@ -48047,8 +48073,11 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
                                      inventory);
       shell_test_observe_files(&program, dep_index_test_file, inventory);
     }
-    if (test_result)
-      *test_result = shell_test_literal_return(&program);
+    if (test_result) {
+      test_result->outcomes = shell_test_literal_return(&program);
+      if (test_result->outcomes)
+        test_result->file_polarity = shell_test_literal_file_polarity(&program);
+    }
   } else {
     prepared = false;
   }
@@ -48060,13 +48089,13 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
   return prepared;
 }
 
-static SHELL_NONNULL(1) unsigned dep_retained_test_literal_return(
-    const shell_dep_cmd_t *owner) {
-  unsigned result = 0;
+static SHELL_NONNULL(1) dep_test_return_observation_t
+    dep_retained_test_literal_return(const shell_dep_cmd_t *owner) {
+  dep_test_return_observation_t result = {0};
   return dep_prepare_retained_test(owner, owner->effective_command_token, NULL,
                                    &result)
              ? result
-             : 0;
+             : (dep_test_return_observation_t){0};
 }
 
 static void
@@ -54812,8 +54841,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (n->cmd.status_umask && !dep_validation_umask(n))
         dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
       bool export_listing = false;
-      if (n->cmd.status_builtin_return &&
-          !dep_validation_builtin_return(n, &export_listing))
+      if (n->cmd.status_builtin_return
+              ? !dep_validation_builtin_return(n, &export_listing)
+              : n->cmd.status_file_test_polarity != 0)
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_env &&
           (n->execution_ordinal || n->cmd.status_pipeline ||

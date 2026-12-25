@@ -870,6 +870,10 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
+  /* A certified standalone test/[ has one nonempty literal file test,
+   * optionally under ! in its argv. Signed orientation relates its raw
+   * result to that single metadata observation, not to an on-disk fact. */
+  int8_t status_file_test_polarity; /* 0 unproved, +1 same, -1 opposite. */
   /* A foreground stage made solely of certified pathname and descriptor setup.
    * There is no assignment, argument evaluation, or command invocation.
    * Commandless pipeline redirects to fd 0 are not certified: Bash may detach
