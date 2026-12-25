@@ -8561,6 +8561,10 @@ static void read_only_registry_routes(void) {
   literal_builtin_route("complete",
                         "( builtin complete -p -- missing >report )",
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("exec", "exec <input", SHELL_DEP_RETURN_SUCCESS, 1, 1,
+                        true, true);
+  literal_builtin_route("exec", "exec <input || fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
   const char *rejected[] = {
       "enable -n printf",
       "enable -f ./extension demo",

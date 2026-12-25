@@ -14846,6 +14846,20 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
   return !cmd->has_redirections || cmd->status_file_redirections;
 }
 
+/* A literal, argument-free exec may transfer certified redirections to
+ * the current shell. Only its post-setup raw success is fixed; a failing
+ * open still follows the separate setup-failure continuation. */
+static SHELL_NONNULL(1) bool dep_persistent_exec_return(
+    const shell_dep_cmd_t *cmd) {
+  return dep_foreground_transfer(cmd) && !cmd->status_pipeline &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         cmd->effective_command_token == 0 && cmd->token_count == 1 &&
+         cmd->status_file_redirections && cmd->has_redirections &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[0] &&
+         dep_token_static_equals(
+             &(dep_token_t){cmd->tokens[0], cmd->token_lens[0]}, "exec");
+}
+
 /* Shared by launch descriptor and environment publication. The command
  * lookup and builtin registry belong to Shellsplit, not to effect rules. */
 static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
@@ -38214,6 +38228,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           }
         }
       }
+      if (!command && !depth && !cwd_isolated && !expansion_outcomes &&
+          exec_analysis.persistent_redirects &&
+          dep_persistent_exec_return(&node->cmd))
+        node->cmd.status_builtin_return = SHELL_DEP_RETURN_SUCCESS;
       /* The report certificate describes a builtin form, not the sampled
        * export state. Preserve it even on a graph that omitted the optional
        * environment transfer facts, so a strict policy sees uncertainty. */
@@ -47328,6 +47346,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
   if (!target.start || !target.len)
     return false;
+  if (dep_persistent_exec_return(cmd))
+    return cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS;
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {
     return cmd->status_builtin_return ==
