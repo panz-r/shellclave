@@ -35,11 +35,6 @@ bool shell_bash_set_option_name(const char *name, size_t length)
  * take the same names). name may hold any bytes. */
 bool shell_bash_shopt_name(const char *name, size_t length) SHELL_NONNULL(1);
 
-bool shell_bash_set_short_preserves_clean(unsigned char sign,
-                                          unsigned char option);
-bool shell_bash_set_named_preserves_clean(unsigned char sign, const char *name,
-                                          size_t length) SHELL_NONNULL(2);
-
 /* A literal Bash set word, decoded after quote removal. Initialize with
  * SHELL_SET_WORD_INIT. The validity and change flags describe the option
  * letters up to the first invalid letter; a named operand uses the name

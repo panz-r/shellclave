@@ -413,20 +413,6 @@ bool shell_bash_shopt_name(const char *name, size_t length) {
          SHELL_BASH_OPTION_INVALID;
 }
 
-bool shell_bash_set_short_preserves_clean(unsigned char sign,
-                                          unsigned char option) {
-  if (option)
-    for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); ++i)
-      if (set_options[i].short_option == option)
-        return shell_set_preserves_clean(sign, set_options[i].clean_state);
-  return false;
-}
-
-bool shell_bash_set_named_preserves_clean(unsigned char sign, const char *name,
-                                          size_t length) {
-  return shell_set_preserves_clean(sign, set_option_state(name, length));
-}
-
 bool shell_set_word_byte(unsigned char byte, void *context) {
   shell_set_word_t *scan = context;
   bool known_short = false, change = false;

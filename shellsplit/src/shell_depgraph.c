@@ -13838,32 +13838,37 @@ static SHELL_NONNULL(1) bool dep_set_option_report(
          dep_builtin_no_operands(tokens, argument);
 }
 
-/* A single clean-preserving short option or named selector neither
- * displays state nor changes the argument vector. The shared option
- * registry owns which values the fixed executor can establish. */
+/* A sequence of literal short clusters and named options is a silent
+ * success when every request preserves the fixed executor state. Require
+ * one operand for each named selector and exclude queries, positionals,
+ * and ambiguous multi-selector clusters. Command setup may still fail. */
 static SHELL_NONNULL(1) bool dep_set_preserves_clean(
     const dep_token_list_t *tokens, uint32_t command) {
-  const dep_token_t *words[2];
-  unsigned count = dep_bounded_argument_words(tokens, command, words, 2u);
-  if (!count || count > 2u)
-    return false;
-  shell_shopt_word_t selector = {0};
-  if (!shell_source_visit_static_argument(words[0]->start, words[0]->len,
-                                          shell_shopt_word_byte, &selector) ||
-      selector.length != 2u ||
-      (selector.name[0] != '+' && selector.name[0] != '-'))
-    return false;
-  unsigned char sign = (unsigned char)selector.name[0];
-  unsigned char option = (unsigned char)selector.name[1];
-  if (count == 1u)
-    return shell_bash_set_short_preserves_clean(sign, option);
-  if (option != 'o')
-    return false;
-  shell_shopt_word_t name = {0};
-  return shell_source_visit_static_argument(words[1]->start, words[1]->len,
-                                            shell_shopt_word_byte, &name) &&
-         name.length <= sizeof(name.name) &&
-         shell_bash_set_named_preserves_clean(sign, name.name, name.length);
+  unsigned char pending = 0;
+  bool seen = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *arg = &tokens->tokens[i];
+    shell_set_word_t word = SHELL_SET_WORD_INIT;
+    if (!shell_source_visit_static_argument(arg->start, arg->len,
+                                            shell_set_word_byte, &word))
+      return false;
+    if (pending) {
+      if (word.sign || !shell_set_preserves_clean(
+                           pending, shell_set_word_named_state(&word)))
+        return false;
+      pending = 0;
+    } else {
+      if (!word.sign || word.position <= 1u || !word.valid || word.changes ||
+          word.selectors > 1u)
+        return false;
+      if (word.selectors)
+        pending = word.sign;
+    }
+    seen = true;
+  }
+  return seen && !pending;
 }
 
 /* These reports ignore static surplus operands once option scanning
