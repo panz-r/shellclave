@@ -969,7 +969,7 @@ static SHELL_NONNULL(2) bool compare_byte(unsigned char byte, void *context) {
 static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     const char *source, const shell_conditional_primary_t *condition,
     const shell_conditional_value_t values[2], bool *truth,
-    shell_bash_option_domain_t option_domain) {
+    shell_bash_option_domain_t option_domain, bool intrinsic_numeric) {
   if (shell_conditional_numeric(condition->predicate)) {
     shell_arithmetic_scalar_result_t operands[2];
     for (unsigned i = 0; i < 2; ++i) {
@@ -977,6 +977,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
           source + condition->operands[i], condition->operand_lengths[i],
           values[i].data, values[i].length, values[i].known, NULL, NULL);
     }
+    if (intrinsic_numeric &&
+        (operands[0].references || operands[1].references ||
+         operands[0].mutation || operands[1].mutation ||
+         operands[0].unresolved || operands[1].unresolved ||
+         !operands[0].result.known || !operands[1].result.known))
+      return false;
     if (!operands[0].result.known || !operands[1].result.known)
       return shell_conditional_partial_comparison(
                  condition->predicate, operands,
@@ -1194,7 +1200,22 @@ bool shell_conditional_evaluate(const char *source,
                                 shell_bash_option_domain_t option_domain) {
   bool value;
   if (shell_source_resource_error() != SHELL_OK ||
-      !conditional_evaluate(source, condition, values, &value, option_domain) ||
+      !conditional_evaluate(source, condition, values, &value, option_domain,
+                            false) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *truth = value;
+  return true;
+}
+
+bool shell_conditional_evaluate_intrinsic_numeric(
+    const char *source, const shell_conditional_primary_t *condition,
+    bool *truth) {
+  const shell_conditional_value_t literal[2] = {{0}, {0}};
+  bool value;
+  if (shell_source_resource_error() != SHELL_OK ||
+      !conditional_evaluate(source, condition, literal, &value,
+                            SHELL_BASH_OPTION_CLEAN_DEPENDENCY, true) ||
       shell_source_resource_error() != SHELL_OK)
     return false;
   *truth = value;

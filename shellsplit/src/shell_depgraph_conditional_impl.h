@@ -229,7 +229,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
    * Do not enable this mode for a skipped arm of an active condition. */
   bool literal_only =
       operation->keep_literal &&
-      (primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
+      (shell_conditional_numeric(primary->predicate) ||
+       primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
        primary->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
        primary->predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
        primary->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
@@ -240,9 +241,13 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         operation->operands[i].source.start, operation->operands[i].source.len);
   bool truth = false;
   bool known =
-      (qualified || literal_only) &&
-      shell_conditional_evaluate(ctx->context->cmd, primary, operation->values,
-                                 &truth, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+      literal_only && shell_conditional_numeric(primary->predicate)
+          ? shell_conditional_evaluate_intrinsic_numeric(ctx->context->cmd,
+                                                         primary, &truth)
+          : (qualified || literal_only) &&
+                shell_conditional_evaluate(ctx->context->cmd, primary,
+                                           operation->values, &truth,
+                                           SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
   result->intrinsic = literal_only && known;
   result->covered = qualified && !operation->operands[0].dynamic &&
                     !operation->operands[1].dynamic &&

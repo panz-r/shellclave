@@ -12236,6 +12236,57 @@ static void skipped_compound_literal_condition_keeps_pipeline_coverage(void) {
   CHECK(!shell_flow_graph_build(&dep, &graph));
 }
 
+static void skipped_numeric_conditions_keep_pipeline_coverage(void) {
+  const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+  } cases[] = {
+      {"false && (( 0 )) | [[ 010 -gt 7 ]]", SHELL_CONDITIONAL_TRUE},
+      {"false && (( 0 )) | [[ 2#101 -lt 4 ]]", SHELL_CONDITIONAL_FALSE},
+      {"false && (( 0 )) | [[ '2+3' -eq 5 && -n yes ]]",
+       SHELL_CONDITIONAL_TRUE},
+      {"false && (( 0 )) | [[ counter -eq counter ]]", 0},
+      {"false && (( 0 )) | [[ 8#9 -eq 1 ]]", 0},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    const char *source = cases[j].source;
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (parsed != SHELL_DEP_OK) {
+      CHECK(cases[j].truth == SHELL_CONDITIONAL_UNKNOWN);
+      continue;
+    }
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    bool built = shell_flow_graph_build(&dep, &graph);
+    if (built != !!cases[j].truth) {
+      fprintf(stderr, "unexpected skipped numeric CFG coverage: %s\n", source);
+      CHECK(false);
+    }
+    if (!built)
+      continue;
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    unsigned results = 0, literals = 0;
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+      const shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type == SHELL_NODE_CMD &&
+          node->cmd.kind == SHELL_COMMAND_CONDITIONAL) {
+        CHECK(node->cmd.conditional_truth == cases[j].truth);
+        ++literals;
+      }
+    }
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      if (graph.points[at].kind != SHELL_FLOW_PIPELINE_STATUS)
+        continue;
+      CHECK(!shell_flow_point_contains(&reached, at));
+      ++results;
+    }
+    CHECK(results == 1 && literals == 1);
+  }
+}
+
 static void pipeline_status_index(void) {
   const struct {
     const char *source;
@@ -12997,6 +13048,7 @@ int main(void) {
   pipeline_status_index();
   skipped_literal_conditional_keeps_pipeline_coverage();
   skipped_compound_literal_condition_keeps_pipeline_coverage();
+  skipped_numeric_conditions_keep_pipeline_coverage();
   pipeline_status_continuation_roots();
   pipeline_phase_continuation_roots();
   pipeline_phase_completions();

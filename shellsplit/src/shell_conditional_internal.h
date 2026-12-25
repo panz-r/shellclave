@@ -587,4 +587,12 @@ bool shell_conditional_evaluate(const char *source,
                                 shell_bash_option_domain_t option_domain)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Exact intrinsic result of a prechecked numeric comparison whose operand
+ * source words have no word expansion. Use the same scalar arithmetic as
+ * ordinary conditions, but reject names, mutation, and every partial
+ * comparison proof. Unavailable truth does not update the output. */
+bool shell_conditional_evaluate_intrinsic_numeric(
+    const char *source, const shell_conditional_primary_t *condition,
+    bool *truth) SHELL_NONNULL(1, 2, 3);
+
 #endif
