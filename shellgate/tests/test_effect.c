@@ -22086,6 +22086,25 @@ static void test_declared_source_tail_fields(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check(gate, "catalog_fixture --", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60168);
+  model.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
+  rule.action = SG_EFFECT_REQUIRE;
+  fields.unresolved = false;
+  fields.fields = "11:./*.fixture,";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN, 60168);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 60168);
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, 60168);
+  fields.fields = NULL;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, 60168);
+  model.literal_fallback = (sg_effect_operand_bytes_t)OPERAND_TEXT("bogus");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

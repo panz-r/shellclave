@@ -815,9 +815,12 @@ typedef enum {
   /* Unary REQUIRE or DENY_IF: grade the total number of exact fields
    * contributed by all source words from a fixed parser word index onward.
    * Useful for two optional patterns whose combined suffix must not be empty.
-   * The command shape sees final argv. This counts fields, including any
-   * retained literal glob spelling; use WORD_FIELDS for an individual
-   * pattern's ambiguity rule. An exact erased suffix contributes zero. */
+   * The command shape sees final argv. By default this counts even retained
+   * literal glob spellings. Optional literal_fallback is a netstring set
+   * of nonempty possible fallback fields. A single-field word with equal
+   * bytes contributes [0,1] rather than one definite match. REQUIRE needs
+   * containment of the resulting range; DENY_IF needs disjointness.
+   * An erased suffix contributes zero. This does not evaluate patterns. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
   /* Unary REQUIRE or DENY_IF: a surviving append-only output binding on
    * output_descriptor (1 or 2), with every represented pathname in path.
@@ -871,9 +874,9 @@ typedef struct {
     sg_effect_operand_bytes_t operand_prefix;
     sg_effect_operand_bytes_t accepting_marker;
     sg_effect_operand_bytes_t setting_option;
-    /* WORD_FIELDS can name the unresolved pattern's literal result.
-     * Requires source_spelling. A sole equal field does not prove a
-     * match rather than literal fallback. No glob interpreter is used. */
+    /* WORD_FIELDS can name one literal fallback alongside source_spelling.
+     * SOURCE_TAIL_FIELDS can instead declare up to eight possible literal
+     * fallback fields as netstrings. No glob interpreter is used. */
     sg_effect_operand_bytes_t literal_fallback;
   };
   union {

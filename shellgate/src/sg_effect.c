@@ -795,11 +795,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
            !model->no_file.length;
   if (source_field_bounds(c->kind)) {
-    return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
-           (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS
-                ? plain_file_model(model)
-                : !model->no_file.length && (!model->literal_fallback.length ||
-                                             model->source_spelling.length));
+    if (!c->owner_policy || c->minimum_fields > c->maximum_fields)
+      return false;
+    if (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS) {
+      sg_effect_operand_model_t layout = *model;
+      layout.literal_fallback = (sg_effect_operand_bytes_t){0};
+      return plain_file_model(&layout) &&
+             (!model->literal_fallback.length ||
+              valid_setting_set(model->literal_fallback));
+    }
+    return !model->no_file.length &&
+           (!model->literal_fallback.length || model->source_spelling.length);
   }
   if (literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) {
     bool valid_selector =
@@ -4322,6 +4328,23 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
+                                          setting_test_t expected);
+
+/* Exact shape matching already established a complete argv. Borrow a
+ * single contributed field if expanded, otherwise use quote removal. */
+static SHELL_NONNULL(1, 4) sg_effect_operand_bytes_t
+    source_single_field(const shell_dep_cmd_t *cmd, uint32_t token,
+                        const shell_dep_word_value_t *value,
+                        operand_storage_t *storage) {
+  if (value && value->resolved)
+    return (sg_effect_operand_bytes_t){value->first, value->first_length};
+  size_t n;
+  if (!decode_arg(cmd, token, storage->data, sizeof(storage->data), &n, value))
+    return (sg_effect_operand_bytes_t){0};
+  return (sg_effect_operand_bytes_t){storage->data, n};
+}
+
 static fact_truth_t
 source_fields_requirement(const shell_dep_node_t *node,
                           const sg_effect_clause_t *clause,
@@ -4357,39 +4380,44 @@ source_fields_requirement(const shell_dep_node_t *node,
     return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
                                          error, subjects);
 
-  const shell_dep_word_value_t *value = NULL;
-  size_t count = 0;
+  fact_truth_t proved;
   if (tail) {
     /* The matched command policy already certified that this exact frame
      * fits its bounded buffer, so its constituent field counts cannot wrap. */
-    for (size_t i = token; i < node->cmd.token_count; ++i)
-      count += shell_command_certified_field_count(
-          shell_command_argument_value(node, subjects->arguments, (uint32_t)i));
-  } else {
-    value = shell_command_argument_value(node, subjects->arguments,
-                                         (uint32_t)token);
-    count = shell_command_certified_field_count(value);
-  }
-  fact_truth_t proved =
-      count >= clause->minimum_fields && count <= clause->maximum_fields
-          ? FACT_YES
-          : FACT_NO;
-  if (proved == FACT_YES && count == 1 && model->literal_fallback.length) {
-    const char *only;
-    size_t n;
-    if (value && value->resolved) {
-      only = value->first;
-      n = value->first_length;
-    } else if (decode_arg(&node->cmd, (uint32_t)token, storage->data,
-                          sizeof(storage->data), &n, value)) {
-      only = storage->data;
-    } else {
-      only = NULL;
-      n = 0;
-      proved = FACT_UNKNOWN;
+    size_t lower = 0, upper = 0;
+    setting_test_t fallback = {.kind = SETTING_SET,
+                               .bytes = model->literal_fallback};
+    for (size_t i = token; i < node->cmd.token_count; ++i) {
+      const shell_dep_word_value_t *value =
+          shell_command_argument_value(node, subjects->arguments, (uint32_t)i);
+      size_t count = shell_command_certified_field_count(value);
+      upper += count;
+      if (count == 1 && fallback.bytes.length) {
+        sg_effect_operand_bytes_t field =
+            source_single_field(&node->cmd, (uint32_t)i, value, storage);
+        if (!field.data || compare_setting_value(field, fallback) == FACT_YES)
+          continue;
+      }
+      lower += count;
     }
-    if (only && same_operand_word(only, n, model->literal_fallback))
-      proved = FACT_UNKNOWN;
+    proved = lower >= clause->minimum_fields && upper <= clause->maximum_fields
+                 ? FACT_YES
+             : upper < clause->minimum_fields || lower > clause->maximum_fields
+                 ? FACT_NO
+                 : FACT_UNKNOWN;
+  } else {
+    const shell_dep_word_value_t *value = shell_command_argument_value(
+        node, subjects->arguments, (uint32_t)token);
+    size_t count = shell_command_certified_field_count(value);
+    proved = count >= clause->minimum_fields && count <= clause->maximum_fields
+                 ? FACT_YES
+                 : FACT_NO;
+    if (proved == FACT_YES && count == 1 && model->literal_fallback.length) {
+      sg_effect_operand_bytes_t field =
+          source_single_field(&node->cmd, (uint32_t)token, value, storage);
+      if (!field.data || equal_operand_bytes(field, model->literal_fallback))
+        proved = FACT_UNKNOWN;
+    }
   }
   return operand_requirement_violation(node, clause, certified, proved, error,
                                        subjects);
