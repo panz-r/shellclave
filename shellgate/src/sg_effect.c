@@ -80,18 +80,23 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
          effective_env_profile_kind(kind);
 }
 
+static bool env_workspace_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
+}
+
 static bool exact_env_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
          effective_env_profile_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
+         env_workspace_kind(kind);
 }
 
 static bool unary_env_kind(sg_effect_kind_t kind) {
   return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
          effective_env_profile_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
+         env_workspace_kind(kind);
 }
 
 static bool umask_kind(sg_effect_kind_t kind) {
@@ -108,6 +113,7 @@ static bool file_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IS ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          file_tree_requirement_kind(kind);
 }
 
@@ -474,6 +480,12 @@ static bool valid_effective_env_profile(const char *text, size_t length,
                  : value.length && valid_operand_bytes(value));
 }
 
+static SHELL_NONNULL(1) bool valid_environment_selector(
+    const sg_effect_clause_t *c) {
+  return c->owner_policy && valid_environment_name(c->environment_name,
+                                                   c->environment_name_length);
+}
+
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
     return false;
@@ -540,6 +552,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->unresolved_prefix.length && value.length &&
            valid_operand_bytes(value);
   }
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE)
+    return valid_environment_selector(c) && !model->no_file.length;
   if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
     return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
            !model->no_file.length;
@@ -639,11 +653,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_env_assignment(c->environment_assignment,
                                 c->environment_assignment_length);
   if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
-      c->kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-      c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE)
-    return c->owner_policy &&
-           valid_environment_name(c->environment_name,
-                                  c->environment_name_length);
+      c->kind == SG_EFFECT_COMMAND_ENV_ABSENT || env_workspace_kind(c->kind))
+    return valid_environment_selector(c);
   if (umask_kind(c->kind)) {
     if (!c->required_umask || c->required_umask > SHELL_DEP_UMASK_BITS)
       return false;
@@ -1277,7 +1288,7 @@ static SHELL_NONNULL(1) uint16_t
   }
   return clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
                  clause->kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-                 clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE
+                 env_workspace_kind(clause->kind)
              ? (uint16_t)clause->environment_name_length
              : 0;
 }
@@ -4959,27 +4970,23 @@ static SHELL_NONNULL(2) fact_truth_t
   return FACT_YES;
 }
 
-static SHELL_NONNULL(1, 2) fact_truth_t
-    launch_cwd_in_env_tree(const shell_dep_graph_t *graph,
-                           const shell_dep_cmd_t *cmd,
-                           sg_effect_operand_bytes_t root) {
+static fact_truth_t launch_path_in_env_tree(document_key_view_t path,
+                                            sg_effect_operand_bytes_t root) {
   if (!root.length || !valid_path_components(root.data, root.length, true))
     return FACT_NO;
-  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
-  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+  if (path.length == FILE_KEY_UNKNOWN || path.parent)
     return FACT_UNKNOWN;
-  return file_tree_membership(cwd.data, cwd.length, false, root.data,
+  return file_tree_membership(path.path, path.length, false, root.data,
                               root.length, false);
 }
 
 /* Universal proof and a known mismatch are dual here. If a join retains
  * both passing and failing values, report uncertainty, not either verdict. */
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    launch_environment_predicate(const shell_dep_graph_t *graph,
-                                 const shell_dep_cmd_t *cmd,
-                                 const sg_effect_clause_t *clause,
+static SHELL_NONNULL(1, 2) fact_truth_t
+    launch_environment_predicate(const sg_effect_clause_t *clause,
                                  const shell_flow_env_alternatives_t *actual,
-                                 const char *wanted, size_t wanted_length) {
+                                 document_key_view_t path, const char *wanted,
+                                 size_t wanted_length) {
   unsigned grades = (actual->may_be_absent ? 1u << FACT_NO : 0u) |
                     (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
   for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
@@ -4987,8 +4994,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     shell_flow_env_literal_t value = actual->literals[j];
     sg_effect_operand_bytes_t bytes = {value.data, value.length};
     fact_truth_t predicate =
-        clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE
-            ? launch_cwd_in_env_tree(graph, cmd, bytes)
+        env_workspace_kind(clause->kind) ? launch_path_in_env_tree(path, bytes)
         : clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE
             ? env_path_list_test(bytes, wanted, wanted_length)
         : equal_operand_bytes(
@@ -5007,13 +5013,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
                       const env_flow_context_t *ctx, env_prefix_index_t *index,
                       command_subject_index_t *subjects, uint32_t *visits,
-                      sg_effect_result_t *best, int *rank, bool *decided) {
+                      sg_effect_result_t *best, int *rank, bool *decided,
+                      file_projection_cache_t *file_cache) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_flow_graph_t *flow = ctx->flow;
   const shell_flow_command_index_t *reachable = ctx->reachable;
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
-  bool cwd_workspace = c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
+  bool workspace = env_workspace_kind(c->kind);
+  bool has_operand = c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
+  operand_storage_t operands;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool profile = effective_env_profile_kind(c->kind);
   const char *value = NULL;
@@ -5029,7 +5038,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         (sg_effect_operand_bytes_t){value, value_length}, visits,
         c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
   } else {
-    bool name_only = need_absence || cwd_workspace;
+    bool name_only = need_absence || workspace;
     const char *name =
         name_only ? c->environment_name : c->environment_assignment;
     size_t name_length = step->env_name_length;
@@ -5071,7 +5080,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     fact_truth_t subject = FACT_UNKNOWN;
     bool need_row = !presence_only && (need_absence || effective) && flow &&
                     !inherited && !index->latest[0][i];
-    if (profile || need_row) {
+    document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
+    effect_file_key_t scratch;
+    if (has_operand) {
+      file_projection_t projected =
+          memo_file_projection(graph, c->operand_model, i, &operands, &scratch,
+                               &error, subjects, file_cache);
+      if (error != SG_OK)
+        return error;
+      if (projected.outside)
+        continue;
+      path = (document_key_view_t){projected.path, projected.length,
+                                   projected.parent};
+      subject =
+          modeled_operand_subject(node, c, projected.shape, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+    } else if (c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE) {
+      sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
+      if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
+        path = (document_key_view_t){cwd.data, cwd.length, false};
+    }
+    if (!has_operand && (profile || need_row)) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
         return error;
@@ -5101,12 +5133,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
       shell_flow_env_alternatives_t actual = launch_env_alternatives(
           index->latest[0][i], inherited, (uint8_t)i, storage);
-      predicate = launch_environment_predicate(graph, &node->cmd, c, &actual,
-                                               value, value_length);
+      predicate =
+          launch_environment_predicate(c, &actual, path, value, value_length);
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
-    if (!profile && !need_row) {
+    if (!has_operand && !profile && !need_row) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
         return error;
@@ -9462,8 +9494,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
                                       &declared_setting, &visits, &best, &rank,
                                       &decided);
       else
-        error = eval_required_env(step, &context, &env_prefix, &subjects,
-                                  &visits, &best, &rank, &decided);
+        error = eval_required_env(
+            step, &context, &env_prefix, &subjects, &visits, &best, &rank,
+            &decided, plan->file_projection_reuse ? &file_cache : NULL);
       if (error != SG_OK)
         return error;
       if (decided)

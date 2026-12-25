@@ -651,6 +651,12 @@ typedef enum {
    * graphs, request capture_launch_env. Does not resolve filesystem aliases
    * or prove that the utility respects this setting. */
   SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+  /* Unary REQUIRE or DENY_IF. One policy-declared file operand must be
+   * inside the canonical lexical root named by environment_name at this
+   * launch. Resolve the operand's relative path using its represented CWD.
+   * Capture inherited launch environment on retained graphs. Unknown roots
+   * or operands cannot prove containment; no runtime identity is inferred. */
+  SG_EFFECT_COMMAND_FILE_IN_ENV_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

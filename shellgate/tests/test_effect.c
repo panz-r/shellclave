@@ -18956,6 +18956,51 @@ static void test_cwd_within_launch_environment_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_launch_files_under_effective_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("emit_fixture *");
+  st_policy_t *commands = command_policy("emit_fixture *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("emit_fixture"),
+      .argument = 1,
+      .file_prefix = OPERAND_TEXT("--output="),
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 60140,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_IN_ENV_TREE,
+                 .environment_name = "JOB_ROOT",
+                 .environment_name_length = sizeof("JOB_ROOT") - 1u,
+                 .owner_policy = owner,
+                 .operand_model = &model}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(
+      gate,
+      "cd ./stage && JOB_ROOT=/project/stage emit_fixture --output=a 2>log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "JOB_ROOT=/project/stage emit_fixture --output=elsewhere 2>stage/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && emit_fixture "
+                    "--output=stage/a 2>stage/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_inherited_environment_value_alternatives(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -20310,6 +20355,7 @@ int main(void) {
   test_explicit_relative_executable_request();
   test_exact_executable_request();
   test_cwd_within_launch_environment_workspace();
+  test_launch_files_under_effective_workspace();
   test_inherited_environment_value_alternatives();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
