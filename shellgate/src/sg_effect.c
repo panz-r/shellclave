@@ -796,6 +796,31 @@ static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
   }
 }
 
+/* A value-taking option can consume the would-be marker. Reject a
+ * declaration whose marker is itself an option spelling, attached alias,
+ * or a named option with an attached value. The admitted shape owns all
+ * other tokens in the option window. */
+static SHELL_NONNULL(1) bool valid_tail_marker_option(
+    const sg_effect_operand_model_t *model, sg_effect_operand_bytes_t marker) {
+  sg_effect_operand_bytes_t option = model->setting_option;
+  sg_effect_operand_bytes_t alias = model->setting_short_alias;
+  if (model->setting_stop_marker.length || !valid_setting_alias(model))
+    return false;
+  sg_effect_operand_model_t layout = *model;
+  layout.setting_option = (sg_effect_operand_bytes_t){0};
+  layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
+  if (!plain_file_model(&layout))
+    return false;
+  if (!option.length)
+    return true;
+  return !memchr(option.data, '=', option.length) &&
+         !equal_operand_bytes(option, marker) &&
+         !(marker.length > option.length && marker.data[option.length] == '=' &&
+           !memcmp(marker.data, option.data, option.length)) &&
+         !(alias.length && marker.length >= alias.length &&
+           !memcmp(marker.data, alias.data, alias.length));
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
@@ -939,7 +964,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && marker.length && valid_operand_bytes(marker) &&
            model->argument >=
                (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ? 1u : 2u) &&
-           plain_file_model(model);
+           (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER
+                ? valid_tail_marker_option(model, marker)
+                : plain_file_model(model));
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     sg_effect_operand_bytes_t marker = {c->argument_marker,
@@ -4975,6 +5002,13 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                             : SETTING_UNPROVED;
 }
 
+static SHELL_NONNULL(1) bool option_takes_next_value(
+    const shell_netstring_view_t *field, sg_effect_operand_bytes_t name,
+    sg_effect_operand_bytes_t alias) {
+  return same_operand_word(field->payload, field->payload_length, name) ||
+         same_operand_word(field->payload, field->payload_length, alias);
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
@@ -5019,10 +5053,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         last_value = field.payload;
         last_length = field.payload_length;
         expect_value = false;
-      } else if (same_operand_word(field.payload, field.payload_length,
-                                   prefix) ||
-                 same_operand_word(field.payload, field.payload_length,
-                                   short_option)) {
+      } else if (option_takes_next_value(&field, prefix, short_option)) {
         expect_value = true;
       } else if (short_option.length &&
                  field.payload_length > short_option.length &&
@@ -5269,13 +5300,24 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, field.record,
                             cursor->used - (size_t)(field.record - argv));
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  bool expect_value = false;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    if (expect_value) {
+      expect_value = false;
+      continue;
+    }
+    if (option_takes_next_value(&field, model->setting_option,
+                                model->setting_short_alias)) {
+      expect_value = true;
+      continue;
+    }
     if (same_operand_word(field.payload, field.payload_length, marker))
       return shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK
                  ? FACT_YES
                  : FACT_NO;
   }
-  return FACT_NO;
+  return expect_value ? FACT_UNKNOWN : FACT_NO;
 }
 
 /* Only the fully framed logical fields participate, so quote removal

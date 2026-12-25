@@ -795,8 +795,10 @@ typedef enum {
   /* Unary REQUIRE or DENY_IF. Start the authored option window at a
    * fixed logical argument index. Its first exact argument_marker must
    * be the delimiter and have at least one following data field.
-   * Accepted shapes must certify that no earlier identical field in
-   * this window is actually an option value or plain data. */
+   * Optional setting_option and setting_short_alias name a declared
+   * value-taking option. Its separate value is skipped even if it equals
+   * the marker; attached values occupy only their own field. The shape
+   * must certify all other options and data spellings in this window. */
   SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
   /* Unary REQUIRE or DENY_IF for the last declared option in an admitted
    * direct invocation. Both --option VALUE and --option=VALUE are allowed.

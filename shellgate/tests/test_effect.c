@@ -18476,6 +18476,63 @@ static void test_declared_expanded_operand(void) {
   st_policy_free(shape);
 }
 
+static void test_data_tail_marker_after_separate_option_values(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("collect_items *");
+  add_command_pattern(owner, "collect_items * *");
+  add_command_pattern(owner, "collect_items * * *");
+  add_command_pattern(owner, "collect_items * * * *");
+  add_command_pattern(owner, "collect_items * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("collect_items"),
+      .setting_option = OPERAND_TEXT("--label"),
+      .setting_short_alias = OPERAND_TEXT("-L"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 7314,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
+                .argument_marker = "--",
+                .argument_marker_length = 2,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --label -- value", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  check(gate, "collect_items -L -- value", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items --label -- -- -item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -L -- -- ''", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label=-- -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -L-- -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label -L -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items --label -- --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items -- --label", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --label", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label -- file", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  rule.first.argument_marker = "--label=stop";
+  rule.first.argument_marker_length = sizeof("--label=stop") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.argument_marker = "-Lstop";
+  rule.first.argument_marker_length = sizeof("-Lstop") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_data_tail(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24524,6 +24581,7 @@ int main(void) {
   test_invocation_cwd_file_tree();
   test_invocation_cwd_tail_tree();
   test_declared_data_argument();
+  test_data_tail_marker_after_separate_option_values();
   test_declared_data_tail();
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
