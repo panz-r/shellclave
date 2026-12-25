@@ -14561,6 +14561,38 @@ static void test_workspace_accepts_multiple_in_tree_live_paths(void) {
                     "else exec <outside/b 2>work/log-b || exit 1; fi; "
                     "JOB_ROOT=/project/work worker_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60156);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  rules[0].first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .owner_policy = worker,
+      .path = "/project/work",
+      .path_length = sizeof("/project/work") - 1u,
+  };
+  rules[1].action = SG_EFFECT_DENY_IF;
+  rules[1].first = rules[0].first;
+  rules[1].first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rules[1].first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture <outside/a 2>outside/log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60156);
+  check_with_limits(gate, "worker_fixture <work/a 2>outside/log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60157);
+  check_with_limits(gate, "worker_fixture 2>outside/log 2>work/log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <work/a 2>outside/log-a || exit 1; "
+                    "else exec <outside/b 2>work/log-b || exit 1; fi; "
+                    "worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <outside/a || exit 1; "
+                    "else exec <outside/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60156);
+  check_with_limits(gate,
+                    "if probe; then exec 2>outside/a || exit 1; "
+                    "else exec 2>outside/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60157);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);

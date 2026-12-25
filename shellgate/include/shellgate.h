@@ -578,11 +578,12 @@ typedef enum {
    * file_path_match select a lexical scope. Retained graphs need
    * capture_input_opens. A compound owner cannot prove an argv match. */
   SG_EFFECT_INPUT_OPEN,
-  /* Unary REQUIRE or the input side of an OUTPUT_OPEN_TRUNCATE join.
-   * A selected external launch needs one proved common
-   * input document lexically under path (including the root). Opaque
-   * or mixed bindings, inherited descriptors, and unavailable capture
-   * do not discharge the requirement. Request capture_launch_stdin on
+  /* Unary REQUIRE or DENY_IF, or the input side of an OUTPUT_OPEN_TRUNCATE
+   * join. REQUIRE needs every possible post-setup binding to name a file
+   * under path (including the root). DENY_IF restricts only when the file
+   * binding is certain and every represented alternative is outside.
+   * A non-file, opaque or mixed binding does not prove a violation.
+   * Request capture_launch_stdin on
    * retained graphs. This does not resolve filesystem aliases.
    * For file-target or attempt budgets, each matching final binding counts
    * at invocation, per concrete lexical key inside the configured tree.
@@ -609,9 +610,9 @@ typedef enum {
    * use LACKS with REQUIRE; unresolved slots cannot establish absence. */
   SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE,
   SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE,
-  /* Unary REQUIRE. For output_descriptor 1 or 2, the selected invocation
-   * must have a common represented post-setup write document in path's
-   * canonical lexical tree. A setup open alone is not a write binding.
+  /* Unary REQUIRE or DENY_IF. Grade the lexical tree of path for the
+   * surviving write binding on output_descriptor 1 or 2 as for
+   * COMMAND_STDIN_FILE_IN_TREE. A setup open alone is not a write binding.
    * Request capture_launch_output_files on a retained graph. No output,
    * runtime file identity, or containment through symlinks is established.
    * For file-target or attempt budgets, count matching final bindings at

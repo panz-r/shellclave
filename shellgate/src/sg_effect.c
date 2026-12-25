@@ -1186,7 +1186,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS))
     return unary_effect_rule(r);
   if (launch_disjoint_kind(r->first.kind) ||
-      launch_cwd_file_kind(r->first.kind))
+      launch_cwd_file_kind(r->first.kind) || route_binding_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (launch_route_class_kind(r->first.kind))
@@ -1407,7 +1407,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
       launch_cwd_file_kind(rule->first.kind) ||
-      launch_route_class_kind(rule->first.kind))
+      launch_route_class_kind(rule->first.kind) ||
+      (rule->action == SG_EFFECT_DENY_IF &&
+       route_binding_kind(rule->first.kind)))
     return SG_FLOW_UNARY_COMMAND;
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;
@@ -2817,19 +2819,30 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return first == other ? first : FACT_UNKNOWN;
 }
 
-/* The invocation owns the lexical root, while the retained FILE owns the
- * CWD in which the binding was opened. Apply the same bounded file-tree
- * predicate as for a fixed declared root; do not rebase inherited files. */
+/* Both fixed and invocation-relative roots use the same normalized
+ * post-setup document alternatives. The original open owns the CWD
+ * used to resolve each file. A missing file is not an escaping file. */
 static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
-    cwd_launch_binding_test(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
-                            const sg_effect_clause_t *clause,
-                            bool allow_nonfile, document_key_context_t *keys) {
-  bool input = clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE;
+    launch_binding_tree_test(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd,
+                             const sg_effect_clause_t *clause,
+                             bool allow_nonfile, document_key_context_t *keys) {
+  bool input = clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
+               clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
   unsigned fd = input ? 0u : clause->output_descriptor - 1u;
-  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
-  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
-    return FACT_UNKNOWN;
+  bool cwd_root = launch_cwd_file_kind(clause->kind);
+  sg_effect_clause_t lexical;
+  if (cwd_root) {
+    sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+    if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+      return FACT_UNKNOWN;
+    lexical = (sg_effect_clause_t){
+        .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+        .path = cwd.data,
+        .path_length = cwd.length,
+    };
+    clause = &lexical;
+  }
   uint16_t docs =
       input ? launch_binding_documents(common_launch_input_document(cmd),
                                        cmd->launch_stdin_alternatives)
@@ -2837,32 +2850,15 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                        cmd->launch_output_alternatives[fd]);
   if (!docs)
     return allow_nonfile ? FACT_YES : FACT_NO;
-  sg_effect_clause_t lexical = {
-      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-      .path = cwd.data,
-      .path_length = cwd.length,
-  };
-  return retained_path_alternatives(graph, &lexical, docs, keys);
+  return retained_path_alternatives(graph, clause, docs, keys);
 }
 
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner,
                                   document_key_context_t *keys) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
-  if (launch_cwd_file_kind(c->kind))
-    return cwd_launch_binding_test(g, cmd, c, false, keys);
-  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
-    if (cmd->launch_stdin_file)
-      return retained_path_test(g, c, cmd->launch_stdin_file - 1u, keys);
-    if (cmd->launch_stdin_alternatives &&
-        cmd->launch_stdin_alternatives != UINT16_MAX)
-      return retained_path_alternatives(g, c, cmd->launch_stdin_alternatives,
-                                        keys);
-    return launch_stdin_allowed(cmd->launch_stdin_routes,
-                                SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
-               ? FACT_NO
-               : FACT_UNKNOWN;
-  }
+  if (launch_cwd_file_kind(c->kind) || route_binding_kind(c->kind))
+    return launch_binding_tree_test(g, cmd, c, false, keys);
   if (stdin_requirement_kind(c->kind))
     return launch_stdin_allowed(cmd->launch_stdin_routes,
                                 c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT
@@ -2889,12 +2885,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
       if (!c->path)
         return FACT_YES;
     }
-    uint16_t file = cmd->launch_output_files[fd];
-    if (file == SHELL_DEP_LAUNCH_FILE_NONE)
-      return FACT_NO;
-    return file ? retained_path_test(g, c, file - 1u, keys)
-                : retained_path_alternatives(
-                      g, c, cmd->launch_output_alternatives[fd], keys);
+    return launch_binding_tree_test(g, cmd, c, false, keys);
   }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;
@@ -5065,11 +5056,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                                          clause->maximum_soft_limit),
                   &error, subjects)
         : step->rule.action == SG_EFFECT_DENY_IF &&
-                launch_cwd_file_kind(clause->kind)
+                (launch_cwd_file_kind(clause->kind) ||
+                 route_binding_kind(clause->kind))
             ? launch_requirement_violation(
                   graph, clause, owner,
-                  cwd_launch_binding_test(graph, &node->cmd, clause, true,
-                                          subjects->document_keys),
+                  launch_binding_tree_test(graph, &node->cmd, clause, true,
+                                           subjects->document_keys),
                   &error, subjects)
         : launch_property
             ? requirement_test(graph, clause, owner, &error, subjects)
