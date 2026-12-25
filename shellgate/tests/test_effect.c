@@ -28703,6 +28703,22 @@ static void test_pipe_passive_setup_path_scope(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "! [[ a == a ]] | >receipt", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60294);
+  rule.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  rule.first.path_open_modes =
+      (1u << SHELL_DEP_PATH_OPEN_READ) | (1u << SHELL_DEP_PATH_OPEN_APPEND);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >>receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  check_with_limits(gate, "! [[ a == a ]] | >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] <receipt | [[ a == a ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | [[ a == a ]] 9<>receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  check_with_limits(gate, "! [[ a == a ]] | >>receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

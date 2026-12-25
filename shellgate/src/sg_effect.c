@@ -567,7 +567,8 @@ static SHELL_NONNULL(1) bool passive_pipeline_open_rule(
     const sg_effect_rule_t *rule) {
   return pipeline_setup_masking_action(rule->action) &&
          (rule->first.kind == SG_EFFECT_INPUT_OPEN ||
-          output_open_kind(rule->first.kind));
+          output_open_kind(rule->first.kind) ||
+          rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET);
 }
 
 static uint8_t distinct_target_cap(sg_effect_action_t action) {
@@ -1978,6 +1979,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
             r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
            unary_effect_rule(r);
+  if (passive_pipeline_open_rule(r))
+    return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
   if (proved_path_budget_action(r->action)) {
     if (r->invalidator)
       return false;
@@ -2103,8 +2106,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
-  if (passive_pipeline_open_rule(r))
-    return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
+
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -14803,45 +14805,64 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   uint8_t first = shell_flow_owner_next(owners, 0);
   if (first == SHELL_FLOW_NO_OWNER)
     return SG_OK;
-  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
-  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
-    if (!proof_only)
-      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
-               UINT32_MAX);
-    return SG_OK;
-  }
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  if (input)
-    index_input_opens(graph, phases, opens);
-  else
-    index_setup_opens(graph, phases, opens);
-  prepare_open_scope(opens, clause);
-  uint16_t start = input ? opens->count : 0;
-  uint16_t end = input ? start + opens->input_count : opens->count;
-  for (uint16_t slot = start; slot < end; ++slot) {
-    uint16_t i = opens->edges[slot];
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    uint8_t owner = (uint8_t)(input ? edge->to : edge->from);
-    if (!shell_flow_owner_contains(owners, owner))
-      continue;
-    fact_truth_t match =
-        input ? cached_open_document(graph, opens, clause, edge->from, NULL)
-              : setup_open_matches(graph, opens, clause, slot, NULL);
-    if (clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE) {
-      fact_truth_t truncation = output_truncation(graph, edge);
-      if (truncation < match)
-        match = truncation;
+  uint8_t requested = open_budget_captures(clause);
+  uint8_t available =
+      requested &
+      ((graph->input_opens_captured ? SG_CAPTURE_INPUT_OPENS : 0u) |
+       (graph->output_opens_captured ? SG_CAPTURE_OUTPUT_OPENS : 0u));
+  if (available) {
+    if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->edge_count;
+    if (available & SG_CAPTURE_INPUT_OPENS)
+      index_input_opens(graph, phases, opens);
+    else
+      index_setup_opens(graph, phases, opens);
+    prepare_open_scope(opens, clause);
+    uint8_t modes = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET
+                        ? clause->path_open_modes
+                        : 0u;
+    for (unsigned input = 0; input < 2; ++input) {
+      if (!(available &
+            (input ? SG_CAPTURE_INPUT_OPENS : SG_CAPTURE_OUTPUT_OPENS)))
+        continue;
+      uint16_t start = input ? opens->count : 0;
+      uint16_t end = input ? start + opens->input_count : opens->count;
+      for (uint16_t slot = start; slot < end; ++slot) {
+        uint16_t i = opens->edges[slot];
+        const shell_dep_edge_t *edge = &graph->edges[i];
+        uint8_t owner = (uint8_t)(input ? edge->to : edge->from);
+        if (!shell_flow_owner_contains(owners, owner))
+          continue;
+        uint32_t doc = input ? edge->from : edge->to;
+        uint8_t mode = graph->nodes[doc].doc.path_open_mode;
+        if (modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
+            !(modes & (1u << mode)))
+          continue;
+        fact_truth_t match =
+            input ? cached_open_document(graph, opens, clause, doc, NULL)
+                  : setup_open_matches(graph, opens, clause, slot, NULL);
+        if (clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE) {
+          fact_truth_t truncation = output_truncation(graph, edge);
+          if (truncation < match)
+            match = truncation;
+        }
+        if (match == FACT_NO ||
+            (proof_only &&
+             (match != FACT_YES || opens->phase_truth[slot] != FACT_YES ||
+              (modes && mode == SHELL_DEP_PATH_OPEN_NONE))))
+          continue;
+        consider(best, rank, step, proof_only ? FACT_YES : FACT_UNKNOWN, i,
+                 UINT32_MAX, owner, UINT32_MAX);
+        return SG_OK;
+      }
     }
-    if (match == FACT_NO ||
-        (proof_only &&
-         (match != FACT_YES || opens->phase_truth[slot] != FACT_YES)))
-      continue;
-    consider(best, rank, step, proof_only ? FACT_YES : FACT_UNKNOWN, i,
-             UINT32_MAX, owner, UINT32_MAX);
-    break;
   }
+  /* A missing direction does not hide a proved witness in the other.
+   * For a requirement, it also cannot establish that the selector misses. */
+  if (!proof_only && requested != available)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
+             UINT32_MAX);
   return SG_OK;
 }
 
