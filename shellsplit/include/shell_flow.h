@@ -700,6 +700,19 @@ void shell_flow_pipeline_status_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_pipeline_status_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Completion masks conditional on the requested raw result of each
+ * represented passive pipeline body. body_status is one of
+ * SHELL_STATUS_SUCCESS or SHELL_STATUS_FAILURE, before whole-pipeline
+ * inversion. A raw body result excludes a setup failure, redirect-only
+ * stage or invoked command. out uses original member IDs; zero means no
+ * represented completion after that result. dep and index are the unchanged
+ * pair used to index the entry-reached pipeline status, and out is disjoint.
+ * O(owners), without reparsing, rebuilding reachability or allocating. */
+void shell_flow_pipeline_passive_body_status_build(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index, uint8_t body_status,
+    shell_flow_pipeline_phase_status_t *out) SHELL_NONNULL(1, 2, 4);
+
 /* Add the selected normal pipeline continuation destinations conditional
  * on reached phases of owners (original dependency member IDs, not heads).
  * See shell_flow_pipeline_phase_status_build for phase and input contract.

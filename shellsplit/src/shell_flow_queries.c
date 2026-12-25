@@ -579,6 +579,28 @@ void shell_flow_pipeline_passive_setup_masking_build(
                              PIPE_MEMBER_PASSIVE, &out->possible, &out->proved);
 }
 
+/* A certified passive body has no invocation or its own CFG return
+ * point. Project its parsed truth and the reached pipeline mask. Under
+ * the fixed non-pipefail executor the body of a tail controls the
+ * completion after setup; an upstream body does not. */
+static SHELL_NONNULL(1) uint8_t
+    flow_pipeline_passive_body_status(const shell_dep_cmd_t *cmd,
+                                      uint8_t aggregate, uint8_t body_status) {
+  if (!aggregate || shell_dep_pipeline_invocation(cmd) ||
+      cmd->status_redirect_only)
+    return 0;
+  shell_conditional_truth_t truth = shell_flow_certified_local_truth(cmd);
+  if ((body_status == SHELL_STATUS_SUCCESS &&
+       truth == SHELL_CONDITIONAL_FALSE) ||
+      (body_status == SHELL_STATUS_FAILURE && truth == SHELL_CONDITIONAL_TRUE))
+    return 0;
+  if (!shell_dep_pipeline_tail(cmd->status_pipeline))
+    return aggregate;
+  uint8_t returning =
+      cmd->pipeline_negated ? shell_status_invert(body_status) : body_status;
+  return aggregate & returning;
+}
+
 /* The certified source members of a run are consecutive among the command
  * status marks; intervening document/comparison owners carry no stages.
  * A tail determines the default (non-pipefail) result. Upstream predicates
@@ -592,13 +614,9 @@ static SHELL_NONNULL(1, 4) void flow_pipeline_passive_body_masking(
       continue;
     const shell_dep_cmd_t *cmd = &node->cmd;
     bool tail = shell_dep_pipeline_tail(cmd->status_pipeline);
-    if (!shell_dep_pipeline_invocation(cmd) && !cmd->status_redirect_only &&
-        shell_flow_certified_local_truth(cmd) != SHELL_CONDITIONAL_TRUE) {
-      uint8_t status = !tail                   ? aggregate
-                       : cmd->pipeline_negated ? SHELL_STATUS_SUCCESS
-                                               : SHELL_STATUS_FAILURE;
-      flow_pipeline_record_masking(owner, status, &out->possible, &out->proved);
-    }
+    uint8_t status =
+        flow_pipeline_passive_body_status(cmd, aggregate, SHELL_STATUS_FAILURE);
+    flow_pipeline_record_masking(owner, status, &out->possible, &out->proved);
     if (tail)
       break;
   }
@@ -668,6 +686,19 @@ void shell_flow_pipeline_status_index_build(
       if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
         break;
     }
+  }
+}
+
+void shell_flow_pipeline_passive_body_status_build(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index, uint8_t body_status,
+    shell_flow_pipeline_phase_status_t *out) {
+  memset(out->normal_return, 0, sizeof out->normal_return);
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    uint8_t head = index->head[owner];
+    if (head != SHELL_FLOW_NO_OWNER)
+      out->normal_return[owner] = flow_pipeline_passive_body_status(
+          &dep->nodes[owner].cmd, index->normal_return[head], body_status);
   }
 }
 

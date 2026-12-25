@@ -12113,6 +12113,53 @@ static void pipeline_status_continuation_roots(void) {
   }
 }
 
+static void pipeline_passive_body_phase_status(void) {
+  const struct {
+    const char *source;
+    uint8_t yes[2], no[2];
+  } cases[] = {
+      {"(( 0 )) | [[ -e probe ]]",
+       {0, SHELL_STATUS_SUCCESS},
+       {SHELL_STATUS_EITHER, SHELL_STATUS_FAILURE}},
+      {"! (( 1 )) | [[ a == a ]] <input",
+       {SHELL_STATUS_EITHER, SHELL_STATUS_FAILURE},
+       {0, 0}},
+      {"! (( 1 )) | >output", {SHELL_STATUS_EITHER, 0}, {0, 0}},
+      {"worker | [[ a != a ]]", {0, 0}, {0, SHELL_STATUS_FAILURE}},
+      {"false && (( 0 )) | (( 1 ))", {0, 0}, {0, 0}},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_pipeline_status_index_t index;
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &index);
+    const uint8_t *masks[] = {cases[j].yes, cases[j].no};
+    for (unsigned k = 0; k < 2; ++k) {
+      shell_flow_pipeline_phase_status_t status;
+      memset(&status, 0xff, sizeof status);
+      shell_flow_pipeline_passive_body_status_build(
+          &dep, &index, k ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS,
+          &status);
+      unsigned seen = 0;
+      for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+        if (index.head[owner] == SHELL_FLOW_NO_OWNER) {
+          CHECK(!status.normal_return[owner]);
+          continue;
+        }
+        CHECK(seen < 2 && status.normal_return[owner] == masks[k][seen]);
+        ++seen;
+      }
+      CHECK(seen == 2);
+    }
+  }
+}
+
 static void pipeline_status_continuation_cuts(void) {
   const struct {
     const char *source;
@@ -13106,6 +13153,7 @@ int main(void) {
   skipped_numeric_conditions_keep_pipeline_coverage();
   pipeline_status_continuation_roots();
   pipeline_status_continuation_cuts();
+  pipeline_passive_body_phase_status();
   pipeline_phase_continuation_roots();
   pipeline_phase_completions();
   pipeline_setup_conditional_owner();
