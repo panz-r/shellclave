@@ -2171,8 +2171,9 @@ typedef struct {
    * excludes them. Separate invocations and opens still count
    * separately, even for the same key. No runtime file identity is implied. */
   bool distinct_invocation_paths;
-  /* Optional occurrence phase for total command budgets and proof-only
-   * per-key command budgets. Zero counts invocation. The other values
+  /* Optional occurrence phase for total command budgets, proof-only per-key
+   * command budgets and attempt budgets on declared file operands/suffixes
+   * alone. Zero counts invocation. The other values
    * count the chosen raw return, never an inverted or pipeline status or
    * a failure to complete setup. Completion filters still apply separately. */
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */

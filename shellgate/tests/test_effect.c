@@ -17884,6 +17884,26 @@ static void test_command_budget_raw_return_phase(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   marked.from_end = true;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) != SG_OK);
+  rules[0].action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+  rules[0].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rules[0].first.owner_policy = owner;
+  rules[0].first.operand_model = &key;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "! publish_fixture a && ! publish_fixture ./a && true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
+  check(gate, "! publish_fixture a && ! publish_fixture b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture a && publish_fixture ./a && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  rules[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "publish_fixture a && publish_fixture ./a && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60275);
+  check(gate, "! publish_fixture a && ! publish_fixture ./a && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].first = (sg_effect_clause_t){.kind = SG_EFFECT_OUTPUT_OPEN};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(framed);
