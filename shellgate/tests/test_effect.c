@@ -23800,6 +23800,21 @@ static void test_launch_files_under_effective_workspace(void) {
                     "exec 3>before/log && cd ./stage && "
                     "JOB_ROOT=. emit_fixture --output=a 2>&3",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
+  rules[0].first.kind = SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/other:./stage emit_fixture --output=stage/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=/other:stage emit_fixture --output=stage2/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate, "JOB_ROOT=stage: emit_fixture --output=stage/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(
+      gate, "JOB_ROOT=stage:a:b:c:d:e:f:g:h emit_fixture --output=stage/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate, "JOB_ROOT=stage:/other emit_fixture not-an-output",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
   rules[1].first.output_descriptor = 4;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
   sg_gate_free(gate);

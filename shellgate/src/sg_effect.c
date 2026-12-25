@@ -91,10 +91,15 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
 }
 
+static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          executable_environment_roots_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
+         env_workspace_operand_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
          env_workspace_tail_kind(kind);
@@ -142,8 +147,7 @@ static bool file_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IS ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
-         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
-         file_tree_requirement_kind(kind);
+         env_workspace_operand_kind(kind) || file_tree_requirement_kind(kind);
 }
 
 static bool authored_path_effect_kind(sg_effect_kind_t kind) {
@@ -930,11 +934,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            (value.length || model->setting_empty_is_value) &&
            valid_operand_bytes(value);
   }
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
-      env_workspace_tail_kind(c->kind))
+  if (env_workspace_operand_kind(c->kind) || env_workspace_tail_kind(c->kind))
     return valid_environment_selector(c) &&
-           (c->kind != SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
-            !model->no_file.length) &&
+           (!env_workspace_operand_kind(c->kind) || !model->no_file.length) &&
            (!env_workspace_tail_kind(c->kind) || plain_file_model(model));
   if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
     return c->owner_policy && !model->no_file.length &&
@@ -6504,69 +6506,6 @@ static fact_truth_t executable_in_environment_roots(
   return opaque ? FACT_UNKNOWN : matched ? FACT_YES : FACT_NO;
 }
 
-/* Universal proof and a known mismatch are dual here. If a join retains
- * both passing and failing values, report uncertainty, not either verdict. */
-static SHELL_NONNULL(1, 2) fact_truth_t
-    launch_environment_predicate(const sg_effect_clause_t *clause,
-                                 const shell_flow_env_alternatives_t *actual,
-                                 document_key_view_t path, const char *wanted,
-                                 size_t wanted_length) {
-  unsigned grades = (actual->may_be_absent ? 1u << FACT_NO : 0u) |
-                    (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
-  for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
-       ++j) {
-    shell_flow_env_literal_t value = actual->literals[j];
-    sg_effect_operand_bytes_t bytes = {value.data, value.length};
-    fact_truth_t predicate =
-        clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST
-            ? executable_in_environment_roots(
-                  path, bytes,
-                  (sg_effect_operand_bytes_t){wanted, wanted_length},
-                  clause->relative_environment_root)
-        : env_workspace_kind(clause->kind)
-            ? launch_path_in_env_tree(
-                  path,
-                  project_environment_root(
-                      bytes, (sg_effect_operand_bytes_t){wanted, wanted_length},
-                      clause->relative_environment_root),
-                  clause->kind ==
-                      SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
-        : env_path_list_kind(clause->kind)
-            ? env_path_list_test(bytes, clause, wanted, wanted_length)
-        : equal_operand_bytes(
-              bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
-            ? FACT_YES
-            : FACT_NO;
-    grades |= 1u << predicate;
-  }
-  return grades == (1u << FACT_YES)  ? FACT_YES
-         : grades == (1u << FACT_NO) ? FACT_NO
-                                     : FACT_UNKNOWN;
-}
-
-/* Root and descriptor summaries are independently widened. Test their
- * product rather than guessing that alternatives are correlated. This
- * scratch is acquired only when a compact multi-path witness is needed. */
-static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
-    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
-    const shell_flow_env_alternatives_t *roots, uint16_t alternatives,
-    document_key_context_t *keys, sg_effect_operand_bytes_t cwd) {
-  effect_file_key_t scratch;
-  document_key_view_t first =
-      retained_document_key(graph, (uint8_t)alternatives - 1u, keys, &scratch);
-  fact_truth_t verdict =
-      launch_environment_predicate(clause, roots, first, cwd.data, cwd.length);
-  uint8_t second = (uint8_t)(alternatives >> 8);
-  if (!second || verdict == FACT_UNKNOWN)
-    return verdict;
-  document_key_view_t other =
-      retained_document_key(graph, second - 1u, keys, &scratch);
-  return launch_environment_predicate(clause, roots, other, cwd.data,
-                                      cwd.length) == verdict
-             ? verdict
-             : FACT_UNKNOWN;
-}
-
 typedef struct {
   launch_environment_root_t members[EFFECT_PATH_ROOT_LIMIT];
   uint8_t count;
@@ -6614,6 +6553,84 @@ static SHELL_NONNULL(2) fact_truth_t
       proof = member;
   }
   return proof;
+}
+
+static fact_truth_t launch_path_in_environment_roots(
+    document_key_view_t path, sg_effect_operand_bytes_t bytes,
+    sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+  launch_environment_root_list_t roots;
+  fact_truth_t valid =
+      project_environment_root_list(bytes, cwd, relative_enabled, true, &roots);
+  return valid == FACT_YES ? path_in_environment_root_list(path, &roots)
+                           : valid;
+}
+
+/* Universal proof and a known mismatch are dual here. If a join retains
+ * both passing and failing values, report uncertainty, not either verdict. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    launch_environment_predicate(const sg_effect_clause_t *clause,
+                                 const shell_flow_env_alternatives_t *actual,
+                                 document_key_view_t path, const char *wanted,
+                                 size_t wanted_length) {
+  unsigned grades = (actual->may_be_absent ? 1u << FACT_NO : 0u) |
+                    (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
+  for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
+       ++j) {
+    shell_flow_env_literal_t value = actual->literals[j];
+    sg_effect_operand_bytes_t bytes = {value.data, value.length};
+    fact_truth_t predicate =
+        clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST
+            ? executable_in_environment_roots(
+                  path, bytes,
+                  (sg_effect_operand_bytes_t){wanted, wanted_length},
+                  clause->relative_environment_root)
+        : clause->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST
+            ? launch_path_in_environment_roots(
+                  path, bytes,
+                  (sg_effect_operand_bytes_t){wanted, wanted_length},
+                  clause->relative_environment_root)
+        : env_workspace_kind(clause->kind)
+            ? launch_path_in_env_tree(
+                  path,
+                  project_environment_root(
+                      bytes, (sg_effect_operand_bytes_t){wanted, wanted_length},
+                      clause->relative_environment_root),
+                  clause->kind ==
+                      SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
+        : env_path_list_kind(clause->kind)
+            ? env_path_list_test(bytes, clause, wanted, wanted_length)
+        : equal_operand_bytes(
+              bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
+            ? FACT_YES
+            : FACT_NO;
+    grades |= 1u << predicate;
+  }
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
+/* Root and descriptor summaries are independently widened. Test their
+ * product rather than guessing that alternatives are correlated. This
+ * scratch is acquired only when a compact multi-path witness is needed. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const shell_flow_env_alternatives_t *roots, uint16_t alternatives,
+    document_key_context_t *keys, sg_effect_operand_bytes_t cwd) {
+  effect_file_key_t scratch;
+  document_key_view_t first =
+      retained_document_key(graph, (uint8_t)alternatives - 1u, keys, &scratch);
+  fact_truth_t verdict =
+      launch_environment_predicate(clause, roots, first, cwd.data, cwd.length);
+  uint8_t second = (uint8_t)(alternatives >> 8);
+  if (!second || verdict == FACT_UNKNOWN)
+    return verdict;
+  document_key_view_t other =
+      retained_document_key(graph, second - 1u, keys, &scratch);
+  return launch_environment_predicate(clause, roots, other, cwd.data,
+                                      cwd.length) == verdict
+             ? verdict
+             : FACT_UNKNOWN;
 }
 
 /* Keep alternative roots separate: two roots can reject different fields
@@ -6776,7 +6793,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
   bool need_absence = env_absence_kind(c->kind);
   bool workspace = env_workspace_kind(c->kind);
   bool cwd_path_list = cwd_env_path_list_kind(c->kind);
-  bool has_operand = c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
+  bool has_operand = env_workspace_operand_kind(c->kind);
   operand_storage_t operands;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool profile = effective_env_profile_kind(c->kind);

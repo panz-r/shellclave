@@ -932,6 +932,10 @@ typedef enum {
    * entries are invalid and unproved roots stay unknown. The same
    * relative_environment_root option and lexical-only limits apply. */
   SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+  /* A single policy-declared file operand must fit a root in every
+   * possible complete effective list. The operand model may select a
+   * prefixed value; list grammar is identical to FILE_TAIL_IN_ENV_PATH_LIST. */
+  SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
