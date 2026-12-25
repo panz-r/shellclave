@@ -2015,8 +2015,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && marker.length && valid_operand_bytes(marker) &&
            model->argument >= (marked_data_kind(c->kind) ? 1u : 2u) &&
            (c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
-            (c->marked_field_argument >=
-                 model->argument + !model->window_positional_data &&
+            ((c->marked_field_from_end ||
+              c->marked_field_argument >=
+                  model->argument + !model->window_positional_data) &&
              c->marked_field_argument < SHELL_DEP_MAX_TOKENS)) &&
            (marked_data_kind(c->kind) ? valid_tail_marker_option(model, marker)
                                       : plain_file_model(model));
@@ -2083,6 +2084,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->marked_field_from_end &&
+      c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
+    return false;
   if (auxiliary_pipe_scope_kind(c->kind))
     return c->peer_policy &&
            (receiving_pipe_scope_kind(c->kind) ? c->owner_policy != NULL
@@ -3104,7 +3108,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                  r->second.helper_marked_field_argument &&
              !origin->helper_data_marker.length &&
              same_outer_helper_window(origin, window);
-    return !origin->from_end && !origin->data_window_marker.length &&
+    return origin->from_end == r->second.marked_field_from_end &&
+           !origin->data_window_marker.length &&
            origin->argument == r->second.marked_field_argument;
   }
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
@@ -4548,12 +4553,17 @@ static SHELL_NONNULL(1, 4, 6) bool copy_framed_operand(
 }
 
 /* Zero means no selectable operand, including a request for argv[0]. */
+static inline size_t logical_operand_slot(size_t fields, size_t position,
+                                          bool from_end) {
+  if (position >= fields)
+    return 0;
+  return from_end ? fields - 1u - position : position;
+}
+
 static inline SHELL_NONNULL(1) size_t
     operand_slot_for_width(const sg_effect_operand_model_t *model,
                            size_t fields) {
-  if (model->argument >= fields)
-    return 0;
-  return model->from_end ? fields - 1u - model->argument : model->argument;
+  return logical_operand_slot(fields, model->argument, model->from_end);
 }
 
 /* Read one field of a certified source word without serializing the
@@ -8532,10 +8542,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         proof = FACT_UNKNOWN;
     }
     if (proof == FACT_YES &&
-        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
-        (clause->marked_field_argument < index ||
-         clause->marked_field_argument >= cursor.fields))
-      proof = FACT_NO;
+        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL) {
+      size_t target =
+          logical_operand_slot(cursor.fields, clause->marked_field_argument,
+                               clause->marked_field_from_end);
+      if (target < index)
+        proof = FACT_NO;
+    }
     if (proof == FACT_YES && marked_path)
       proof =
           scoped_path_tail_test(subjects->graph, &node->cmd, clause, &first,
@@ -8698,7 +8711,8 @@ static SHELL_NONNULL(1,
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields;
   if (a->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
-      a->marked_field_argument != b->marked_field_argument)
+      (a->marked_field_argument != b->marked_field_argument ||
+       a->marked_field_from_end != b->marked_field_from_end))
     return false;
   return equal_operand_bytes(
       (sg_effect_operand_bytes_t){a->argument_marker,

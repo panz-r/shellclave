@@ -1677,7 +1677,9 @@ typedef struct {
     uint32_t helper_key_argument;
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
     uint32_t helper_value_argument;
-    uint32_t marked_field_argument; /* Positive final argv index. */
+    /* Final argv index, or a zero-based distance from its last field
+     * when marked_field_from_end is set. Neither form selects argv[0]. */
+    uint32_t marked_field_argument;
     /* One SHELL_DEP_EDGE_FLAG_FILE_TEST_* bit for FILE_PREDICATE_RESULT,
      * or one SHELL_FILE_COMPARE_* value for FILE_COMPARISON_RESULT. */
     uint32_t file_predicate_flag;
@@ -1736,6 +1738,10 @@ typedef struct {
    * variable supplies the complete root or root list. An empty present value is
    * invalid, not a fallback; an opaque first possible winner stays unknown. */
   bool workspace_root_precedence;
+  /* ARG_IN_MARKED_TAIL only: count the selected final argument from the
+   * end. An origin guard joined to this placement must count from the
+   * same boundary and use the same distance. */
+  bool marked_field_from_end;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.

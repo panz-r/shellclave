@@ -22104,6 +22104,14 @@ static void test_expanded_nonpermuting_data_boundary(void) {
   rule.first.argument_marker_length = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "collect_items -xL -- -- -item suffix", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.marked_field_argument = 0u;
+  rule.first.marked_field_from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -xL -- -- item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -- -item", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.marked_field_argument = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -- -item", SG_EFFECT_MATCH, SG_VERDICT_DENY, 7316);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
@@ -26170,6 +26178,7 @@ static void test_protected_argument_requires_same_field_data_placement(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("archive_fixture * * * * *");
+  add_command_pattern(owner, "archive_fixture * * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
         SG_OK);
@@ -26220,6 +26229,21 @@ static void test_protected_argument_requires_same_field_data_placement(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.second.marked_field_argument = 3;
   source.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  source.argument = 2;
+  rule.second.marked_field_argument = 2;
+  rule.second.marked_field_from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "archive_fixture --label -- \"$PRIVATE_LABEL\" -- member",
+                      buffer, bytes, SG_EFFECT_MATCH, 62205);
+  check_source_fields(
+      gate, "archive_fixture --label -- tag \"$PRIVATE_LABEL\" -- member",
+      buffer, bytes, SG_EFFECT_MATCH, 62205);
+  check_source_fields(
+      gate, "archive_fixture -- head tag \"$PRIVATE_LABEL\" -- member", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.marked_field_argument = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
