@@ -270,7 +270,8 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
 
 static bool helper_last_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS ||
-         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET;
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
@@ -315,6 +316,7 @@ static bool numeric_argv_bounds(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE ||
          kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK ||
          kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK;
 }
@@ -1180,7 +1182,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                          valid_window_value_options(values, reject) &&
                          valid_window_value_options(values, stop);
     }
-    bool last_option = c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET;
+    bool last_decimal =
+        c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
+    bool last_option =
+        c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET || last_decimal;
     if (last_option) {
       sg_effect_operand_bytes_t option = model->helper_value_prefix;
       sg_effect_operand_bytes_t alias = model->helper_second_path_prefix;
@@ -1192,6 +1197,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_clause_t setting = {.kind =
                                         SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
                                     .operand_model = &inner};
+      if (last_decimal)
+        setting.kind = SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
       valid_constraint =
           option.length > 2u && !memcmp(option.data, "--", 2) &&
           !memchr(option.data, '=', option.length) &&
@@ -1199,10 +1206,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_window_value_options(values, option) &&
           valid_window_value_options(values, alias) &&
           valid_window_value_options(values, stop) &&
-          valid_setting_set_with_empty(
-              (sg_effect_operand_bytes_t){c->setting_value,
-                                          c->setting_value_length},
-              model->setting_empty_is_value);
+          (last_decimal ? c->minimum_decimal <= c->maximum_decimal
+                        : valid_setting_set_with_empty(
+                              (sg_effect_operand_bytes_t){
+                                  c->setting_value, c->setting_value_length},
+                              model->setting_empty_is_value));
     }
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
@@ -6512,8 +6520,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         .setting_empty_is_value = model->setting_empty_is_value,
     };
     sg_effect_clause_t setting = *clause;
-    setting.kind = marker ? SG_EFFECT_COMMAND_LAST_MARKER_IS
-                          : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+    setting.kind =
+        marker ? SG_EFFECT_COMMAND_LAST_MARKER_IS
+        : clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE
+            ? SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE
+            : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
     setting.operand_model = &inner;
     return setting_satisfies(
         scan_explicit_setting(&setting, head->record + head->record_length,
@@ -6817,6 +6828,10 @@ static SHELL_NONNULL(1,
                                            a->setting_value_length},
                (sg_effect_operand_bytes_t){b->setting_value,
                                            b->setting_value_length});
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
+    return a->peer_policy == b->peer_policy &&
+           a->minimum_decimal == b->minimum_decimal &&
+           a->maximum_decimal == b->maximum_decimal;
   if (helper_path_kind(a->kind) ||
       a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&

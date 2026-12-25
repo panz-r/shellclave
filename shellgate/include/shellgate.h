@@ -1127,6 +1127,11 @@ typedef enum {
    * helper_second_path_prefix. The helper's stop delimiter and other
    * value-taking options are separate from the wrapper grammar. */
   SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
+  /* Unary REQUIRE: the last explicit named option in the admitted helper
+   * must have a decimal value within [minimum_decimal, maximum_decimal].
+   * Uses HELPER_LAST_OPTION_IN_SET's separate declared option window.
+   * Bounds a request, not the helper's runtime behavior. */
+  SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE,
 } sg_effect_kind_t;
 
 typedef struct {
