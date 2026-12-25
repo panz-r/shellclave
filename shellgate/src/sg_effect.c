@@ -1348,9 +1348,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool path_ok =
         c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE
             ? c->path && c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-                  valid_path_components(c->path, c->path_length,
-                                        c->file_path_match !=
-                                            SG_EFFECT_PATH_EXACT)
+                  (c->scope_path_at_command_cwd
+                       ? valid_relative_setup_path(c->path, c->path_length)
+                       : valid_path_components(c->path, c->path_length,
+                                               c->file_path_match !=
+                                                   SG_EFFECT_PATH_EXACT))
         : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
             : !c->path && !c->path_length;
@@ -1534,7 +1536,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
            !c->path && !c->path_length && !c->required_umask;
   if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind) &&
-      c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
+      c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
+      c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE)
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
@@ -11220,7 +11223,9 @@ static SHELL_NONNULL(1,
                ? (!launch_output_binding_kind(a->kind) ||
                   a->output_descriptor == b->output_descriptor)
                : (a->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-                  scope_path_match(a) == scope_path_match(b)) &&
+                  (scope_path_match(a) == scope_path_match(b) &&
+                   a->scope_path_at_command_cwd ==
+                       b->scope_path_at_command_cwd)) &&
                      equal_operand_model(a->operand_model, b->operand_model)));
 }
 
@@ -11555,6 +11560,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       select_file_tail(node, selector, &storage, subjects, argv, &tail, error);
   *unresolved = selected == FACT_UNKNOWN;
   if (selected == FACT_YES) {
+    sg_effect_clause_t lexical;
+    char root[SG_EFFECT_MAX_PATH + 1u];
+    const sg_effect_clause_t *scope = selector;
+    if (scoped && selector->scope_path_at_command_cwd)
+      scope = relative_open_selector(command_cwd_bytes(graph, &node->cmd),
+                                     selector, root, &lexical)
+                  ? &lexical
+                  : NULL;
     bool any = false;
     shell_dep_doc_t doc;
     fact_truth_t field;
@@ -11568,13 +11581,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
         effect_file_key_t key;
         key.length = FILE_KEY_UNREAD;
         resolve_file_key(graph, &doc, &key);
-        fact_truth_t scope =
-            scoped ? test_file_identity(key.bytes, key.length,
-                                        key.has_parent_component, selector)
-                   : FACT_YES;
-        if (scope == FACT_NO)
+        fact_truth_t member =
+            !scope   ? FACT_UNKNOWN
+            : scoped ? test_file_identity(key.bytes, key.length,
+                                          key.has_parent_component, scope)
+                     : FACT_YES;
+        if (member == FACT_NO)
           continue;
-        if (scope == FACT_YES)
+        if (member == FACT_YES)
           conflict = background_record_key(
               (document_key_view_t){key.bytes, key.length,
                                     key.has_parent_component},

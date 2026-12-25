@@ -1160,8 +1160,11 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE,
   /* A declared background writer or reader's file suffix, filtered by
    * path and file_path_match before it participates in independence.
-   * May start after path_window_marker. A possibly in-scope opaque
-   * field prevents independence proof; no async lifetime is inferred. */
+   * May start after path_window_marker. With scope_path_at_command_cwd,
+   * the path is instead a canonical relative selector (or ".") against
+   * each invocation's proved CWD. A possibly in-scope opaque field or
+   * working directory prevents independence proof. No async lifetime
+   * or runtime file identity is inferred. */
   SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE,
   /* Unary REQUIRE_PIPE_FAILURE_STATUS or DENY_IF_PIPE_FAILURE_MASKED
    * for a local conditional or arithmetic stage, respectively. Neither
@@ -1417,7 +1420,10 @@ typedef struct {
    * anchored at the original open's proved absolute CWD. "." is the CWD
    * itself. Otherwise these selectors keep the absolute-path contract. */
   /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
-  bool setup_path_at_open_cwd;
+  union {
+    bool setup_path_at_open_cwd;
+    bool scope_path_at_command_cwd; /* Declared background file tail. */
+  };
   /* For an environment workspace rule, use environment_precedence
    * instead of environment_name. The first present
    * variable supplies the complete root or root list. An empty present value is
