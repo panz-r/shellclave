@@ -20400,77 +20400,79 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
              : SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
 }
 
-/* Only the lexical identity is represented by this document; stdin class
- * and output mode are projected independently. Strict auxiliary FD
- * provenance still requires one common occurrence. */
-static SHELL_NONNULL(1) uint16_t
-    dep_merge_lexical_file_documents(const shell_dep_graph_t *graph,
-                                     uint16_t left, uint16_t right) {
-  if (left == right)
-    return left;
-  if (!left || !right || left == SHELL_DEP_LAUNCH_FILE_NONE ||
-      right == SHELL_DEP_LAUNCH_FILE_NONE)
-    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-  const shell_dep_doc_t *a = &graph->nodes[left - 1u].doc;
-  const shell_dep_doc_t *b = &graph->nodes[right - 1u].doc;
-  return dep_launch_output_documents(graph, a, b) ==
-                 SHELL_DEP_LAUNCH_OUTPUT_SHARED
-             ? left
-             : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-}
-
-/* Pack actual document alternatives without growing a list per owner.
- * Opaque routes, non-file routes and saturation never prove containment.
- * The separate common lexical identity may still survive saturation. */
+/* A finite lexical class keeps one representative per ordinary path, not
+ * per original open occurrence. Derive the exact singleton and alternative
+ * coverage from this one grade. The all-nonfile marker is internal only. */
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "bounded launch document IDs");
+enum { DEP_LAUNCH_PACK_NONFILE = 0xff00u };
 
-static uint16_t dep_add_launch_document(uint16_t pack, uint16_t file) {
-  if (pack == UINT16_MAX || !file || file == SHELL_DEP_LAUNCH_FILE_NONE)
+static SHELL_NONNULL(1) uint16_t
+    dep_add_launch_document(const shell_dep_graph_t *graph, uint16_t pack,
+                            uint16_t file) {
+  if (pack == UINT16_MAX || !file)
+    return UINT16_MAX;
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return !pack || pack == DEP_LAUNCH_PACK_NONFILE ? DEP_LAUNCH_PACK_NONFILE
+                                                    : UINT16_MAX;
+  if (pack == DEP_LAUNCH_PACK_NONFILE)
     return UINT16_MAX;
   if (!pack)
     return file;
-  if ((uint8_t)pack == file || (pack >> 8) == file)
+  const shell_dep_doc_t *doc = &graph->nodes[file - 1u].doc;
+  uint8_t first = (uint8_t)pack, second = (uint8_t)(pack >> 8);
+  if (dep_launch_output_documents(graph, &graph->nodes[first - 1u].doc, doc) ==
+      SHELL_DEP_LAUNCH_OUTPUT_SHARED)
     return pack;
-  if (pack >> 8)
-    return UINT16_MAX;
-  return (uint16_t)(pack | (file << 8));
+  if (!second)
+    return (uint16_t)(pack | (file << 8));
+  return dep_launch_output_documents(graph, &graph->nodes[second - 1u].doc,
+                                     doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED
+             ? pack
+             : UINT16_MAX;
 }
 
-static uint16_t dep_merge_launch_documents(uint16_t lhs, uint16_t rhs) {
+static SHELL_NONNULL(1) uint16_t
+    dep_merge_launch_documents(const shell_dep_graph_t *graph, uint16_t lhs,
+                               uint16_t rhs) {
   if (rhs == UINT16_MAX)
     return UINT16_MAX;
+  if (rhs == DEP_LAUNCH_PACK_NONFILE)
+    return dep_add_launch_document(graph, lhs, SHELL_DEP_LAUNCH_FILE_NONE);
   if (!rhs)
     return lhs;
-  lhs = dep_add_launch_document(lhs, (uint8_t)rhs);
-  return rhs >> 8 ? dep_add_launch_document(lhs, rhs >> 8) : lhs;
+  lhs = dep_add_launch_document(graph, lhs, (uint8_t)rhs);
+  return rhs >> 8 ? dep_add_launch_document(graph, lhs, rhs >> 8) : lhs;
 }
 
-static uint8_t dep_launch_stdin_at_root(
-    const shell_dep_graph_t *graph, const shell_dep_edge_t *edges,
-    uint32_t edge_count, const dep_route_journal_t *journal, uint32_t root,
-    uint8_t *documents, uint16_t *file, uint16_t *alternatives) {
+static uint16_t dep_common_launch_document(uint16_t pack) {
+  if (pack == DEP_LAUNCH_PACK_NONFILE)
+    return SHELL_DEP_LAUNCH_FILE_NONE;
+  return pack >> 8 ? SHELL_DEP_LAUNCH_FILE_UNKNOWN : pack;
+}
+
+static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
+                                        const shell_dep_edge_t *edges,
+                                        uint32_t edge_count,
+                                        const dep_route_journal_t *journal,
+                                        uint32_t root, uint8_t *documents,
+                                        uint16_t *alternatives) {
   dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
                                                DEP_FD_ACCESS_READ);
   uint8_t mask =
       input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
-  uint16_t common = 0, pair = 0;
+  uint16_t pair = 0;
   for (uint32_t i = 0; i < input.count; ++i) {
     uint16_t candidate = 0;
     mask |= dep_launch_stdin_for_route(graph, edges, edge_count,
                                        input.routes[i], documents, &candidate);
-    pair = dep_add_launch_document(pair, candidate);
-    if (!i)
-      common = candidate;
-    else
-      common = dep_merge_lexical_file_documents(graph, common, candidate);
+    pair = dep_add_launch_document(graph, pair, candidate);
   }
-  *file = mask == SHELL_DEP_LAUNCH_STDIN_FILE ? common : 0;
   *alternatives = mask == SHELL_DEP_LAUNCH_STDIN_FILE ? pair : UINT16_MAX;
   return mask;
 }
 
 typedef struct {
-  uint16_t document, alternatives;
+  uint16_t alternatives;
   uint8_t modes;
 } dep_launch_write_t;
 
@@ -20515,10 +20517,8 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
   for (uint32_t j = 0; j < routes->count; ++j) {
     uint16_t file =
         dep_launch_file_for_route(graph, edges, count, routes->routes[j]);
-    result.document =
-        j ? dep_merge_lexical_file_documents(graph, result.document, file)
-          : file;
-    result.alternatives = dep_add_launch_document(result.alternatives, file);
+    result.alternatives =
+        dep_add_launch_document(graph, result.alternatives, file);
     result.modes |= dep_launch_write_mode(graph, file, routes->routes[j]);
   }
   return result;
@@ -20631,21 +20631,15 @@ static void dep_publish_launch_bindings(
 
   /* Auxiliary files, stdin classes and output separation all borrow this
    * single post-setup traversal. No second descriptor table is built. */
-  bool first_stdin = true, first_output = true;
   for (;;) {
     if (stdin_routes) {
-      uint16_t file, alternatives;
-      cmd->launch_stdin_routes |=
-          dep_launch_stdin_at_root(graph, edges, edge_count, journal, root,
-                                   documents, &file, &alternatives);
-      if (first_stdin)
-        cmd->launch_stdin_file = file;
-      else
-        cmd->launch_stdin_file = dep_merge_lexical_file_documents(
-            graph, cmd->launch_stdin_file, file);
+      uint16_t alternatives;
+      cmd->launch_stdin_routes |= dep_launch_stdin_at_root(
+          graph, edges, edge_count, journal, root, documents, &alternatives);
       cmd->launch_stdin_alternatives = dep_merge_launch_documents(
-          cmd->launch_stdin_alternatives, alternatives);
-      first_stdin = false;
+          graph, cmd->launch_stdin_alternatives, alternatives);
+      cmd->launch_stdin_file =
+          dep_common_launch_document(cmd->launch_stdin_alternatives);
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
     if (output_relation || output_files) {
@@ -20657,20 +20651,17 @@ static void dep_publish_launch_bindings(
                                                SHELL_DEP_LAUNCH_OUTPUT_ALL;
       if (output_files) {
         for (unsigned i = 0; i < 2; ++i) {
-          if (first_output)
-            cmd->launch_output_files[i] = current[i].document;
-          else
-            cmd->launch_output_files[i] = dep_merge_lexical_file_documents(
-                graph, cmd->launch_output_files[i], current[i].document);
           cmd->launch_output_alternatives[i] = dep_merge_launch_documents(
-              cmd->launch_output_alternatives[i], current[i].alternatives);
+              graph, cmd->launch_output_alternatives[i],
+              current[i].alternatives);
+          cmd->launch_output_files[i] =
+              dep_common_launch_document(cmd->launch_output_alternatives[i]);
           cmd->launch_output_modes[i] |= current[i].modes;
         }
         output_files =
             cmd->launch_output_files[0] || cmd->launch_output_files[1] ||
             cmd->launch_output_modes[0] != SHELL_DEP_LAUNCH_WRITE_ALL ||
             cmd->launch_output_modes[1] != SHELL_DEP_LAUNCH_WRITE_ALL;
-        first_output = false;
       }
     }
     if ((!stdin_routes && !comparable && !output_relation && !output_files) ||
@@ -20687,6 +20678,9 @@ static void dep_publish_launch_bindings(
       }
     }
   }
+  for (unsigned i = 0; i < 2; ++i)
+    if (cmd->launch_output_alternatives[i] == DEP_LAUNCH_PACK_NONFILE)
+      cmd->launch_output_alternatives[i] = UINT16_MAX;
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,

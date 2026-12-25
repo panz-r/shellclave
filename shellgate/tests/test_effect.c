@@ -13115,6 +13115,12 @@ static void test_write_scope_over_alternative_lexical_targets(void) {
                     "elif probe; then exec 2>logs/b || exit 1; "
                     "else exec 2>logs/c || exit 1; fi; audit_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60154);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>logs/a || exit 1; "
+                    "elif probe; then exec 2>logs/b || exit 1; "
+                    "else exec 2>./logs/b || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
@@ -13634,6 +13640,12 @@ static void test_read_scope_over_alternative_lexical_targets(void) {
                     "if probe; then exec <in/a || exit 1; "
                     "else exec </dev/null || exit 1; fi; inspect_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60155);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "elif probe; then exec <in/b || exit 1; "
+                    "else exec <in/./a || exit 1; fi; inspect_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(inspect);

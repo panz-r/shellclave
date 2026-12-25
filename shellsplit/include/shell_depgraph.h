@@ -949,7 +949,7 @@ typedef struct {
   /* Optional bounded lexical coverage when write routes name different
    * documents. Each word packs up to two one-based FILE indices in bytes.
    * Zero is uncollected; UINT16_MAX means mixed non-file, opaque, or too
-   * many document occurrences. This is a union, not simultaneous writes.
+   * many lexical targets. This is a union, not simultaneous writes.
    * A common lexical representative above remains valid independently. */
   uint16_t launch_output_alternatives[2];
   /* Per-descriptor union of write-open requests and non-file route classes.
