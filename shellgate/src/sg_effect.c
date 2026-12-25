@@ -248,8 +248,9 @@ static bool launch_output_file_kind(sg_effect_kind_t kind) {
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-         launch_output_file_kind(kind) || soft_limit_kind(kind) ||
-         executable_path_kind(kind) || cwd_kind(kind);
+         launch_output_file_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
+         soft_limit_kind(kind) || executable_path_kind(kind) || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -653,6 +654,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path &&
            c->minimum_soft_limit <= c->maximum_soft_limit &&
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
+    return c->owner_policy && !c->path && !c->path_length &&
+           (c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -775,6 +779,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       launch_output_file_kind(r->second.kind) ||
+      r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
@@ -913,6 +918,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       launch_output_file_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -1359,12 +1365,14 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (stdin_requirement_kind(step->rule.first.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
+        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
     if (launch_output_file_kind(step->rule.first.kind) ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
+        step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
     bool layered =
         step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
@@ -2254,6 +2262,42 @@ static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
   return routes & ~allowed ? FACT_UNKNOWN : FACT_YES;
 }
 
+/* Use the same recorded fd-0 class/common-document evidence for
+ * all lexical launch comparisons. Do not query or model inherited FDs. */
+static SHELL_NONNULL(1) uint16_t
+    common_launch_input_document(const shell_dep_cmd_t *cmd) {
+  if (cmd->launch_stdin_file)
+    return cmd->launch_stdin_file;
+  return launch_stdin_allowed(cmd->launch_stdin_routes,
+                              SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
+             ? SHELL_DEP_LAUNCH_FILE_NONE
+             : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    lexical_launch_files_distinct(const shell_dep_graph_t *graph,
+                                  const shell_dep_cmd_t *cmd,
+                                  const sg_effect_clause_t *clause) {
+  uint16_t input = common_launch_input_document(cmd);
+  uint16_t output = cmd->launch_output_files[clause->output_descriptor - 1u];
+  if (input == SHELL_DEP_LAUNCH_FILE_NONE ||
+      output == SHELL_DEP_LAUNCH_FILE_NONE)
+    return FACT_YES;
+  if (!input || !output)
+    return FACT_UNKNOWN;
+  if (input == output)
+    return FACT_NO;
+  effect_file_key_t a, b;
+  a.length = b.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &graph->nodes[input - 1u].doc, &a);
+  resolve_file_key(graph, &graph->nodes[output - 1u].doc, &b);
+  if (a.length == FILE_KEY_UNKNOWN || b.length == FILE_KEY_UNKNOWN ||
+      a.has_parent_component || b.has_parent_component)
+    return FACT_UNKNOWN;
+  return a.length != b.length || memcmp(a.bytes, b.bytes, a.length) ? FACT_YES
+                                                                    : FACT_NO;
+}
+
 /* Shellsplit owns wrapper selection and lexical normalization. This
  * checks a requested path before executable lookup, not the result of it. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -2327,6 +2371,8 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                     : (uint8_t)c->allowed_stdin_routes);
   if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
+    return lexical_launch_files_distinct(g, cmd, c);
   if (launch_output_file_kind(c->kind)) {
     uint16_t file = cmd->launch_output_files[c->output_descriptor - 1u];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
@@ -2657,11 +2703,8 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                       projected.path, projected.length, false)
                : FACT_UNKNOWN;
   } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
-    uint16_t file = node->cmd.launch_stdin_file;
-    if (!file && launch_stdin_allowed(node->cmd.launch_stdin_routes,
-                                      SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO)
-      file = SHELL_DEP_LAUNCH_FILE_NONE;
-    path = launch_file_matches_operand(g, file, &projected);
+    path = launch_file_matches_operand(
+        g, common_launch_input_document(&node->cmd), &projected);
   } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
     path = launch_file_matches_operand(
         g, node->cmd.launch_output_files[c->output_descriptor - 1u],

@@ -626,6 +626,14 @@ typedef enum {
    * opens of the path, actual writes, or runtime file identity. Request
    * capture_launch_output_files on a retained graph. */
   SG_EFFECT_COMMAND_OUTPUT_APPEND,
+  /* Unary REQUIRE. For a selected launch, forbid the same represented
+   * lexical file on fd 0 and the chosen output_descriptor (1 or 2),
+   * including append and read-write output. Omit path. Request both
+   * launch stdin and launch output files on retained graphs. A known
+   * absence of a script-established file on either side suffices; mixed
+   * or unresolved bindings do not prove disjointness. This is separate
+   * from checking pathname opens and does not resolve runtime aliases. */
+  SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -718,7 +726,7 @@ typedef struct {
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
-    /* fd 1 or 2 for COMMAND_OUTPUT_FILE_* and COMMAND_OUTPUT_APPEND. */
+    /* fd 1 or 2 for output and stdin/output descriptor predicates. */
     uint16_t output_descriptor;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
      * Tree modes require a canonical absolute root without parent
