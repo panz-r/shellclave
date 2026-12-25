@@ -1047,7 +1047,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
           creator_cleanup_action(r->action) || combined_open_budget(r)) &&
          r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
-       !(r->first.kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT &&
+       !(env_absence_kind(r->first.kind) &&
          (r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
           r->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES))) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
@@ -1291,13 +1291,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->first.environment_assignment_length);
   if (unary_env_kind(r->second.kind))
     return false;
-  if (r->first.kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT &&
-      r->second.kind != SG_EFFECT_NONE)
+  if (env_absence_kind(r->first.kind) && r->second.kind != SG_EFFECT_NONE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
            (r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
             r->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES) &&
-           r->second.output_descriptor == 1 &&
+           (r->first.kind != SG_EFFECT_EXPORT_REPORT_ENV_ABSENT ||
+            r->second.output_descriptor == 1) &&
            r->second.owner_policy == r->first.owner_policy &&
            valid_clause(&r->second);
   if (unary_env_kind(r->first.kind))
@@ -5674,7 +5674,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         (report && node->cmd.status_env != SHELL_DEP_ENV_EXPORT_REPORT))
       continue;
     fact_truth_t scope = FACT_YES;
-    if (report && step->rule.second.kind != SG_EFFECT_NONE) {
+    if (need_absence && step->rule.second.kind != SG_EFFECT_NONE) {
       scope =
           property_test(graph, &step->rule.second, i, subjects->document_keys);
       if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))

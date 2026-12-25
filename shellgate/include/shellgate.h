@@ -265,7 +265,12 @@ typedef enum {
    * value. Without a prefix, use the modeled incoming export state for a
    * certified external launch. Unknown state or selection does not match
    * DENY_IF. For retained graphs, request capture_launch_env to include
-   * inherited facts. No value or downstream process behavior is inferred. */
+   * inherited facts. No value or downstream process behavior is inferred. With
+   * JOIN_OWNER, an optional same-owner COMMAND_OUTPUT_FILE_IN_TREE or
+   * COMMAND_OUTPUT_ROUTES clause limits the check to a represented output
+   * descriptor and route. The owner policy defines the invocation; this
+   * does not claim that a utility reports or even reads that variable.
+   */
   SG_EFFECT_COMMAND_ENV_ABSENT,
   /* A nonempty logical argv operand supplies a byte key. The owner
    * policy selects commands; the shape policy certifies how to extract

@@ -17647,6 +17647,73 @@ static void test_disjoint_background_output_sets(void) {
   st_policy_free(owner);
 }
 
+static void test_protected_launch_environment_output_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *fixture = command_policy("render_env_fixture");
+  st_policy_t *shell = command_policy("export *");
+  add_command_pattern(shell, "unset *");
+  CHECK(sg_gate_add_policy_borrowed(gate, fixture, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, shell, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60166,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .owner_policy = fixture,
+                .environment_name = "LEAF",
+                .environment_name_length = sizeof("LEAF") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                 .owner_policy = fixture,
+                 .output_descriptor = 2,
+                 .path = "/project/public",
+                 .path_length = sizeof("/project/public") - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "LEAF=fixture render_env_fixture 2>public/trace",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60166);
+  check_with_limits(gate,
+                    "export LEAF=fixture && render_env_fixture 2>public/trace",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60166);
+  check_with_limits(gate, "LEAF=fixture render_env_fixture >public/trace",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "LEAF=fixture render_env_fixture 2>public/trace 2>private/trace",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset LEAF && render_env_fixture 2>public/trace",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "render_env_fixture 2>public/trace", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60166);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "render_env_fixture 2>public/trace", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export LEAF=fixture && render_env_fixture 2>public/trace",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60166);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_OUTPUT_ROUTES,
+      .owner_policy = fixture,
+      .output_descriptor = 2,
+      .allowed_output_routes = SHELL_DEP_LAUNCH_WRITE_INHERITED,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "LEAF=fixture render_env_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60166);
+  check_with_limits(gate, "LEAF=fixture render_env_fixture 2>public/trace",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.owner_policy = shell;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(shell);
+  st_policy_free(fixture);
+}
+
 static void test_protected_export_report_name(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -22297,6 +22364,7 @@ int main(void) {
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
   test_disjoint_background_output_sets();
+  test_protected_launch_environment_output_scope();
   test_protected_export_report_name();
   test_background_path_access_separates_readers_and_writers();
   test_disjoint_captured_background_outputs();
