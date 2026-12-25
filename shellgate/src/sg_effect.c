@@ -1729,7 +1729,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED)
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            route_binding_kind(r->first.kind)) &&
+            route_binding_kind(r->first.kind) ||
+            open_budget_captures(&r->first)) &&
            unary_effect_rule(r) && !r->invalidator;
   if (r->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED)
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -11058,12 +11059,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t end =
       input || output ? opens->count + (input ? opens->input_count : 0u) : 0;
   shell_flow_owner_set_t live_setup = {0};
-  if (completion_live)
+  if (proof_only && captures) {
+    for (uint16_t j = 0; j < phases->invocation_count; ++j) {
+      uint16_t at = phases->invocation[j];
+      if (!completion_live || shell_flow_point_contains(completion_live, at))
+        shell_flow_owner_insert(&live_setup, flow->points[at].owner);
+    }
+  } else if (completion_live) {
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       if (shell_flow_point_contains(completion_live, at))
         shell_flow_owner_insert(&live_setup, flow->points[at].owner);
     }
+  }
   for (uint16_t slot = begin; slot < end; ++slot) {
     bool read = slot >= opens->count;
     uint16_t i = opens->edges[slot];
@@ -11072,7 +11080,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     uint32_t owner_id = read ? edge->to : edge->from;
     fact_truth_t phase = (fact_truth_t)opens->phase_truth[slot];
     if (seen[document] ||
-        (completion_live && phase == FACT_YES &&
+        ((proof_only || (completion_live && phase == FACT_YES)) &&
          !shell_flow_owner_contains(&live_setup, (uint8_t)owner_id)))
       continue;
     seen[document] = 1;
@@ -11104,6 +11112,14 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       return error;
     if (owner == FACT_NO)
       continue;
+    if (proof_only) {
+      if (owner != FACT_YES || phase != FACT_YES || path != FACT_YES ||
+          (modes && mode == SHELL_DEP_PATH_OPEN_NONE))
+        continue;
+      resolve_file_key(graph, &graph->nodes[document].doc, &key);
+      if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
+        continue;
+    }
     if (phase != FACT_YES || (!aggregate && !exact && path == FACT_UNKNOWN) ||
         (modes && mode == SHELL_DEP_PATH_OPEN_NONE)) {
       stream->unproved = i;
@@ -11336,7 +11352,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     if (setup < phases->setup_count && phases->setup[setup] == at) {
       uint8_t owner = flow->points[at].owner;
       cursor[owner] = next;
-      if (counts[owner]) {
+      if (!proof_only && counts[owner]) {
         if (!next)
           stream->only_setup = at;
         else
@@ -11345,11 +11361,17 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       ++setup;
     }
-    if (operand && invoke < phases->invocation_count &&
-        phases->invocation[invoke] == at) {
+    if ((operand || (proof_only && captures)) &&
+        invoke < phases->invocation_count && phases->invocation[invoke] == at) {
       uint8_t owner = flow->points[at].owner;
-      if (invocation_count[owner]) {
+      if (proof_only && counts[owner]) {
+        cursor[owner] = next;
         stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
+        next += counts[owner];
+      }
+      if (invocation_count[owner]) {
+        if (!(proof_only && counts[owner]))
+          stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
         for (uint8_t k = 0; k < invocation_count[owner]; ++k) {
           stream->edges[next] = OPEN_STREAM_INVOKE | owner;
           stream->labels[next++] = source_labels[invocation_start[owner] + k];
@@ -11534,6 +11556,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   bool only_operands = !captures;
   if (((captures & SG_CAPTURE_INPUT_OPENS) && !graph->input_opens_captured) ||
       ((captures & SG_CAPTURE_OUTPUT_OPENS) && !graph->output_opens_captured)) {
+    if (proof_only)
+      return SG_OK;
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;

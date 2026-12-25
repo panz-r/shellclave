@@ -1948,7 +1948,10 @@ typedef enum {
    * A finite set of alternative bindings contributes one request only if
    * every alternative qualifies. Unresolved operands and slots are not counted.
    * Repetitions count separately; a slot is a capability rather than a claim
-   * that the child opened or used the file. */
+   * that the child opened or used the file. Also accepts a unary captured
+   * open selector; count original opens upon reaching their owning
+   * invocation, not merely when setup begins. Setup-only owners do not
+   * contribute to this lower bound. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
   /* Act on a modeled walk exceeding the cap for one proved lexical key.
