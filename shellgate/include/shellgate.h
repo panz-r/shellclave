@@ -313,7 +313,9 @@ typedef enum {
    * as input by its policy, or to COMMAND_STDIN_FILE_IN_TREE for the
    * selected post-setup stdin file. The paired form detects a command's own
    * requested truncating setup of that same lexical pathname, before the
-   * invocation. With missing capture the review form is UNKNOWN and no
+   * invocation. Finite stdin alternatives prove disjointness only when
+   * no scoped alternative equals the open. With missing capture the
+   * review form is UNKNOWN and no
    * proof-only match is made. Neither a successful open nor filesystem
    * identity is established. */
   SG_EFFECT_OUTPUT_OPEN_TRUNCATE,

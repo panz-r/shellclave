@@ -13497,6 +13497,10 @@ static void test_truncation_of_effective_stdin(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("transform_fixture");
   add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *owner = command_policy("transform_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -13531,6 +13535,22 @@ static void test_truncation_of_effective_stdin(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "transform_fixture </dev/stdin >input", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60124);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <in/b || exit 1; fi; transform_fixture >out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <in/b || exit 1; fi; transform_fixture >in/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60124);
+  rule.second.path = "/project/in";
+  rule.second.path_length = sizeof("/project/in") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then exec <in/a || exit 1; "
+      "else exec <elsewhere || exit 1; fi; transform_fixture >elsewhere",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

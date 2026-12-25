@@ -6659,16 +6659,44 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
         memoized_command_test(subjects, node, input->owner_policy, error);
     if (*error != SG_OK || selected == FACT_NO)
       return selected;
-    fact_truth_t path =
-        property_test(graph, input, edge->from, subjects->document_keys);
-    if (path < selected)
-      selected = path;
-    if (node->cmd.launch_stdin_file)
-      operand = &graph->nodes[node->cmd.launch_stdin_file - 1u].doc;
-  } else {
-    selected = selected_file_operand(graph, (uint8_t)edge->from, input,
-                                     &storage, &operand, error, subjects);
+    uint16_t files =
+        launch_binding_documents(common_launch_input_document(&node->cmd),
+                                 node->cmd.launch_stdin_alternatives);
+    if (!files)
+      return FACT_NO;
+    if (files == UINT16_MAX)
+      return FACT_UNKNOWN;
+
+    /* Only a path admitted by the input selector can be clobbered under
+     * this rule. Test scope and identity for the same candidate, without
+     * reading a retained setup document twice or assuming which fd wins. */
+    unsigned grades = 0;
+    do {
+      effect_file_key_t scratch;
+      document_key_view_t file = retained_document_key(
+          graph, (uint8_t)files - 1u, subjects->document_keys, &scratch);
+      fact_truth_t match =
+          test_file_identity(file.path, file.length, file.parent, input);
+      if (match != FACT_NO) {
+        resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);
+        if (open_key->length == FILE_KEY_UNKNOWN ||
+            file.length == FILE_KEY_UNKNOWN)
+          match = FACT_UNKNOWN;
+        else if (!equal_operand_bytes(
+                     (sg_effect_operand_bytes_t){file.path, file.length},
+                     (sg_effect_operand_bytes_t){open_key->bytes,
+                                                 open_key->length}))
+          match = FACT_NO;
+      }
+      grades |= 1u << match;
+      files >>= 8;
+    } while (files);
+    if (grades == (1u << FACT_NO))
+      return FACT_NO;
+    return grades == (1u << FACT_YES) ? selected : FACT_UNKNOWN;
   }
+  selected = selected_file_operand(graph, (uint8_t)edge->from, input, &storage,
+                                   &operand, error, subjects);
   if (selected == FACT_NO || !operand)
     return selected;
   effect_fact_t left = {.owner = edge->from,
