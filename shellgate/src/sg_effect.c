@@ -1295,12 +1295,20 @@ static SHELL_NONNULL(1,
   return true;
 }
 
+/* A leading dash is necessary, but a lone '-' is a data operand.
+ * A stand-alone '--' remains available as an explicit window delimiter. */
+static bool setting_option_shaped(const void *data, size_t length) {
+  return length > 1u && ((const unsigned char *)data)[0] == '-';
+}
+
 static SHELL_NONNULL(1) bool valid_setting_value_marker(
     const sg_effect_clause_t *clause, sg_effect_operand_bytes_t marker) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   if (marker.length < 2u || marker.data[0] != '-' ||
       (marker.length == 2u && marker.data[1] == '-') ||
       memchr(marker.data, '=', marker.length) ||
+      (model->setting_stop_at_operand &&
+       !setting_option_shaped(marker.data, marker.length)) ||
       equal_operand_bytes(marker, model->setting_stop_marker) ||
       !valid_window_value_options(model->window_value_options, marker))
     return false;
@@ -1505,6 +1513,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  if (model->setting_stop_at_operand && !named_setting_window &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
+    return false;
   if (named_setting_window) {
     sg_effect_operand_bytes_t values = model->window_value_options;
     if (!valid_window_value_options(values, model->setting_option) ||
@@ -1624,6 +1636,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           .setting_empty_is_value = model->setting_empty_is_value,
           .setting_marker_values = model->setting_marker_values,
           .setting_equals_only = model->setting_equals_only,
+          .setting_stop_at_operand = model->setting_stop_at_operand,
           .setting_fallback_markers = model->setting_fallback_markers,
       };
       sg_effect_clause_t setting = {.kind = helper_setting_projection_kind(c),
@@ -3167,6 +3180,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->strip_key_suffix == b->strip_key_suffix &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
+          a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->setting_allowed_prefixes == b->setting_allowed_prefixes &&
           a->setting_empty_is_value == b->setting_empty_is_value &&
           equal_operand_bytes(a->command, b->command) &&
@@ -7241,6 +7255,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       : hybrid    ? clause->operand_model->setting_short_alias
                   : (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
+  bool stop_at_operand = clause->operand_model->setting_stop_at_operand;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_evidence_t last = absent_marker ? SETTING_MATCH : SETTING_ABSENT;
@@ -7251,8 +7266,10 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE ||
         (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
-         stop.length &&
-         same_operand_word(field.payload, field.payload_length, stop)))
+         ((stop.length &&
+           same_operand_word(field.payload, field.payload_length, stop)) ||
+          (stop_at_operand &&
+           !setting_option_shaped(field.payload, field.payload_length)))))
       return expect_value || skip_value ? SETTING_UNPROVED
              : last_value
                  ? setting_value_evidence(clause, last_value, last_length)
@@ -7757,6 +7774,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .setting_marker_values = model->setting_marker_values,
       .setting_equals_only = model->setting_equals_only,
       .setting_allowed_prefixes = model->setting_allowed_prefixes,
+      .setting_stop_at_operand = model->setting_stop_at_operand,
       .setting_fallback_markers = model->setting_fallback_markers,
   };
   sg_effect_clause_t setting = *clause;

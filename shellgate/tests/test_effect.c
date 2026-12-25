@@ -27261,9 +27261,11 @@ static void test_declared_last_setting_set(void) {
   st_policy_t *owner = command_policy("transport_fixture peer");
   add_command_pattern(owner, "transport_fixture peer *");
   add_command_pattern(owner, "transport_fixture peer * *");
+  add_command_pattern(owner, "transport_fixture peer * * *");
   st_policy_t *shape = command_policy("transport_fixture peer");
   add_command_pattern(shape, "transport_fixture peer *");
   add_command_pattern(shape, "transport_fixture peer * *");
+  add_command_pattern(shape, "transport_fixture peer * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
@@ -27395,6 +27397,37 @@ static void test_declared_last_setting_set(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
   check_with_limits(gate, "PROFILE=old transport_fixture peer -- --inherit",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  model.setting_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer input --profile=old",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer - --profile=old",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer '' --profile=old",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "transport_fixture peer --profile=strict input "
+                    "--profile=old",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "transport_fixture peer --label input --profile=old",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate, "transport_fixture peer --profile old input", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  sg_effect_operand_model_t permuting = model;
+  permuting.setting_stop_at_operand = false;
+  sg_effect_rule_t different_windows[] = {rule, rule};
+  different_windows[1].id = 4919;
+  different_windows[1].first.operand_model = &permuting;
+  CHECK(sg_gate_set_effect_rules(gate, different_windows, 2) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer input --profile=old",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4919);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:input,6:modern,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.setting_marker_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,6:modern,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -27661,6 +27694,19 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate,
         "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline --inherit",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  deadline.setting_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "DEADLINE=1m launcher_fixture -- inspect_fixture input --deadline=2m",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline 2m input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline=2m input "
+        "--inherit",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  deadline.setting_stop_at_operand = false;
   deadline.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
   deadline.decimal_units = (sg_effect_operand_bytes_t){0};
   deadline.helper_value_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
