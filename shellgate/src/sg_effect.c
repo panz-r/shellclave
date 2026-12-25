@@ -326,6 +326,7 @@ static bool helper_proof_only_kind(sg_effect_kind_t kind) {
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
@@ -1294,6 +1295,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool target = helper_path_pair_kind(c->kind);
     bool key = c->kind == SG_EFFECT_COMMAND_HELPER_KEY;
     if ((!target && !key && !helper_origin_kind(c->kind) &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK &&
@@ -1332,6 +1334,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
+    if (c->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
+      valid_constraint =
+          !c->path && !c->path_length && model->helper_data_marker.length &&
+          !model->helper_value_prefix.length &&
+          c->helper_marked_field_argument > c->helper_value_argument &&
+          c->helper_marked_field_argument < SHELL_DEP_MAX_TOKENS;
     if (c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
       valid_constraint = !c->path && !c->path_length &&
                          c->helper_value_argument < SHELL_DEP_MAX_TOKENS &&
@@ -7035,13 +7043,27 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(
         helper_setting_evidence(clause, head, tail_length));
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX) {
+  bool marked_field =
+      clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
+  if (marked_field ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX) {
     shell_netstring_view_t field;
+    size_t index;
     fact_truth_t located =
         locate_helper_field(clause->operand_model, head, tail_length,
-                            clause->helper_value_argument, &field, NULL);
+                            clause->helper_value_argument, &field, &index);
     if (located != FACT_YES)
       return proved_helper_only ? FACT_UNKNOWN : located;
+    if (marked_field) {
+      size_t target = clause->helper_marked_field_argument;
+      return target >= index &&
+                     framed_operand_view(
+                         (const char *)field.record,
+                         tail_length - (size_t)(field.record - head->record),
+                         target - index, &field, NULL)
+                 ? FACT_YES
+                 : FACT_NO;
+    }
     return framed_prefix_test(
         field.record, tail_length - (size_t)(field.record - head->record),
         clause->operand_model->helper_value_prefix);
@@ -7319,6 +7341,10 @@ static SHELL_NONNULL(1,
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
+    return a->peer_policy == b->peer_policy &&
+           a->helper_value_argument == b->helper_value_argument &&
+           a->helper_marked_field_argument == b->helper_marked_field_argument;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
     return a->peer_policy == b->peer_policy &&
            a->helper_value_argument == b->helper_value_argument;

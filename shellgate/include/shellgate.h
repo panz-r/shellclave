@@ -1281,6 +1281,12 @@ typedef enum {
    * safety. Unproved argv or a missing selected field cannot pass REQUIRE;
    * DENY_IF needs an admitted helper and a witnessed prefix in its data. */
   SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX,
+  /* REQUIRE: a declared helper-relative final argv field must exist
+   * after the helper_data_marker in the independently admitted helper
+   * form. helper_value_argument starts the scan. Use
+   * helper_marked_field_argument for the field, not a parser word index.
+   * A marker consumed by an option value does not select data. */
+  SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1481,7 +1487,8 @@ typedef struct {
   union {
     uint8_t setup_file_path_match;
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
-    uint8_t helper_second_path_argument; /* Positive helper-relative index. */
+    uint8_t helper_second_path_argument;  /* Positive helper-relative index. */
+    uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
   };
   /* FSIZE and umask accept APPEND, TRUNCATE and READ_WRITE at setup.
    * NOFILE also accepts READ. Zero selects all applicable modes. */
