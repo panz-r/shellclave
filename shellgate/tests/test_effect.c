@@ -13648,6 +13648,18 @@ static void test_output_open_prior_success(void) {
     check_with_limits(gate, dynamic_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4820);
 
+  sg_effect_rule_t raw = rule;
+  raw.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check_with_limits(gate, "verify a; emit x >tree/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! verify a && emit x >tree/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify a >tree/own-log", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4820);
+  check_with_limits(gate, "verify a >elsewhere || emit x >tree/out", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
+
   sg_effect_rule_t nonappend = rule;
   nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
   CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
@@ -18053,6 +18065,16 @@ static void test_input_open_prior_success(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "false && inspect_fixture <private/sample", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t raw = rule;
+  raw.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check_with_limits(gate, "verify_fixture; inspect_fixture <private/sample",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_fixture <ordinary || inspect_fixture <private/sample",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60116);
+  check_with_limits(gate, "verify_fixture <private/sample", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60116);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(commands);

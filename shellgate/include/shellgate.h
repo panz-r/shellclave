@@ -1857,9 +1857,10 @@ typedef enum {
   SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
 
   /* Require a prior raw return (success or failure) of the second
-   * selected command on every modeled route to the first. A setup
-   * failure, group exit, or a pipeline's aggregate status is not a
-   * return from the selected invocation. No ordinal join is needed. */
+   * selected command on every modeled route to the first invocation
+   * or captured pathname open. An open is checked at its setup, not
+   * at a later command return. Setup failure, group exit, and a pipeline's
+   * aggregate status are not returns from the selected command. No join. */
   SG_EFFECT_REQUIRE_PRIOR_RETURN,
 
   /* The same route budget accepts COMMAND_KEY or path-free

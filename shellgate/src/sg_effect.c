@@ -1788,6 +1788,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
     }
+    if (r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN)
+      return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+             !r->join && valid_clause(&r->second);
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
       if (open_verifier_role(&r->second))
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
@@ -2204,7 +2207,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
         open_verifier_role(&rule->second))
       return SG_FLOW_OPEN_KEY_PRIOR;
     uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
-    return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
+    return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+                   rule->action == SG_EFFECT_REQUIRE_PRIOR_RETURN
                ? query | SG_FLOW_PRIOR
                : query;
   }
