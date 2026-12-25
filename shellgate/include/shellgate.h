@@ -1151,7 +1151,12 @@ typedef enum {
    * With COMMAND_STDIN_FILE_IN_TREE first, the selected invocation's final
    * read binding supplies the lexical key instead. Capture launch stdin
    * and output opens on retained graphs. The proof observes invocation,
-   * not the time of any earlier open or the runtime file object. */
+   * not the time of any earlier open or the runtime file object.
+   * A path-free declared consumer or the final stdin role may select
+   * COMMAND_OUTPUT_FILE_IN_TREE as its second clause. A successful
+   * producer needs the matching final write binding on the selected
+   * descriptor, not merely an earlier open of that pathname. The
+   * launch output binding must be captured on retained graphs. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
   /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand;

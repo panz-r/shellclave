@@ -949,7 +949,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       (launch_output_file_kind(r->second.kind) &&
-       !(r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
+       !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+          r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED) &&
          r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       ((destination_kind(r->first.kind) ||
@@ -1032,6 +1033,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+      r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
+    return (r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->first.path)) &&
+           r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -8010,7 +8017,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
 static SHELL_NONNULL(1, 3, 5, 6) uint8_t
     bound_route_key(const shell_dep_graph_t *graph, uint8_t owner,
                     const sg_effect_clause_t *selector, route_keys_t *keys,
-                    command_subject_index_t *subjects, sg_error_t *error) {
+                    command_subject_index_t *subjects, sg_error_t *error,
+                    bool create) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
@@ -8036,6 +8044,8 @@ static SHELL_NONNULL(1, 3, 5, 6) uint8_t
     return 0;
   if (scope == FACT_UNKNOWN || subject != FACT_YES || !keys)
     return ROUTE_KEY_UNRESOLVED;
+  if (!create)
+    return route_key_lookup(keys, view.path, (uint16_t)view.length);
   uint8_t key = route_key_label(keys, view.path, (uint16_t)view.length);
   return key ? key : ROUTE_KEY_UNRESOLVED;
 }
@@ -8066,7 +8076,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
     return classified_command_key(&graph->nodes[owner], selector, keys, storage,
                                   error, subjects, create);
   if (route_binding_kind(selector->kind))
-    return bound_route_key(graph, owner, selector, keys, subjects, error);
+    return bound_route_key(graph, owner, selector, keys, subjects, error,
+                           create);
   return classified_operand_route_key(graph, owner, selector, keys, storage,
                                       error, subjects, create, false);
 }
@@ -8413,7 +8424,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
                                 error, subjects, NULL);
   }
   if (route_binding_kind(selector->kind))
-    return bound_route_key(graph, owner, selector, NULL, subjects, error)
+    return bound_route_key(graph, owner, selector, NULL, subjects, error, false)
                ? FACT_UNKNOWN
                : FACT_NO;
   const shell_dep_doc_t *doc;
