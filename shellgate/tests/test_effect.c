@@ -13920,6 +13920,33 @@ static void test_launch_output_requires_append_binding(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./job && audit_fixture 2>audit", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60133);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.required_output_file_modes =
+      SHELL_DEP_LAUNCH_WRITE_TRUNCATE | SHELL_DEP_LAUNCH_WRITE_READ_WRITE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && audit_fixture 2>audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && audit_fixture 2<>audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && audit_fixture 2>>audit", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60133);
+  check_with_limits(gate, "exec 3>logs/audit && cd ./job && audit_fixture 2>&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60133);
+  check_with_limits(gate, "cd ./job && audit_fixture 2>&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60133);
+  rule.first.path = "/project/logs";
+  rule.first.path_length = sizeof("/project/logs") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "exec 3>logs/audit && cd ./job && audit_fixture 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "audit_fixture 2>logs/../outside", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "audit_fixture 2>>logs/audit", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60133);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

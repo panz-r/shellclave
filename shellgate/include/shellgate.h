@@ -1036,6 +1036,11 @@ typedef enum {
    * auxiliary_open_modes filters that side, not the peer. A known non-file
    * side is disjoint. Retained graphs need capture_launch_fds. */
   SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT,
+  /* Unary REQUIRE or DENY_IF: the selected output must be a lexical file
+   * inside path, or inside the invocation CWD if path is omitted, with an
+   * original open mode in required_output_file_modes. This grades the
+   * surviving binding, not preceding opens or bytes written. */
+  SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1287,7 +1292,9 @@ typedef struct {
     uint16_t path_open_modes;
     /* Subset described by COMMAND_OUTPUT_ROUTES, for that kind only. */
     uint16_t allowed_output_routes;
-    /* COMMAND_OUTPUT_FILE_IS_OPERAND only; zero imposes no mode test. */
+    /* Allowed SHELL_DEP_LAUNCH_WRITE_FILE bits. For
+     * COMMAND_OUTPUT_FILE_IS_OPERAND zero imposes no mode test;
+     * COMMAND_OUTPUT_FILE_MODE_IN_TREE requires at least one mode. */
     uint16_t required_output_file_modes;
   };
 } sg_effect_clause_t;
