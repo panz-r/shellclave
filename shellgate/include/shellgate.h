@@ -792,6 +792,14 @@ typedef enum {
    * May select a declared environment/default fallback when no explicit
    * option is present. The same interval grades that value. */
   SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE,
+  /* Unary REQUIRE or DENY_IF: all selected surviving auxiliary pathname
+   * capabilities must be in path, or in the invocation's proved canonical
+   * CWD when path is omitted. Descriptor/open-mode selectors work as for
+   * AUX_FD_LACKS_FILE_IN_TREE. No selected file is acceptable, a proved
+   * outside pathname violates, and an unresolved selected slot is unknown.
+   * Retained graphs need capture_launch_fds. No actual read or filesystem
+   * containment is inferred. */
+  SG_EFFECT_AUX_FD_FILES_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

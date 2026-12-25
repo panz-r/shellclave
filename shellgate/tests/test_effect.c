@@ -13531,6 +13531,8 @@ static void test_auxiliary_descriptor_scope_and_mode(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exec");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60135,
@@ -13560,6 +13562,26 @@ static void test_auxiliary_descriptor_scope_and_mode(void) {
   rule.first.auxiliary_descriptor = 0;
   rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_NONE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_AUX_FD_FILES_IN_TREE;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<private/a 4>shared", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<shared", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60135);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<private/../shared",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60135);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "exec 3<shared && cd ./job && worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60135);
+  check_with_limits(gate, "cd ./job && worker_fixture 3<in", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && worker_fixture 3<../shared", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

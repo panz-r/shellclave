@@ -224,7 +224,8 @@ static bool cwd_kind(sg_effect_kind_t kind) {
 
 static bool launch_file_tree_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE ||
-         kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+         kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE ||
+         kind == SG_EFFECT_AUX_FD_FILES_IN_TREE;
 }
 
 static bool launch_file_kind(sg_effect_kind_t kind) {
@@ -403,6 +404,8 @@ static bool file_kind(sg_effect_kind_t kind) {
 
 static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
+    return SG_EFFECT_PATH_OUTSIDE_TREE;
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
@@ -885,14 +888,16 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                           (1u << SHELL_DEP_PATH_OPEN_APPEND) |
                           (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
     uint8_t fd = c->auxiliary_descriptor;
-    return !(c->auxiliary_open_modes & ~modes) &&
+    bool path_ok =
+        c->path ? valid_path_components(c->path, c->path_length,
+                                        launch_file_tree_kind(c->kind))
+                : c->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE && !c->path_length;
+    return path_ok &&
+           (c->kind != SG_EFFECT_AUX_FD_FILES_IN_TREE || c->owner_policy) &&
+           !(c->auxiliary_open_modes & ~modes) &&
            (!fd ||
             (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
-             fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT)) &&
-           c->path &&
-           (launch_file_tree_kind(c->kind)
-                ? valid_path_components(c->path, c->path_length, true)
-                : valid_path(c->path, c->path_length));
+             fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT));
   }
   if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
@@ -1287,7 +1292,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS))
     return unary_effect_rule(r);
   if (launch_disjoint_kind(r->first.kind) ||
-      launch_cwd_file_kind(r->first.kind) || route_binding_kind(r->first.kind))
+      launch_cwd_file_kind(r->first.kind) ||
+      route_binding_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (launch_route_class_kind(r->first.kind))
@@ -1507,6 +1514,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
+      rule->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
       launch_cwd_file_kind(rule->first.kind) ||
       launch_route_class_kind(rule->first.kind) ||
       (rule->action == SG_EFFECT_DENY_IF &&
@@ -2732,13 +2740,20 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
   return true;
 }
 
+static SHELL_NONNULL(1, 2,
+                     3) bool launch_cwd_tree(const shell_dep_graph_t *graph,
+                                             const shell_dep_cmd_t *cmd,
+                                             sg_effect_clause_t *tree);
+
 static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
                                      const shell_dep_cmd_t *cmd,
                                      const sg_effect_clause_t *c,
                                      document_key_context_t *keys) {
   bool unknown = false;
-  bool lacks = c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
+  bool all_inside = c->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE;
+  bool lacks = all_inside || c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
                c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+  sg_effect_clause_t lexical;
   shell_flow_owner_set_t checked = {0};
   uint32_t first = c->auxiliary_descriptor
                        ? c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST
@@ -2761,6 +2776,13 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
     if (c->auxiliary_open_modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
         !(c->auxiliary_open_modes & (1u << mode)))
       continue;
+    if (!c->path) {
+      if (!launch_cwd_tree(g, cmd, &lexical))
+        return FACT_UNKNOWN;
+      lexical.kind = c->kind;
+      lexical.auxiliary_open_modes = c->auxiliary_open_modes;
+      c = &lexical;
+    }
     fact_truth_t matches = retained_path_test(g, c, document, keys);
     if (matches == FACT_YES && c->auxiliary_open_modes &&
         mode == SHELL_DEP_PATH_OPEN_NONE)
