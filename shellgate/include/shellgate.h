@@ -722,6 +722,10 @@ typedef enum {
    * optional required_output_file_modes mask also checks the surviving original
    * TRUNCATE, APPEND or READ_WRITE mode; a replaced open does not satisfy it.
    */
+  /* A source-provenance rule with JOIN_OWNER can use this or
+   * STDIN_FILE_IS_OPERAND/AUX_FD_FILE_IS_OPERAND as a positive scope on the
+   * same owner. The shape and matching lexical binding must be established
+   * independently from the first clause's provenance observation. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
   /* Unary REQUIRE. The selected fd 1 or 2 must be supplied by an
    * append-mode pathname redirect on every modeled alternative. The

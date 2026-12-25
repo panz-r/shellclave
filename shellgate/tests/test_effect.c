@@ -25360,6 +25360,87 @@ static void test_direct_option_prefix_after_selected_data_offset(void) {
   st_policy_free(owner);
 }
 
+static void test_diagnostic_provenance_on_declared_descriptor_path(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("report_fixture --label * *");
+  st_policy_t *shape =
+      command_policy("report_fixture --label * --output=report");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  const sg_effect_operand_model_t source = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("report_fixture"),
+      .argument = 2,
+  };
+  const sg_effect_operand_model_t target = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("report_fixture"),
+      .operand_prefix = OPERAND_TEXT("--output="),
+      .argument = 3,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62204,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .owner_policy = owner,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .operand_model = &source},
+      .second = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
+                 .owner_policy = owner,
+                 .output_descriptor = 2,
+                 .operand_model = &target},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --output=report 2>./report",
+      buffer, bytes, SG_EFFECT_MATCH, 62204);
+  check_source_fields(gate,
+                      "report_fixture --label \"$PRIVATE_LABEL\" "
+                      "--output=report 2>report 2>other",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "report_fixture --label \"$PRIVATE_LABEL\" --input=report 2>report",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "report_fixture --label \"$PRIVATE_LABEL\" --output=report >report",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND;
+  rule.second.output_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --output=report 3<report 0<&3",
+      buffer, bytes, SG_EFFECT_MATCH, 62204);
+  check_source_fields(
+      gate, "report_fixture --label \"$PRIVATE_LABEL\" --output=report <other",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
+  rule.second.auxiliary_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --output=report 3>./report",
+      buffer, bytes, SG_EFFECT_MATCH, 62204);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --output=report 4>report",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(shape);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31875,6 +31956,7 @@ int main(void) {
   test_diagnostic_provenance_on_surviving_output_mode();
   test_literal_origin_on_selected_input_class();
   test_direct_option_prefix_after_selected_data_offset();
+  test_diagnostic_provenance_on_declared_descriptor_path();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();

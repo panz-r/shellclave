@@ -2167,6 +2167,7 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
 static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (route_binding_kind(rule->second.kind) ||
+          operand_file_binding_kind(rule->second.kind) ||
           launch_output_mode_tree_kind(rule->second.kind) ||
           rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
           rule->second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES);
@@ -2313,7 +2314,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action != SG_EFFECT_RESTRICT_ON_MATCH)
     return false;
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
-      file_requirement_kind(r->second.kind) ||
+      (file_requirement_kind(r->second.kind) &&
+       !origin_binding_scope_rule(r)) ||
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       pathname_budget_kind(r->second.kind) ||
@@ -3329,7 +3331,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
                             literal_source_kind(step->rule.first.kind);
     plan->scalar_origins |= protected_parameter_kind(step->rule.first.kind);
-    if (file_requirement_kind(step->rule.first.kind)) {
+    if (file_requirement_kind(step->rule.first.kind) ||
+        operand_file_binding_kind(step->rule.second.kind)) {
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
     }
@@ -3358,6 +3361,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
+        step->rule.second.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT ||
         auxiliary_route_binding_kind(step->rule.first.kind) ||
@@ -3376,6 +3380,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+        step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
         env_workspace_input_kind(step->rule.first.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
@@ -3388,6 +3393,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         (step->rule.invalidator &&
          launch_output_binding_kind(step->rule.invalidator->kind)) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
+        step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
         env_workspace_output_kind(step->rule.first.kind) ||
         step->rule.first.kind ==
             SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
@@ -5409,7 +5415,7 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
 }
 
 /* One projection of requested path, original descriptor and open mode
- * handles stdin, auxiliary and output bindings. */
+ * serves both ordinary requirements and positive provenance role selection. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     file_binding_operand_test(const shell_dep_graph_t *g,
                               const shell_dep_cmd_t *cmd,
@@ -5446,6 +5452,22 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return FACT_UNKNOWN;
   }
   return path;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t origin_operand_binding_scope(
+    const shell_dep_graph_t *g, const sg_effect_clause_t *clause,
+    uint32_t owner, operand_storage_t *storage, sg_error_t *error,
+    command_subject_index_t *subjects, file_projection_cache_t *cache) {
+  effect_file_key_t key;
+  file_projection_t projected = memo_file_projection(
+      g, clause->operand_model, owner, storage, &key, error, subjects, cache);
+  if (projected.outside || projected.shape == SHAPE_EXCLUDED)
+    return FACT_NO;
+  const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (projected.shape != SHAPE_MATCHED || !direct_operand_owner(cmd))
+    return FACT_UNKNOWN;
+  return file_binding_operand_test(g, cmd, clause, &projected,
+                                   subjects->document_keys);
 }
 
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
@@ -8286,8 +8308,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     fact_truth_t scope = FACT_YES;
     if (origin_binding_scope) {
-      scope = property_test(graph, &step->rule.second, owner,
-                            subjects->document_keys);
+      const sg_effect_clause_t *binding = &step->rule.second;
+      scope =
+          operand_file_binding_kind(binding->kind)
+              ? origin_operand_binding_scope(graph, binding, owner, &storage,
+                                             &error, subjects, file_cache)
+              : property_test(graph, binding, owner, subjects->document_keys);
+      if (error != SG_OK)
+        return error;
       if (scope == FACT_NO)
         continue;
     }
