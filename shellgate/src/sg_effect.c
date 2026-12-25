@@ -273,7 +273,8 @@ static bool helper_argument_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
-         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
+         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS ||
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
 }
 
 static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
@@ -1081,7 +1082,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind) &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
+      c->kind != SG_EFFECT_COMMAND_HELPER_KEY &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS)
     return false;
   if (model->window_value_options.length &&
       !(marked_data_kind(c->kind) ||
@@ -1093,7 +1095,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind)) &&
          model->helper_window_marker.length)))
     return false;
-  if ((model->helper_data_marker.length ||
+  if (c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS &&
+      (model->helper_data_marker.length ||
        model->helper_data_value_options.length ||
        model->helper_data_value_options.data)) {
     sg_effect_operand_model_t inner = {
@@ -1143,6 +1146,20 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint = c->destination_length &&
                          valid_operand_bytes((sg_effect_operand_bytes_t){
                              c->destination, c->destination_length});
+    bool last_marker = c->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
+    if (last_marker) {
+      sg_effect_operand_bytes_t accept = model->helper_accepting_marker;
+      sg_effect_operand_bytes_t reject = model->helper_rejecting_marker;
+      sg_effect_operand_bytes_t stop = model->helper_data_marker;
+      sg_effect_operand_bytes_t values = model->helper_data_value_options;
+      valid_constraint = accept.length && reject.length &&
+                         !equal_operand_bytes(accept, reject) &&
+                         !equal_operand_bytes(stop, accept) &&
+                         !equal_operand_bytes(stop, reject) &&
+                         valid_window_value_options(values, accept) &&
+                         valid_window_value_options(values, reject) &&
+                         valid_window_value_options(values, stop);
+    }
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
           c->helper_path_argument == c->helper_second_path_argument ||
@@ -1158,7 +1175,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                       model->helper_value_prefix.length
          : executable
              ? c->helper_path_argument || model->helper_path_prefix.length
-             : !c->helper_path_argument) ||
+         : last_marker ? c->helper_path_argument != 0
+                       : !c->helper_path_argument) ||
         !valid_constraint)
       return false;
     if (!marker.length)
@@ -5957,6 +5975,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   bool short_value = clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET;
   bool separate_value = short_value || hybrid ||
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
+  bool skip_value = false;
+  window_option_view_t extra;
+  window_option_view(clause->operand_model->window_value_options, &extra);
   bool expect_value = false;
   bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
@@ -5974,14 +5995,23 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE ||
-        (status == SHELL_NETSTRING_OK && !expect_value && stop.length &&
+        (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
+         stop.length &&
          same_operand_word(field.payload, field.payload_length, stop)))
-      return expect_value ? SETTING_UNPROVED
+      return expect_value || skip_value ? SETTING_UNPROVED
              : last_value
                  ? setting_value_evidence(clause, last_value, last_length)
                  : last;
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
+    if (skip_value) {
+      skip_value = false;
+      continue;
+    }
+    if (!expect_value && window_takes_value(&extra, &field)) {
+      skip_value = true;
+      continue;
+    }
     if (separate_value) {
       if (expect_value) {
         if (!field.payload_length && !empty_is_value)
@@ -6401,6 +6431,20 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
     return policy;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS) {
+    const sg_effect_operand_model_t *model = clause->operand_model;
+    sg_effect_operand_model_t inner = {
+        .accepting_marker = model->helper_accepting_marker,
+        .rejecting_marker = model->helper_rejecting_marker,
+        .setting_stop_marker = model->helper_data_marker,
+        .window_value_options = model->helper_data_value_options,
+    };
+    sg_effect_clause_t setting = {.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS,
+                                  .operand_model = &inner};
+    return setting_satisfies(
+        scan_explicit_setting(&setting, head->record + head->record_length,
+                              tail_length - head->record_length));
+  }
   if (helper_origin_kind(clause->kind)) {
     const sg_effect_operand_model_t *model = clause->operand_model;
     prepare_origin_model(subjects->source_references, model, subjects->graph);
@@ -6690,6 +6734,8 @@ static SHELL_NONNULL(1,
                                            a->destination_length},
                (sg_effect_operand_bytes_t){b->destination,
                                            b->destination_length});
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS)
+    return a->peer_policy == b->peer_policy;
   if (helper_path_kind(a->kind) ||
       a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&

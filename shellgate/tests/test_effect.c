@@ -22820,6 +22820,54 @@ static void test_helper_declared_destination(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_last_marker(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("guard_fixture * * *");
+  add_command_pattern(owner, "guard_fixture * * * *");
+  add_command_pattern(owner, "guard_fixture * * * * *");
+  add_command_pattern(owner, "guard_fixture * * * * * *");
+  st_policy_t *helper = command_policy("fetch_fixture *");
+  add_command_pattern(helper, "fetch_fixture * *");
+  add_command_pattern(helper, "fetch_fixture * * *");
+  add_command_pattern(helper, "fetch_fixture * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("guard_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_accepting_marker = OPERAND_TEXT("--verify"),
+      .helper_rejecting_marker = OPERAND_TEXT("--no-verify"),
+      .helper_data_marker = OPERAND_TEXT("--"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60270,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- fetch_fixture --no-verify --verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- fetch_fixture --verify --no-verify",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
+  check(gate, "guard_fixture -- fetch_fixture --label --verify",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60270);
+  check(gate, "guard_fixture -- fetch_fixture --verify -- --no-verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- fetch_fixture --verify --label -- --no-verify",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_declared_executable_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28432,6 +28480,7 @@ int main(void) {
   test_helper_declared_decimal_interval();
   test_helper_declared_octal_mode();
   test_helper_declared_destination();
+  test_helper_declared_last_marker();
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
   test_helper_declared_staged_replacement();

@@ -1113,6 +1113,12 @@ typedef enum {
    * starts the mandatory helper_data_marker scan. Option values before
    * that marker are not part of this sink. */
   SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER,
+  /* Unary REQUIRE: the last selected marker in the admitted helper argv
+   * must be helper_accepting_marker rather than helper_rejecting_marker.
+   * helper_data_marker optionally ends the scan; helper_data_value_options
+   * declares unrelated options whose values are not settings. Omission
+   * does not prove a default. */
+  SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1179,6 +1185,7 @@ typedef struct {
     sg_effect_operand_bytes_t helper_key_prefix;
     sg_effect_operand_bytes_t helper_path_prefix;
     sg_effect_operand_bytes_t helper_value_prefix;
+    sg_effect_operand_bytes_t helper_accepting_marker;
     /* Optional exact parser word spelling for WORD_FIELDS, without
      * removing quotes. A mismatch leaves the obligation unproved. For
      * SOURCE_TAIL_FIELDS this is an optional netstring spelling set. */
@@ -1207,6 +1214,7 @@ typedef struct {
     /* Optional distinct prefix for helper_second_path_argument in a paired
      * path clause. If absent, both fields use helper_path_prefix. */
     sg_effect_operand_bytes_t helper_second_path_prefix;
+    sg_effect_operand_bytes_t helper_rejecting_marker;
     /* COMMAND_HELPER_KEY only: require and remove this exact suffix
      * after the helper key's prefix. The remaining key must be nonempty. */
     sg_effect_operand_bytes_t helper_key_suffix;
