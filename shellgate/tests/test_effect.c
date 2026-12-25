@@ -16551,6 +16551,62 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "verify_fixture 2>private/a 2>public && "
                     "inspect_fixture <private/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_fixture 2>private/a || inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  /* Exact bindings never replace proof of a raw return. In particular,
+   * a failed redirect can bypass the command on the unconditional route. */
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.second.output_descriptor = 0;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_fixture <private/a; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  check_with_limits(gate,
+                    "verify_fixture <private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_fixture <private/a && rewrite_fixture private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  rule.second.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.second.output_descriptor = 2;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  st_policy_t *setup_commands = command_policy("probe");
+  add_command_pattern(setup_commands, "exec");
+  add_command_pattern(setup_commands, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, setup_commands, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.second.output_descriptor = 0;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char stdin_aliases[] = "if probe; then exec <private/a || exit 1; "
+                               "else exec <private/./a || exit 1; fi; "
+                               "verify_fixture; inspect_fixture <private/a";
+  check_with_limits(gate, stdin_aliases, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  shell_flow_graph_t aliases_flow;
+  CHECK(shell_flow_graph_build(&graph, &aliases_flow));
+  check_with_limits(gate,
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    "verify_fixture; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  rule.second.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.second.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 2>private/a || exit 1; "
+                    "else exec 2>>private/a || exit 1; fi; "
+                    "verify_fixture; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_flow_graph_build(&graph, &aliases_flow));
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   /* Use the already-selected rewriting command class. */
   sg_effect_clause_t output_reset = {
       .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
@@ -16578,6 +16634,7 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "2>private/a && inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(setup_commands);
   st_policy_free(commands);
   st_policy_free(verify);
   st_policy_free(inspect);

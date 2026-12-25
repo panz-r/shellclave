@@ -1928,9 +1928,10 @@ typedef enum {
    * same-key prerequisite, use two COMMAND_KEY clauses, or path-free file
    * operands joined by JOIN_FILE. A declared pathname suffix can check
    * more than one fallback target or contribute more than one key.
-   * A captured open can use a declared
-   * lexical argument, argument suffix, or surviving descriptor on the
-   * returning command as its verifier. No join is needed for command roles. */
+   * Either command can select its surviving file binding. A captured open
+   * can use a lexical argument, argument suffix, or surviving descriptor on
+   * the returning command as its verifier. No join is needed for command roles.
+   */
   SG_EFFECT_REQUIRE_PRIOR_RETURN,
 
   /* Allow a fallback invocation or captured pathname open only after a

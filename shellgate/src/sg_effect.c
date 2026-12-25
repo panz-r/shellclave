@@ -1667,19 +1667,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                             r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
     bool file =
         c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-        ((alternate_return && r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-          r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND) ||
-         fresh_file_action(r->action) || batch_invocation_verification(r) ||
+        (fresh_file_action(r->action) || batch_invocation_verification(r) ||
          (prior_return_action(r->action) &&
-          (output_open_kind(r->first.kind) ||
-           r->first.kind == SG_EFFECT_INPUT_OPEN ||
-           r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-           route_binding_kind(r->first.kind)) &&
-          (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-           route_binding_kind(r->second.kind) ||
-           ((r->first.kind == SG_EFFECT_INPUT_OPEN ||
-             output_open_kind(r->first.kind)) &&
-            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))));
+          (((output_open_kind(r->first.kind) ||
+             r->first.kind == SG_EFFECT_INPUT_OPEN) &&
+            open_verifier_role(&r->second)) ||
+           (lexical_route_role(&r->first) && lexical_route_role(&r->second)))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY || alternate_return) &&
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
@@ -2014,11 +2007,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            setting_env_fallback_kind(r->second.kind) &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
-  if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-      route_binding_kind(r->second.kind))
-    return (route_binding_kind(r->first.kind) ||
-            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-             !r->first.path)) &&
+  if (prior_return_action(r->action) &&
+      (route_binding_kind(r->first.kind) || route_binding_kind(r->second.kind)))
+    return lexical_route_role(&r->first) && lexical_route_role(&r->second) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (creator_cleanup_action(r->action) && route_binding_kind(r->second.kind))
     return lexical_route_role(&r->first) && r->join == SG_EFFECT_JOIN_FILE &&
@@ -2082,8 +2073,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if (((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-        creator_cleanup_action(r->action)) &&
+  if ((creator_cleanup_action(r->action) &&
        route_binding_kind(r->first.kind)) ||
       (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
        launch_input_binding_kind(r->first.kind)))
