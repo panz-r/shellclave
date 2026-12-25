@@ -15237,6 +15237,68 @@ static void test_auxiliary_selected_slots_pairwise_distinct(void) {
   st_policy_free(owner);
 }
 
+static void test_stdio_within_declared_operand_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("job_fixture *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
+  st_policy_t *owner = command_policy("job_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("job_fixture"),
+      .file_prefix = OPERAND_TEXT("--workspace="),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60643,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "job_fixture --workspace=tenant <tenant/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant <tenant-other/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  check_with_limits(
+      gate, "exec 3<outside && cd ./tenant && job_fixture --workspace=. <&3",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  check_with_limits(
+      gate, "exec 3<tenant/a && cd ./tenant && job_fixture --workspace=. <&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant 0<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  rule.first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>tenant/a || exit 1; "
+      "else exec 2>tenant/b || exit 1; fi; job_fixture --workspace=tenant",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>tenant/a || exit 1; "
+      "else exec 2>outside || exit 1; fi; job_fixture --workspace=tenant",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60643);
+  rule.first.output_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_output_binding_outside_environment_roots(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -30971,6 +31033,7 @@ int main(void) {
   test_declared_operand_outside_environment_roots();
   test_stdin_binding_outside_environment_roots();
   test_output_binding_outside_environment_roots();
+  test_stdio_within_declared_operand_workspace();
   test_auxiliary_selected_slots_pairwise_distinct();
   test_declared_tail_outside_environment_roots();
   test_auxiliary_stdio_lexical_separation();

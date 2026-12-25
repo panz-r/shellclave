@@ -182,7 +182,8 @@ static bool umask_kind(sg_effect_kind_t kind) {
 static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
-         kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE;
+         kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE ||
+         kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE;
 }
 
 static bool operand_file_binding_kind(sg_effect_kind_t kind) {
@@ -1575,6 +1576,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
+  if (c->kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !model->no_file.length && c->output_descriptor <= 2u;
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
       c->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE)
     return c->owner_policy && !model->no_file.length && !c->path &&
@@ -3139,6 +3143,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           SG_CAPTURE_LAUNCH_AUX | (step->rule.first.auxiliary_peer_descriptor
                                        ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                        : SG_CAPTURE_LAUNCH_STDIN);
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
+      plan->launch_captures |= step->rule.first.output_descriptor
+                                   ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
+                                   : SG_CAPTURE_LAUNCH_STDIN;
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
@@ -5043,6 +5051,20 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                ? file_tree_membership(cwd.data, cwd.length, false,
                                       projected.path, projected.length, false)
                : FACT_UNKNOWN;
+  } else if (c->kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE) {
+    path = FACT_UNKNOWN;
+    if (projected.length != FILE_KEY_UNKNOWN && !projected.parent &&
+        valid_path_components(projected.path, projected.length, true)) {
+      sg_effect_clause_t tree = {
+          .kind = c->output_descriptor ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
+                                       : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+          .path = projected.path,
+          .path_length = projected.length,
+          .output_descriptor = c->output_descriptor,
+      };
+      path = launch_binding_tree_test(g, &node->cmd, &tree, false,
+                                      subjects->document_keys);
+    }
   } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
     uint16_t docs =
         launch_binding_documents(common_launch_input_document(&node->cmd),

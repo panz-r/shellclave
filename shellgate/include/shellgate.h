@@ -1252,6 +1252,13 @@ typedef enum {
    * capability cannot prove a conflict or separation from another
    * possibly selected slot. Retained graphs need launch-fd capture. */
   SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT,
+  /* REQUIRE or DENY_IF: a surviving stdio pathname must be inside the
+   * canonical lexical workspace supplied by a policy-declared operand.
+   * Select stdin (0), stdout (1) or stderr (2) with output_descriptor.
+   * The original open owns the binding's CWD; the invocation owns the
+   * declared operand's CWD. A known non-file binding is not in the tree.
+   * Retained graphs need the corresponding standard descriptor capture. */
+  SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
   /* The same exact-path prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value
@@ -1452,7 +1459,8 @@ typedef struct {
     uint32_t file_predicate_flag;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
-    /* fd 1 or 2 for output and stdin/output descriptor predicates. */
+    /* fd 1 or 2 for output predicates; STDIO_FILE_IN_OPERAND_TREE
+     * also accepts 0 for stdin. */
     uint16_t output_descriptor;
     /* AUX_FD_* only. Zero selects every open; otherwise use a bit
      * union of 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,TRUNCATE,READ_WRITE}.
