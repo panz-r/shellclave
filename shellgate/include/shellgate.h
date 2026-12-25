@@ -511,8 +511,9 @@ typedef enum {
   /* Like ARG_NO_PROTECTED_PARAMETER, over a nonempty logical argv suffix.
    * Any proved reference violates the requirement; an unknown word does
    * not hide another word's proof. Erased words contribute no fields.
-   * With the diagnostic pipe join, the shape declares the whole suffix
-   * relevant to diagnostics. The same bounded scalar copy proof applies. */
+   * With a pipe owner join, the shape declares the suffix relevant to
+   * that route. STDIN_PIPE_FROM selects a receiver by its declared producer
+   * and descriptor lane. The same bounded scalar copy proof applies. */
   SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER,
   /* Like EXECUTABLE_REQUEST_IN_TREE, also accept an explicit relative
    * pathname (which must contain '/') against a proved absolute invocation

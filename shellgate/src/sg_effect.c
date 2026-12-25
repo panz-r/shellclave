@@ -1313,6 +1313,15 @@ static bool environment_pipe_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
 }
 
+/* A receiver scope selects which producer descriptor feeds fd 0.
+ * A producer scope names the descriptor lane directly. */
+static SHELL_NONNULL(1) unsigned policy_pipe_output_lane(
+    const sg_effect_clause_t *scope) {
+  return scope->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+             ? scope->pipe_producer_descriptor == 2
+             : scope->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+}
+
 static bool environment_pipe_subject_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_ABSENT || env_literal_kind(kind) ||
          effective_env_profile_kind(kind) || env_workspace_kind(kind);
@@ -1333,7 +1342,7 @@ static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
          (rule->action == SG_EFFECT_REQUIRE ||
           rule->action == SG_EFFECT_DENY_IF) &&
-         (direct_pipe_output_kind(rule->second.kind) ||
+         (environment_pipe_kind(rule->second.kind) ||
           stderr_nonpipe_kind(rule->second.kind)) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
@@ -1684,7 +1693,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       (stdin_requirement_kind(r->second.kind) &&
        !(r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM &&
-         environment_pipe_subject_kind(r->first.kind))) ||
+         (environment_pipe_subject_kind(r->first.kind) ||
+          scoped_origin_rule(r)))) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
@@ -1694,7 +1704,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (scoped_origin_rule(r))
-    return !r->second.owner_policy &&
+    return (r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+                ? r->second.owner_policy == r->first.owner_policy
+                : !r->second.owner_policy) &&
            (stderr_nonpipe_kind(r->second.kind) || r->second.peer_policy) &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
@@ -6832,8 +6844,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
   const shell_dep_graph_t *graph = ctx->graph;
   pipe_endpoint_prepare(graph, pipes);
   bool reverse = scope->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
-  uint8_t lane = reverse ? scope->pipe_producer_descriptor == 2
-                         : scope->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+  uint8_t lane = (uint8_t)policy_pipe_output_lane(scope);
   uint16_t count = pipes->streams.count[lane];
   if (count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -7322,8 +7333,8 @@ static SHELL_NONNULL(3, 4) bool pipe_visit(uint32_t edge_id,
   return true;
 }
 
-/* Observed routes select a producer and a peer command or stderr sink.
- * A scope with no matching retained route does not select a producer. They do
+/* Observed routes select a producer or consumer and a peer command or
+ * stderr sink. No matching retained route means no selected subject. They do
  * not prove launch or byte emission. The producer contract comes only from the
  * declared operand shape. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
@@ -7333,8 +7344,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     uint32_t *visits, sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *sink = &step->rule.second;
   bool nonpipe = stderr_nonpipe_kind(sink->kind);
+  bool reverse = sink->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
   unsigned kind = nonpipe ? sink->kind == SG_EFFECT_STDERR_INHERITED_ROUTE
-                          : sink->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+                          : policy_pipe_output_lane(sink);
   if (nonpipe)
     diagnostic_output_prepare(graph, pipes, kind);
   else
@@ -7361,19 +7373,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
           shell_flow_command_invocation_status(reachable, (uint8_t)edge->to) ==
               SHELL_FLOW_INVOCATION_UNREACHED)))
       continue;
+    uint8_t owner = (uint8_t)(reverse ? edge->to : edge->from);
+    uint8_t other = (uint8_t)(reverse ? edge->from : edge->to);
     sg_error_t error = SG_OK;
     fact_truth_t peer =
         nonpipe ? (kind ? FACT_YES
                         : path_test(graph, &graph->nodes[edge->to].doc, sink))
-                : memoized_command_test(subjects, &graph->nodes[edge->to],
+                : memoized_command_test(subjects, &graph->nodes[other],
                                         sink->peer_policy, &error);
     if (error != SG_OK)
       return error;
     if (peer == FACT_NO)
       continue;
-    fact_truth_t violation = memoized_argv_property(
-        origin, &step->rule.first, &graph->nodes[edge->from], edge->from,
-        &storage, &error, subjects);
+    fact_truth_t violation =
+        memoized_argv_property(origin, &step->rule.first, &graph->nodes[owner],
+                               owner, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
     if (peer < violation)
@@ -7381,8 +7395,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     if (violation == FACT_YES &&
         (graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
       violation = FACT_UNKNOWN;
-    consider(best, rank, step, violation, id, UINT32_MAX, edge->from,
-             nonpipe ? UINT32_MAX : edge->to);
+    consider(best, rank, step, violation, id, UINT32_MAX, owner,
+             nonpipe ? UINT32_MAX : other);
     if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -12577,8 +12591,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
             step->rule.second.kind == SG_EFFECT_STDERR_INHERITED_ROUTE);
       } else {
         pipe_endpoint_prepare(graph, &pipes);
-        unsigned lane =
-            step->rule.second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+        unsigned lane = policy_pipe_output_lane(&step->rule.second);
         has_route = pipes.streams.count[lane] != 0;
       }
       if (!has_route)

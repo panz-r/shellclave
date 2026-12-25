@@ -23257,6 +23257,42 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   launch.second.owner_policy = sink;
   CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t receiver = tail;
+  receiver.id = 60240;
+  receiver.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
+      .owner_policy = producer,
+      .peer_policy = sink,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &receiver, 1) == SG_OK);
+  check_source_fields(gate,
+                      "record_diagnostics | diagnose_fixture --message literal "
+                      "\"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 60240);
+  CHECK(result.effect.first_edge < graph.edge_count);
+  check_source_fields(
+      gate,
+      "inspect_diagnostics | diagnose_fixture --message \"$PRIVATE_LABEL\"",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "record_diagnostics | diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" <file",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "record_diagnostics | diagnose_fixture --message \"$OTHER_LABEL\"",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 60240);
+  receiver.second.pipe_producer_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &receiver, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "record_diagnostics | diagnose_fixture --message \"$PRIVATE_LABEL\"",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "record_diagnostics |& diagnose_fixture --message \"$PRIVATE_LABEL\"",
+      buffer, bytes, SG_EFFECT_MATCH, 60240);
+  receiver.second.owner_policy = sink;
+  CHECK(sg_gate_set_effect_rules(gate, &receiver, 1) == SG_ERR_INVALID);
   sg_effect_rule_t inherited = file;
   inherited.id = 4916;
   inherited.second =
