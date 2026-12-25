@@ -16108,6 +16108,21 @@ static void test_mixed_option_setting_precedence(void) {
   check(gate, "PROFILE=modern transport_fixture -p", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60128);
   check(gate, "PROFILE=modern transport_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  model.window_short_option_clusters = true;
+  model.window_value_options = (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport_fixture -xplegacy -xp modern", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport_fixture -xpstrict -xp legacy", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "PROFILE=modern transport_fixture -xp", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "transport_fixture -xpstrict -xL -plegacy", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport_fixture -xpstrict -xLp -plegacy", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
+  model.window_short_option_clusters = false;
+  model.window_value_options = (sg_effect_operand_bytes_t){0};
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-pp");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile");

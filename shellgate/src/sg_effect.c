@@ -1564,7 +1564,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
   bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
                               c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
-  if ((model->window_short_option_clusters ||
+  if (((model->window_short_option_clusters && !named_setting_window) ||
        (model->setting_stop_at_operand && !named_setting_window &&
         !direct_marker_window && !helper_last_setting_kind(c->kind)))) {
     sg_effect_operand_bytes_t marker;
@@ -1590,6 +1590,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   }
   if (named_setting_window || direct_marker_window) {
     sg_effect_operand_bytes_t values = model->window_value_options;
+    if (model->window_short_option_clusters) {
+      sg_effect_operand_bytes_t stop = model->setting_stop_marker;
+      if (model->setting_marker_values.length ||
+          model->setting_fallback_markers.length ||
+          (stop.length &&
+           (!stop.data || stop.length < 2u || memcmp(stop.data, "--", 2))))
+        return false;
+    }
     if (!valid_window_value_options(values, model->setting_option) ||
         !valid_window_value_options(values, model->setting_short_alias) ||
         !valid_window_value_options(values, model->setting_stop_marker))
@@ -7458,6 +7466,11 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                   : (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   bool stop_at_operand = clause->operand_model->setting_stop_at_operand;
+  bool clusters = clause->operand_model->window_short_option_clusters;
+  uint64_t short_values[4] = {0};
+  if (clusters)
+    window_short_value_options(&extra, short_values, short_option,
+                               (sg_effect_operand_bytes_t){0});
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_evidence_t last = absent_marker ? SETTING_MATCH : SETTING_ABSENT;
@@ -7485,6 +7498,23 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     if (!expect_value && window_takes_value(&extra, &field)) {
       skip_value = true;
       continue;
+    }
+    if (clusters && !expect_value) {
+      size_t offset = window_short_cluster_value_offset(short_values, &field);
+      if (offset) {
+        bool selected =
+            short_option.length &&
+            field.payload[offset - 1u] == (unsigned char)short_option.data[1];
+        if (!selected)
+          skip_value = offset == field.payload_length;
+        else if (offset == field.payload_length)
+          expect_value = true;
+        else {
+          last_value = field.payload + offset;
+          last_length = field.payload_length - offset;
+        }
+        continue;
+      }
     }
     if (!expect_value && window_takes_value(&reset, &field)) {
       last_value = NULL;

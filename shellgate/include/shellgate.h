@@ -1523,12 +1523,15 @@ typedef struct {
    * field. Attached values and other spellings remain the shape policy's
    * responsibility. A consumed field never establishes the delimiter. */
   sg_effect_operand_bytes_t window_value_options;
-  /* Optional short-option clusters in a direct or wrapper argument window.
+  /* Optional short-option clusters in direct marked windows or named
+   * settings, and in a marked wrapper window.
    * In -abc, the first declared value-taking short option owns the rest of
    * the field, or consumes the next field when last. Declare those short
    * options in window_value_options or the existing short alias. The shape
    * policy still admits the whole argv; no external grammar is inferred.
-   * The independent marker must begin with "--". */
+   * The independent marker must begin with "--". Named settings select
+   * their short option or alias inside the cluster; setting_marker_values
+   * and setting_fallback_markers are not supported with clusters. */
   bool window_short_option_clusters;
   /* Separate delimiter and value-taking option list inside the admitted
    * helper argv for HELPER_FILE_IN_TREE and HELPER_FILE_TAIL_IN_TREE.
