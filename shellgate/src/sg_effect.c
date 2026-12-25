@@ -8456,8 +8456,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
 }
 
 typedef struct {
-  shell_dep_pipe_streams_t streams, auxiliary;
-  const sg_effect_clause_t *auxiliary_sink; /* Last cached receiver, or NULL. */
+  shell_dep_pipe_streams_t streams;
+  shell_dep_pipe_receivers_t auxiliary;
+  bool auxiliary_ready;
   uint16_t mate[SHELL_DEP_MAX_EDGES];
   uint16_t direct_stdin[SHELL_DEP_MAX_NODES];
   uint64_t nonpipe_outputs[NONPIPE_OUTPUT_COUNT]
@@ -8485,30 +8486,17 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
   }
 }
 
-/* Select the same direct edge census, with a bounded current auxiliary
- * view. Ordinary pipe policies keep their independent warm stdin view. */
-static SHELL_NONNULL(1, 2, 3) const shell_dep_pipe_streams_t
-    *origin_stream_prepare(const shell_dep_graph_t *graph,
-                           pipe_endpoint_index_t *index,
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    origin_auxiliary_begin(const shell_dep_graph_t *graph,
+                           pipe_endpoint_index_t *pipes,
                            const sg_effect_clause_t *sink) {
-  if (!auxiliary_pipe_scope_kind(sink->kind)) {
-    pipe_endpoint_prepare(graph, index);
-    return &index->streams;
+  if (!pipes->auxiliary_ready) {
+    shell_dep_pipe_receivers_build(graph, &pipes->auxiliary);
+    pipes->auxiliary_ready = true;
   }
-  uint32_t target = sink->pipe_receiver_descriptor;
-  if (!index->auxiliary_sink ||
-      index->auxiliary_sink->pipe_receiver_descriptor != target) {
-    shell_dep_pipe_streams_build_to_fd(graph, target, &index->auxiliary);
-    index->auxiliary_sink = sink;
-  }
-  return &index->auxiliary;
-}
-
-static SHELL_NONNULL(1) unsigned origin_pipe_output_lane(
-    const sg_effect_clause_t *sink) {
-  return auxiliary_pipe_scope_kind(sink->kind)
-             ? sink->pipe_producer_descriptor == 2u
-             : policy_pipe_output_lane(sink);
+  return shell_dep_pipe_receivers_begin(
+      &pipes->auxiliary, sink->pipe_receiver_descriptor,
+      sink->pipe_producer_descriptor == 2u ? 2u : 1u);
 }
 
 /* Scan each retained non-pipe standard output route once. Lanes
@@ -10436,22 +10424,33 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
   const sg_effect_clause_t *sink = &step->rule.second;
   bool nonpipe = nonpipe_output_kind(sink->kind);
   bool reverse = receiving_pipe_scope_kind(sink->kind);
-  unsigned kind =
-      nonpipe ? nonpipe_output_lane(sink->kind) : origin_pipe_output_lane(sink);
-  const shell_dep_pipe_streams_t *streams = NULL;
-  if (nonpipe)
-    diagnostic_output_prepare(graph, pipes, kind);
-  else
-    streams = origin_stream_prepare(graph, pipes, sink);
+  bool auxiliary = auxiliary_pipe_scope_kind(sink->kind);
+  unsigned kind = nonpipe     ? nonpipe_output_lane(sink->kind)
+                  : auxiliary ? sink->pipe_producer_descriptor == 2u
+                              : policy_pipe_output_lane(sink);
   uint32_t next = 0;
   uint16_t cursor = 0;
+  if (nonpipe) {
+    diagnostic_output_prepare(graph, pipes, kind);
+  } else if (auxiliary) {
+    cursor = origin_auxiliary_begin(graph, pipes, sink);
+  } else {
+    pipe_endpoint_prepare(graph, pipes);
+  }
   operand_storage_t storage;
   while (next < graph->edge_count) {
-    uint32_t id = nonpipe ? diagnostic_output_next(pipes->nonpipe_outputs[kind],
-                                                   next, graph->edge_count)
-                  : cursor < streams->count[kind]
-                      ? shell_dep_pipe_stream_edge(streams, kind, cursor++)
-                      : graph->edge_count;
+    uint32_t id;
+    if (nonpipe)
+      id = diagnostic_output_next(pipes->nonpipe_outputs[kind], next,
+                                  graph->edge_count);
+    else if (auxiliary)
+      id = shell_dep_pipe_receivers_next(graph, &pipes->auxiliary,
+                                         sink->pipe_receiver_descriptor,
+                                         kind + 1u, &cursor);
+    else
+      id = cursor < pipes->streams.count[kind]
+               ? shell_dep_pipe_stream_edge(&pipes->streams, kind, cursor++)
+               : graph->edge_count;
     if (!pipe_visit(id, graph->edge_count, &next, visits))
       return SG_ERR_TRUNC;
     if (id == graph->edge_count)
@@ -17678,7 +17677,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   pipes.mates_ready = false;
   pipes.direct_stdin_source_fd = 0;
   pipes.nonpipe_outputs_ready = false;
-  pipes.auxiliary_sink = NULL;
+  pipes.auxiliary_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
   open_route_index_t open_attempts;
@@ -17714,11 +17713,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       if (nonpipe_output_kind(step->rule.second.kind)) {
         has_route = diagnostic_output_prepare(
             graph, &pipes, nonpipe_output_lane(step->rule.second.kind));
+      } else if (auxiliary_pipe_scope_kind(step->rule.second.kind)) {
+        const sg_effect_clause_t *sink = &step->rule.second;
+        uint16_t cursor = origin_auxiliary_begin(graph, &pipes, sink);
+        has_route = shell_dep_pipe_receivers_next(
+                        graph, &pipes.auxiliary, sink->pipe_receiver_descriptor,
+                        sink->pipe_producer_descriptor == 2u ? 2u : 1u,
+                        &cursor) < graph->edge_count;
       } else {
-        const shell_dep_pipe_streams_t *streams =
-            origin_stream_prepare(graph, &pipes, &step->rule.second);
-        unsigned lane = origin_pipe_output_lane(&step->rule.second);
-        has_route = streams->count[lane] != 0;
+        pipe_endpoint_prepare(graph, &pipes);
+        unsigned lane = policy_pipe_output_lane(&step->rule.second);
+        has_route = pipes.streams.count[lane] != 0;
       }
       if (!has_route)
         queries &= ~SG_FLOW_SCOPED_ORIGIN;
