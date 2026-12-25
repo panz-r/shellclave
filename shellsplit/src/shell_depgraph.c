@@ -12264,13 +12264,73 @@ typedef struct {
   bool invalid, opaque, action_exec, seen_exec;
 } dep_umask_symbolic_t;
 
+static SHELL_NONNULL(1) unsigned dep_umask_selector(
+    const dep_umask_bit_transfer_t *transfer, unsigned bit) {
+  return (transfer->set & bit)         ? SHELL_UMASK_FORCE_SET
+         : (transfer->clear & bit)     ? SHELL_UMASK_FORCE_CLEAR
+         : (transfer->copies[0] & bit) ? SHELL_UMASK_FROM_OTHER
+         : (transfer->copies[1] & bit) ? SHELL_UMASK_FROM_GROUP
+         : (transfer->copies[2] & bit) ? SHELL_UMASK_FROM_USER
+                                       : SHELL_UMASK_KEEP;
+}
+
+static SHELL_NONNULL(1) void dep_umask_set_selector(
+    dep_umask_bit_transfer_t *transfer, unsigned bit, unsigned selector) {
+  transfer->set &= ~bit;
+  transfer->clear &= ~bit;
+  for (unsigned j = 0; j < 3; ++j)
+    transfer->copies[j] &= ~bit;
+  if (selector == SHELL_UMASK_FORCE_SET)
+    transfer->set |= bit;
+  else if (selector == SHELL_UMASK_FORCE_CLEAR)
+    transfer->clear |= bit;
+  else if (selector != SHELL_UMASK_KEEP)
+    transfer->copies[selector - SHELL_UMASK_FROM_OTHER] |= bit;
+}
+
+/* Bash copies the initial class, while +/- combines it with the result
+ * so far. Admit only Boolean identities representable by one selector;
+ * unrelated pairs and complemented sources stay opaque. */
+static SHELL_NONNULL(1, 2) bool dep_umask_combine_copy(
+    const dep_umask_symbolic_t *mode, dep_umask_bit_transfer_t *transfer,
+    unsigned selected) {
+  bool add = mode->op == '+';
+  for (unsigned i = 0; i < SHELL_UMASK_BIT_COUNT; ++i) {
+    unsigned bit = 1u << i;
+    if (!(mode->who & bit))
+      continue;
+    unsigned src = mode->copy;
+    if (i / SHELL_UMASK_PERMISSION_BITS == src - SHELL_UMASK_FROM_OTHER)
+      src = SHELL_UMASK_KEEP;
+    unsigned old = dep_umask_selector(transfer, bit);
+    unsigned result;
+    if (add) {
+      if ((selected & bit) || old == SHELL_UMASK_FORCE_CLEAR)
+        result = SHELL_UMASK_FORCE_CLEAR;
+      else if (old == SHELL_UMASK_FORCE_SET || old == src)
+        result = src;
+      else
+        return false;
+    } else {
+      if ((selected & bit) || old == SHELL_UMASK_FORCE_SET || old == src)
+        result = SHELL_UMASK_FORCE_SET;
+      else
+        return false;
+    }
+    dep_umask_set_selector(transfer, bit, result);
+  }
+  return true;
+}
+
 /* Work in mask bits, the complement of the displayed permissions. Each
  * action either changes a bit to a constant or passes it through. Later
  * actions replace earlier constants for the bits they touch. */
-static SHELL_NONNULL(1, 2) void dep_umask_finish_action(
+static SHELL_NONNULL(1, 2) bool dep_umask_finish_action(
     const dep_umask_symbolic_t *mode, dep_umask_bit_transfer_t *transfer,
     unsigned perm) {
   unsigned selected = perm & mode->who;
+  if (mode->copy && mode->op != '=')
+    return dep_umask_combine_copy(mode, transfer, selected);
   unsigned clear = mode->op == '-' ? 0 : selected;
   unsigned set = mode->op == '+' ? 0 : selected;
   if (mode->op == '=')
@@ -12288,6 +12348,7 @@ static SHELL_NONNULL(1, 2) void dep_umask_finish_action(
     transfer->copies[i] |=
         (mode->who & ~selected) & ~(7u << (i * SHELL_UMASK_PERMISSION_BITS));
   }
+  return true;
 }
 
 static SHELL_NONNULL(1) void dep_umask_action_boundary(
@@ -12298,11 +12359,12 @@ static SHELL_NONNULL(1) void dep_umask_action_boundary(
     mode->executable = mode->plain;
     mode->seen_exec = true;
   }
-  dep_umask_finish_action(mode, &mode->plain, mode->perm);
-  if (mode->seen_exec)
-    dep_umask_finish_action(
-        mode, &mode->executable,
-        mode->perm | (mode->action_exec ? SHELL_UMASK_EXEC_BITS : 0u));
+  mode->opaque =
+      !dep_umask_finish_action(mode, &mode->plain, mode->perm) ||
+      (mode->seen_exec &&
+       !dep_umask_finish_action(
+           mode, &mode->executable,
+           mode->perm | (mode->action_exec ? SHELL_UMASK_EXEC_BITS : 0u)));
 }
 
 static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
@@ -12371,8 +12433,7 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case 'u':
     /* Every copy replaces the action's accumulated permissions with
      * those from the original mask. Later literal letters OR into it.
-     * Combining copied bits with the current mask for +/- is still opaque. */
-    mode->opaque |= mode->op != '=';
+     * The action boundary handles assignment or combination. */
     mode->perm = 0;
     mode->action_exec = false;
     mode->copy = byte == 'o'   ? SHELL_UMASK_FROM_OTHER
@@ -12441,16 +12502,6 @@ static SHELL_NONNULL(2) bool dep_umask_option_byte(unsigned char byte,
 static inline uint32_t dep_umask_transfer(unsigned set, unsigned clear) {
   return SHELL_DEP_UMASK_TRANSFER | (clear << SHELL_DEP_UMASK_CLEAR_SHIFT) |
          set;
-}
-
-static SHELL_NONNULL(1) unsigned dep_umask_selector(
-    const dep_umask_bit_transfer_t *transfer, unsigned bit) {
-  return (transfer->set & bit)         ? SHELL_UMASK_FORCE_SET
-         : (transfer->clear & bit)     ? SHELL_UMASK_FORCE_CLEAR
-         : (transfer->copies[0] & bit) ? SHELL_UMASK_FROM_OTHER
-         : (transfer->copies[1] & bit) ? SHELL_UMASK_FROM_GROUP
-         : (transfer->copies[2] & bit) ? SHELL_UMASK_FROM_USER
-                                       : SHELL_UMASK_KEEP;
 }
 
 static SHELL_NONNULL(1) uint32_t
