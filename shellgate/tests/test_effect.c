@@ -25609,6 +25609,102 @@ test_protected_helper_argument_requires_same_field_data_placement(void) {
   st_policy_free(helper);
 }
 
+static void
+test_literal_code_policy_allows_the_same_field_as_marked_data(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("interpret_fixture * * * * *");
+  st_policy_t *wrapper = command_policy("delegate_fixture * * * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t source = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .argument = 3,
+  };
+  const sg_effect_operand_model_t window = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62207,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .operand_model = &source},
+      .second = {.kind = SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
+                 .owner_policy = owner,
+                 .operand_model = &window,
+                 .argument_marker = "--",
+                 .argument_marker_length = 2,
+                 .marked_field_argument = 3},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; "
+      "interpret_fixture --label -- \"$fragment\" -- sample; done",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 62207);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; "
+      "interpret_fixture -- safe \"$fragment\" --label sample; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "interpret_fixture --label -- literal -- sample",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_operand_model_t helper_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t helper_window = helper_model;
+  helper_window.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--data");
+  helper_window.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
+      .owner_policy = wrapper,
+      .peer_policy = owner,
+      .operand_model = &helper_model,
+      .helper_value_argument = 3,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL,
+      .owner_policy = wrapper,
+      .peer_policy = owner,
+      .operand_model = &helper_window,
+      .helper_value_argument = 1,
+      .helper_marked_field_argument = 3,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; delegate_fixture -- "
+      "interpret_fixture --label --data \"$fragment\" --data sample; done",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 62207);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; delegate_fixture -- "
+      "interpret_fixture --data safe \"$fragment\" --label sample; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(wrapper);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -32288,6 +32384,7 @@ int main(void) {
   test_diagnostic_provenance_on_declared_descriptor_path();
   test_protected_argument_requires_same_field_data_placement();
   test_protected_helper_argument_requires_same_field_data_placement();
+  test_literal_code_policy_allows_the_same_field_as_marked_data();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();

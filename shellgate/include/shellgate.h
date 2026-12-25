@@ -1126,7 +1126,9 @@ typedef enum {
    * guarded data placement for that same fixed logical field. Both clauses
    * use the same owner and exact invocation shape. In that composition an
    * origin violation is actionable only outside the declared data window,
-   * not when the field's post-marker membership is proved. */
+   * not when the field's post-marker membership is proved. REQUIRE can
+   * also use ARG_SOURCE_LITERAL, to require literal source for a code field
+   * while keeping the admitted post-marker occurrence available as data. */
   SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
 
   /* REQUIRE or DENY_IF: every requested pathname in a declared nonempty
@@ -1344,7 +1346,8 @@ typedef enum {
   /* JOIN_OWNER additionally supports HELPER_NO_PROTECTED_PARAMETER
    * on that same fixed helper-relative field. The owner, outer helper
    * selector, helper policy and wrapper shape must agree. In the combined
-   * rule, proved data placement clears the provenance restriction. */
+   * rule, proved data placement clears the provenance restriction. REQUIRE
+   * can use HELPER_ARG_SOURCE_LITERAL in the same way. */
   SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL,
   /* Inherited raw scheduling-priority limit selected by Bash ulimit -e.
    * This compares a resource-limit value, not actual niceness, CPU time,
