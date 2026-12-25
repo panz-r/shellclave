@@ -7024,6 +7024,38 @@ static SHELL_NONNULL(1, 4) sg_effect_operand_bytes_t
   return (sg_effect_operand_bytes_t){storage->data, n};
 }
 
+/* The selected source spelling and its caller-certified contribution
+ * are independent of where those fields land in the final argv. */
+static SHELL_NONNULL(1, 2) size_t
+    source_field_word(const shell_dep_cmd_t *cmd,
+                      const sg_effect_operand_model_t *model) {
+  size_t token = operand_slot_for_width(model, cmd->token_count);
+  return token && token < cmd->token_count &&
+                 (!model->source_spelling.length ||
+                  same_operand_word(cmd->tokens[token], cmd->token_lens[token],
+                                    model->source_spelling))
+             ? token
+             : 0;
+}
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    source_word_field_count(const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause, size_t token,
+                            operand_storage_t *storage,
+                            const shell_dep_word_value_t *value) {
+  size_t count = shell_command_certified_field_count(value);
+  if (count < clause->minimum_fields || count > clause->maximum_fields)
+    return FACT_NO;
+  sg_effect_operand_bytes_t fallback = clause->operand_model->literal_fallback;
+  if (count == 1u && fallback.length) {
+    sg_effect_operand_bytes_t field =
+        source_single_field(cmd, (uint32_t)token, value, storage);
+    if (!field.data || equal_operand_bytes(field, fallback))
+      return FACT_UNKNOWN;
+  }
+  return FACT_YES;
+}
+
 static fact_truth_t
 source_fields_requirement(const shell_dep_node_t *node,
                           const sg_effect_clause_t *clause,
@@ -7039,14 +7071,8 @@ source_fields_requirement(const shell_dep_node_t *node,
     return scope == FACT_NO ? FACT_NO : FACT_UNKNOWN;
 
   bool tail = clause->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
-  size_t token = tail ? model->argument
-                      : operand_slot_for_width(model, node->cmd.token_count);
-  if (!token || token > node->cmd.token_count ||
-      (!tail && (token == node->cmd.token_count ||
-                 (model->source_spelling.length &&
-                  !same_operand_word(node->cmd.tokens[token],
-                                     node->cmd.token_lens[token],
-                                     model->source_spelling)))))
+  size_t token = tail ? model->argument : source_field_word(&node->cmd, model);
+  if (!token || token > node->cmd.token_count)
     return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
                                          FACT_UNKNOWN, error, subjects);
 
@@ -7096,16 +7122,7 @@ source_fields_requirement(const shell_dep_node_t *node,
   } else {
     const shell_dep_word_value_t *value = shell_command_argument_value(
         node, subjects->arguments, (uint32_t)token);
-    size_t count = shell_command_certified_field_count(value);
-    proved = count >= clause->minimum_fields && count <= clause->maximum_fields
-                 ? FACT_YES
-                 : FACT_NO;
-    if (proved == FACT_YES && count == 1 && model->literal_fallback.length) {
-      sg_effect_operand_bytes_t field =
-          source_single_field(&node->cmd, (uint32_t)token, value, storage);
-      if (!field.data || equal_operand_bytes(field, model->literal_fallback))
-        proved = FACT_UNKNOWN;
-    }
+    proved = source_word_field_count(&node->cmd, clause, token, storage, value);
   }
   return operand_requirement_violation(node, clause, certified, proved, error,
                                        subjects);
