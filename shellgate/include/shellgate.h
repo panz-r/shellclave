@@ -1841,6 +1841,12 @@ typedef enum {
    * Neither the overlap nor its absence proves concurrent execution. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS,
 
+  /* Proof-only companion to REQUIRE_DISJOINT_COMMAND_ROUTES. A
+   * represented walk must visit both exactly matched command classes,
+   * in either order. Unproved selectors and unsupported flow do not
+   * certify a shared route. This is a CFG walk, not a runtime prediction. */
+  SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

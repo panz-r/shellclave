@@ -1435,6 +1435,11 @@ static bool operand_root_relation(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
 }
 
+static bool command_route_exclusion(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES ||
+         action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+}
+
 static bool key_operand_relation(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS ||
          action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
@@ -1796,7 +1801,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->first.path)) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
-  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES)
+  if (command_route_exclusion(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && valid_clause(&r->second);
@@ -2223,6 +2228,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
                                                  : SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
   case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
+  case SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE:
   case SG_EFFECT_REQUIRE_FRESH_KEY:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
@@ -13003,7 +13009,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                           uint8_t (*labels)[SHELL_FLOW_MAX_POINTS],
                           route_exclusion_summary_t *summary) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
-  bool by_command = rule->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES;
+  bool by_command = command_route_exclusion(rule->action);
+  bool proof_only = rule->action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   summary->first[0] = summary->first[1] = SHELL_FLOW_NO_OWNER;
@@ -13021,7 +13028,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
          * possible member and uses the existing singleton cut fast path. */
         uint8_t key =
             by_command ? route_occurrence(graph, owner, role[r], &storage,
-                                          &error, subjects) != FACT_NO
+                                          &error, subjects) >=
+                             (proof_only ? FACT_YES : FACT_UNKNOWN)
             : role[r]->kind == SG_EFFECT_COMMAND_FILE_OPERAND
                 ? classified_operand_route_key(graph, owner, role[r], keys,
                                                &storage, &error, subjects, true,
@@ -13355,11 +13363,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     return batch_exclusion_witness(step, graph, flow, commands, reached,
                                    schedule, cache, visits, owner_out,
                                    subjects);
+  *owner_out = SHELL_FLOW_NO_OWNER;
+  if (!flow && step->rule.action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE)
+    return SG_OK;
   unsigned scan = flow ? flow->point_count : graph->node_count;
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += 2u * scan;
-  *owner_out = SHELL_FLOW_NO_OWNER;
   if (!flow && !(lexical_route_role(&step->rule.first) &&
                  lexical_route_role(&step->rule.second)))
     return unmodeled_key_exclusion(graph, &step->rule, subjects, owner_out);
@@ -13448,6 +13458,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     switch (step->rule.action) {
     case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
     case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
+    case SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE:
       error = shared_key_witness(step, graph, flow, commands, reached, schedule,
                                  &index->forward, visits, &witness, subjects);
       break;
@@ -13483,9 +13494,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     *memo = (keyed_route_memo_t){&step->rule, (uint16_t)(*visits - before),
                                  witness};
   }
-  if (witness != SHELL_FLOW_NO_OWNER)
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+  if (witness != SHELL_FLOW_NO_OWNER) {
+    fact_truth_t grade =
+        step->rule.action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE
+            ? FACT_YES
+            : FACT_UNKNOWN;
+    consider(best, rank, step, grade, UINT32_MAX, UINT32_MAX, witness,
              UINT32_MAX);
+  }
   return SG_OK;
 }
 

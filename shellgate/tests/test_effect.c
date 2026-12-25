@@ -7159,6 +7159,24 @@ static void test_shared_key_route(void) {
   check(gate, "publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "publish_job A; publish_job B", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 953);
+  classes.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+  classes.second.owner_policy = right;
+  CHECK(sg_gate_set_effect_rules(gate, &classes, 1) == SG_OK);
+  check(gate, "publish_job A; archive_job B", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        953);
+  check(gate, "archive_job B; publish_job A", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        953);
+  check(gate, "if probe; then publish_job A; else archive_job B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A; exit 0; archive_job B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A | archive_job B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job \"$subject\"; archive_job B", SG_EFFECT_NO_MATCH, 0,
+        0);
+  classes.second = classes.first;
+  CHECK(sg_gate_set_effect_rules(gate, &classes, 1) == SG_OK);
+  check(gate, "publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A; publish_job B", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        953);
   classes.join = SG_EFFECT_JOIN_SCOPE;
   CHECK(sg_gate_set_effect_rules(gate, &classes, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
