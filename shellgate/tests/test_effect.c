@@ -15168,6 +15168,11 @@ static void test_final_file_binding_requires_prior_verification(void) {
   add_command_pattern(commands, "transfer_fixture");
   add_command_pattern(commands, "invalidate_path *");
   add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  add_command_pattern(commands, "rewrite_fixture");
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *transfer = command_policy("transfer_fixture");
   st_policy_t *verify = command_policy("verify_path *");
@@ -15252,7 +15257,44 @@ static void test_final_file_binding_requires_prior_verification(void) {
   check_with_limits(
       gate, "verify_path private/a && transfer_fixture >private/a 2>private/b",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60148);
+  st_policy_t *rewrite = command_policy("rewrite_fixture");
+  const sg_effect_clause_t output_reset = {
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
+      .owner_policy = rewrite,
+      .output_descriptor = 2,
+  };
+  rule.first.output_descriptor = 0;
+  rule.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.invalidator = &output_reset;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a || exit 1; "
+                    "if probe; then exec 2>private/b || exit 1; "
+                    "else exec 2>private/c || exit 1; fi; "
+                    "rewrite_fixture; transfer_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a || exit 1; "
+                    "if probe; then exec 2>private/b || exit 1; "
+                    "else exec 2>private/a || exit 1; fi; "
+                    "rewrite_fixture; transfer_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec 2>private/c || exit 1; "
+                    "else exec 2>private/d || exit 1; fi; "
+                    "rewrite_fixture; transfer_fixture <private/a; "
+                    "transfer_fixture <private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec 2>private/c || exit 1; "
+                    "else exec 2>private/b || exit 1; fi; "
+                    "rewrite_fixture; transfer_fixture <private/a; "
+                    "transfer_fixture <private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
   sg_gate_free(gate);
+  st_policy_free(rewrite);
   st_policy_free(transfer);
   st_policy_free(verify);
   st_policy_free(invalidate);

@@ -12300,7 +12300,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (p == SHELL_FLOW_NO_POINT) {
     struct {
       uint16_t at;
-      uint8_t producer, other;
+      uint16_t other; /* Up to two possible keys of a surviving binding. */
+      uint8_t producer;
     } resets[SHELL_DEP_MAX_NODES];
     uint16_t count = 0;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
@@ -12313,11 +12314,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         uint16_t at = commands->invocation[j];
         uint8_t owner = flow->points[at].owner;
         uint8_t written = fresh ? producer[owner] : 0;
-        uint8_t changed =
-            invalidator
-                ? classified_route_key(graph, owner, invalidator, &keys,
-                                       &storage, &error, subjects, false)
-                : 0;
+        uint16_t changed = 0;
+        if (invalidator) {
+          if (route_binding_kind(invalidator->kind))
+            changed = possible_binding_keys(graph, owner, invalidator, &keys,
+                                            subjects, &error, false);
+          else {
+            uint8_t label =
+                classified_route_key(graph, owner, invalidator, &keys, &storage,
+                                     &error, subjects, false);
+            changed = label == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : label;
+          }
+        }
         if (error != SG_OK)
           return error;
         if (written || changed) {
@@ -12348,8 +12356,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
          */
         for (uint16_t j = 0; j < count; ++j) {
           uint64_t stale =
-              route_invalidated_bits(resets[j].producer, base, all) |
-              route_invalidated_bits(resets[j].other, base, all);
+              route_invalidated_bits(resets[j].producer, base, all);
+          uint16_t labels = resets[j].other;
+          stale |= labels == UINT16_MAX
+                       ? all
+                       : shell_flow_label_bit((uint8_t)labels, base) |
+                             shell_flow_label_bit((uint8_t)(labels >> 8), base);
           route_seed_after(flow, resets[j].at, seed, stale);
         }
         p = route_plane_witness(flow, reached, schedule, seed, observe, barrier,
