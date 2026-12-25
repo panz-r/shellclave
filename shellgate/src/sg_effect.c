@@ -1857,10 +1857,11 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
            protected_parameter_kind(origin) && !helper_origin_kind(origin)));
 }
 
-static bool origin_output_rule(const sg_effect_rule_t *rule) {
+static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
-          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES);
+          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
+          rule->second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
@@ -1995,7 +1996,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       pathname_budget_kind(r->second.kind) ||
       setup_limit_kind(r->second.kind) ||
-      (launch_output_file_kind(r->second.kind) && !origin_output_rule(r) &&
+      (launch_output_file_kind(r->second.kind) &&
+       !origin_binding_scope_rule(r) &&
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS ||
@@ -2328,6 +2330,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       (stdin_requirement_kind(r->second.kind) &&
+       !origin_binding_scope_rule(r) &&
        !(r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM &&
          (environment_pipe_subject_kind(r->first.kind) ||
           scoped_origin_rule(r)))) ||
@@ -2365,7 +2368,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     }
     return r->second.kind == SG_EFFECT_PERMISSION_TARGET;
   }
-  if (origin_output_rule(r))
+  if (origin_binding_scope_rule(r))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
@@ -7500,7 +7503,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       helper_root_target_kind(clause->kind))
     return SG_OK;
   bool destination = destination_kind(clause->kind);
-  bool origin_output = origin_output_rule(&step->rule);
+  bool origin_binding_scope = origin_binding_scope_rule(&step->rule);
   bool argv_property = argv_property_kind(clause->kind);
   bool launch_property = launch_requirement_kind(clause->kind);
   operand_storage_t storage;
@@ -7524,7 +7527,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t scope = FACT_YES;
-    if (origin_output) {
+    if (origin_binding_scope) {
       scope = property_test(graph, &step->rule.second, owner,
                             subjects->document_keys);
       if (scope == FACT_NO)

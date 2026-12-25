@@ -21535,6 +21535,58 @@ static void test_literal_origin_on_selected_input_pipe(void) {
   st_policy_free(others);
 }
 
+static void test_literal_origin_on_selected_input_file(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *interpreter = command_policy("interpret_fixture --code *");
+  st_policy_t *other = command_policy("other_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, interpreter, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, other, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = interpreter,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60349,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = interpreter,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                 .owner_policy = interpreter,
+                 .path = "/project/private",
+                 .path_length = sizeof("/project/private") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "interpret_fixture --code literal <private/input",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "interpret_fixture --code \"$script\" <private/input",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60349);
+  check_with_limits(
+      gate, "interpret_fixture --code \"$script\" <private/input <public",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "interpret_fixture --code \"$script\" <public; "
+                    "other_fixture <private/input",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "interpret_fixture --code \"$script\" "
+                    "3<private/input 0<&3 3<&-",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60349);
+  rule.second.owner_policy = other;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(interpreter);
+  st_policy_free(other);
+}
+
 static void test_expanded_code_literal_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29754,6 +29806,7 @@ int main(void) {
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();
+  test_literal_origin_on_selected_input_file();
   test_expanded_code_literal_origin();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();

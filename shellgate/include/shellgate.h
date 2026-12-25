@@ -364,9 +364,10 @@ typedef enum {
    * suffix requirement to an observed pipe or stderr sink. A
    * COMMAND_STDIN_PIPE_FROM second clause selects the same invocation
    * and a producer policy; the pipe does not establish argv provenance.
-   * COMMAND_OUTPUT_FILE_IN_TREE or COMMAND_OUTPUT_ROUTES on the same
-   * owner also scopes the requirement to a selected surviving binding.
-   * None of these selectors establishes that the command emitted data. */
+   * COMMAND_STDIN_FILE_IN_TREE, COMMAND_OUTPUT_FILE_IN_TREE, or
+   * COMMAND_OUTPUT_ROUTES on the same owner also scopes the requirement
+   * to a selected surviving binding. Request launch stdin or launch output
+   * capture for retained graphs. No command reads or emission are inferred. */
   SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
   /* Unary REQUIRE or DENY_IF with a declared invocation owner. Check the
    * inclusive inherited soft CPU range [minimum_soft_limit,
