@@ -17687,6 +17687,24 @@ static void test_distinct_path_targets_on_selected_completions(void) {
   check_with_limits(gate, ": >a >b; true", &capture, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 60239);
   check_with_limits(gate, ": >a >b; false", &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].action = SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
+  rules[0].first.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  rules[0].first.owner_policy = commands;
+  rules[0].first.operand_model = &batch;
+  rules[0].max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a b; discard_many -- c; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60239);
+  check(gate, "discard_many -- a b; discard_many -- ./a; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a b; discard_many -- ../c; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].budget_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, source, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60239);
+  rules[0].max_attempts = 4;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

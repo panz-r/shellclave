@@ -528,7 +528,8 @@ static bool total_command_budget_action(sg_effect_action_t action) {
 
 static bool proved_path_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
-         action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+         action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED ||
+         action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
 }
 
 static bool total_budget_action(sg_effect_action_t action) {
@@ -544,7 +545,8 @@ static bool attempt_budget_action(sg_effect_action_t action) {
 }
 
 static bool open_budget_action(sg_effect_action_t action) {
-  return attempt_budget_action(action) || distinct_target_cap(action);
+  return attempt_budget_action(action) || distinct_target_cap(action) ||
+         action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
 }
 
 static bool pathname_budget_kind(sg_effect_kind_t kind) {
@@ -1635,6 +1637,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (!r->max_attempts || r->max_attempts > cap)
       return false;
   }
+  if (r->action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED &&
+      (!r->max_attempts || r->max_attempts > 3u))
+    return false;
   if (r->distinct_invocation_paths &&
       (r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
        !(r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
@@ -11604,7 +11609,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   uint16_t edge = memo->stream.unproved;
   bool any = flow && memo->stream.count != 0;
   if (edge == UINT16_MAX && any) {
-    uint8_t cap = distinct_target_cap(step->rule.action);
+    uint8_t cap =
+        step->rule.action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED
+            ? (uint8_t)step->rule.max_attempts
+            : distinct_target_cap(step->rule.action);
     if (cap)
       edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
     else

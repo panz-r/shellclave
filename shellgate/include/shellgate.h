@@ -1962,6 +1962,12 @@ typedef enum {
    * as for the total proof action, setup must reach its owning invocation. */
   SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED,
 
+  /* Act when some modeled route includes more than max_attempts distinct
+   * proven lexical targets (cap 1 through 3). Uses the same selectors and
+   * completion scope as PATH_ATTEMPTS_PER_KEY_EXCEED, but repetitions of
+   * one key never spend the budget twice. */
+  SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -2037,7 +2043,8 @@ typedef struct {
   };
   /* BOUNDED_ATTEMPTS accepts 1 through SG_EFFECT_MAX_ATTEMPTS;
    * TOTAL_PATH_ATTEMPTS and TOTAL_COMMAND_ATTEMPTS accept 1 through
-   * SG_EFFECT_MAX_TOTAL_ATTEMPTS.
+   * SG_EFFECT_MAX_TOTAL_ATTEMPTS. Proof-only attempts use the corresponding
+   * limits; DENY_IF_DISTINCT_PATH_TARGETS_EXCEED accepts 1 through 3.
    * Ignored for other actions. */
   unsigned max_attempts;
   /* Only the two cleanup actions use this switch. Instead of cutting a
