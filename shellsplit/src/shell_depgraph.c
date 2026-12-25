@@ -13596,34 +13596,28 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return opaque;
   dep_ulimit_numeric_t amount = {0};
   const dep_token_t *value = words[mode + 1u];
+  bool from_soft = dep_token_static_equals(value, "soft");
+  bool from_hard = dep_token_static_equals(value, "hard");
+  bool unlimited = dep_token_static_equals(value, "unlimited");
+  if (!(from_soft || from_hard || unlimited) &&
+      (!shell_source_visit_static_argument(value->start, value->len,
+                                           dep_ulimit_numeric_byte, &amount) ||
+       !amount.numeric))
+    return opaque;
+  /* Setters which copy the current soft bound cannot change it. For
+   * recognized setrlimit resources, -H writes only the hard bound.
+   * Bash has legacy non-setrlimit paths for file size and descriptors;
+   * do not claim hard-only preservation for those alternatives. */
+  if (amount.invalid || from_soft ||
+      (hard && resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
+       resource != SHELL_FLOW_SOFT_LIMIT_NOFILE))
+    return (shell_dep_soft_limit_transfer_t){0};
   /* Bash may clamp a soft-only infinity request to the actual hard bound.
    * Only a joint change can certify infinity without that runtime fact. */
-  if (!soft && !hard && dep_token_static_equals(value, "unlimited")) {
-    result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
-    result.unlimited = true;
-    return result;
-  }
-  if (dep_token_static_equals(value, "hard") ||
-      dep_token_static_equals(value, "soft") ||
-      dep_token_static_equals(value, "unlimited")) {
-    /* Even an unknown limit applies to this resource alone when its
-     * complete literal argv cannot contain another resource selector. */
-    result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
-    return result;
-  }
-  if (!shell_source_visit_static_argument(value->start, value->len,
-                                          dep_ulimit_numeric_byte, &amount) ||
-      !amount.numeric)
-    return opaque;
-  /* A complete digit-leading amount cannot be another option. Bash
-   * rejects trailing non-digits before attempting this one transfer.
-   * Larger decimals may be accepted by Bash but exceed our encoding. */
-  if (amount.invalid)
-    return (shell_dep_soft_limit_transfer_t){0};
-  /* Hard-only changes and unrepresentable amounts cannot certify a
-   * finite soft bound for this resource. */
-  result.value = hard || amount.overflow ? SHELL_DEP_SOFT_LIMIT_UNKNOWN
-                                         : amount.amount + 1u;
+  result.unlimited = !soft && !hard && unlimited;
+  result.value = hard || unlimited || from_hard || amount.overflow
+                     ? SHELL_DEP_SOFT_LIMIT_UNKNOWN
+                     : amount.amount + 1u;
   return result;
 }
 

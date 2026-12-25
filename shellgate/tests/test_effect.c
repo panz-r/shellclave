@@ -9153,6 +9153,17 @@ static void test_inherited_cpu_soft_limit(void) {
   check(gate, "ulimit -S -t 7 && { ulimit -S -t hard -n hard || worker; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
 
+  check(gate, "ulimit -S -t 7 && { ulimit -S -t soft; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 && ulimit -t soft && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -S -t 7 && ulimit -H -t 19 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -S -t 12 && { ulimit -H -t unlimited; worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+  check(gate, "ulimit -S -t 7 && ulimit -H -t hard -n hard && worker",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
+
   sg_effect_rule_t limits[] = {rule, rule};
   limits[0].id = 4848;
   limits[0].first.maximum_cpu_seconds = 12;
@@ -9354,6 +9365,7 @@ static void test_inherited_process_soft_limit(void) {
       "ulimit -u 512 && worker",
       "command ulimit -S -u 512 && worker",
       "! ulimit -S -u 512 || worker",
+      "ulimit -S -u 512 && { ulimit -H -u 1024; worker; }",
       "ulimit -S -u 512 && { ulimit -H -u; worker; }",
       "ulimit -S -u 512 && { ulimit -S -u 1024 <fixture || worker; }",
       "if probe; then ulimit -S -u 256; else ulimit -S -u 512; fi && worker",
@@ -9368,7 +9380,6 @@ static void test_inherited_process_soft_limit(void) {
       "ulimit -S -u 512 <fixture || worker",
       "(ulimit -S -u 512); worker",
       "ulimit -S -u 512 | :; worker",
-      "ulimit -S -u 512 && { ulimit -H -u 1024; worker; }",
       "ulimit -S -u 512 && { ulimit -S -u unlimited; worker; }",
       "if probe; then ulimit -S -u 512; else ulimit -S -u 1024; fi && worker",
   };
