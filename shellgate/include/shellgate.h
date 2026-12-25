@@ -946,6 +946,11 @@ typedef enum {
    * Environment workspace rules can scope their subject to a represented
    * direct producer/receiver pipe using an owner join and peer policy. */
   SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
+  /* Every selected surviving auxiliary pathname capability must fit the
+   * complete effective root list. No selected file discharges the check.
+   * Select slots and original modes as for AUX_FD_FILES_IN_TREE. Retained
+   * graphs need both launch-fd and launch-environment capture. */
+  SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

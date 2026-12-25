@@ -14430,6 +14430,37 @@ static void test_auxiliary_file_tree_handoff(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60126);
   check_with_limits(gate, "worker_fixture 3<private/a", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST,
+      .owner_policy = commands,
+      .environment_name = "ROOTS",
+      .environment_name_length = sizeof("ROOTS") - 1u,
+      .relative_environment_root = true,
+  };
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "ROOTS=/project/work:./audit worker_fixture 3<work/a 4>audit/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "ROOTS=./work:./audit worker_fixture 3<work/a 4>outside/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  check_with_limits(gate, "worker_fixture 3<outside/a 3<&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=./work:./audit worker_fixture 3<work/../x",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60126);
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "ROOTS=./work:./audit worker_fixture 3<work/a 4>outside/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.auxiliary_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "ROOTS=./work:./audit worker_fixture 3<work/a 4<outside/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  rule.first.auxiliary_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

@@ -115,7 +115,8 @@ static bool env_workspace_kind(sg_effect_kind_t kind) {
   return env_workspace_cwd_kind(kind) ||
          executable_environment_roots_kind(kind) ||
          env_workspace_operand_kind(kind) || env_workspace_output_kind(kind) ||
-         env_workspace_input_kind(kind) || env_workspace_tail_kind(kind);
+         env_workspace_input_kind(kind) || env_workspace_tail_kind(kind) ||
+         kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST;
 }
 
 static bool cwd_env_path_list_kind(sg_effect_kind_t kind) {
@@ -851,13 +852,27 @@ static SHELL_NONNULL(1) bool valid_tail_marker_option(
            !memcmp(marker.data, alias.data, alias.length));
 }
 
+static SHELL_NONNULL(1) bool valid_auxiliary_selector(
+    const sg_effect_clause_t *clause) {
+  const uint8_t modes = (1u << SHELL_DEP_PATH_OPEN_READ) |
+                        (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                        (1u << SHELL_DEP_PATH_OPEN_APPEND) |
+                        (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
+  uint8_t fd = clause->auxiliary_descriptor;
+  return !(clause->auxiliary_open_modes & ~modes) &&
+         (!fd || (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
+                  fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT));
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
          valid_environment_name(c->environment_name,
                                 c->environment_name_length) &&
          (!env_workspace_output_kind(c->kind) || c->output_descriptor == 1 ||
-          c->output_descriptor == 2);
+          c->output_descriptor == 2) &&
+         (c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+          valid_auxiliary_selector(c));
 }
 
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
@@ -1112,11 +1127,6 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (cwd_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
   if (launch_file_kind(c->kind)) {
-    const uint8_t modes = (1u << SHELL_DEP_PATH_OPEN_READ) |
-                          (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
-                          (1u << SHELL_DEP_PATH_OPEN_APPEND) |
-                          (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
-    uint8_t fd = c->auxiliary_descriptor;
     bool path_ok = c->path
                        ? valid_path_components(c->path, c->path_length,
                                                launch_file_tree_kind(c->kind))
@@ -1131,10 +1141,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            (!count ||
             (c->minimum_auxiliary_files <= c->maximum_auxiliary_files &&
              c->maximum_auxiliary_files <= SHELL_DEP_LAUNCH_FD_COUNT)) &&
-           !(c->auxiliary_open_modes & ~modes) &&
-           (!fd ||
-            (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
-             fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT));
+           valid_auxiliary_selector(c);
   }
   if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
@@ -2258,7 +2265,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
-        launch_file_kind(step->rule.second.kind))
+        launch_file_kind(step->rule.second.kind) ||
+        step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
@@ -3233,6 +3241,25 @@ typedef struct {
   uint8_t lower, upper;
 } launch_file_slot_span_t;
 
+/* Selection is independent of the lexical predicate. An unresolved
+ * binding or mode can be selected, but never proves a selected capability. */
+static SHELL_NONNULL(1, 3) fact_truth_t
+    select_auxiliary_file(const shell_dep_graph_t *graph, uint16_t file,
+                          const sg_effect_clause_t *selector, uint32_t slot) {
+  uint32_t fd = slot + SHELL_DEP_LAUNCH_FD_FIRST;
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE ||
+      (selector->auxiliary_descriptor && selector->auxiliary_descriptor != fd))
+    return FACT_NO;
+  if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+    return FACT_UNKNOWN;
+  if (!selector->auxiliary_open_modes)
+    return FACT_YES;
+  uint8_t mode = graph->nodes[file - 1u].doc.path_open_mode;
+  if (mode == SHELL_DEP_PATH_OPEN_NONE)
+    return FACT_UNKNOWN;
+  return selector->auxiliary_open_modes & (1u << mode) ? FACT_YES : FACT_NO;
+}
+
 /* A slot is one possible capability, even when multiple slots borrow the
  * same document. Resolve membership using the original open's identity. */
 static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
@@ -3241,12 +3268,6 @@ static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
                           const sg_effect_clause_t *selector,
                           document_key_context_t *keys) {
   launch_file_slot_span_t count = {0};
-  uint32_t first =
-      selector->auxiliary_descriptor
-          ? selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST
-          : 0;
-  uint32_t end =
-      selector->auxiliary_descriptor ? first + 1u : SHELL_DEP_LAUNCH_FD_COUNT;
   sg_effect_clause_t lexical;
   const sg_effect_clause_t *scope = selector;
   if (!selector->path && selector->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE) {
@@ -3257,24 +3278,16 @@ static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
       scope = NULL;
     }
   }
-  for (uint32_t slot = first; slot < end; ++slot) {
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     uint16_t file = cmd->launch_files[slot];
-    if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    fact_truth_t selected = select_auxiliary_file(graph, file, selector, slot);
+    if (selected == FACT_NO)
       continue;
-    if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
-      ++count.upper;
-      continue;
-    }
-    uint8_t document = (uint8_t)(file - 1u);
-    uint8_t mode = graph->nodes[document].doc.path_open_mode;
-    if (selector->auxiliary_open_modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
-        !(selector->auxiliary_open_modes & (1u << mode)))
-      continue;
-    fact_truth_t match =
-        scope ? retained_path_test(graph, scope, document, keys) : FACT_UNKNOWN;
-    if (match == FACT_YES && selector->auxiliary_open_modes &&
-        mode == SHELL_DEP_PATH_OPEN_NONE)
-      match = FACT_UNKNOWN;
+    fact_truth_t match = file != SHELL_DEP_LAUNCH_FILE_UNKNOWN && scope
+                             ? retained_path_test(graph, scope, file - 1u, keys)
+                             : FACT_UNKNOWN;
+    if (selected < match)
+      match = selected;
     count.lower += match == FACT_YES;
     count.upper += match != FACT_NO;
   }
@@ -6594,6 +6607,65 @@ static fact_truth_t launch_paths_in_environment_roots(
   return proof;
 }
 
+/* Each effective setting is checked independently. The selected fd set
+ * is shared with the static tree/count policies. An unknown binding or
+ * mode cannot be promoted to a definite out-of-workspace capability. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    workspace_auxiliary_predicate(const shell_dep_graph_t *graph,
+                                  const shell_dep_cmd_t *cmd,
+                                  const sg_effect_clause_t *clause,
+                                  const shell_flow_env_alternatives_t *actual,
+                                  document_key_context_t *keys,
+                                  sg_effect_operand_bytes_t cwd) {
+  fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
+  fact_truth_t any = FACT_NO;
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    selected[slot] =
+        select_auxiliary_file(graph, cmd->launch_files[slot], clause, slot);
+    if (selected[slot] > any)
+      any = selected[slot];
+  }
+  if (any == FACT_NO)
+    return FACT_YES;
+  if (actual->opaque_value)
+    return FACT_UNKNOWN;
+  fact_truth_t no_roots = any == FACT_YES ? FACT_NO : FACT_UNKNOWN;
+  unsigned grades = actual->may_be_absent ? 1u << no_roots : 0u;
+  for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
+       ++j) {
+    shell_flow_env_literal_t value = actual->literals[j];
+    launch_environment_root_list_t roots;
+    fact_truth_t member = project_environment_root_list(
+        (sg_effect_operand_bytes_t){value.data, value.length}, cwd,
+        clause->relative_environment_root, true, &roots);
+    if (member == FACT_NO)
+      member = no_roots;
+    else if (member == FACT_YES) {
+      effect_file_key_t scratch;
+      for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && member;
+           ++slot) {
+        if (selected[slot] == FACT_NO)
+          continue;
+        uint16_t file = cmd->launch_files[slot];
+        fact_truth_t one =
+            file == SHELL_DEP_LAUNCH_FILE_UNKNOWN
+                ? FACT_UNKNOWN
+                : path_in_environment_root_list(
+                      retained_document_key(graph, file - 1u, keys, &scratch),
+                      &roots);
+        if (one == FACT_NO && selected[slot] == FACT_UNKNOWN)
+          one = FACT_UNKNOWN;
+        if (one < member)
+          member = one;
+      }
+    }
+    grades |= 1u << member;
+  }
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
 /* Universal proof and a known mismatch are dual here. If a join retains
  * both passing and failing values, report uncertainty, not either verdict. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -7012,7 +7084,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (cwd_path_list || c->relative_environment_root)
         wanted = canonical_command_cwd(graph, &node->cmd);
       predicate =
-          path_alternatives && path_alternatives != UINT16_MAX
+          c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST
+              ? workspace_auxiliary_predicate(graph, &node->cmd, c, &actual,
+                                              subjects->document_keys, wanted)
+          : path_alternatives && path_alternatives != UINT16_MAX
               ? workspace_binding_alternatives(graph, c, &actual,
                                                path_alternatives,
                                                subjects->document_keys, wanted)
