@@ -13106,7 +13106,7 @@ static SHELL_NONNULL(1) uint8_t
         else if (flag == 'u')
           disabled = true;
         else if (flag != 'p')
-          return SHELL_DEP_RETURN_UNPROVED;
+          return SHELL_DEP_RETURN_FAILURE;
       }
       continue;
     }
