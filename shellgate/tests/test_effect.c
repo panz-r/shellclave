@@ -18463,6 +18463,7 @@ static void test_exact_executable_request(void) {
   add_command_pattern(commands, "command -- /project/bin/worker");
   add_command_pattern(commands, "worker");
   add_command_pattern(commands, "cd ./bin");
+  add_command_pattern(commands, "cd bin");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   /* Exclude the directory-setup command from the executable selector. */
   st_policy_t *subject = command_policy("/project/bin/worker");
@@ -18486,6 +18487,8 @@ static void test_exact_executable_request(void) {
   check(gate, "./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "command -- /project/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "cd ./bin && ./worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "CDPATH= cd bin && ./worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd bin && ./worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60603);
   check(gate, "cd ./bin; ./worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60603);
   check(gate, "/project/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
   check(gate, "/project/bin/worker/", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);

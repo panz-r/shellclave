@@ -4400,6 +4400,27 @@ static void cwd_command_route(void) {
         !strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset, paths[j]));
   }
 
+  const char *const fixed_cdpath[] = {
+      "CDPATH= cd workspace && next_step",
+      "CDPATH=search CDPATH='' builtin cd workspace && next_step",
+      "CDPATH= command -- cd workspace && next_step",
+      "CDPATH= cd workspace || next_step",
+  };
+  for (size_t j = 0; j < sizeof fixed_cdpath / sizeof *fixed_cdpath; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(fixed_cdpath[j],
+                                          strlen(fixed_cdpath[j]), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == 2);
+    owner = flow.points[phases.invocation[1]].owner;
+    CHECK(dep.nodes[owner].cmd.cwd_known);
+    CHECK(!strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset,
+                  j == 3 ? "/project" : "/project/workspace"));
+  }
+
   const char *const root[] = {"cd -P / && next_step",
                               "cd -P '/./../.' && next_step",
                               "builtin cd -Pe /.././ && next_step"};
@@ -4479,6 +4500,7 @@ static void cwd_command_route(void) {
       "cd workspace && next_step",
       "cd .hidden && next_step",
       "cd .../work && next_step",
+      "CDPATH= CDPATH=search cd workspace && next_step",
   };
   for (size_t j = 0; j < sizeof cdpath / sizeof *cdpath; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(cdpath[j], strlen(cdpath[j]),
@@ -4499,8 +4521,11 @@ static void cwd_command_route(void) {
   }
 
   const char *const unproved[] = {
-      "cd \"$directory\" && next_step", "cd -P /project/work && next_step",
-      "cd -P // && next_step",          "cd -P . && next_step",
+      "CDPATH=$value cd workspace && next_step",
+      "cd \"$directory\" && next_step",
+      "cd -P /project/work && next_step",
+      "cd -P // && next_step",
+      "cd -P . && next_step",
       "cd -P /work/.. && next_step",
   };
   for (size_t j = 0; j < sizeof unproved / sizeof *unproved; ++j) {

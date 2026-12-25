@@ -3878,6 +3878,36 @@ static SHELL_NONNULL(1) bool cwd_operand_uses_cdpath(const char *destination) {
   return destination[dots] != '/' && destination[dots] != '\0';
 }
 
+/* Only the final command-local value can remove CDPATH selection.
+ * Scan prepared prefix tokens, not the retained argv: a redirection
+ * operand is not an environment assignment. Do not model inherited values
+ * or assume that a nonliteral/append forms an empty value. */
+static SHELL_NONNULL(1) bool dep_cd_prefix_disables_search(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool empty = false;
+  for (uint32_t i = 0; i < command; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    shell_source_assignment_word_t assignment;
+    if (!shell_source_parse_scalar_assignment_word(word->start, word->len,
+                                                   &assignment))
+      return false;
+    dep_token_t name = {word->start, (uint32_t)assignment.name_end};
+    if (!dep_token_static_equals(&name, "CDPATH"))
+      continue;
+    size_t start = assignment.equals + 1u;
+    char unused[1];
+    size_t length;
+    empty = !assignment.append &&
+            shell_word_write_assignment_literal(word->start + start,
+                                                word->len - start, unused,
+                                                sizeof unused, &length) &&
+            !length;
+  }
+  return empty;
+}
+
 /* A dot-only path starting at the filesystem root cannot encounter a
  * symlink. Exclude an initial double slash, whose meaning can be distinct. */
 static SHELL_NONNULL(1) bool cwd_root_dot_path(const char *path,
@@ -36198,7 +36228,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             (cd_physical && !cwd_root_dot_path(arg_buf, entry_is_root))) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
-        } else if (cwd_operand_uses_cdpath(arg_buf) ||
+        } else if ((cwd_operand_uses_cdpath(arg_buf) &&
+                    !dep_cd_prefix_disables_search(tokens, command)) ||
                    cwd_operand_may_fallback(arg_buf, entry_is_root)) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;

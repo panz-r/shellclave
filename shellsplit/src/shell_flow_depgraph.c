@@ -1,4 +1,5 @@
 #include "shell_flow_program_internal.h"
+#include "shell_source_internal.h"
 
 static control_connector_t control_connector(shell_dep_edge_type_t edge) {
   switch (edge) {
@@ -48,6 +49,32 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD)
     return node->cmd.status_file_redirections;
   return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
+}
+
+/* Literal temporary CDPATH is an input to cd, not an export
+ * transfer. No expression effects or other temporary names are admitted
+ * by this exception. PWD/OLDPWD remain owned by the cd stage. */
+static SHELL_NONNULL(1,
+                     2) bool control_cd_prefix(const shell_dep_node_t *from,
+                                               const shell_dep_cmd_t *owner) {
+  if (!owner->status_builtin_return || !owner->token_count ||
+      owner->effective_command_token >= owner->token_count ||
+      !shell_source_word_static_equals(
+          owner->tokens[owner->effective_command_token],
+          owner->token_lens[owner->effective_command_token], "cd") ||
+      !shell_dep_doc_env_name_equals(&from->doc, "CDPATH",
+                                     sizeof("CDPATH") - 1u))
+    return false;
+  uintptr_t start = (uintptr_t)from->doc.name;
+  uintptr_t value = (uintptr_t)from->doc.value;
+  uintptr_t command = (uintptr_t)owner->tokens[0];
+  if (!value || start >= value || value > command ||
+      from->doc.value_len > command - value)
+    return false;
+  char bytes[256];
+  size_t decoded;
+  return shell_dep_doc_write_literal_prefix(&from->doc, bytes, sizeof bytes,
+                                            &decoded);
 }
 
 /* Only the producer certifies setup; an edge alone cannot distinguish
@@ -420,6 +447,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         return false;
       continue;
     }
+    if (e->type == SHELL_EDGE_ENV && !e->flags &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
+        control_cd_prefix(from, &to->cmd))
+      continue;
     /* A certified export operand owns its assignment document.
      * It is a dependency, not an additional control-flow stage. */
     if (e->type == SHELL_EDGE_ENV && !e->flags &&
