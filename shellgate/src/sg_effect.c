@@ -11125,7 +11125,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const sg_effect_clause_t *verifier, flow_schedule_cache_t *schedule,
         open_route_stream_t *stream, command_subject_index_t *subjects,
         uint16_t *edge_out, const sg_effect_clause_t *invalidator,
-        setup_open_index_t *freshness_outputs) {
+        setup_open_index_t *freshness_outputs, bool invocation) {
   bool multiple_barriers = verifier->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   union {
     uint8_t single[SHELL_FLOW_MAX_POINTS];
@@ -11227,7 +11227,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             : shell_flow_owner_contains(&opaque_reset, flow->points[at].owner)
                 ? all
                 : reset.tail[(base - 1u) / 64u][flow->points[at].owner];
-        route_seed_after(flow, at, seeds, changed);
+        /* At invocation the declared mutation and input use can happen
+         * in either order. An earlier setup open is already complete. */
+        if (invocation && freshness_outputs)
+          seeds[at] |= changed;
+        else
+          route_seed_after(flow, at, seeds, changed);
       }
     }
     if (freshness_outputs) {
@@ -11245,7 +11250,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                            : shell_flow_owner_contains(&opaque_producer, owner)
                                ? all
                                : barrier.tail[lane][owner];
-        route_seed_after(flow, at, seeds, changed);
+        if (invocation)
+          seeds[at] |= changed;
+        else
+          route_seed_after(flow, at, seeds, changed);
       }
     }
     seeds[SHELL_FLOW_ENTRY_ID] |= all;
@@ -11328,7 +11336,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
         !equal_optional_route_selector(memo->invalidator, invalidator)) {
       error = scoped_open_verifier_witness(
           graph, flow, commands, reached, verifier, schedule, &memo->stream,
-          subjects, &memo->verifier_witness, invalidator, fresh ? opens : NULL);
+          subjects, &memo->verifier_witness, invalidator, fresh ? opens : NULL,
+          invocation);
       if (error != SG_OK)
         return error;
       memo->verifier = verifier;
@@ -12119,7 +12128,37 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
                      base);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+/* Keep single-key proofs on their usual fast path. Switch to the
+ * shared sparse stream only on reached, retained binding alternatives. */
+static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
+    const shell_dep_node_t *node, const sg_effect_clause_t *selector) {
+  if (node->type != SHELL_NODE_CMD || !route_binding_kind(selector->kind))
+    return false;
+  uint16_t choices = retained_binding_alternatives(&node->cmd, selector);
+  return choices && choices != UINT16_MAX;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
+    verify_binding_choices(const sg_effect_step_t *step,
+                           const shell_dep_graph_t *graph,
+                           const shell_flow_graph_t *flow,
+                           const shell_flow_command_index_t *commands,
+                           const shell_flow_point_set_t *reached,
+                           setup_open_index_t *opens,
+                           open_route_index_t *open_memo,
+                           flow_schedule_cache_t *schedule, uint32_t *visits,
+                           command_subject_index_t *subjects, uint8_t *owner) {
+  uint16_t edge;
+  sg_error_t status = scoped_verification_witness(
+      step, graph, flow, commands, reached, opens, open_memo, schedule, visits,
+      subjects, &edge, true);
+  if (status == SG_OK)
+    *owner = edge == UINT16_MAX ? SHELL_FLOW_NO_OWNER
+                                : (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
+  return status;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     keyed_fresh_witness(const sg_effect_step_t *step,
                         const shell_dep_graph_t *graph,
                         const shell_flow_graph_t *flow,
@@ -12127,7 +12166,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                         const shell_flow_point_set_t *reached,
                         freshness_index_t *index,
                         flow_schedule_cache_t *schedule, uint32_t *visits,
-                        uint8_t *owner_out, command_subject_index_t *subjects) {
+                        uint8_t *owner_out, command_subject_index_t *subjects,
+                        setup_open_index_t *opens,
+                        open_route_index_t *open_memo) {
   unsigned size = flow->point_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -12155,6 +12196,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (!key)
       continue;
     if (key == ROUTE_KEY_UNRESOLVED) {
+      if (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+          has_retained_binding_choices(&graph->nodes[owner], &step->rule.first))
+        return verify_binding_choices(step, graph, flow, commands, reached,
+                                      opens, open_memo, schedule, visits,
+                                      subjects, owner_out);
       witness = owner;
       goto done;
     }
@@ -12303,23 +12349,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
-      const sg_effect_clause_t *observer = &step->rule.first;
-      if (flow && route_binding_kind(observer->kind)) {
-        const shell_dep_node_t *node = &graph->nodes[owner];
-        if (node->type == SHELL_NODE_CMD) {
-          uint16_t alternatives =
-              retained_binding_alternatives(&node->cmd, observer);
-          if (alternatives && alternatives != UINT16_MAX) {
-            uint16_t edge;
-            sg_error_t status = scoped_verification_witness(
-                step, graph, flow, commands, reached, opens, open_memo,
-                schedule, visits, subjects, &edge, true);
-            if (status == SG_OK && edge != UINT16_MAX)
-              *owner_out = (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
-            return status;
-          }
-        }
-      }
+      if (flow &&
+          has_retained_binding_choices(&graph->nodes[owner], &step->rule.first))
+        return verify_binding_choices(step, graph, flow, commands, reached,
+                                      opens, open_memo, schedule, visits,
+                                      subjects, owner_out);
       *owner_out = owner;
       return SG_OK;
     }
@@ -12892,9 +12926,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
           error = unmodeled_key_subject(graph, &step->rule.first, subjects,
                                         &witness);
         else
-          error =
-              keyed_fresh_witness(step, graph, flow, commands, reached, index,
-                                  schedule, visits, &witness, subjects);
+          error = keyed_fresh_witness(step, graph, flow, commands, reached,
+                                      index, schedule, visits, &witness,
+                                      subjects, opens, open_memo);
       } else if (!flow || step->rule.first.path ||
                  (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   !graph->output_opens_captured))
@@ -12902,7 +12936,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
                                    &witness, subjects);
       else
         error = keyed_fresh_witness(step, graph, flow, commands, reached, index,
-                                    schedule, visits, &witness, subjects);
+                                    schedule, visits, &witness, subjects, opens,
+                                    open_memo);
       break;
     default:
       error = keyed_availability_witness(step, graph, flow, commands, reached,

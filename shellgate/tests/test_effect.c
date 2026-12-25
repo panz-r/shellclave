@@ -15169,9 +15169,11 @@ static void test_final_file_binding_requires_prior_verification(void) {
   add_command_pattern(commands, "invalidate_path *");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, ":");
   add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, "rewrite_fixture");
   add_command_pattern(commands, "rewrite_fixture -- * *");
+  add_command_pattern(commands, "transfer_fixture *");
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -15356,8 +15358,52 @@ static void test_final_file_binding_requires_prior_verification(void) {
                     "if probe; then exec 2>private/a || exit 1; "
                     "else exec 2>>private/b || exit 1; fi; transfer_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  rule.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.first.output_descriptor = 0;
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    ": >private/c; transfer_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    ": >private/b; transfer_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    ": >private/b; verify_path private/b && transfer_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *transfer_with_path = command_policy("transfer_fixture *");
+  const sg_effect_operand_model_t reset_model = {
+      .shape_policy = transfer_with_path,
+      .command = OPERAND_TEXT("transfer_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_clause_t reset_at_consumer = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = transfer_with_path,
+      .operand_model = &reset_model,
+  };
+  rule.first.owner_policy = transfer_with_path;
+  rule.invalidator = &reset_at_consumer;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    "transfer_fixture private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
   sg_gate_free(gate);
   st_policy_free(rewrite);
+  st_policy_free(transfer_with_path);
   st_policy_free(rewrite_tail_policy);
   st_policy_free(transfer);
   st_policy_free(verify);
