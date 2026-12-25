@@ -22868,6 +22868,57 @@ static void test_helper_declared_last_marker(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_last_option(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("guard_fixture * * *");
+  add_command_pattern(owner, "guard_fixture * * * *");
+  add_command_pattern(owner, "guard_fixture * * * * *");
+  add_command_pattern(owner, "guard_fixture * * * * * *");
+  st_policy_t *helper = command_policy("publish_fixture *");
+  add_command_pattern(helper, "publish_fixture * *");
+  add_command_pattern(helper, "publish_fixture * * *");
+  add_command_pattern(helper, "publish_fixture * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("guard_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_value_prefix = OPERAND_TEXT("--registry"),
+      .helper_second_path_prefix = OPERAND_TEXT("-r"),
+      .helper_data_marker = OPERAND_TEXT("--"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60274,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .setting_value = "8:internal,6:mirror,",
+                .setting_value_length = sizeof("8:internal,6:mirror,") - 1},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- publish_fixture -rpublic --registry internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture --registry=mirror -r public",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60274);
+  check(gate, "guard_fixture -- publish_fixture --label --registry=internal",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60274);
+  check(gate,
+        "guard_fixture -- publish_fixture --registry=internal -- -rpublic",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture --registry=internal --registry",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60274);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_declared_executable_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28481,6 +28532,7 @@ int main(void) {
   test_helper_declared_octal_mode();
   test_helper_declared_destination();
   test_helper_declared_last_marker();
+  test_helper_declared_last_option();
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
   test_helper_declared_staged_replacement();
