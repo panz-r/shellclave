@@ -1372,6 +1372,12 @@ typedef enum {
    * both directions of pathname evidence to a configured lexical region. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS,
 
+  /* Proof-only counterpart to REQUIRE_FILE_OPERAND_BELOW_ROOT, with the
+   * same operand-pair and nonempty tail shapes. A reached, selected
+   * target equal to the root or lexically outside it is a violation.
+   * Unproved paths, roles or reachability do not establish an escape. */
+  SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

@@ -973,10 +973,15 @@ static uint8_t background_open_captures(sg_effect_action_t action) {
              : 0;
 }
 
+static bool operand_root_relation(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
+         action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
+}
+
 static bool operand_pair_requirement(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
          action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS ||
-         action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
+         operand_root_relation(action) ||
          action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
 }
 
@@ -1079,7 +1084,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (background_output_action(r->action) || open_budget_action(r->action))
       return unary_effect_rule(r);
-    if (r->action != SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
+    if (!operand_root_relation(r->action) ||
         r->join != SG_EFFECT_JOIN_OPERANDS ||
         r->second.kind != SG_EFFECT_COMMAND_FILE_OPERAND || r->second.path ||
         r->second.path_length ||
@@ -6328,7 +6333,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   fact_truth_t proof = FACT_UNKNOWN;
   if (first->certainty == FACT_YES && second && second->certainty == FACT_YES) {
     if (first->operand_slot == second->operand_slot) {
-      proof = FACT_NO;
+      /* A failed role declaration is not a witnessed target escape. */
+      proof = rule->action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT
+                  ? FACT_UNKNOWN
+                  : FACT_NO;
     } else {
       effect_file_key_t a, b;
       a.length = b.length = FILE_KEY_UNREAD;
@@ -6337,7 +6345,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
       if (a.length != FILE_KEY_UNKNOWN && b.length != FILE_KEY_UNKNOWN &&
           !a.has_parent_component && !b.has_parent_component) {
         bool acceptable =
-            rule->action == SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT
+            operand_root_relation(rule->action)
                 ? a.length > b.length &&
                       path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length)
                 : !equal_operand_bytes(
@@ -6432,6 +6440,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   operand_storage_t first, second;
   sg_error_t error = SG_OK;
   bool require = operand_pair_requirement(step->rule.action);
+  bool proof_only =
+      step->rule.action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
   bool keys = step->rule.action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
   uint32_t next = 0;
   for (;;) {
@@ -6487,6 +6497,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       return error;
     if (require && !reachable && violation == FACT_YES)
       violation = FACT_UNKNOWN;
+    if (proof_only && violation == FACT_UNKNOWN)
+      continue;
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner, owner);
     if (violation == FACT_YES) {
       *decided = true;

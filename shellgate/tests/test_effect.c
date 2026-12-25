@@ -3100,6 +3100,17 @@ static void test_declared_job_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "write_job jobs/alpha jobs/beta/out", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4857);
+  rule.action = SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "write_job jobs/alpha jobs/beta/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/alpha ./jobs/alpha", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4857);
+  check(gate, "write_job jobs/alpha jobs/alpha/../beta/out", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "write_job jobs/gamma jobs/beta/out", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && write_job jobs/beta jobs/alpha/out", SG_EFFECT_NO_MATCH,
+        0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -20507,6 +20518,16 @@ static void test_declared_workspace_output_set(void) {
   check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_UNKNOWN, 4879);
   free(buffer);
 
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  rule.action = SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "write_job_set --workspace jobs/alpha", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "write_job_set --workspace jobs/alpha '' jobs/alpha/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "write_job_set --workspace jobs/alpha '' jobs/beta/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/../alpha jobs/beta/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
