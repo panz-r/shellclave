@@ -9986,6 +9986,30 @@ TEST(selected_pipe_receiver_streams) {
   uint16_t edge = shell_dep_pipe_stream_edge(&streams, 0, 0);
   ASSERT(graph.nodes[graph.edges[edge].from].type == SHELL_NODE_CMD);
   ASSERT(graph.nodes[graph.edges[edge].to].type == SHELL_NODE_CMD);
+
+  ASSERT(parse("printf one |& read -u3 name 3<&0; "
+               "printf two | read -u127 name 127<&0; "
+               "printf three |& read -u3 name 3<&0; "
+               "printf four | read -u9 name 9<&0; "
+               "printf five | read name",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_pipe_receivers_t receivers;
+  shell_dep_pipe_receivers_build(&graph, &receivers);
+  for (uint32_t fd = 3; fd < 150; ++fd) {
+    shell_dep_pipe_streams_build_to_fd(&graph, fd, &streams);
+    for (unsigned source = 1; source <= 2; ++source) {
+      uint16_t cursor = shell_dep_pipe_receivers_begin(&receivers, fd, source);
+      for (uint16_t j = 0; j < streams.count[source - 1u]; ++j)
+        ASSERT(shell_dep_pipe_receivers_next(&graph, &receivers, fd, source,
+                                             &cursor) ==
+               shell_dep_pipe_stream_edge(&streams, source - 1u, j));
+      ASSERT(shell_dep_pipe_receivers_next(&graph, &receivers, fd, source,
+                                           &cursor) == graph.edge_count);
+    }
+  }
+  shell_dep_pipe_streams_build_to_fd(&graph, 127, &streams);
+  ASSERT(streams.count[0] == 1 && streams.count[1] == 0);
 }
 
 TEST(graph_dump_contract) {

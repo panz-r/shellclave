@@ -1623,6 +1623,37 @@ void shell_dep_pipe_streams_build_to_fd(const shell_dep_graph_t *graph,
                                         shell_dep_pipe_streams_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Demand-built auxiliary-only receiver index. Occurrences are indexed once,
+ * by literal target descriptor and original standard output stream; the
+ * actual descriptor number does not size any allocation or array. */
+#define SHELL_DEP_PIPE_RECEIVER_BUCKETS 64u
+typedef struct {
+  uint16_t heads[SHELL_DEP_PIPE_RECEIVER_BUCKETS];
+  uint16_t next[SHELL_DEP_MAX_EDGES];
+} shell_dep_pipe_receivers_t;
+
+/* Same graph/ownership contract as pipe_streams_build. Retain numeric
+ * receiving fds >= 3, using one link per edge and preserving graph order. */
+void shell_dep_pipe_receivers_build(const shell_dep_graph_t *graph,
+                                    shell_dep_pipe_receivers_t *out)
+    SHELL_NONNULL(1, 2);
+
+/* Use target_fd in [3, SHELL_DEP_FD_MAX], source_fd 1 or 2. Returns
+ * an opaque cursor; hold this selector and the unchanged graph/index for
+ * subsequent calls to pipe_receivers_next. */
+uint16_t shell_dep_pipe_receivers_begin(const shell_dep_pipe_receivers_t *index,
+                                        uint32_t target_fd, unsigned source_fd)
+    SHELL_NONNULL(1);
+
+/* Return the next selected edge or graph->edge_count if exhausted.
+ * The caller supplies the cursor obtained by begin or a previous next.
+ * Hash hits are candidates only; original edge endpoints remain authoritative.
+ */
+uint32_t shell_dep_pipe_receivers_next(const shell_dep_graph_t *graph,
+                                       const shell_dep_pipe_receivers_t *index,
+                                       uint32_t target_fd, unsigned source_fd,
+                                       uint16_t *cursor) SHELL_NONNULL(1, 2, 5);
+
 /* For each named simple consumer, store the lowest retained stdout-to-stdin
  * edge ID plus one if the edge joins both definite local pipe pairs to their
  * own original direct endpoints. Otherwise store zero. out has

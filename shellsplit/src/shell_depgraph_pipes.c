@@ -6,9 +6,8 @@
  * simple command occurrences. A collector or group is not an invocation
  * endpoint. */
 static SHELL_NONNULL(1, 2) unsigned shell_dep_pipe_stream(
-    const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
-    uint32_t target_fd) {
-  if (edge->type != SHELL_EDGE_PIPE || edge->target_fd != target_fd ||
+    const shell_dep_graph_t *graph, const shell_dep_edge_t *edge) {
+  if (edge->type != SHELL_EDGE_PIPE ||
       (edge->source_fd != 1 && edge->source_fd != 2))
     return 0;
   const shell_dep_node_t *from = &graph->nodes[edge->from],
@@ -28,7 +27,9 @@ void shell_dep_pipe_streams_build_to_fd(const shell_dep_graph_t *graph,
                                         shell_dep_pipe_streams_t *out) {
   out->count[0] = out->count[1] = 0;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    unsigned stream = shell_dep_pipe_stream(graph, &graph->edges[i], target_fd);
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    unsigned stream =
+        edge->target_fd == target_fd ? shell_dep_pipe_stream(graph, edge) : 0u;
     if (stream) {
       --stream;
       unsigned index = out->count[stream]++;
@@ -41,6 +42,50 @@ void shell_dep_pipe_streams_build_to_fd(const shell_dep_graph_t *graph,
 void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
                                   shell_dep_pipe_streams_t *out) {
   shell_dep_pipe_streams_build_to_fd(graph, 0, out);
+}
+
+static unsigned receiver_bucket(uint32_t target, unsigned source) {
+  uint32_t key = (target << 1u) | (source - 1u);
+  key ^= key >> 16u;
+  key *= UINT32_C(0x7feb352d);
+  key ^= key >> 15u;
+  return key & (SHELL_DEP_PIPE_RECEIVER_BUCKETS - 1u);
+}
+
+void shell_dep_pipe_receivers_build(const shell_dep_graph_t *graph,
+                                    shell_dep_pipe_receivers_t *out) {
+  memset(out->heads, 0, sizeof out->heads);
+  for (uint32_t i = graph->edge_count; i; --i) {
+    const shell_dep_edge_t *edge = &graph->edges[i - 1u];
+    if (edge->target_fd < 3u || edge->target_fd > SHELL_DEP_FD_MAX)
+      continue;
+    unsigned stream = shell_dep_pipe_stream(graph, edge);
+    if (!stream)
+      continue;
+    unsigned bucket = receiver_bucket(edge->target_fd, stream);
+    out->next[i - 1u] = out->heads[bucket];
+    out->heads[bucket] = (uint16_t)i;
+  }
+}
+
+uint16_t shell_dep_pipe_receivers_begin(const shell_dep_pipe_receivers_t *index,
+                                        uint32_t target_fd,
+                                        unsigned source_fd) {
+  return index->heads[receiver_bucket(target_fd, source_fd)];
+}
+
+uint32_t shell_dep_pipe_receivers_next(const shell_dep_graph_t *graph,
+                                       const shell_dep_pipe_receivers_t *index,
+                                       uint32_t target_fd, unsigned source_fd,
+                                       uint16_t *cursor) {
+  while (*cursor) {
+    uint32_t id = (uint32_t)*cursor - 1u;
+    *cursor = index->next[id];
+    const shell_dep_edge_t *edge = &graph->edges[id];
+    if (edge->target_fd == target_fd && edge->source_fd == source_fd)
+      return id;
+  }
+  return graph->edge_count;
 }
 
 void shell_dep_pipe_direct_stdin_sources_for_fd(
