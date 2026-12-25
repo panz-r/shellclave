@@ -1197,11 +1197,12 @@ typedef enum {
    * a pipe to exist, infer an inherited value, or compare actual locale
    * semantics. Missing proof carries the configured UNKNOWN outcome. */
   SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL,
-  /* Both clauses are COMMAND_ENV_PREFIX with the same name and no join.
-   * For selected producer-descriptor-to-stdin pairs, require equal nonempty
-   * literal prefix values, without prescribing a value. Empty, inherited or
-   * unresolved values do not establish agreement. This compares bytes,
-   * not runtime locale availability or collation behavior. */
+  /* Both clauses are COMMAND_ENV_PREFIX with no join. Each role declares
+   * its own environment name; identical names share one prefix row.
+   * On selected producer-descriptor-to-stdin pairs, require equal nonempty
+   * literal prefix values or compatibility by authored value classes.
+   * Empty, inherited or unresolved values do not establish agreement.
+   * This compares bytes, not runtime locale or collation behavior. */
   SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL,
   /* One COMMAND_FILE_OPERAND clause without a second clause or join. On
    * each modeled route require at most one selected invocation per absolute
@@ -1504,7 +1505,7 @@ typedef enum {
   SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
 
   /* Proof-only compatibility check for explicit pipe endpoint settings.
-   * Accept either REQUIRE_PIPE_ENV_EQUAL's same-name prefix pair or
+   * Accept either REQUIRE_PIPE_ENV_EQUAL's role-specific prefix pair or
    * REQUIRE_PIPE_ENV_PRECEDENCE's profiles and optional value classes.
    * Only a proved incompatibility of the two known effective prefix
    * values restricts the route. Inheritance and unresolved winners
@@ -1610,7 +1611,7 @@ typedef struct {
    * modeled completions. A normal-status-only rule intentionally does
    * not cover explicit termination; include TERMINATED to cover it. */
   uint8_t cleanup_exits;
-  /* Optional for a pipe precedence policy. A sequence of up to four
+  /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.
    * Values cannot repeat across or within classes. Both explicitly
    * selected endpoint values must belong to the same declared class.

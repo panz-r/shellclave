@@ -1131,6 +1131,11 @@ static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
           rule->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE);
 }
 
+static bool pipe_env_equality_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
+         action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+}
+
 static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
          kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
@@ -1162,7 +1167,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
-    if (!pipe_env_precedence_rule(r) ||
+    if ((!pipe_env_precedence_rule(r) &&
+         !pipe_env_equality_action(r->action)) ||
         !pipe_env_classes(classes, members, true))
       return false;
   } else if (classes.data) {
@@ -1463,8 +1469,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->first.owner_policy && r->first.peer_policy &&
            unary_effect_rule(r);
   if ((pipe_env_precedence_rule(r) || pipe_env_literal_action(r->action) ||
-       r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
-       r->action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE) &&
+       pipe_env_equality_action(r->action)) &&
       (r->first.pipe_producer_descriptor > 2 ||
        r->second.pipe_producer_descriptor))
     return false;
@@ -1488,15 +1493,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
       r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
-      r->action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE)
+  if (pipe_env_equality_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX && !r->join &&
-           valid_clause(&r->second) &&
-           r->first.environment_name_length ==
-               r->second.environment_name_length &&
-           !memcmp(r->first.environment_name, r->second.environment_name,
-                   r->first.environment_name_length);
+           valid_clause(&r->second);
   if (pipe_env_literal_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL && !r->join &&
@@ -2016,7 +2016,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     } else {
       step->env_name_length =
           compiled_environment_name_length(&step->rule.first);
-      if (pipe_env_literal_action(step->rule.action))
+      if (pipe_env_literal_action(step->rule.action) ||
+          pipe_env_equality_action(step->rule.action))
         step->env_profile_lengths[1] =
             compiled_environment_name_length(&step->rule.second);
     }
@@ -6655,16 +6656,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   if (precedence) {
     error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
-    sg_effect_operand_bytes_t names[2] = {{name, name_length}};
-    size_t count = 1;
+    size_t second_length = step->env_profile_lengths[1];
+    sg_effect_operand_bytes_t names[2] = {
+        {name, name_length},
+        {step->rule.second.environment_name, second_length},
+    };
+    rows[1] = !equal_operand_bytes(names[0], names[1]);
+    size_t count = 1u + rows[1];
     if (!agreement) {
-      size_t second_length = step->env_profile_lengths[1];
-      names[1] = (sg_effect_operand_bytes_t){step->rule.second.environment_name,
-                                             second_length};
-      if (!equal_operand_bytes(names[0], names[1])) {
-        rows[1] = 1;
-        count = 2;
-      }
       literals[0] = (sg_effect_operand_bytes_t){
           name + name_length + 1u,
           step->rule.first.environment_assignment_length - name_length - 1u};
@@ -6726,7 +6725,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                        : index->latest[0][owner[0]];
         const shell_dep_doc_t *right =
             precedence ? effective_env_prefix(index, owner[1], 1)
-                       : index->latest[0][owner[1]];
+                       : index->latest[rows[1]][owner[1]];
         memo = (uint8_t)(literal_prefix_compatible(left, right, index) + 1u);
         index->agreement[i] = memo;
       }
@@ -11189,8 +11188,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       continue;
     }
     if (pipe_env_literal_action(step->rule.action) ||
-        step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
-        step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
+        pipe_env_equality_action(step->rule.action) ||
         pipe_env_precedence_rule(&step->rule)) {
       bool decided = false;
       error = eval_pipe_env(step, graph, &env_prefix, &pipes, &subjects,

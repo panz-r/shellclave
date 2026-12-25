@@ -5433,7 +5433,26 @@ static void test_pipe_environment_literal(void) {
   CHECK(join_after.eval_count == join_before.eval_count + 1);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   rule.second.environment_name = "SORT_OTHERX";
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_OTHERX=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=C join_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_OTHERX=POSIX join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 153);
+  rule.pipe_environment_classes =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("12:1:C,5:POSIX,,8:5:other,,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_OTHERX=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_OTHERX=other join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 153);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_OTHERX=other join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 153);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
