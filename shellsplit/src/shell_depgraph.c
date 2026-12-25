@@ -13726,8 +13726,14 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
    * setrlimit resources, -H writes only the hard amount; a successful
    * finite cap proves the old soft amount did not exceed the new hard one.
    * Keep Bash's legacy file-size and descriptor backends conservative. */
-  if (from_soft)
+  if (from_soft) {
+    if (modern && !soft) {
+      result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+      result.caps_soft = result.writes_hard = result.hard_from_soft = true;
+      return result;
+    }
     return (shell_dep_soft_limit_transfer_t){0};
+  }
   if (hard && modern) {
     if (from_hard)
       return (shell_dep_soft_limit_transfer_t){0};
@@ -47572,6 +47578,7 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
          cmd->status_soft_limit.caps_soft == limit.caps_soft &&
          cmd->status_soft_limit.raises_soft == limit.raises_soft &&
          cmd->status_soft_limit.writes_hard == limit.writes_hard &&
+         cmd->status_soft_limit.hard_from_soft == limit.hard_from_soft &&
          (!child || shell_dep_soft_limit_scoped(limit));
 }
 
@@ -54811,7 +54818,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_soft_limit.unlimited ||
            n->cmd.status_soft_limit.caps_soft ||
            n->cmd.status_soft_limit.raises_soft ||
-           n->cmd.status_soft_limit.writes_hard) &&
+           n->cmd.status_soft_limit.writes_hard ||
+           n->cmd.status_soft_limit.hard_from_soft) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))

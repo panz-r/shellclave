@@ -10307,6 +10307,18 @@ static void hard_bounds_follow_soft_copy_and_child_restore(void) {
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 10);
 }
 
+static void explicit_soft_to_hard_copy_replaces_stale_cap(void) {
+  expect_scoped_limit("ulimit -t 7 && ulimit -St3 && ulimit -Ht soft && ulimit "
+                      "-St hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -t 7 && ulimit -St3 && ulimit -t soft && ulimit "
+                      "-St hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -t 7 && ulimit -St3 && { ( ulimit -Ht soft ); "
+                      "ulimit -St hard && worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+}
+
 static void hard_resource_updates_belong_to_their_child(void) {
   expect_scoped_limit("( command -- ulimit -Ht7 && ulimit -St hard && worker )",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
@@ -10397,6 +10409,7 @@ static void numeric_umask_facts(void) {
   soft_infinity_preserves_inherited_minimum();
   hard_bounds_follow_soft_copy_and_child_restore();
   hard_resource_updates_belong_to_their_child();
+  explicit_soft_to_hard_copy_replaces_stale_cap();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);

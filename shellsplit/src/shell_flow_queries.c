@@ -1780,7 +1780,7 @@ static inline flow_resource_bounds_t flow_soft_limit_after(
           ? (shell_flow_soft_limit_range_t){1, UINT32_MAX}
           : (shell_flow_soft_limit_range_t){effect.value, effect.value};
   if (effect.writes_hard)
-    before.hard = amount;
+    before.hard = effect.hard_from_soft ? before.soft : amount;
   if (effect.raises_soft || effect.caps_soft) {
     if (effect.raises_soft && before.soft.lower < before.hard.lower)
       before.soft.lower = before.hard.lower;

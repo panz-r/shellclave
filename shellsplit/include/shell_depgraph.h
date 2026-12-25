@@ -119,6 +119,9 @@ typedef struct {
   /* A recognised modern backend changes its hard bound on raw success.
    * For caps_soft the soft bound itself is not assigned. */
   bool writes_hard : 1;
+  /* Hard-bound update equal to the incoming soft bound. */
+  bool hard_from_soft : 1;
+
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE
