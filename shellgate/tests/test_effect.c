@@ -22707,6 +22707,29 @@ static void test_declared_lock_update_key(void) {
   check(gate, "guard_fixture skip update_fixture --key=alpha",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  char helper_ending[] = ".json";
+  helper_key.helper_key_suffix =
+      (sg_effect_operand_bytes_t){helper_ending, sizeof helper_ending - 1u};
+  bound.first.operand_model = &lock;
+  bound.action = SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  helper_ending[0] = '_';
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha.json",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=beta.json",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60245);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=.json",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60245);
+  helper_ending[0] = '.';
+  bound.action = SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=beta.json",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+
   sg_effect_rule_t invalid = rows[0];
   invalid.join |= SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);

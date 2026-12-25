@@ -986,7 +986,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (model->helper_window_marker.length && !helper_argument_kind(c->kind))
     return false;
   if (model->helper_second_path_prefix.length &&
-      !helper_path_pair_kind(c->kind))
+      !helper_path_pair_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->window_value_options.length &&
       !(c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
@@ -8533,6 +8534,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   return requirement_violation(subject, proof);
 }
 
+static SHELL_NONNULL(1) bool strip_command_key_suffix(
+    sg_effect_operand_bytes_t *key, sg_effect_operand_bytes_t suffix) {
+  if (!suffix.length)
+    return true;
+  if (key->length <= suffix.length ||
+      memcmp(key->data + key->length - suffix.length, suffix.data,
+             suffix.length))
+    return false;
+  key->length -= suffix.length;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
     const sg_effect_operand_model_t *model, const char *word, size_t length,
     sg_effect_operand_bytes_t *key) {
@@ -8540,15 +8553,7 @@ static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
   if (!modeled_operand_bytes(model, word, &selected, &key->length))
     return false;
   key->data = word + model->operand_prefix.length;
-  const sg_effect_operand_bytes_t suffix = model->key_suffix;
-  if (suffix.length) {
-    if (key->length <= suffix.length ||
-        memcmp(key->data + key->length - suffix.length, suffix.data,
-               suffix.length))
-      return false;
-    key->length -= suffix.length;
-  }
-  return true;
+  return strip_command_key_suffix(key, model->key_suffix);
 }
 
 /* A selected attempt without a proved key cannot discharge a retry
@@ -8655,6 +8660,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       (const char *)requested.payload + prefix.length,
       requested.payload_length - prefix.length,
   };
+  if (!strip_command_key_suffix(&target, helper_model->helper_key_suffix))
+    return FACT_UNKNOWN;
   return equal_operand_bytes(lock_key, target) ? FACT_NO : FACT_YES;
 }
 
