@@ -676,7 +676,7 @@ typedef enum {
   SHELL_DEP_RETURN_EITHER,
 } shell_dep_return_status_t;
 
-/* The magnitude of a standalone literal test/[ metadata orientation.
+/* The magnitude of a single literal test/[ metadata orientation.
  * Sign denotes whether the raw result is the primary's own truth or its
  * opposite. Zero has no primary observation certificate. */
 enum {
@@ -883,7 +883,7 @@ typedef struct {
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
   /* One nonempty literal file-metadata primary determines the result of a
-   * certified standalone test/[, including inversion and neutral terms. Signed
+   * certified test/[, including inversion and neutral terms. Signed
    * SHELL_DEP_TEST_FILE_* describes the raw result, not an on-disk fact. */
   int8_t status_file_test_polarity;
   /* A foreground stage made solely of certified pathname and descriptor setup.

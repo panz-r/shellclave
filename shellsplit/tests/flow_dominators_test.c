@@ -8306,6 +8306,9 @@ static void single_literal_builtin_file_polarity(void) {
       {"test draft -nt archive -a -n yes", SHELL_DEP_TEST_FILE_COMPARISON},
       {"test -e artifact -o -n fallback", 0},
       {"test \"$op\" artifact", 0},
+      {"test -f artifact | [[ yes ]]", 1},
+      {"[[ yes ]] | [ ! draft -nt archive ]", -SHELL_DEP_TEST_FILE_COMPARISON},
+      {"test -f artifact | worker", 0},
       {"[[ -f artifact ]]", 0},
   };
   static shell_dep_graph_t dep;
@@ -8504,6 +8507,10 @@ static void predicate_success_edge_cuts(void) {
       {"! builtin [ ! -f artifact ] && deploy", false, true},
       {"command -- test -e artifact; deploy", true, true},
       {"test -e artifact <input || deploy", true, true},
+      {"[[ yes ]] | test -f artifact && deploy", false, true},
+      {"[[ yes ]] | test -f artifact <input || deploy", true, true},
+      {"test -f artifact | [[ yes ]] && deploy", true, true},
+      {"! [[ yes ]] | test ! -f artifact && deploy", false, true},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
@@ -8579,6 +8586,10 @@ static void indexed_file_comparison_order_and_polarity(void) {
       {"test draft -ef '' && next", 0, 0, false},
       {"test draft -nt archive -a -n yes && next", SHELL_FILE_COMPARE_NEWER,
        SHELL_STATUS_SUCCESS, true},
+      {"test draft -nt archive | [[ yes ]]", SHELL_FILE_COMPARE_NEWER,
+       SHELL_STATUS_SUCCESS, true},
+      {"! [[ yes ]] | [ ! draft -ot archive ] <guard", SHELL_FILE_COMPARE_OLDER,
+       SHELL_STATUS_FAILURE, true},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

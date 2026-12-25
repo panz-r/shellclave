@@ -16609,7 +16609,11 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
 
 /* Private candidate values otherwise use the builtin-return vocabulary.
  * An opaque external invocation does not certify a Bash builtin result. */
-enum { DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1 };
+enum {
+  DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1,
+  DEP_PIPE_CANDIDATE_BITS = 3,
+  DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
+};
 
 /* A synchronous run belongs to one source scope. A failed stage recipe
  * blocks the whole run rather than turning a later suffix into a proof. */
@@ -16618,7 +16622,7 @@ typedef struct {
   uint16_t count;
   int32_t scope;
   uint8_t all, last;
-  uint8_t invoked_owner, invoked_return;
+  uint8_t invoked_owner, invoked_candidate;
   bool eligible, negated, observable_member;
 } dep_status_pipeline_t;
 
@@ -16632,7 +16636,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->all = SHELL_STATUS_SUCCESS;
     run->eligible = !incoming && outgoing;
     run->negated = false;
-    run->invoked_return = SHELL_DEP_RETURN_UNPROVED;
+    run->invoked_candidate = SHELL_DEP_RETURN_UNPROVED;
     run->observable_member = false;
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
@@ -16644,8 +16648,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   uint8_t candidate =
       context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
-  bool external = candidate == DEP_PIPE_EXTERNAL_CANDIDATE;
-  uint8_t builtin_return = external ? SHELL_DEP_RETURN_UNPROVED : candidate;
+  uint8_t kind = candidate & DEP_PIPE_CANDIDATE_MASK;
+  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE;
+  uint8_t builtin_return = external ? SHELL_DEP_RETURN_UNPROVED : kind;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
   bool invokes = external || builtin_return != SHELL_DEP_RETURN_UNPROVED;
@@ -16671,7 +16676,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->observable_member |= invokes || setup;
   if (invokes) {
     run->invoked_owner = (uint8_t)owner;
-    run->invoked_return = builtin_return;
+    run->invoked_candidate = builtin_return ? candidate : 0;
   }
   run->owners[run->count++] = (uint8_t)owner;
   run->last = stage;
@@ -16683,9 +16688,14 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t status = shell_status_pipeline_complete(
       run->last, run->all, SHELL_PIPEFAIL_OFF, run->negated);
   dep_publish_pipeline_status(graph, run->owners, run->count, status);
-  if (run->invoked_return)
-    graph->nodes[run->invoked_owner].cmd.status_builtin_return =
-        run->invoked_return;
+  if (run->invoked_candidate) {
+    shell_dep_cmd_t *invoked = &graph->nodes[run->invoked_owner].cmd;
+    invoked->status_builtin_return =
+        run->invoked_candidate & DEP_PIPE_CANDIDATE_MASK;
+    invoked->status_file_test_polarity =
+        (run->invoked_candidate >> DEP_PIPE_CANDIDATE_BITS) -
+        SHELL_DEP_TEST_FILE_COMPARISON;
+  }
 }
 
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
@@ -38426,9 +38436,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   : !cwd_isolated && dep_builtin_return_wrapper(
                                          node->cmd.effective_command_wrapper);
           if (bounded_return) {
-            if (in_pipeline)
-              locals->range_pipeline_candidate[si] = certificate;
-            else {
+            if (in_pipeline) {
+              /* This candidate remains private until the complete pipeline
+               * is admitted. Share the existing bounded per-range slot. */
+              unsigned orientation =
+                  command_resume->builtin_file_test_polarity +
+                  SHELL_DEP_TEST_FILE_COMPARISON;
+              locals->range_pipeline_candidate[si] =
+                  certificate | (orientation << DEP_PIPE_CANDIDATE_BITS);
+            } else {
               node->cmd.status_builtin_return = certificate;
               node->cmd.status_file_test_polarity =
                   command_resume->builtin_file_test_polarity;
@@ -47562,8 +47578,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
         dep_retained_test_literal_return(cmd);
     return cmd->status_builtin_return ==
                dep_test_builtin_return(observed.outcomes) &&
-           cmd->status_file_test_polarity ==
-               (cmd->status_pipeline ? 0 : observed.file_polarity);
+           cmd->status_file_test_polarity == observed.file_polarity;
   }
   if (cmd->status_file_test_polarity)
     return false;
