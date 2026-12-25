@@ -11985,38 +11985,47 @@ static void sparse_prior_oracle(void) {
     shell_flow_schedule_build(&graph, &reached, &schedule);
     dag += schedule.acyclic;
     cyclic += !schedule.acyclic;
-    bool any = false, witness[3u * POINTS] = {false};
-    for (unsigned key = 0; key < KEYS; ++key) {
-      uint16_t work[POINTS], count = 0;
-      shell_flow_point_set_t seen = {0};
-      uint8_t label = (uint8_t)(base + key);
-      for (uint16_t p = 0; p < n; ++p)
-        if ((seeds[p] & (UINT64_C(1) << key)) &&
-            shell_flow_point_contains(&reached, p)) {
-          work[count++] = p;
-          shell_flow_point_insert(&seen, p);
-        }
-      for (uint16_t j = 0; j < count; ++j) {
-        uint16_t p = work[j];
-        if (stop[p] == label)
-          continue;
-        for (uint16_t k = offsets[p]; k < offsets[p + 1u]; ++k)
-          if (observe[k] == label)
-            any = witness[k] = true;
-        const shell_flow_point_t *point = &graph.points[p];
-        for (uint8_t k = 0; k < point->successor_count; ++k) {
-          uint16_t next = point->successor[k];
-          if (!shell_flow_point_contains(&seen, next)) {
-            shell_flow_point_insert(&seen, next);
-            work[count++] = next;
+    uint64_t cuts[POINTS];
+    for (uint16_t p = 0; p < n; ++p)
+      cuts[p] = seeds[(p + 1u) % n] ^ (UINT64_C(1) << (p % KEYS));
+    for (unsigned multi = 0; multi < 2; ++multi) {
+      bool any = false, witness[3u * POINTS] = {false};
+      for (unsigned key = 0; key < KEYS; ++key) {
+        uint16_t work[POINTS], count = 0;
+        shell_flow_point_set_t seen = {0};
+        uint8_t label = (uint8_t)(base + key);
+        for (uint16_t p = 0; p < n; ++p)
+          if ((seeds[p] & (UINT64_C(1) << key)) &&
+              shell_flow_point_contains(&reached, p)) {
+            work[count++] = p;
+            shell_flow_point_insert(&seen, p);
+          }
+        for (uint16_t j = 0; j < count; ++j) {
+          uint16_t p = work[j];
+          if (multi ? (cuts[p] & (UINT64_C(1) << key)) != 0 : stop[p] == label)
+            continue;
+          for (uint16_t k = offsets[p]; k < offsets[p + 1u]; ++k)
+            if (observe[k] == label)
+              any = witness[k] = true;
+          const shell_flow_point_t *point = &graph.points[p];
+          for (uint8_t k = 0; k < point->successor_count; ++k) {
+            uint16_t next = point->successor[k];
+            if (!shell_flow_point_contains(&seen, next)) {
+              shell_flow_point_insert(&seen, next);
+              work[count++] = next;
+            }
           }
         }
       }
+      uint16_t found =
+          multi ? shell_flow_sparse_mask_barrier(&graph, &schedule, seeds,
+                                                 offsets, observe, cuts, base)
+                : shell_flow_sparse_label_barrier(&graph, &schedule, seeds,
+                                                  offsets, observe, stop, base);
+      CHECK(found == SHELL_FLOW_NO_POINT
+                ? !any
+                : found < offsets[n] && witness[found]);
     }
-    uint16_t found = shell_flow_sparse_label_barrier(
-        &graph, &schedule, seeds, offsets, observe, stop, base);
-    CHECK(found == SHELL_FLOW_NO_POINT ? !any
-                                       : found < offsets[n] && witness[found]);
   }
   CHECK(dag >= 1500 && cyclic >= 100);
 }

@@ -1256,6 +1256,16 @@ uint16_t shell_flow_sparse_label_barrier(
     const uint8_t *barrier, uint8_t first_label)
     SHELL_NONNULL(1, 2, 3, 4, 5, 6);
 
+/* Same sparse query with one barrier mask per point. Bit k cuts label
+ * first_label+k at the point, before observation, so one raw completion
+ * can witness several independent identities. Masks borrow point_count
+ * initialized entries for this exact schedule and graph. */
+uint16_t shell_flow_sparse_mask_barrier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
+    const uint64_t *barrier, uint8_t first_label)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
