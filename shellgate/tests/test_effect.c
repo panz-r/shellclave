@@ -32921,6 +32921,18 @@ static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   check_with_limits(gate,
                     "true | [[ -f marker || -f artifact ]] && worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(
+      gate, "true | [[ ! -f marker && -f artifact ]] && worker <artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "! true | [[ ! -f marker && -f artifact ]] || worker <artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "[[ ! -f marker && -f artifact ]] | true && worker <artifact",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(
+      gate, "true | [[ -f artifact || ! -f marker ]] && worker <artifact",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
   check_with_limits(gate, "test -f marker -a -f artifact && worker <artifact",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
@@ -32936,6 +32948,14 @@ static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   check_with_limits(
       gate,
       "true | [[ -f marker || -f artifact ]] <fixture || worker <artifact",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(
+      gate, "true | [[ -f artifact || ! -f marker ]] || worker <artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "[[ a == a ]] | [[ -f artifact || ! -f marker ]] <fixture || "
+      "worker <artifact",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
   check_with_limits(gate, "test -f marker -o -f artifact || worker <artifact",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

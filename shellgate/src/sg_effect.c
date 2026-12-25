@@ -11977,9 +11977,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     uint8_t owner = (uint8_t)edge->from;
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     bool grouped = link & METADATA_LINK_GROUP;
-    uint8_t tail = grouped
-                       ? shell_flow_pipeline_file_metadata_group_body_results(
-                             graph, pipeline, owner, outcomes)
+    uint8_t tail = grouped ? shell_flow_pipeline_file_observation_body_results(
+                                 graph, pipeline, edge, outcomes)
                    : memo->pipeline_edges[owner] == id
                        ? shell_flow_file_metadata_body_results(cmd, outcomes)
                        : 0;
