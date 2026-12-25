@@ -1555,6 +1555,14 @@ void shell_dep_pipe_direct_stdin_sources(
     const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
     uint16_t *out) SHELL_NONNULL(1, 2, 3);
 
+/* Project the selected producer stream, source_fd is 1 or 2. Stderr lacks
+ * a second local pair; instead require a retained fd-2 edge into the
+ * consumer's definite original direct pipe. The other preconditions and
+ * the edge-plus-one representation are the same as for stdout. */
+void shell_dep_pipe_direct_stdin_sources_for_fd(
+    const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
+    unsigned source_fd, uint16_t *out) SHELL_NONNULL(1, 2, 4);
+
 /* Require the unchanged graph and its streams index. mate references
  * SHELL_DEP_MAX_EDGES writable uint16_t slots and overlaps neither input.
  * For each indexed edge, zero means no opposite stream on that directed

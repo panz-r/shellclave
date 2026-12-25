@@ -35,21 +35,28 @@ void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
   }
 }
 
-void shell_dep_pipe_direct_stdin_sources(
+void shell_dep_pipe_direct_stdin_sources_for_fd(
     const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
-    uint16_t *out) {
+    unsigned source_fd, uint16_t *out) {
+  unsigned lane = source_fd - 1u;
   memset(out, 0, graph->node_count * sizeof(*out));
-  for (uint16_t i = 0; i < streams->count[0]; ++i) {
-    uint16_t id = shell_dep_pipe_stream_edge(streams, 0, i);
+  for (uint16_t i = 0; i < streams->count[lane]; ++i) {
+    uint16_t id = shell_dep_pipe_stream_edge(streams, lane, i);
     const shell_dep_edge_t *edge = &graph->edges[id];
     const shell_dep_cmd_t *producer = &graph->nodes[edge->from].cmd,
                           *consumer = &graph->nodes[edge->to].cmd;
-    if (!out[edge->to] && producer->pipe_stdout_source == edge->from &&
-        producer->pipe_stdout_target == edge->to &&
-        consumer->pipe_stdin_source == edge->from &&
-        consumer->pipe_stdin_target == edge->to)
+    if (!out[edge->to] && consumer->pipe_stdin_source == edge->from &&
+        consumer->pipe_stdin_target == edge->to &&
+        (lane || (producer->pipe_stdout_source == edge->from &&
+                  producer->pipe_stdout_target == edge->to)))
       out[edge->to] = (uint16_t)(id + 1u);
   }
+}
+
+void shell_dep_pipe_direct_stdin_sources(
+    const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
+    uint16_t *out) {
+  shell_dep_pipe_direct_stdin_sources_for_fd(graph, streams, 1, out);
 }
 
 /* For each indexed edge, find the earliest opposite stream edge with

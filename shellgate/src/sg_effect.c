@@ -869,7 +869,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->path && !c->path_length && !c->peer_policy;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
-           !c->required_umask;
+           !c->required_umask && c->pipe_producer_descriptor <= 2;
   if (c->peer_policy)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
@@ -5182,7 +5182,8 @@ typedef struct {
   uint16_t mate[SHELL_DEP_MAX_EDGES];
   uint16_t direct_stdin[SHELL_DEP_MAX_NODES];
   uint64_t stderr_outputs[2][(SHELL_DEP_MAX_EDGES + 63u) / 64u];
-  bool ready, mates_ready, direct_stdin_ready, stderr_outputs_ready;
+  uint8_t direct_stdin_source_fd; /* Zero until a selected lane is projected. */
+  bool ready, mates_ready, stderr_outputs_ready;
   unsigned stderr_output_mask;
   /* Latest positive environment scope, reusing the underlying stream index.
    * Edge+1 names a witness; the high bit means only possible membership. */
@@ -5242,19 +5243,20 @@ static SHELL_NONNULL(1) uint32_t
   }
 }
 
-/* Do not allocate a second endpoint census. Project the retained stdout
- * witnesses once, and only after a selected launch can use this proof. */
-static SHELL_NONNULL(1, 2, 3) sg_error_t
+/* Keep one demand-projected lane over the shared source census. Alternating
+ * policies may change the lane, but they never invent another graph. */
+static SHELL_NONNULL(1, 2, 4) sg_error_t
     prepare_direct_stdin(const shell_dep_graph_t *graph,
-                         pipe_endpoint_index_t *pipes, uint32_t *visits) {
-  if (!pipes->direct_stdin_ready) {
+                         pipe_endpoint_index_t *pipes, unsigned source_fd,
+                         uint32_t *visits) {
+  if (pipes->direct_stdin_source_fd != source_fd) {
     if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->edge_count;
     pipe_endpoint_prepare(graph, pipes);
-    shell_dep_pipe_direct_stdin_sources(graph, &pipes->streams,
-                                        pipes->direct_stdin);
-    pipes->direct_stdin_ready = true;
+    shell_dep_pipe_direct_stdin_sources_for_fd(graph, &pipes->streams,
+                                               source_fd, pipes->direct_stdin);
+    pipes->direct_stdin_source_fd = (uint8_t)source_fd;
   }
   return SG_OK;
 }
@@ -5274,7 +5276,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) fact_truth_t
   if (proof == FACT_YES) {
     proof = FACT_UNKNOWN;
     if (!(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
-      *error = prepare_direct_stdin(graph, pipes, visits);
+      unsigned source_fd = clause->pipe_producer_descriptor
+                               ? clause->pipe_producer_descriptor
+                               : 1u;
+      *error = prepare_direct_stdin(graph, pipes, source_fd, visits);
       if (*error != SG_OK)
         return FACT_UNKNOWN;
       uint16_t source = pipes->direct_stdin[owner];
@@ -10671,7 +10676,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   pipes.ready = false;
   pipes.environment_peer = NULL;
   pipes.mates_ready = false;
-  pipes.direct_stdin_ready = false;
+  pipes.direct_stdin_source_fd = 0;
   pipes.stderr_outputs_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;

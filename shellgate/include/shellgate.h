@@ -291,7 +291,9 @@ typedef enum {
   SG_EFFECT_COMMAND_STDIN_ROUTES,
   /* REQUIRE only. owner_policy selects the consumer; peer_policy selects
    * the producer. Require definite pipe input and a retained direct
-   * stdout-to-stdin route with matching effective local pipe pairs. A
+   * route from pipe_producer_descriptor (0 defaults to stdout, 1 is stdout,
+   * 2 is stderr). Stdout has matching local pipe pairs; stderr needs a
+   * retained edge whose consumer has the definite original local pair. A
    * detached, compound, nonstandard or unresolved producer does not
    * prove the prerequisite. For retained graphs, capture_launch_stdin is
    * required. This does not exclude stderr or claim actual byte provenance;
@@ -928,6 +930,9 @@ typedef struct {
   /* Output mode bits for FSIZE and umask setup requirements: APPEND,
    * TRUNCATE, READ_WRITE. Zero selects every original output mode. */
   uint8_t setup_path_open_modes;
+  /* Producer descriptor for STDIN_PIPE_FROM: 0 or 1 for stdout, 2 for
+   * stderr. Independent of the selected consumer's stdin requirement. */
+  uint8_t pipe_producer_descriptor;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.

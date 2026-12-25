@@ -741,6 +741,27 @@ static void test_declared_pipe_producer(void) {
                     0, 0);
   check_with_limits(gate, "feed 2>&1 >sink | worker --batch", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  sg_effect_rule_t diagnostic = rule;
+  diagnostic.id = 988;
+  diagnostic.first.pipe_producer_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &diagnostic, 1) == SG_ERR_INVALID);
+  diagnostic.first.pipe_producer_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &diagnostic, 1) == SG_OK);
+  check_with_limits(gate, "feed 2>&1 >sink | worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  got = check_with_limits(gate, "other 2>&1 >sink | worker --batch", &limits,
+                          SG_EFFECT_MATCH, SG_VERDICT_DENY, 988);
+  CHECK(graph.edges[got.first_edge].source_fd == 2);
+  check_with_limits(gate, "feed | worker --batch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 988);
+  check_with_limits(gate, "feed |& worker --batch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  const sg_effect_rule_t lanes[] = {rule, diagnostic};
+  CHECK(sg_gate_set_effect_rules(gate, lanes, 2) == SG_OK);
+  check_with_limits(gate, "feed | worker --batch", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 988);
+  check_with_limits(gate, "feed |& worker --batch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
   sg_effect_rule_t isolate = {
       .id = 987,
       .outcome = SG_VERDICT_DENY,
