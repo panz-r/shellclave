@@ -545,12 +545,15 @@ static SHELL_NONNULL(1, 4) void flow_pipeline_passive_body_masking(
 static SHELL_NONNULL(1, 2, 3, 4) uint8_t
     flow_pipeline_next_completion(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *reached,
-                                  uint16_t *cursor, uint8_t *status) {
+                                  uint16_t *cursor, uint8_t *status,
+                                  uint16_t *first_point) {
   while (*cursor < graph->point_count) {
     uint16_t at = (*cursor)++;
     const shell_flow_point_t *point = &graph->points[at];
     if (point->kind != SHELL_FLOW_PIPELINE_STATUS)
       continue;
+    if (first_point)
+      *first_point = at;
     uint8_t aggregate =
         shell_flow_point_contains(reached, at) ? point->returning_status : 0;
     /* Split ports for the same head are consecutive in the point layout. */
@@ -575,7 +578,7 @@ void shell_flow_pipeline_passive_body_masking_build(
   uint16_t cursor = 0;
   for (uint8_t head;
        (head = flow_pipeline_next_completion(
-            graph, reached, &cursor, &aggregate)) != SHELL_FLOW_NO_OWNER;)
+            graph, reached, &cursor, &aggregate, NULL)) != SHELL_FLOW_NO_OWNER;)
     if (aggregate)
       flow_pipeline_passive_body_masking(dep, head, aggregate, out);
 }
@@ -587,11 +590,12 @@ void shell_flow_pipeline_status_index_build(
   memset(out->head, SHELL_FLOW_NO_OWNER, sizeof out->head);
   memset(out->normal_return, 0, sizeof out->normal_return);
   uint8_t status;
-  uint16_t cursor = 0;
-  for (uint8_t head; (head = flow_pipeline_next_completion(graph, reached,
-                                                           &cursor, &status)) !=
-                     SHELL_FLOW_NO_OWNER;) {
+  uint16_t cursor = 0, first;
+  for (uint8_t head;
+       (head = flow_pipeline_next_completion(graph, reached, &cursor, &status,
+                                             &first)) != SHELL_FLOW_NO_OWNER;) {
     out->normal_return[head] = status;
+    out->first_completion[head] = first;
     for (uint8_t owner = head;; ++owner) {
       const shell_dep_node_t *node = &dep->nodes[owner];
       if (node->type != SHELL_NODE_CMD)
@@ -601,6 +605,35 @@ void shell_flow_pipeline_status_index_build(
         break;
     }
   }
+}
+
+bool shell_flow_pipeline_continuation_roots(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *heads, uint8_t return_mask,
+    shell_flow_point_set_t *out) {
+  bool any = false;
+  for (uint8_t head = shell_flow_owner_next(heads, 0);
+       head != SHELL_FLOW_NO_OWNER;
+       head = shell_flow_owner_next(heads, head + 1u)) {
+    if (!(index->normal_return[head] & return_mask))
+      continue;
+    for (uint16_t at = index->first_completion[head]; at < graph->point_count;
+         ++at) {
+      const shell_flow_point_t *point = &graph->points[at];
+      if (point->kind != SHELL_FLOW_PIPELINE_STATUS || point->owner != head)
+        break;
+      if (!shell_flow_point_contains(reached, at))
+        continue;
+      for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+        if (shell_flow_returning_edge_status(point, edge) & return_mask) {
+          shell_flow_point_insert(out, point->successor[edge]);
+          any = true;
+        }
+      }
+    }
+  }
+  return any;
 }
 
 static inline SHELL_NONNULL(1, 2, 5) void flow_forward_filtered_index(

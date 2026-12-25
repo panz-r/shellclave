@@ -11952,6 +11952,57 @@ static void pipeline_phase_completions(void) {
   }
 }
 
+static void pipeline_status_continuation_roots(void) {
+  const char *const source[] = {
+      "if (( 1 )) | worker <input; then only_yes; else only_no; fi; later",
+      "if ! (( 1 )) | [[ -e probe ]]; then only_yes; else only_no; fi; later",
+      "(( 1 )) | worker <input; later",
+      "false && (( 0 )) | (( 1 )); later",
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof source / sizeof source[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(source[j], strlen(source[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    if (!shell_flow_graph_build(&dep, &graph)) {
+      fprintf(stderr, "missing pipeline continuation test graph: %s\n",
+              source[j]);
+      CHECK(false);
+    }
+    shell_flow_point_set_t reached, selected[2] = {0};
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_pipeline_status_index_t status;
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &status);
+    shell_flow_owner_set_t heads = {0};
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner)
+      if (status.head[owner] == owner)
+        shell_flow_owner_insert(&heads, owner);
+    CHECK(shell_flow_owner_next(&heads, 0) != SHELL_FLOW_NO_OWNER);
+    for (unsigned k = 0; k < 2; ++k) {
+      CHECK(shell_flow_pipeline_continuation_roots(
+                &graph, &reached, &status, &heads,
+                k ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS,
+                &selected[k]) == (j != 3));
+      const shell_flow_point_set_t cuts = {0};
+      shell_flow_point_set_t closure;
+      shell_flow_forward_cut_index(&graph, &selected[k], &cuts, &closure);
+      shell_flow_command_index_t phases;
+      shell_flow_command_index_build(&graph, &closure, &phases);
+      for (uint16_t v = 0; v < phases.invocation_count; ++v) {
+        const shell_dep_cmd_t *cmd =
+            &dep.nodes[graph.points[phases.invocation[v]].owner].cmd;
+        CHECK(strncmp(cmd->tokens[0], k ? "only_yes" : "only_no",
+                      k ? sizeof("only_yes") - 1u : sizeof("only_no") - 1u));
+        CHECK(strncmp(cmd->tokens[0], "worker", sizeof("worker") - 1u));
+      }
+      CHECK(phases.invocation_count == (j < 2 ? 2 : j == 2));
+    }
+    CHECK((!memcmp(selected[0].bits, selected[1].bits,
+                   sizeof selected[0].bits)) == (j >= 2));
+  }
+}
+
 static void pipeline_status_index(void) {
   const struct {
     const char *source;
@@ -12711,6 +12762,7 @@ int main(void) {
   pipeline_passive_setup_masking();
   pipeline_passive_body_masking();
   pipeline_status_index();
+  pipeline_status_continuation_roots();
   pipeline_phase_completions();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();

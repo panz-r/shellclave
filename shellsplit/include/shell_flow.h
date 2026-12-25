@@ -54,16 +54,23 @@ typedef struct {
 } shell_flow_point_t;
 
 /* Return the normalized Boolean result mask for one valid outgoing edge
- * of a PREDICATE point. Includes the shell's status inversion. A shared
- * successor exposes both results, never an arbitrarily chosen result.
- * A FILE_SETUP edge, pipeline result, or raw command return is not a
- * local predicate result. */
+ * of a PREDICATE or PIPELINE_STATUS point. The mask includes the shell's
+ * relevant inversion. A shared successor exposes both results, never an
+ * arbitrarily chosen result. A FILE_SETUP edge, raw command return, or
+ * scope restore is not a predicate or pipeline status edge. */
 static inline SHELL_NONNULL(1) uint8_t
-    shell_flow_predicate_edge_status(const shell_flow_point_t *point,
+    shell_flow_returning_edge_status(const shell_flow_point_t *point,
                                      uint8_t edge) {
   return point->successor_count == 1u ? point->returning_status
          : edge == 0                  ? SHELL_STATUS_SUCCESS
                                       : SHELL_STATUS_FAILURE;
+}
+
+/* The same normalized result, specifically for a local PREDICATE edge. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_flow_predicate_edge_status(const shell_flow_point_t *point,
+                                     uint8_t edge) {
+  return shell_flow_returning_edge_status(point, edge);
 }
 
 typedef struct {
@@ -662,6 +669,8 @@ void shell_flow_pipeline_phase_status_build(
 typedef struct {
   uint8_t head[SHELL_DEP_MAX_NODES];
   uint8_t normal_return[SHELL_DEP_MAX_NODES];
+  /* CFG port ID, initialized only at represented heads. */
+  uint16_t first_completion[SHELL_DEP_MAX_NODES];
 } shell_flow_pipeline_status_index_t;
 
 /* dep and graph are the unchanged result pair from successful flow
@@ -671,6 +680,22 @@ void shell_flow_pipeline_status_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_point_set_t *reached,
     shell_flow_pipeline_status_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
+/* Add immediate continuation destinations for a selected normal result
+ * mask, from reached completion ports owned by any of heads. Useful as
+ * roots of a forward proof conditional on the whole pipeline's result,
+ * not on one member's raw return or later recovery. reached and index
+ * are the unchanged entry closure and matching status index for graph.
+ * heads is initialized in the depgraph owner domain (non-head owners match
+ * nothing); return_mask selects one or both SHELL_STATUS_* outcomes.
+ * out is initialized, separate storage for this graph. Return whether a
+ * destination matched, even if it was already set. Enumerate only
+ * selected heads and their completion ports; no graph traversal or heap. */
+bool shell_flow_pipeline_continuation_roots(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *heads, uint8_t return_mask,
+    shell_flow_point_set_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
 
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
