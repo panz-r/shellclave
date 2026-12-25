@@ -21902,7 +21902,22 @@ TEST(lowered_loop_readonly_hash_listing) {
   ASSERT(parse("for i in x; do hash -l >out; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(
+      parse("for i in x y; do hash '-lt' -- release_tool other >lookup; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "lookup") >= 0);
+  ASSERT(parse("for i in x; do hash > listing; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "listing") >= 0);
   ASSERT(parse("for i in x; do hash -l echo; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do hash -t; done", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do hash release_tool; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do hash -p /tool release_tool; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do hash -rt release_tool; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do hash -r; done", &graph) == SHELL_DEP_EUNMODELED);
   pass_count++;

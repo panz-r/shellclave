@@ -34835,10 +34835,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "hash")) {
-        uint32_t flag = dep_loop_next_operand(&tokens, first);
-        if (flag == tokens.count ||
-            !dep_token_static_equals(&tokens.tokens[flag], "-l") ||
-            dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
+        if (!dep_hash_report(&tokens, command_word))
           goto failed;
       } else if (dep_registry_report_kind(&tokens.tokens[command_word])) {
         if (!dep_registry_report(
@@ -51372,10 +51369,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
            dep_shopt_query_return(&argv, 0);
   }
   if (dep_token_static_equals(&target, "hash")) {
-    if (cmd->token_count != 2)
-      return false;
-    dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
-    return flag.start && flag.len && dep_token_static_equals(&flag, "-l");
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_hash_report(&argv, 0);
   }
   shell_source_builtin_kind_t registry = dep_registry_report_kind(&target);
   if (registry != SHELL_SOURCE_BUILTIN_NONE) {
