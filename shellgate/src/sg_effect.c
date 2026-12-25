@@ -1622,11 +1622,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second);
   if (unary_env_kind(r->second.kind))
     return false;
-  if (r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT &&
+  if ((r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+       env_literal_kind(r->first.kind) ||
+       effective_env_profile_kind(r->first.kind)) &&
       direct_pipe_output_kind(r->second.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER && !r->second.owner_policy &&
-           r->second.peer_policy && valid_clause(&r->second);
+           valid_clause(&r->second);
   if (env_absence_kind(r->first.kind) && r->second.kind != SG_EFFECT_NONE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
@@ -5494,6 +5496,7 @@ typedef struct {
   const st_policy_t *environment_peer;
   uint16_t environment_edge[SHELL_DEP_MAX_NODES];
   uint8_t environment_lane;
+  bool environment_ready;
 } pipe_endpoint_index_t;
 
 enum { ENV_PIPE_SCOPE_UNKNOWN = UINT16_C(0x8000) };
@@ -6301,10 +6304,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
   if (count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += count;
-  if (pipes->environment_peer == scope->peer_policy &&
+  if (pipes->environment_ready &&
+      pipes->environment_peer == scope->peer_policy &&
       pipes->environment_lane == lane)
     return SG_OK;
   pipes->environment_peer = scope->peer_policy;
+  pipes->environment_ready = true;
   pipes->environment_lane = lane;
   memset(pipes->environment_edge, 0,
          graph->node_count * sizeof(*pipes->environment_edge));
@@ -6313,9 +6318,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     const shell_dep_edge_t *edge = &graph->edges[id];
     uint16_t *old = &pipes->environment_edge[edge->from];
     if ((*old && !(*old & ENV_PIPE_SCOPE_UNKNOWN)) ||
-        (ctx->reachable && shell_flow_command_invocation_status(
-                               ctx->reachable, (uint8_t)edge->to) ==
-                               SHELL_FLOW_INVOCATION_UNREACHED))
+        (ctx->reachable && (shell_flow_command_invocation_status(
+                                ctx->reachable, (uint8_t)edge->to) ==
+                                SHELL_FLOW_INVOCATION_UNREACHED ||
+                            shell_flow_command_invocation_status(
+                                ctx->reachable, (uint8_t)edge->from) ==
+                                SHELL_FLOW_INVOCATION_UNREACHED)))
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t peer = memoized_command_test(subjects, &graph->nodes[edge->to],
@@ -6356,8 +6364,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
   const char *value = NULL;
   size_t value_length = 0;
   sg_error_t error;
-  bool pipe_scope =
-      need_absence && direct_pipe_output_kind(step->rule.second.kind);
+  bool pipe_scope = direct_pipe_output_kind(step->rule.second.kind);
   if (pipe_scope) {
     error = prepare_environment_pipe(ctx, &step->rule.second, pipes, subjects,
                                      visits);
@@ -6403,12 +6410,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     prepare_env_presence(flow, reachable, index, inherited, graph->node_count);
   uint32_t next = 0;
   while (next < graph->node_count) {
-    uint32_t i =
-        presence_only
-            ? charge_effect_owner(
-                  shell_flow_owner_next(&index->presence, (uint8_t)next),
-                  graph->node_count, &next, visits)
-            : next_effect_owner(reachable, graph->node_count, &next, visits);
+    uint32_t i = presence_only
+                     ? charge_effect_owner(shell_flow_owner_next(
+                                               &index->presence, (uint8_t)next),
+                                           graph->node_count, &next, visits)
+                     : next_effect_owner(pipe_scope ? NULL : reachable,
+                                         graph->node_count, &next, visits);
     if (i == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (i == EFFECT_OWNER_END)
@@ -11499,7 +11506,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   file_cache.model = NULL;
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
-  pipes.environment_peer = NULL;
+  pipes.environment_ready = false;
   pipes.mates_ready = false;
   pipes.direct_stdin_source_fd = 0;
   pipes.stderr_outputs_ready = false;
