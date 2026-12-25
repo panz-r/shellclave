@@ -384,24 +384,40 @@ uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
              : status;
 }
 
+static inline SHELL_NONNULL(1) uint8_t
+    flow_file_metadata_body_coverage(const shell_dep_cmd_t *cmd) {
+  unsigned lane = shell_dep_test_file_lane(cmd->status_file_test_polarity);
+  return lane == SHELL_DEP_TEST_FILE_SUCCESS_ONLY   ? SHELL_STATUS_SUCCESS
+         : lane == SHELL_DEP_TEST_FILE_FAILURE_ONLY ? SHELL_STATUS_FAILURE
+                                                    : SHELL_STATUS_EITHER;
+}
+
+static inline SHELL_NONNULL(1) bool flow_file_metadata_body_negated(
+    const shell_dep_cmd_t *cmd) {
+  return cmd->conditional_operand_count ? cmd->conditional_negated
+                                        : cmd->status_file_test_polarity < 0;
+}
+
+uint8_t shell_flow_file_metadata_body_results(const shell_dep_cmd_t *cmd,
+                                              uint8_t wanted) {
+  uint8_t body = flow_file_metadata_body_negated(cmd)
+                     ? shell_status_invert(wanted)
+                     : wanted;
+  return body & flow_file_metadata_body_coverage(cmd);
+}
+
 uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
                                          const shell_flow_graph_t *flow,
                                          uint16_t at, uint8_t edge) {
   const shell_flow_point_t *point = &flow->points[at];
   if (point->kind == SHELL_FLOW_PREDICATE) {
-    if (cmd->conditional_operand_count)
-      return shell_flow_file_predicate_edge_status(cmd, point, edge);
     uint8_t status = shell_flow_predicate_edge_status(point, edge);
     if (cmd->pipeline_negated)
       status = shell_status_invert(status);
-    unsigned lane = shell_dep_test_file_lane(cmd->status_file_test_polarity);
-    if ((lane == SHELL_DEP_TEST_FILE_SUCCESS_ONLY &&
-         status != SHELL_STATUS_SUCCESS) ||
-        (lane == SHELL_DEP_TEST_FILE_FAILURE_ONLY &&
-         status != SHELL_STATUS_FAILURE))
+    if (status & ~flow_file_metadata_body_coverage(cmd))
       return 0;
-    return cmd->status_file_test_polarity < 0 ? shell_status_invert(status)
-                                              : status;
+    return flow_file_metadata_body_negated(cmd) ? shell_status_invert(status)
+                                                : status;
   }
   bool raw_success =
       flow->points[point->successor[edge]].kind == SHELL_FLOW_RETURN_SUCCESS;

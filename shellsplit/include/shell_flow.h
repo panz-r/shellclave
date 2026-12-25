@@ -401,6 +401,14 @@ void shell_flow_file_metadata_index_build(
     shell_flow_file_comparison_operands_t *operands)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* For a passive conditional CMD with an indexed file metadata primary, map
+ * wanted original primary outcomes (a SHELL_STATUS_* mask) to body results
+ * that guarantee the primary ran and matched. Internal ! is included;
+ * leading pipeline ! and setup failure are outside the body. Zero means no
+ * body outcome proves the observation, even when it could hold. */
+uint8_t shell_flow_file_metadata_body_results(const shell_dep_cmd_t *cmd,
+                                              uint8_t wanted) SHELL_NONNULL(1);
+
 /* For an indexed owner and its PREDICATE point, return the original unary
  * file test or binary comparison result on a valid outgoing edge, before
  * both forms of !.

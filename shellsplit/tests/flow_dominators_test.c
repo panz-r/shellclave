@@ -8745,6 +8745,52 @@ static void combined_metadata_index_census(void) {
   CHECK(count == expected);
 }
 
+static void demanded_metadata_body_results(void) {
+  static const struct {
+    const char *source;
+    uint8_t when_true, when_false;
+  } cases[] = {
+      {"[[ -f artifact ]] && next", SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE},
+      {"! [[ ! -f artifact ]] && next", SHELL_STATUS_FAILURE,
+       SHELL_STATUS_SUCCESS},
+      {"[[ -t 0 && -f artifact ]] && next", SHELL_STATUS_SUCCESS, 0},
+      {"[[ -t 0 || -f artifact ]] && next", 0, SHELL_STATUS_FAILURE},
+      {"! [[ -t 0 || ! -f artifact ]] && next", SHELL_STATUS_FAILURE, 0},
+      {"[[ -t 0 || draft -ot archive ]] || next", 0, SHELL_STATUS_FAILURE},
+      {"[[ ! ( -t 0 && draft -nt archive ) ]] <guard || next",
+       SHELL_STATUS_FAILURE, 0},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_file_predicate_index_t index;
+    shell_flow_file_comparison_operands_t operands;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_file_metadata_index_build(&dep, &flow, &reached, &index,
+                                         &operands);
+    unsigned found = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      if (index.point[owner] == SHELL_FLOW_NO_POINT)
+        continue;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      CHECK(shell_flow_file_metadata_body_results(cmd, SHELL_STATUS_SUCCESS) ==
+            cases[i].when_true);
+      CHECK(shell_flow_file_metadata_body_results(cmd, SHELL_STATUS_FAILURE) ==
+            cases[i].when_false);
+      CHECK(shell_flow_file_metadata_body_results(cmd, SHELL_STATUS_EITHER) ==
+            (cases[i].when_true | cases[i].when_false));
+      ++found;
+    }
+    CHECK(found == 1);
+  }
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -13981,6 +14027,7 @@ int main(void) {
   predicate_success_edge_cuts();
   indexed_file_comparison_order_and_polarity();
   combined_metadata_index_census();
+  demanded_metadata_body_results();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();
