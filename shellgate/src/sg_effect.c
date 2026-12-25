@@ -1098,6 +1098,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool target = helper_root_target_kind(c->kind);
     bool key = c->kind == SG_EFFECT_COMMAND_HELPER_KEY;
     if ((!target && !key && !helper_origin_kind(c->kind) &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||

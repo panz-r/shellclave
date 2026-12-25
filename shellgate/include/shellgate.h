@@ -990,8 +990,10 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE,
   /* Unary REQUIRE: prove the admitted helper's helper_value_argument is
    * an exact nonempty decimal in [minimum_decimal, maximum_decimal].
-   * Strip helper_value_prefix if present. Fixed or marked helper location
-   * behaves as above. This constrains a request, not runtime enforcement. */
+   * Strip helper_value_prefix if present. If helper_data_marker is set,
+   * helper_value_argument starts the helper option scan and the field
+   * after the marker is the decimal request. This constrains a request,
+   * not runtime enforcement. */
   SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE,
   /* Unary REQUIRE: the independently admitted helper's argv[0] must be
    * an explicit canonical absolute executable request inside path. Use

@@ -22635,6 +22635,8 @@ static void test_helper_declared_decimal_interval(void) {
   st_policy_t *owner = command_policy("schedule_fixture * * *");
   add_command_pattern(owner, "schedule_fixture * * * * *");
   st_policy_t *helper = command_policy("time_limit_fixture *");
+  add_command_pattern(owner, "schedule_fixture * * * * * *");
+  add_command_pattern(helper, "time_limit_fixture --label * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -22678,6 +22680,27 @@ static void test_helper_declared_decimal_interval(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60268);
   rule.first.minimum_decimal = 61;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.minimum_decimal = 1;
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--limit");
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --label --limit --limit "
+        "--seconds=60",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --label --limit --limit "
+        "--seconds=61",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60267);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --label --limit --limit "
+        "--seconds=invalid",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60267);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --label --limit other "
+        "--seconds=60",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60267);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
