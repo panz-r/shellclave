@@ -1163,7 +1163,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return !r->second.owner_policy &&
            (stderr_nonpipe_kind(r->second.kind) || r->second.peer_policy) &&
            valid_clause(&r->second);
-  if (protected_parameter_kind(r->first.kind))
+  if (protected_parameter_kind(r->first.kind) ||
+      declared_setting_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (soft_limit_kind(r->first.kind))

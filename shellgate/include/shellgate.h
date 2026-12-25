@@ -384,14 +384,16 @@ typedef enum {
    * an executable, assert wrapper behavior, launch anything or attribute
    * caller redirects to the declared helper. */
   SG_EFFECT_COMMAND_ARGV_TAIL,
-  /* Unary REQUIRE. In the admitted direct argv form, scan from the
+  /* Unary REQUIRE or DENY_IF. In the admitted direct argv form, scan from the
    * declared fixed logical argument index to the end. The last field
    * starting with operand_prefix must have the exact setting_value after
    * its prefix. A missing setting or any empty assignment is unproved.
    * The shape policy must certify that matching fields really are
    * last-wins assignments, not data, values of other options or words
    * after an option terminator. No defaults, configuration or external
-   * command behavior are inferred. */
+   * command behavior are inferred. DENY_IF restricts only a proved mismatch;
+   * REQUIRE also restricts absent or unresolved settings. The same grades
+   * apply to the other declared setting predicates. */
   SG_EFFECT_COMMAND_LAST_SETTING_IS,
   /* Unary REQUIRE. A selected invocation must explicitly request an
    * absolute executable pathname strictly under the canonical lexical root
@@ -498,25 +500,25 @@ typedef enum {
    * lookup behavior is inferred. An opaque local assignment still shadows
    * inheritance. The policy author owns the meaning of the named variable. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
-  /* Unary REQUIRE, or the explicit half of a setting-with-environment
-   * fallback. In the admitted shape, the last exact whole argv marker
-   * wins. The operand model supplies distinct accepting_marker and
-   * rejecting_marker fields. Only their proved absence permits an
-   * environment fallback; setting_value then names the required logical
-   * fallback bytes. The shape owns option positions and delimiters. */
+  /* Unary REQUIRE or DENY_IF, or the explicit half of a
+   * setting-with-environment fallback. In the admitted shape, the last exact
+   * whole argv marker wins. The operand model supplies distinct
+   * accepting_marker and rejecting_marker fields. Only their proved absence
+   * permits an environment fallback; setting_value then names the required
+   * logical fallback bytes. The shape owns option positions and delimiters. */
   SG_EFFECT_COMMAND_LAST_MARKER_IS,
-  /* Unary REQUIRE or explicit half of a setting-with-environment
+  /* Unary REQUIRE or DENY_IF, or explicit half of a setting-with-environment
    * fallback. In the admitted shape, an exact setting_option argv word
    * owns the following nonempty field. The last owned value must equal
    * setting_value. A consumed word is data even if it equals the option.
    * Incomplete or ambiguous representations cannot select a fallback. */
   SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS,
-  /* Unary REQUIRE. Like LAST_SETTING_IS, but setting_value contains
+  /* Unary REQUIRE or DENY_IF. Like LAST_SETTING_IS, but setting_value contains
    * one to eight nonempty, length-framed allowed values (netstrings).
    * Only the last explicit assignment is compared against the set.
    * Missing, empty or ambiguous assignments cannot discharge the rule. */
   SG_EFFECT_COMMAND_LAST_SETTING_IN_SET,
-  /* Unary REQUIRE. In the admitted direct argv shape, no exact field
+  /* Unary REQUIRE or DENY_IF. In the admitted direct argv shape, no exact field
    * from operand_model->argument through the end may equal the declared
    * operand_prefix marker. The shape owns option-versus-data roles.
    * A proved empty suffix passes; an inexact frame or shape miss does not. */

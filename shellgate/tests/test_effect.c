@@ -13580,6 +13580,15 @@ static void test_mixed_option_setting_precedence(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60128);
   check(gate, "transport_fixture --profile --profile=strict", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60128);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture --profile=", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture --profile", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture --profile=legacy --profile modern",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture --profile strict --profile=legacy",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60128);
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   rule.second = (sg_effect_clause_t){
       .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
@@ -18875,6 +18884,11 @@ static void test_declared_marker_absence(void) {
         SG_VERDICT_DENY, 4919);
   check(gate, "false && marker_fixture peer --no-verify", SG_EFFECT_NO_MATCH, 0,
         0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "marker_fixture peer --no-verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4919);
+  check(gate, "marker_fixture peer -- --no-verify", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
