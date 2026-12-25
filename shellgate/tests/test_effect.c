@@ -22011,6 +22011,24 @@ static void test_background_captured_access_for_independent_roles(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check_with_limits(gate, "write_fixture >private/a & read_fixture <$maybe &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60276);
+  rule.background_conflict_proof_only = false;
+  rule.first.path = "private/out";
+  rule.first.path_length = sizeof("private/out") - 1u;
+  rule.first.setup_path_at_open_cwd = true;
+  rule.second.path = "private";
+  rule.second.path_length = sizeof("private") - 1u;
+  rule.second.setup_path_at_open_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "write_fixture >private/out/a & read_fixture </project/private/out/a &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
+  check_with_limits(
+      gate, "write_fixture >private/other/a & read_fixture <private/other/a &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "private/../other";
+  rule.first.path_length = sizeof("private/../other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);

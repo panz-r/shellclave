@@ -1321,6 +1321,7 @@ typedef struct {
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector
    * anchored at the original open's proved absolute CWD. "." is the CWD
    * itself. Otherwise these selectors keep the absolute-path contract. */
+  /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
   bool setup_path_at_open_cwd;
   /* For an environment workspace rule, use environment_precedence
    * instead of environment_name. The first present

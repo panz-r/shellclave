@@ -1419,7 +1419,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind))
+  if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind) &&
+      c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
@@ -1486,8 +1487,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && c->path &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
            c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-           valid_path_components(c->path, c->path_length,
-                                 c->file_path_match != SG_EFFECT_PATH_EXACT);
+           (c->setup_path_at_open_cwd
+                ? valid_relative_setup_path(c->path, c->path_length)
+                : valid_path_components(c->path, c->path_length,
+                                        c->file_path_match !=
+                                            SG_EFFECT_PATH_EXACT));
   if (cwd_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
   if (launch_file_kind(c->kind)) {
@@ -10634,7 +10638,8 @@ static SHELL_NONNULL(1,
          (a->kind == SG_EFFECT_COMMAND ||
           (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
                ? scope_path_match(a) == scope_path_match(b) &&
-                     a->path_open_modes == b->path_open_modes
+                     a->path_open_modes == b->path_open_modes &&
+                     a->setup_path_at_open_cwd == b->setup_path_at_open_cwd
            : auxiliary_route_binding_kind(a->kind)
                ? a->auxiliary_descriptor == b->auxiliary_descriptor &&
                      a->auxiliary_open_modes == b->auxiliary_open_modes
@@ -10833,10 +10838,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     effect_file_key_t scratch;
     document_key_view_t view =
         retained_document_key(graph, doc, keys, &scratch);
-    fact_truth_t scope = scope_selector->path
-                             ? test_file_identity(view.path, view.length,
-                                                  view.parent, scope_selector)
-                             : FACT_YES;
+    fact_truth_t scope =
+        scope_selector->setup_path_at_open_cwd
+            ? test_setup_relative_scope(graph, &graph->nodes[doc].doc, view,
+                                        scope_selector)
+        : scope_selector->path ? test_file_identity(view.path, view.length,
+                                                    view.parent, scope_selector)
+                               : FACT_YES;
     if (scope == FACT_NO)
       continue;
     fact_truth_t conflict =
