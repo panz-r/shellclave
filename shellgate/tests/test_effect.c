@@ -17266,6 +17266,25 @@ static void test_disjoint_captured_background_outputs(void) {
                     "assemble_redirects >$destination & "
                     "assemble_redirects >two &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4887);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC)) == SG_OK);
+  check_with_limits(gate,
+                    "assemble_redirects <<'DATA' >one 2>&1 &\n"
+                    "example data\nDATA\nassemble_redirects >two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_redirects >one <<<sample & "
+                    "assemble_redirects >two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_redirects <<<'sample' >one & "
+                    "assemble_redirects >>./one &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate,
+                    "assemble_redirects <<<\"$payload\" >one & "
+                    "assemble_redirects >two &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4887);
   captured.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS;
   CHECK(sg_gate_set_effect_rules(gate, &captured, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

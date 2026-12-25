@@ -7482,18 +7482,32 @@ static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
   return bindings;
 }
 
+/* A local descriptor copy, close or move creates no pathname open. */
+static uint32_t dep_status_output_binding_count(dep_redirect_t kind,
+                                                dep_setup_bindings_t affected) {
+  return kind == DEP_REDIRECT_IN || kind == DEP_REDIRECT_DUP
+             ? 0
+             : shell_popcount64(affected);
+}
+
 /* Advance a mixed setup's ordinary cursor as far as the next document.
  * The operands and limit borrow the same immutable source. A NULL limit
- * means the remaining suffix. Each step uses the ordinary setup transfer. */
+ * means the remaining suffix. Each step uses the ordinary setup transfer.
+ * output_opens is NULL unless accumulating a captured background census. */
 static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
     const char *cmd, const dep_token_list_t *tokens, uint32_t *next,
-    const char *limit, dep_setup_file_access_t *files) {
+    const char *limit, dep_setup_file_access_t *files, uint32_t *output_opens) {
   while (*next < tokens->count &&
          (!limit || tokens->tokens[*next].start < limit)) {
     dep_redirect_t kind = classify_redirect(&tokens->tokens[*next]);
-    if (kind != DEP_REDIRECT_NONE &&
-        !dep_status_ordered_binding(cmd, tokens, kind, next, true, files))
-      return false;
+    if (kind != DEP_REDIRECT_NONE) {
+      dep_setup_bindings_t affects =
+          dep_status_ordered_binding(cmd, tokens, kind, next, true, files);
+      if (!affects)
+        return false;
+      if (output_opens)
+        *output_opens += dep_status_output_binding_count(kind, affects);
+    }
     ++*next;
   }
   return true;
@@ -36519,9 +36533,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         redirects_fd_zero |= (affected & 1u) != 0;
         /* A local dup, move or close can preserve a complete census
          * but never creates a new pathname open. */
-        if (setup_background && kind != DEP_REDIRECT_IN &&
-            kind != DEP_REDIRECT_DUP)
-          background_output_bindings += shell_popcount64(affected);
+        if (setup_background)
+          background_output_bindings +=
+              dep_status_output_binding_count(kind, affected);
       }
     }
     node->cmd.status_file_redirections =
@@ -36613,9 +36627,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    bool input_setup = has_inline_input && setup_foreground &&
-                       (compound_command || command == 0) &&
-                       argv_presence == DEP_ARGV_PRESENT && local_setup_owner;
+    bool input_setup =
+        has_inline_input &&
+        (setup_background ||
+         (setup_foreground && (compound_command || command == 0) &&
+          argv_presence == DEP_ARGV_PRESENT && local_setup_owner));
+    uint32_t *inline_output_count =
+        setup_background ? &background_output_bindings : NULL;
     for (uint32_t fragment = first_inline;
          has_inline_input && fragment < fast->count &&
          execution->owner[fragment] == si;
@@ -36624,9 +36642,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (!shell_execution_document(document_range))
         continue;
       bool input_candidate =
-          input_setup &&
-          dep_status_binding_prefix(cmd, tokens, &setup_token,
-                                    cmd + document_range->start, &files);
+          input_setup && dep_status_binding_prefix(cmd, tokens, &setup_token,
+                                                   cmd + document_range->start,
+                                                   &files, inline_output_count);
       /* Malformed, missing or rejected input must not let a later
        * literal document revive the setup certificate. */
       input_setup = false;
@@ -36694,10 +36712,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
     }
     if (has_inline_input && input_setup)
-      input_setup =
-          dep_status_binding_prefix(cmd, tokens, &setup_token, NULL, &files);
-    if (has_inline_input)
-      node->cmd.status_file_redirections = input_setup;
+      input_setup = dep_status_binding_prefix(cmd, tokens, &setup_token, NULL,
+                                              &files, inline_output_count);
+    if (has_inline_input) {
+      node->cmd.status_file_redirections = setup_foreground && input_setup;
+      if (setup_background && input_setup &&
+          background_output_bindings < UINT16_MAX)
+        node->cmd.status_background_path_opens =
+            (uint16_t)(background_output_bindings + 1u);
+    }
     if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
                                           readonly_stop, argv_presence)) {
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);

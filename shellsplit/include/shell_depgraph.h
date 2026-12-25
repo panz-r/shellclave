@@ -827,7 +827,8 @@ typedef struct {
   /* Opt-in output capture certificate for a standalone background simple
    * command with bounded literal pathname setup: output opens plus one
    * (combined output counts twice); zero means unproved. Certifiable local
-   * descriptor copies, moves and closes do not increment the count. Compare
+   * descriptor copies, moves, closes and literal inline input do not
+   * increment the count. Compare this
    * this to the retained open census before proving completeness. This is not a
    * foreground phase or a fact about inherited or group descriptors. */
   uint16_t status_background_path_opens;
