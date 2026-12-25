@@ -1863,6 +1863,12 @@ typedef enum {
    * aggregate status are not returns from the selected command. No join. */
   SG_EFFECT_REQUIRE_PRIOR_RETURN,
 
+  /* Allow a fallback invocation or captured pathname open only after a
+   * selected command has returned failure on every modeled route to it.
+   * Raw failure is distinct from failure to set up or start that command,
+   * inversion of its status, and an aggregate pipeline result. No join. */
+  SG_EFFECT_REQUIRE_PRIOR_FAILURE,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

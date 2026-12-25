@@ -8463,6 +8463,14 @@ static void test_prior_success(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check(gate, "verify a; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_NEEDS_REASON,
         121);
+  raw.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check(gate, "verify a || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 129);
+  check(gate, "verify a >fixture || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        129);
+  check(gate, "verify a; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 129);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   /* A local predicate can route a verifier, not replace its successful
    * return. Runtime option or scalar queries retain the other branch. */
@@ -13660,6 +13668,12 @@ static void test_output_open_prior_success(void) {
   check_with_limits(gate, "verify a >elsewhere || emit x >tree/out", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
 
+  raw.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check_with_limits(gate, "verify a || emit x >tree/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify a && emit x >tree/out", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4820);
   sg_effect_rule_t nonappend = rule;
   nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
   CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
