@@ -1926,6 +1926,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY)
+    return c->peer_policy && !c->owner_policy && !c->path && !c->path_length &&
+           !c->operand_model && !c->required_umask &&
+           !c->inherited_output_destinations &&
+           c->pipe_producer_descriptor <= 2u &&
+           c->pipe_receiver_descriptor >= 3u &&
+           c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
+  if (c->pipe_receiver_descriptor)
+    return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
       (output_lane == NONPIPE_OUTPUT_ABSENT || !(output_lane & 1u) ||
@@ -2382,7 +2391,8 @@ static SHELL_NONNULL(1, 2) bool same_outer_helper_window(
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (environment_pipe_kind(rule->second.kind) ||
-          nonpipe_output_kind(rule->second.kind)) &&
+          nonpipe_output_kind(rule->second.kind) ||
+          rule->second.kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
 
@@ -2942,6 +2952,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (umask_kind(r->first.kind) || setup_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if ((r->first.kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY ||
+       r->second.kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY) &&
+      !scoped_origin_rule(r))
+    return false;
   if (scoped_origin_rule(r))
     return (r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
                 ? r->second.owner_policy == r->first.owner_policy
@@ -8381,7 +8395,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
 }
 
 typedef struct {
-  shell_dep_pipe_streams_t streams;
+  shell_dep_pipe_streams_t streams, auxiliary;
+  const sg_effect_clause_t *auxiliary_sink; /* Last cached receiver, or NULL. */
   uint16_t mate[SHELL_DEP_MAX_EDGES];
   uint16_t direct_stdin[SHELL_DEP_MAX_NODES];
   uint64_t nonpipe_outputs[NONPIPE_OUTPUT_COUNT]
@@ -8407,6 +8422,32 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
     shell_dep_pipe_streams_build(graph, &pipes->streams);
     pipes->ready = true;
   }
+}
+
+/* Select the same direct edge census, with a bounded current auxiliary
+ * view. Ordinary pipe policies keep their independent warm stdin view. */
+static SHELL_NONNULL(1, 2, 3) const shell_dep_pipe_streams_t
+    *origin_stream_prepare(const shell_dep_graph_t *graph,
+                           pipe_endpoint_index_t *index,
+                           const sg_effect_clause_t *sink) {
+  if (sink->kind != SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY) {
+    pipe_endpoint_prepare(graph, index);
+    return &index->streams;
+  }
+  uint32_t target = sink->pipe_receiver_descriptor;
+  if (!index->auxiliary_sink ||
+      index->auxiliary_sink->pipe_receiver_descriptor != target) {
+    shell_dep_pipe_streams_build_to_fd(graph, target, &index->auxiliary);
+    index->auxiliary_sink = sink;
+  }
+  return &index->auxiliary;
+}
+
+static SHELL_NONNULL(1) unsigned origin_pipe_output_lane(
+    const sg_effect_clause_t *sink) {
+  return sink->kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY
+             ? sink->pipe_producer_descriptor == 2u
+             : policy_pipe_output_lane(sink);
 }
 
 /* Scan each retained non-pipe standard output route once. Lanes
@@ -10335,21 +10376,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
   bool nonpipe = nonpipe_output_kind(sink->kind);
   bool reverse = sink->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
   unsigned kind =
-      nonpipe ? nonpipe_output_lane(sink->kind) : policy_pipe_output_lane(sink);
+      nonpipe ? nonpipe_output_lane(sink->kind) : origin_pipe_output_lane(sink);
+  const shell_dep_pipe_streams_t *streams = NULL;
   if (nonpipe)
     diagnostic_output_prepare(graph, pipes, kind);
   else
-    pipe_endpoint_prepare(graph, pipes);
+    streams = origin_stream_prepare(graph, pipes, sink);
   uint32_t next = 0;
   uint16_t cursor = 0;
   operand_storage_t storage;
   while (next < graph->edge_count) {
-    uint32_t id =
-        nonpipe ? diagnostic_output_next(pipes->nonpipe_outputs[kind], next,
-                                         graph->edge_count)
-        : cursor < pipes->streams.count[kind]
-            ? shell_dep_pipe_stream_edge(&pipes->streams, kind, cursor++)
-            : graph->edge_count;
+    uint32_t id = nonpipe ? diagnostic_output_next(pipes->nonpipe_outputs[kind],
+                                                   next, graph->edge_count)
+                  : cursor < streams->count[kind]
+                      ? shell_dep_pipe_stream_edge(streams, kind, cursor++)
+                      : graph->edge_count;
     if (!pipe_visit(id, graph->edge_count, &next, visits))
       return SG_ERR_TRUNC;
     if (id == graph->edge_count)
@@ -17498,6 +17539,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   pipes.mates_ready = false;
   pipes.direct_stdin_source_fd = 0;
   pipes.nonpipe_outputs_ready = false;
+  pipes.auxiliary_sink = NULL;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
   open_route_index_t open_attempts;
@@ -17534,9 +17576,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         has_route = diagnostic_output_prepare(
             graph, &pipes, nonpipe_output_lane(step->rule.second.kind));
       } else {
-        pipe_endpoint_prepare(graph, &pipes);
-        unsigned lane = policy_pipe_output_lane(&step->rule.second);
-        has_route = pipes.streams.count[lane] != 0;
+        const shell_dep_pipe_streams_t *streams =
+            origin_stream_prepare(graph, &pipes, &step->rule.second);
+        unsigned lane = origin_pipe_output_lane(&step->rule.second);
+        has_route = streams->count[lane] != 0;
       }
       if (!has_route)
         queries &= ~SG_FLOW_SCOPED_ORIGIN;

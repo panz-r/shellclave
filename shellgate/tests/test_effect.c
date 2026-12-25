@@ -29317,6 +29317,49 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, "diagnose_fixture --message \"$OTHER_LABEL\"",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4916);
+  st_policy_t *readers = command_policy("read -u3 value");
+  add_command_pattern(readers, "read -u4 value");
+  CHECK(sg_gate_add_policy_borrowed(gate, readers, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t aux = rule;
+  aux.id = 60316;
+  aux.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY,
+      .peer_policy = readers,
+      .pipe_receiver_descriptor = 3,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" | "
+                      "read -u3 value 3<&0",
+                      buffer, bytes, SG_EFFECT_MATCH, 60316);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" | "
+                      "read -u4 value 4<&0",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" | "
+                      "read -u3 value 3<input",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  aux.second.pipe_producer_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" |& "
+                      "read -u3 value 3<&0",
+                      buffer, bytes, SG_EFFECT_MATCH, 60316);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" | "
+                      "read -u3 value 3<&0",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t two_aux[] = {aux, aux};
+  two_aux[1].id = 60317;
+  two_aux[1].second.pipe_receiver_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, two_aux, 2) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" |& "
+                      "read -u4 value 4<&0",
+                      buffer, bytes, SG_EFFECT_MATCH, 60317);
+  aux.second.pipe_receiver_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_ERR_INVALID);
   sg_effect_rule_t stdout_file = file;
   stdout_file.id = 60314;
   stdout_file.second.kind = SG_EFFECT_STDOUT_FILE_ROUTE;
@@ -29397,6 +29440,7 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4872);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(readers);
   st_policy_free(sink);
   st_policy_free(producer);
   st_policy_free(commands);

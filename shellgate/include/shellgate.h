@@ -1374,6 +1374,11 @@ typedef enum {
    * a pathname setup alone nor assignment to a descriptor proves a route. */
   SG_EFFECT_STDOUT_FILE_ROUTE,
   SG_EFFECT_STDOUT_INHERITED_ROUTE,
+  /* JOIN_OWNER source-provenance sink: selected stdout or stderr is
+   * routed to the consumer's literal auxiliary pipe descriptor. Borrow
+   * peer_policy for the consuming command, not the producer. This records
+   * a direct graph relation, not actual bytes or a capability grant. */
+  SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1659,6 +1664,8 @@ typedef struct {
    * Select the boundary endpoint after duplication, not the local
    * execution descriptor. This does not distinguish underlying OS files. */
   uint16_t inherited_output_destinations;
+  /* Receiving fd (3 through SHELL_DEP_FD_MAX) for PIPE_OUTPUT_TO_AUXILIARY. */
+  uint32_t pipe_receiver_descriptor;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.
