@@ -14992,6 +14992,67 @@ static void test_auxiliary_stdio_lexical_separation(void) {
   st_policy_free(owner);
 }
 
+static void test_exact_auxiliary_environment_path(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset -v *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("worker_fixture");
+  sg_effect_rule_t rule = {
+      .id = 60295,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH,
+                .owner_policy = owner,
+                .environment_name = "ARTIFACT",
+                .environment_name_length = sizeof("ARTIFACT") - 1u,
+                .relative_environment_root = true,
+                .auxiliary_descriptor = 4,
+                .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ARTIFACT=./in worker_fixture 3<in 4<&3", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ARTIFACT=./in worker_fixture 4<different", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "ARTIFACT=./in worker_fixture 4>in", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "ARTIFACT=./in worker_fixture 4<in 4<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "export ARTIFACT=/project/in && worker_fixture 4<in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "{ cd /project/build && ARTIFACT=./in worker_fixture; } 4<in",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "ARTIFACT:DEFAULT_ARTIFACT";
+  rule.first.environment_precedence_length =
+      sizeof("ARTIFACT:DEFAULT_ARTIFACT") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "unset -v ARTIFACT && DEFAULT_ARTIFACT=./in worker_fixture 4<in",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "ARTIFACT=./different DEFAULT_ARTIFACT=./in worker_fixture 4<in",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ARTIFACT=\"$UNKNOWN_ROOT\" worker_fixture 4<in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.auxiliary_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_auxiliary_file_tree_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29418,6 +29479,7 @@ int main(void) {
   test_auxiliary_file_slot_count_is_route_bounded();
   test_auxiliary_descriptor_scope_and_mode();
   test_auxiliary_file_tree_handoff();
+  test_exact_auxiliary_environment_path();
   test_auxiliary_stdio_lexical_separation();
   test_stdout_stderr_separate_lexical_files();
   test_launch_stdin_output_files_distinct();

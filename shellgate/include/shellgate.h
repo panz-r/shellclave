@@ -1150,6 +1150,14 @@ typedef enum {
    * runtime execution or a failed predicate. */
   SG_EFFECT_PIPE_CONDITIONAL_BODY,
   SG_EFFECT_PIPE_ARITHMETIC_BODY,
+  /* REQUIRE or DENY_IF: a specific auxiliary descriptor (3–9) must
+   * retain a lexical pathname equal to the selected effective environment
+   * value. Auxiliary mode selection, declared precedence, and opt-in
+   * invocation-relative value resolution apply. The actual binding uses
+   * its original open CWD; a closed or nonfile descriptor cannot satisfy
+   * this requirement. Retained graphs need launch fd and env capture.
+   * This checks a capability, never actual reads or filesystem identity. */
+  SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH,
 } sg_effect_kind_t;
 
 typedef struct {

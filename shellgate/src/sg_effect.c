@@ -128,7 +128,8 @@ static bool env_workspace_kind(sg_effect_kind_t kind) {
          executable_environment_roots_kind(kind) ||
          env_workspace_operand_kind(kind) || env_workspace_output_kind(kind) ||
          env_workspace_input_kind(kind) || env_workspace_tail_kind(kind) ||
-         kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST;
+         kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH;
 }
 
 static bool cwd_env_path_list_kind(sg_effect_kind_t kind) {
@@ -1100,6 +1101,8 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
           c->output_descriptor == 2) &&
          (c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
           valid_auxiliary_selector(c)) &&
+         (c->kind != SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH ||
+          (c->auxiliary_descriptor && valid_auxiliary_selector(c))) &&
          (c->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST ||
           (c->required_output_file_modes &&
            !(c->required_output_file_modes & ~SHELL_DEP_LAUNCH_WRITE_FILE)));
@@ -2917,7 +2920,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_file_kind(step->rule.second.kind) ||
         (step->rule.invalidator &&
          auxiliary_route_binding_kind(step->rule.invalidator->kind)) ||
-        step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
+        step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT ||
@@ -8136,7 +8140,8 @@ static SHELL_NONNULL(1) fact_truth_t
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH ||
       kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH ||
       kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH ||
-      kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH) {
+      kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH ||
+      kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
     launch_environment_root_t root =
         project_environment_root(bytes, cwd, clause->relative_environment_root);
     fact_truth_t match =
@@ -8654,6 +8659,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
                 ? node->cmd.launch_stdin_alternatives
                 : node->cmd
                       .launch_output_alternatives[c->output_descriptor - 1u];
+    }
+    if (c->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
+      uint32_t slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+      uint16_t file = node->cmd.launch_files[slot];
+      mode = select_auxiliary_file(graph, file, c, slot);
+      path_disproved = mode == FACT_NO;
+      if (!path_disproved && file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+        path = retained_document_key(graph, file - 1u, subjects->document_keys,
+                                     &scratch);
     }
     if (env_workspace_output_mode_kind(c->kind)) {
       mode = output_open_mode_test(&node->cmd, c);
