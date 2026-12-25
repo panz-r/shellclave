@@ -11334,9 +11334,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     }
   }
   /* A group certificate allows each matching original observation to
-   * qualify the same success lane. Do not select only the first test or
+   * qualify the same raw-body lane. Do not select only the first test or
    * any result reached by short-circuiting the group. */
-  if (group && (outcomes & SHELL_STATUS_SUCCESS)) {
+  if (group) {
     if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->edge_count;
@@ -11354,10 +11354,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
         continue;
       const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
       const shell_flow_point_t *point = &flow->points[at];
-      for (uint8_t e = 0; e < point->successor_count; ++e)
-        if (shell_flow_file_test_edge_status(cmd, flow, at, e) ==
-            SHELL_STATUS_SUCCESS)
+      for (uint8_t e = 0; e < point->successor_count; ++e) {
+        uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
+        if (status && !(status & ~outcomes))
           shell_flow_point_insert(&cuts.edge[e], at);
+      }
     }
   }
   if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)

@@ -31883,6 +31883,21 @@ static void test_compound_metadata_prerequisite_requires_full_lane(void) {
   check_with_limits(gate,
                     "[[ -f marker || artifact -nt base ]] && worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+      .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ -f artifact || -f marker ]] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f marker || -f artifact ]] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ ! -f artifact && ! -f marker ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f marker && -f artifact ]] || worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60305);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
