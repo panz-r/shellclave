@@ -1093,6 +1093,16 @@ uint16_t shell_flow_label_third_distinct_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     uint16_t start, const uint8_t *labels) SHELL_NONNULL(1, 2, 4);
 
+/* Return the point that can add the fourth distinct nonzero label on one
+ * modeled walk. The immutable schedule is for graph's complete closure
+ * from start, and labels has point_count bytes. Independent alternatives
+ * do not combine, and repeats of a label do not spend the bound. Linear
+ * time and space in points and edges; no allocation or product graph. */
+uint16_t shell_flow_label_fourth_distinct(const shell_flow_graph_t *graph,
+                                          const shell_flow_schedule_t *schedule,
+                                          uint16_t start, const uint8_t *labels)
+    SHELL_NONNULL(1, 2, 4);
+
 /* Retry query using an acyclic order of the intended root's closure.
  * labels is a separate point_count-byte array, with zero meaning no
  * observation. Returns any model witness or NO_POINT. No allocations. */
@@ -1165,7 +1175,7 @@ uint16_t shell_flow_sparse_label_attempt_limit(
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations
  * of one label count once. Unrelated paths do not share their key sets.
- * Use limit 1 or 2 and a schedule for the unchanged graph's full closure
+ * Use limit 1, 2 or 3 and a schedule for the unchanged graph's full closure
  * from start. Nonzero labels are in 1..253. No heap storage or graph
  * expansion; the dense and sparse forms use the same route summaries. */
 uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,

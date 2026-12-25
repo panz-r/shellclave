@@ -1740,6 +1740,73 @@ uint16_t shell_flow_label_third_distinct_components(
                                               NULL);
 }
 
+/* A scheduled point transfers only alternatives that actually reached
+ * it. Empty histories propagate through a cyclic worklist at least once
+ * so that a later label can start the first nonempty history. */
+static SHELL_NONNULL(1, 3, 5) uint16_t
+    flow_label_three_step(const shell_flow_graph_t *graph, uint16_t at,
+                          const uint8_t *labels, const uint16_t *offsets,
+                          shell_budget_three_t *incoming,
+                          flow_scheduled_work_t *work,
+                          shell_flow_point_set_t *seen) {
+  shell_budget_three_t history = incoming[at];
+  flow_observation_range_t span = flow_observation_range(offsets, at);
+  for (uint16_t j = span.first; j < span.end; ++j)
+    if (!shell_budget_three_visit(&history, labels[j]))
+      return j;
+  if (!history.singles[0] && !work)
+    return SHELL_FLOW_NO_POINT;
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  for (uint16_t j = 0; j < next.count; ++j) {
+    uint16_t to = next.points[j];
+    bool changed = shell_budget_three_merge(&incoming[to], &history);
+    if (work && (changed || !shell_flow_point_contains(seen, to))) {
+      shell_flow_point_insert(seen, to);
+      flow_scheduled_queue(work, to);
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+static SHELL_NONNULL(1, 2, 4) uint16_t
+    flow_label_fourth_distinct(const shell_flow_graph_t *graph,
+                               const shell_flow_schedule_t *schedule,
+                               uint16_t start, const uint8_t *labels,
+                               const uint16_t *offsets) {
+  shell_budget_three_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, 0, graph->point_count * sizeof(*incoming));
+  if (schedule->acyclic) {
+    const shell_flow_order_t *order = &schedule->order;
+    for (uint16_t j = 0; j < order->count; ++j) {
+      uint16_t witness = flow_label_three_step(graph, order->points[j], labels,
+                                               offsets, incoming, NULL, NULL);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
+    }
+  } else {
+    shell_flow_point_set_t seen = {0};
+    shell_flow_point_insert(&seen, start);
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, start,
+                              &schedule->components);
+    uint16_t at;
+    while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
+      uint16_t witness = flow_label_three_step(graph, at, labels, offsets,
+                                               incoming, &work, &seen);
+      if (witness != SHELL_FLOW_NO_POINT)
+        return witness;
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_fourth_distinct(const shell_flow_graph_t *graph,
+                                          const shell_flow_schedule_t *schedule,
+                                          uint16_t start,
+                                          const uint8_t *labels) {
+  return flow_label_fourth_distinct(graph, schedule, start, labels, NULL);
+}
+
 uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
                                           const shell_flow_schedule_t *schedule,
                                           uint16_t start,
@@ -1752,6 +1819,8 @@ uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
                                              offsets)
                : flow_label_conflict_work(graph, &schedule->components, start,
                                           labels, offsets);
+  if (limit == 3)
+    return flow_label_fourth_distinct(graph, schedule, start, labels, offsets);
   return schedule->acyclic
              ? flow_label_third_distinct_ordered(graph, &schedule->order,
                                                  labels, offsets)

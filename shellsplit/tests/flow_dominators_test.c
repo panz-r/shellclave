@@ -11746,7 +11746,7 @@ static void sparse_distinct_product_oracle(void) {
     shell_flow_schedule_build(&graph, &reached, &schedule);
     cyclic += !schedule.acyclic;
     acyclic += schedule.acyclic;
-    for (uint8_t cap = 1; cap <= 2; ++cap) {
+    for (uint8_t cap = 1; cap <= 3; ++cap) {
       struct pair {
         uint16_t at;
         uint8_t mask;
