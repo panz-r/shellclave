@@ -1440,6 +1440,11 @@ static bool command_route_exclusion(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
 }
 
+static bool route_exclusion_proof_only(sg_effect_action_t action) {
+  return action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE ||
+         action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+}
+
 static bool key_operand_relation(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS ||
          action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
@@ -1805,6 +1810,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && valid_clause(&r->second);
+  if (r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) {
+    if (r->first.kind == SG_EFFECT_COMMAND_KEY)
+      return r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+             valid_clause(&r->second);
+    return r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+           r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND && !r->first.path &&
+           !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+           valid_clause(&r->second);
+  }
   if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
       lexical_route_role(&r->first))
     return lexical_route_role(&r->second) && r->join == SG_EFFECT_JOIN_FILE &&
@@ -2229,6 +2243,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
   case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
   case SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE:
+  case SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE:
   case SG_EFFECT_REQUIRE_FRESH_KEY:
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
@@ -13010,7 +13025,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                           route_exclusion_summary_t *summary) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
   bool by_command = command_route_exclusion(rule->action);
-  bool proof_only = rule->action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+  bool proof_only = route_exclusion_proof_only(rule->action);
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   summary->first[0] = summary->first[1] = SHELL_FLOW_NO_OWNER;
@@ -13040,7 +13055,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
       }
       if (error != SG_OK)
         return error;
-      if (!possible)
+      if (!possible || (proof_only && possible > UINT8_MAX))
         continue;
       if (summary->first[r] == SHELL_FLOW_NO_OWNER)
         summary->first[r] = owner;
@@ -13364,7 +13379,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
                                    schedule, cache, visits, owner_out,
                                    subjects);
   *owner_out = SHELL_FLOW_NO_OWNER;
-  if (!flow && step->rule.action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE)
+  if (!flow && route_exclusion_proof_only(step->rule.action))
     return SG_OK;
   unsigned scan = flow ? flow->point_count : graph->node_count;
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
@@ -13459,6 +13474,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
     case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
     case SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE:
+    case SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE:
       error = shared_key_witness(step, graph, flow, commands, reached, schedule,
                                  &index->forward, visits, &witness, subjects);
       break;
@@ -13496,9 +13512,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
   }
   if (witness != SHELL_FLOW_NO_OWNER) {
     fact_truth_t grade =
-        step->rule.action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE
-            ? FACT_YES
-            : FACT_UNKNOWN;
+        route_exclusion_proof_only(step->rule.action) ? FACT_YES : FACT_UNKNOWN;
     consider(best, rank, step, grade, UINT32_MAX, UINT32_MAX, witness,
              UINT32_MAX);
   }

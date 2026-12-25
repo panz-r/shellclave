@@ -1847,6 +1847,13 @@ typedef enum {
    * certify a shared route. This is a CFG walk, not a runtime prediction. */
   SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE,
 
+  /* Proof-only same-route conflict for two declared COMMAND_KEY roles or
+   * two path-free COMMAND_FILE_OPERAND roles. A matching exact byte key
+   * or canonical lexical pathname must be witnessed at two invocations
+   * on one modeled walk. Alternatives without one exact identity do not
+   * certify a conflict. No filesystem identity is inferred. */
+  SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

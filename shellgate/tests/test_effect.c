@@ -7132,8 +7132,28 @@ static void test_shared_key_route(void) {
   check(gate, "publish_job A | archive_job /project/A", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 946);
   check(gate, "publish_job A | probe", SG_EFFECT_NO_MATCH, 0, 0);
+  file.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &file, 1) == SG_OK);
+  check(gate, "publish_job A; archive_job /project/A", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 946);
+  check(gate, "archive_job ./A; publish_job A", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A; archive_job sub/../A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A; archive_job \"$file\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A | archive_job /project/A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "if probe; then publish_job A; else archive_job /project/A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
   file.join = 0;
   CHECK(sg_gate_set_effect_rules(gate, &file, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t bytes = rule;
+  bytes.second = original;
+  bytes.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &bytes, 1) == SG_OK);
+  check(gate, "publish_job same; archive_job same", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A; archive_job /project/A", SG_EFFECT_NO_MATCH, 0,
+        0);
   sg_effect_rule_t classes = {
       .id = 953,
       .outcome = SG_VERDICT_DENY,
