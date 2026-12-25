@@ -88,10 +88,14 @@ static bool env_workspace_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE;
 }
 
+static bool env_path_list_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES;
+}
+
 static bool exact_env_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
-         effective_env_profile_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
+         effective_env_profile_kind(kind) || env_path_list_kind(kind) ||
          env_workspace_kind(kind);
 }
 
@@ -102,8 +106,7 @@ static bool env_absence_kind(sg_effect_kind_t kind) {
 
 static bool unary_env_kind(sg_effect_kind_t kind) {
   return env_literal_kind(kind) || env_absence_kind(kind) ||
-         effective_env_profile_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
+         effective_env_profile_kind(kind) || env_path_list_kind(kind) ||
          env_workspace_kind(kind);
 }
 
@@ -498,6 +501,25 @@ static bool valid_env_profile(const char *spec, size_t length) {
   return true;
 }
 
+enum { EFFECT_PATH_ROOT_LIMIT = 8 };
+
+static SHELL_NONNULL(1) bool valid_path_root_frames(const char *text,
+                                                    size_t length) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)text, length);
+  unsigned count = 0;
+  for (;;) {
+    shell_netstring_view_t field;
+    shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
+    if (status == SHELL_NETSTRING_DONE)
+      return count != 0;
+    if (status != SHELL_NETSTRING_OK || ++count > EFFECT_PATH_ROOT_LIMIT ||
+        !valid_path_components((const char *)field.payload,
+                               field.payload_length, true))
+      return false;
+  }
+}
+
 /* Installation rejects NULL, malformed names, embedded NULs and
  * assignments whose name or value exceeds the operand bound. */
 static bool valid_env_assignment(const char *p, size_t n) {
@@ -791,13 +813,16 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_effective_env_profile(
                c->environment_precedence, c->environment_precedence_length,
                c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
-  if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE) {
+  if (env_path_list_kind(c->kind)) {
     const char *name = c->environment_assignment;
     size_t length = c->environment_assignment_length;
     if (!c->owner_policy || !valid_env_assignment(name, length))
       return false;
     const char *root = (const char *)memchr(name, '=', length) + 1u;
-    return valid_path_components(root, length - (size_t)(root - name), true);
+    size_t root_length = length - (size_t)(root - name);
+    return c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES
+               ? valid_path_root_frames(root, root_length)
+               : valid_path_components(root, root_length, true);
   }
   if (env_literal_kind(c->kind))
     return c->owner_policy &&
@@ -1561,8 +1586,7 @@ _Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
                "compiled environment name length");
 static SHELL_NONNULL(1) uint16_t
     compiled_environment_name_length(const sg_effect_clause_t *clause) {
-  if (env_literal_kind(clause->kind) ||
-      clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE) {
+  if (env_literal_kind(clause->kind) || env_path_list_kind(clause->kind)) {
     const char *name = clause->environment_assignment;
     const char *equals =
         memchr(name, '=', clause->environment_assignment_length);
@@ -5371,18 +5395,36 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return proof;
 }
 
-/* Require the spelling to be a bounded absolute entry before checking
- * its tree membership. An empty field would add an implicit CWD lookup. */
-static SHELL_NONNULL(2) fact_truth_t
-    env_path_list_test(sg_effect_operand_bytes_t value, const char *root,
+/* Root declarations are already framed and bounded by installation. A
+ * path-list entry is checked against the union, with segment boundaries. */
+static SHELL_NONNULL(2, 3) fact_truth_t
+    env_path_list_test(sg_effect_operand_bytes_t value,
+                       const sg_effect_clause_t *clause, const char *root,
                        size_t root_length) {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = 0;
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
+    shell_netstring_iter_t iter;
+    shell_netstring_iter_init(&iter, (const unsigned char *)root, root_length);
+    shell_netstring_view_t field;
+    while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+      roots[count++] = (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                                   field.payload_length};
+  } else {
+    roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
+  }
   size_t start = 0;
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
       continue;
     size_t length = i - start;
-    if (!length || !valid_path_components(value.data + start, length, true) ||
-        !path_in_lexical_tree(value.data + start, length, root, root_length))
+    if (!length || !valid_path_components(value.data + start, length, true))
+      return FACT_NO;
+    size_t j = 0;
+    while (j < count && !path_in_lexical_tree(value.data + start, length,
+                                              roots[j].data, roots[j].length))
+      ++j;
+    if (j == count)
       return FACT_NO;
     start = i + 1u;
   }
@@ -5414,8 +5456,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     sg_effect_operand_bytes_t bytes = {value.data, value.length};
     fact_truth_t predicate =
         env_workspace_kind(clause->kind) ? launch_path_in_env_tree(path, bytes)
-        : clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE
-            ? env_path_list_test(bytes, wanted, wanted_length)
+        : env_path_list_kind(clause->kind)
+            ? env_path_list_test(bytes, clause, wanted, wanted_length)
         : equal_operand_bytes(
               bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
             ? FACT_YES

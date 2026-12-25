@@ -20943,6 +20943,31 @@ static void test_inherited_environment_value_alternatives(void) {
                     "if probe; then export TOOL_MODE=old || exit 1; "
                     "else export TOOL_MODE= || exit 1; fi; worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES;
+  rule.first.environment_assignment = "TOOL_PATH=9:/approved,7:/vendor,";
+  rule.first.environment_assignment_length =
+      sizeof("TOOL_PATH=9:/approved,7:/vendor,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=/approved:/vendor/bin worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=/approved:/vendorish/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate, "TOOL_PATH=/approved:/vendor: worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate, "TOOL_PATH=/approved:/vendor/../outside worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_PATH=/approved/a || exit 1; "
+                    "else export TOOL_PATH=/vendor/b || exit 1; fi; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_PATH=/outside/a || exit 1; "
+                    "else export TOOL_PATH=/vendor/b || exit 1; fi; worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60138);
+  rule.first.environment_assignment = "TOOL_PATH=9:/approved,6:vendor,";
+  rule.first.environment_assignment_length =
+      sizeof("TOOL_PATH=9:/approved,6:vendor,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

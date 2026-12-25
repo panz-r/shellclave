@@ -743,6 +743,11 @@ typedef enum {
    * only when every higher setting on that alternative is proved absent
    * or empty. No executable config or runtime defaults are inferred. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT,
+  /* As ENV_PATH_LIST_IN_TREE, but NAME= is followed by one to eight
+   * canonical roots framed as netstrings. Every entry needs membership
+   * in at least one approved tree. This selects directory spellings,
+   * not whether an executable or directory actually exists. */
+  SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES,
 } sg_effect_kind_t;
 
 typedef struct {
