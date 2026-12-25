@@ -15512,7 +15512,12 @@ static void test_cleanup_of_selected_launch_binding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, "cleanup_path *");
   st_policy_t *emit = command_policy("emit_fixture");
   st_policy_t *clean = command_policy("cleanup_path *");
@@ -15550,6 +15555,38 @@ static void test_cleanup_of_selected_launch_binding(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "emit_fixture 2>session/a; cleanup_path session/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60149);
+  rule.cleanup_requires_success = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>session/a || exit 1; "
+      "else exec 2>>session/b || exit 1; fi; "
+      "emit_fixture; cleanup_path session/a; cleanup_path session/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 2>session/a || exit 1; "
+                    "else exec 2>session/b || exit 1; fi; "
+                    "emit_fixture; cleanup_path session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60149);
+  check_with_limits(gate,
+                    "if probe; then exec 2>session/a || exit 1; "
+                    "else exec 2>outside/b || exit 1; fi; "
+                    "emit_fixture; cleanup_path session/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>session/a || exit 1; "
+      "else exec 2>session/b || exit 1; fi; "
+      "emit_fixture && cleanup_path session/a; cleanup_path session/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60149);
+  rule.cleanup_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>session/a || exit 1; "
+      "else exec 2>session/b || exit 1; fi; "
+      "emit_fixture; cleanup_path session/a; cleanup_path session/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60149);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(emit);
