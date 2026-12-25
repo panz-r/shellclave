@@ -6684,6 +6684,14 @@ static void printed_option_routes(void) {
                         true);
   literal_builtin_route("pwd", "pwd", SHELL_DEP_RETURN_EITHER, 1, 0, true,
                         true);
+  literal_builtin_route("shopt", "( shopt -s -- >enabled )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("shopt", "builtin shopt '-ou' | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("shopt", "shopt '-qos' && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -su && next", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
   literal_builtin_route("shopt", "shopt -po unsup_shell_option && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -p braceexpand",

@@ -13072,6 +13072,7 @@ static SHELL_NONNULL(2) bool dep_option_query_byte(unsigned char byte,
 static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true, quiet = false, set_namespace = false;
+  bool enabled = false, disabled = false;
   bool any_unknown = false, any_failing = false, invalid_name = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -13096,12 +13097,20 @@ static SHELL_NONNULL(1) uint8_t
           quiet = true;
         else if (flag == 'o')
           set_namespace = true;
+        else if (flag == 's')
+          enabled = true;
+        else if (flag == 'u')
+          disabled = true;
         else if (flag != 'p')
           return SHELL_DEP_RETURN_UNPROVED;
       }
       continue;
     }
     options = false;
+    /* With an operand, -s/-u can change a shell option. A filtered
+     * listing is certified only when no option name follows them. */
+    if (enabled || disabled)
+      return SHELL_DEP_RETURN_UNPROVED;
     shell_bash_option_state_t state =
         word.length > DEP_WORD_HEAD
             ? SHELL_BASH_OPTION_INVALID
@@ -13111,8 +13120,10 @@ static SHELL_NONNULL(1) uint8_t
     any_failing |= state == SHELL_BASH_OPTION_OFF;
     any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
   }
-  /* A disabled or invalid name fails even when Bash prints a report. */
-  if (invalid_name || any_failing)
+  /* A conflicting filter or a known disabled/invalid queried name
+   * returns failure even when Bash emits report text or diagnostics.
+   * Output errors can only add failures, not make it succeed. */
+  if ((enabled && disabled) || invalid_name || any_failing)
     return SHELL_DEP_RETURN_FAILURE;
   if (!quiet)
     return SHELL_DEP_RETURN_EITHER;
