@@ -7,28 +7,27 @@
 #include "shell_depgraph.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
+#include "shell_test_grammar_internal.h"
 #include "shell_word_decode_internal.h"
 #include "shell_word_internal.h"
 #include <stdlib.h>
 
 typedef struct {
-  shell_word_name_kind_t kind;
-  bool started;
+  shell_test_number_t positional;
+  bool started, scalar, decimal_spelling;
 } static_name_t;
+
 static SHELL_NONNULL(2) bool name_byte(unsigned char byte, void *context) {
   static_name_t *name = context;
   if (!name->started) {
     name->started = true;
-    if (shell_ascii_alpha(byte) || byte == '_')
-      name->kind = SHELL_WORD_NAME_SCALAR;
-    else if (shell_ascii_digit(byte))
-      name->kind = SHELL_WORD_NAME_POSITIONAL;
-  } else if ((name->kind == SHELL_WORD_NAME_SCALAR &&
-              !(shell_ascii_alnum(byte) || byte == '_')) ||
-             (name->kind == SHELL_WORD_NAME_POSITIONAL &&
-              !shell_ascii_digit(byte))) {
-    name->kind = SHELL_WORD_NAME_INVALID;
+    name->scalar = shell_ascii_alpha(byte) || byte == '_';
+    name->decimal_spelling = shell_ascii_digit(byte);
+  } else {
+    name->scalar &= shell_ascii_alnum(byte) || byte == '_';
+    name->decimal_spelling &= shell_ascii_digit(byte);
   }
+  shell_test_number_byte(&name->positional, byte);
   return true;
 }
 
@@ -39,7 +38,12 @@ shell_word_name_kind_t shell_word_static_name_kind(const char *word,
           word, length, SHELL_SOURCE_WORD_CONDITIONAL) ||
       !shell_source_visit_decoded_word(word, length, name_byte, &name))
     return SHELL_WORD_NAME_INVALID;
-  return name.kind;
+  if (name.scalar)
+    return SHELL_WORD_NAME_SCALAR;
+  return name.decimal_spelling ||
+                 (name.positional.digits && !name.positional.invalid)
+             ? SHELL_WORD_NAME_POSITIONAL
+             : SHELL_WORD_NAME_INVALID;
 }
 
 static SHELL_NONNULL(1, 5) shell_process_status_t

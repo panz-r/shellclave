@@ -204,9 +204,13 @@ class ConditionalCommands(unittest.TestCase):
 
     def test_positional_predicate(self):
         # Argument setup is reference-only. A present empty argument is still
-        # set; the analyzer has no argument-count input and proves only zero.
+        # set. The analyzer can prove zero and exclude negative positions;
+        # positive positions depend on the unknown argument count.
         for operand, index in (("0", 0), ("'00'", 0), ("$'0\\0tail'", 0),
-                               ("1", 1), ('"1"', 1), ("08", 8),
+                               ("-0", 0), ("+0", 0), ("' +0 '", 0),
+                               ("-1", -1), ("'-001'", -1),
+                               ("1", 1), ("+1", 1), ("' 1'", 1), ("'1 '", 1),
+                               ('"1"', 1), ("08", 8),
                                ("'1'2", 12), ("1\\\n2", 12),
                                ("$'\\x31\\x32'", 12)):
             for negate in ("", "! "):
@@ -214,13 +218,15 @@ class ConditionalCommands(unittest.TestCase):
                 with self.subTest(source=source):
                     self.assertEqual(self.probe_result(source, "--status"), 0)
                     truth = self.probe_result(source)
-                    self.assertEqual(truth, 0 if index else 1 if negate else 2)
+                    expected = 0 if index > 0 else (
+                        2 if (index == 0) != bool(negate) else 1)
+                    self.assertEqual(truth, expected)
                     for count in (0, 1, 8, 12):
                         setup = "set --" + " ''" * count
                         result = self.bash_result(setup + "; " + source)
                         self.assertFalse(result.stderr)
                         self.assertEqual(result.returncode == 0,
-                                         (index <= count) != bool(negate))
+                                         (0 <= index <= count) != bool(negate))
         for source, expected in (("[[ -v 0 || -v ref ]]", 2),
                                  ("[[ -v 1 || x ]]", 2),
                                  ("[[ -v 1 && '' ]]", 1),
@@ -231,8 +237,8 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertFalse(result.stderr)
                 if expected:
                     self.assertEqual(result.returncode == 0, expected == 2)
-        for operand in ('"$name"', '"$1"', "'1[0]'", "1x", "-1", "+1",
-                        "' 1'", "''", "@", "' * '", "1$(printf 2)"):
+        for operand in ('"$name"', '"$1"', "'1[0]'", "1x", "''", "@",
+                        "' * '", "1$(printf 2)"):
             source = f"[[ -v {operand} ]]"
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, "--status"), 4)

@@ -8270,6 +8270,45 @@ static void ordered_document_predicate_routes(void) {
   }
 }
 
+static void signed_positional_predicate_routes(void) {
+  static const struct {
+    const char *source;
+    uint8_t result;
+  } cases[] = {
+      {"[[ -v +0 ]]", SHELL_STATUS_SUCCESS},
+      {"[[ -v ' -0 ' ]]", SHELL_STATUS_SUCCESS},
+      {"[[ ! -v '-1' ]]", SHELL_STATUS_SUCCESS},
+      {"! [[ -v -2 ]]", SHELL_STATUS_SUCCESS},
+      {"[[ -v '-9223372036854775808' ]]", SHELL_STATUS_FAILURE},
+      {"[[ -v ' +1 ' ]]", SHELL_STATUS_EITHER},
+      {"[[ -v -2 || -v '+0' ]]", SHELL_STATUS_SUCCESS},
+      {"[[ -v -2 ]] <input", SHELL_STATUS_FAILURE},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    unsigned predicates = 0;
+    for (uint16_t at = 0; at < flow.point_count; ++at) {
+      const shell_flow_point_t *point = &flow.points[at];
+      if (point->kind != SHELL_FLOW_PREDICATE)
+        continue;
+      ++predicates;
+      CHECK(point->returning_status == cases[i].result);
+      CHECK(dep.nodes[point->owner].cmd.conditional_predicate ==
+            (i == 6 ? SHELL_CONDITIONAL_PREDICATE_NONE
+                    : SHELL_CONDITIONAL_POSITIONAL_SET));
+    }
+    CHECK(predicates == 1);
+    for (uint16_t e = 0; e < dep.edge_count; ++e)
+      CHECK(dep.edges[e].type != SHELL_EDGE_ENV);
+  }
+}
+
 static void predicate_edge_result_masks(void) {
   static const struct {
     const char *source;
@@ -13470,6 +13509,7 @@ int main(void) {
   first_point_overlap();
   literal_local_predicate();
   ordered_document_predicate_routes();
+  signed_positional_predicate_routes();
   predicate_edge_result_masks();
   indexed_file_predicate_paths_and_polarity();
   predicate_success_edge_cuts();
