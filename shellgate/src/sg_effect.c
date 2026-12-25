@@ -2346,6 +2346,7 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 static bool valid_rule(const sg_effect_rule_t *r) {
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
        !passive_pipeline_open_rule(r) && !combined_open_budget(r) &&
+       !prior_return_action(r->action) &&
        !((r->action == SG_EFFECT_DENY_IF ||
           r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
          unary_effect_rule(r))) ||
@@ -11184,6 +11185,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
       const shell_dep_edge_t *edge = &graph->edges[i];
       uint32_t owner = edge->to;
       if (targets->by_owner[owner] != UINT16_MAX ||
+          original_open_mode_grade(graph->nodes[edge->from].doc.path_open_mode,
+                                   clause->path_open_modes) == FACT_NO ||
           cached_open_document(graph, opens, clause, edge->from, NULL) ==
               FACT_NO)
         continue;
@@ -11211,6 +11214,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     const shell_dep_edge_t *edge = &graph->edges[i];
     uint8_t owner = (uint8_t)edge->from;
     if (targets->by_owner[owner] != UINT16_MAX ||
+        original_open_mode_grade(graph->nodes[edge->to].doc.path_open_mode,
+                                 clause->path_open_modes) == FACT_NO ||
         setup_open_matches(graph, opens, clause, j, NULL) == FACT_NO)
       continue;
     if (clause->owner_policy) {

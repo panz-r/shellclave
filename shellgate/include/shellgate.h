@@ -1715,9 +1715,10 @@ typedef struct {
      * otherwise use bits 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,
      * TRUNCATE,READ_WRITE}. Declared argv roles are separate attempts
      * and are not filtered by shell redirect modes. */
-    /* For INPUT_OPEN or OUTPUT_OPEN findings, route budgets, and
-     * pipeline setup masking, intersect the scope with its original
-     * read/write modes. Other direct-open actions do not use this field. */
+    /* For INPUT_OPEN or OUTPUT_OPEN findings, route budgets, prior
+     * return requirements, and pipeline setup masking, intersect the
+     * scope with its original read/write modes. Other direct-open actions
+     * do not use this field. */
     uint16_t path_open_modes;
     /* Subset described by COMMAND_OUTPUT_ROUTES, for that kind only. */
     uint16_t allowed_output_routes;

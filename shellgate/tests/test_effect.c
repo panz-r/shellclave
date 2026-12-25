@@ -31869,6 +31869,45 @@ static void test_ordered_file_comparison_before_open(void) {
   st_policy_free(commands);
 }
 
+static void test_open_mode_selects_prior_metadata_requirement(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 60299,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker >artifact", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "worker >>artifact", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60299);
+  check_with_limits(gate, "[[ -f artifact ]] && worker >>artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f unrelated ]] && worker >>artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60299);
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker <artifact", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "worker <>artifact", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60299);
+  check_with_limits(gate, "[[ -f artifact ]] && worker <>artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipe_passive_setup_path_scope(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32630,6 +32669,7 @@ int main(void) {
   test_pipe_setup_failure_unsupported_direct();
   test_pipe_setup_failure_scope_separation();
   test_pipe_setup_failure_preservation();
+  test_open_mode_selects_prior_metadata_requirement();
   test_pipe_passive_setup_path_scope();
   test_pipe_setup_masking_in_open_working_tree();
   test_unary_open_rules_filter_original_modes();
