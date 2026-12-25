@@ -277,6 +277,10 @@ static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE;
 }
 
+static bool lexical_tail_window_kind(sg_effect_kind_t kind) {
+  return scoped_path_tail_kind(kind) || kind == SG_EFFECT_COMMAND_FILE_TAIL;
+}
+
 static bool marked_data_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
          kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
@@ -1011,7 +1015,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (!valid_operand_model(model))
     return false;
   if (model->helper_window_marker.length && !helper_argument_kind(c->kind) &&
-      !scoped_path_tail_kind(c->kind))
+      !lexical_tail_window_kind(c->kind))
     return false;
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind) &&
@@ -1024,7 +1028,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
           c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
          c->argument_marker_length) ||
-        ((helper_argument_kind(c->kind) || scoped_path_tail_kind(c->kind)) &&
+        ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind)) &&
          model->helper_window_marker.length)))
     return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
@@ -1804,7 +1808,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       return false;
     const sg_effect_operand_model_t *target = r->first.operand_model;
     const sg_effect_operand_model_t *root = r->second.operand_model;
-    return plain_file_model(root) && root->argument + 1u == target->argument &&
+    return !target->path_window_marker.length && plain_file_model(root) &&
+           root->argument + 1u == target->argument &&
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
@@ -10349,8 +10354,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   if (selected == FACT_NO)
     return FACT_NO;
   shell_netstring_view_t field;
-  if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES ||
-      !framed_modeled_tail(model, argv, &cursor, &field, NULL))
+  if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
+    return FACT_UNKNOWN;
+  bool known =
+      model->path_window_marker.length
+          ? option_window_tail(model, argv, &cursor, &field,
+                               model->path_window_marker, NULL) == FACT_YES
+          : framed_modeled_tail(model, argv, &cursor, &field, NULL);
+  if (!known)
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
   return FACT_YES;

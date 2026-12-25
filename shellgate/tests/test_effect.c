@@ -16091,6 +16091,8 @@ static void test_batch_route_exclusion(void) {
   add_command_pattern(commands, "submit_fixture");
   add_command_pattern(commands, "submit_fixture *");
   add_command_pattern(commands, "submit_fixture * *");
+  add_command_pattern(commands, "submit_fixture * * *");
+  add_command_pattern(commands, "submit_fixture * * * *");
   add_command_pattern(commands, "probe");
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
@@ -16098,6 +16100,8 @@ static void test_batch_route_exclusion(void) {
   st_policy_t *consumer = command_policy("submit_fixture");
   add_command_pattern(consumer, "submit_fixture *");
   add_command_pattern(consumer, "submit_fixture * *");
+  add_command_pattern(consumer, "submit_fixture * * *");
+  add_command_pattern(consumer, "submit_fixture * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t produce = {
       .shape_policy = producer,
@@ -16178,6 +16182,21 @@ static void test_batch_route_exclusion(void) {
                     "else submit_fixture a b; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_operand_model_t marked = consume;
+  marked.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  marked.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  rule.first.operand_model = &marked;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture --label a -- c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture a b; submit_fixture --label -- -- a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60234);
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture --label -- a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60234);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(producer);

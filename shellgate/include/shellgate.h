@@ -448,7 +448,9 @@ typedef enum {
   /* With either disjoint background output action or as the first clause of
    * REQUIRE_FILE_OPERAND_BELOW_ROOT. The admitted direct shape declares
    * all fields from a fixed logical argument index to the end as file
-   * operands. No prefixes, sentinels, or from_end selection.
+   * operands. A path_window_marker may locate the suffix for route and
+   * budget roles; BELOW_ROOT still uses adjacent fixed slots. No operand
+   * prefixes, sentinels, or from_end selection.
    * Route budgets may use this selector alone or as the declared role
    * of a combined pathname-open budget. Every supplied path is a
    * separate attempt, but equal lexical identities spend only one
@@ -1157,7 +1159,7 @@ typedef struct {
   union {
     /* Optional delimiter for helper path and numeric predicates. */
     sg_effect_operand_bytes_t helper_window_marker;
-    /* Optional delimiter for PATH_TAIL_IN_{TREE,CWD_TREE}. */
+    /* Optional delimiter for lexical path-tail selectors. */
     sg_effect_operand_bytes_t path_window_marker;
   };
   uint32_t argument;
