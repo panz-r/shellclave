@@ -23575,6 +23575,16 @@ static void test_helper_declared_decimal_interval(void) {
   rule.first.minimum_decimal = 61;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.minimum_decimal = 1;
+  model.decimal_units =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,1:1,1:m,2:60,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=1m",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=2m",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60267);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=5",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60267);
+  model.decimal_units = (sg_effect_operand_bytes_t){0};
   model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--limit");
   model.helper_data_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
@@ -25280,6 +25290,31 @@ static void test_declared_deadline_operand(void) {
   check(gate, "other_fixture 100", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false && deadline_fixture --seconds 31 build",
         SG_EFFECT_NO_MATCH, 0, 0);
+
+  char unit_table[] = "0:,1:1,2:ms,1:1,1:s,4:1000,";
+  model.decimal_units =
+      (sg_effect_operand_bytes_t){unit_table, sizeof(unit_table) - 1u};
+  rules[0].first.minimum_decimal = 1001;
+  rules[0].first.maximum_decimal = 2500;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  unit_table[0] = '!';
+  check(gate, "deadline_fixture --seconds 2s build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds 1001ms build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "deadline_fixture --seconds 1s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 9999999999999999999999s build",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 9999999999999999999999min build",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  model.decimal_units = (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,1:0,");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  model.decimal_units =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,1:1,1:s,1:2,");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  model.decimal_units = (sg_effect_operand_bytes_t){0};
+  rules[0].first.minimum_decimal = 1;
+  rules[0].first.maximum_decimal = 30;
 
   /* Adjacent rules share invocation facts, not a result for a different
    * interval. Reverse which end supplies the distinguishing bound. */

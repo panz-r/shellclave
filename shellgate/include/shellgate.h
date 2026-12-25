@@ -1382,6 +1382,13 @@ typedef struct {
    * paths. */
   sg_effect_operand_bytes_t helper_data_marker;
   sg_effect_operand_bytes_t helper_data_value_options;
+  /* Optional policy-authored unsigned quantity units for decimal operand
+   * clauses. Encode up to eight (suffix, scale) pairs as adjacent
+   * netstrings, e.g. "1:s,1:1,1:m,2:60,". A 0:, suffix explicitly
+   * permits bare digits. Scale is a positive decimal integer in policy
+   * base units. Unknown suffixes or malformed quantities prove no
+   * violation; no unit spelling or runtime behavior is built in. */
+  sg_effect_operand_bytes_t decimal_units;
 } sg_effect_operand_model_t;
 
 typedef enum {

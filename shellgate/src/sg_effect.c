@@ -1137,6 +1137,51 @@ static SHELL_NONNULL(1) bool valid_auxiliary_selector(
                   fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT));
 }
 
+enum { DECIMAL_UNIT_LIMIT = 8 };
+
+static SHELL_NONNULL(1) size_t
+    decimal_unit_scale(const shell_netstring_view_t *field) {
+  size_t value = 0;
+  for (size_t j = 0; j < field->payload_length; ++j) {
+    unsigned digit = field->payload[j] - (unsigned)'0';
+    if (digit > 9u || value > (SIZE_MAX - digit) / 10u)
+      return 0;
+    value = value * 10u + digit;
+  }
+  return value;
+}
+
+static bool valid_decimal_units(sg_effect_operand_bytes_t spec) {
+  if (!valid_operand_bytes(spec))
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)spec.data,
+                            spec.length);
+  shell_netstring_view_t suffix, scale;
+  sg_effect_operand_bytes_t seen[DECIMAL_UNIT_LIMIT];
+  size_t count = 0;
+  shell_netstring_status_t status;
+  while ((status = shell_netstring_iter_next(&iter, &suffix)) ==
+         SHELL_NETSTRING_OK) {
+    if (count == DECIMAL_UNIT_LIMIT ||
+        shell_netstring_iter_next(&iter, &scale) != SHELL_NETSTRING_OK ||
+        !decimal_unit_scale(&scale))
+      return false;
+    for (size_t j = 0; j < suffix.payload_length; ++j) {
+      unsigned char ch = suffix.payload[j];
+      if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
+        return false;
+    }
+    sg_effect_operand_bytes_t key = {(const char *)suffix.payload,
+                                     suffix.payload_length};
+    for (size_t j = 0; j < count; ++j)
+      if (equal_operand_bytes(key, seen[j]))
+        return false;
+    seen[count++] = key;
+  }
+  return status == SHELL_NETSTRING_DONE;
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
@@ -1177,6 +1222,11 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
+    return false;
+  if ((model->decimal_units.data || model->decimal_units.length) &&
+      ((c->kind != SG_EFFECT_COMMAND_DECIMAL_IN_RANGE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE) ||
+       !valid_decimal_units(model->decimal_units)))
     return false;
   bool scalar_window =
       c->kind == SG_EFFECT_COMMAND_KEY ||
@@ -2660,7 +2710,8 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
          m->unresolved_prefix.length + m->helper_window_marker.length +
          m->helper_second_path_prefix.length + m->window_value_options.length +
-         m->helper_data_marker.length + m->helper_data_value_options.length;
+         m->helper_data_marker.length + m->helper_data_value_options.length +
+         m->decimal_units.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -2683,7 +2734,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
                               b->window_value_options) &&
           equal_operand_bytes(a->helper_data_marker, b->helper_data_marker) &&
           equal_operand_bytes(a->helper_data_value_options,
-                              b->helper_data_value_options));
+                              b->helper_data_value_options) &&
+          equal_operand_bytes(a->decimal_units, b->decimal_units));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -2960,6 +3012,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->window_value_options, next_text);
     copy_operand_bytes(&model->helper_data_marker, next_text);
     copy_operand_bytes(&model->helper_data_value_options, next_text);
+    copy_operand_bytes(&model->decimal_units, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -4639,6 +4692,38 @@ static SHELL_NONNULL(1) fact_truth_t
   return above || value < low ? FACT_NO : FACT_YES;
 }
 
+/* Compare in unscaled units so even an arbitrarily large integral request
+ * can be graded without overflowing. The suffix grammar was validated when
+ * the policy was installed. An unlisted suffix is not a known quantity. */
+static SHELL_NONNULL(1) fact_truth_t
+    decimal_quantity_test(const char *text, size_t length, size_t low,
+                          size_t high, sg_effect_operand_bytes_t units) {
+  if (!units.length)
+    return decimal_interval(text, length, low, high);
+  size_t digits = 0;
+  while (digits < length && (unsigned char)text[digits] - (unsigned)'0' <= 9u)
+    ++digits;
+  if (!digits)
+    return FACT_UNKNOWN;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)units.data,
+                            units.length);
+  shell_netstring_view_t suffix, factor;
+  while (shell_netstring_iter_next(&iter, &suffix) == SHELL_NETSTRING_OK) {
+    if (shell_netstring_iter_next(&iter, &factor) != SHELL_NETSTRING_OK)
+      break;
+    if (suffix.payload_length != length - digits ||
+        memcmp(suffix.payload, text + digits, suffix.payload_length))
+      continue;
+    size_t scale = decimal_unit_scale(&factor);
+    if (!scale)
+      break;
+    return decimal_interval(text, digits, low / scale + (low % scale != 0),
+                            high / scale);
+  }
+  return FACT_UNKNOWN;
+}
+
 /* Shape policies declare a numeric mode spelling. Symbolic modes and
  * malformed or wider fields are not silently parsed as a numeric prefix. */
 static SHELL_NONNULL(1) fact_truth_t
@@ -4678,8 +4763,8 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
       *slot = selection.slot;
     const char *value = storage->data + model->operand_prefix.length;
     if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
-      proof = decimal_interval(value, length, c->minimum_decimal,
-                               c->maximum_decimal);
+      proof = decimal_quantity_test(value, length, c->minimum_decimal,
+                                    c->maximum_decimal, model->decimal_units);
     else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
       proof = octal_mode_test(value, length, c->required_mode_bits,
                               c->allowed_mode_bits);
@@ -6970,9 +7055,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                                              clause->destination_length})
                  ? FACT_YES
                  : FACT_NO;
-    return decimal_interval(value + prefix.length,
-                            field.payload_length - prefix.length,
-                            clause->minimum_decimal, clause->maximum_decimal);
+    return decimal_quantity_test(
+        value + prefix.length, field.payload_length - prefix.length,
+        clause->minimum_decimal, clause->maximum_decimal, model->decimal_units);
   }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(
