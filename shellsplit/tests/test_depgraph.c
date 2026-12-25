@@ -9959,6 +9959,35 @@ TEST(flat_external_boundary_work) {
   pass_count++;
 }
 
+TEST(selected_pipe_receiver_streams) {
+  static shell_dep_graph_t graph;
+  shell_dep_pipe_streams_t streams;
+  ASSERT(parse("printf sample |& read -u3 name 3<&0", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_pipe_streams_build(&graph, &streams);
+  ASSERT(streams.count[0] == 0 && streams.count[1] == 0);
+  shell_dep_pipe_streams_build_to_fd(&graph, 3, &streams);
+  ASSERT(streams.count[0] == 1 && streams.count[1] == 1);
+  uint16_t a = shell_dep_pipe_stream_edge(&streams, 0, 0);
+  uint16_t b = shell_dep_pipe_stream_edge(&streams, 1, 0);
+  ASSERT(graph.edges[a].source_fd == 1 && graph.edges[b].source_fd == 2);
+  ASSERT(graph.edges[a].target_fd == 3 && graph.edges[b].target_fd == 3);
+  ASSERT(graph.edges[a].to == graph.edges[b].to);
+  shell_dep_pipe_streams_build_to_fd(&graph, 4, &streams);
+  ASSERT(streams.count[0] == 0 && streams.count[1] == 0);
+  ASSERT(parse("printf sample | read -u3 name 3<input", &graph) ==
+         SHELL_DEP_OK);
+  shell_dep_pipe_streams_build_to_fd(&graph, 3, &streams);
+  ASSERT(streams.count[0] == 0 && streams.count[1] == 0);
+  ASSERT(parse("printf sample | { read -u3 name; } 3<&0", &graph) ==
+         SHELL_DEP_OK);
+  shell_dep_pipe_streams_build_to_fd(&graph, 3, &streams);
+  ASSERT(streams.count[0] == 1 && streams.count[1] == 0);
+  uint16_t edge = shell_dep_pipe_stream_edge(&streams, 0, 0);
+  ASSERT(graph.nodes[graph.edges[edge].from].type == SHELL_NODE_CMD);
+  ASSERT(graph.nodes[graph.edges[edge].to].type == SHELL_NODE_CMD);
+}
+
 TEST(graph_dump_contract) {
   FILE *output = tmpfile();
   ASSERT(output != NULL);
@@ -42777,6 +42806,7 @@ int main(int argc, char **argv) {
   printf("\nComplex:\n");
   RUN(control_flow_reachability);
   RUN(flat_external_boundary_work);
+  RUN(selected_pipe_receiver_streams);
   RUN(graph_dump_contract);
   RUN(name_helpers);
 

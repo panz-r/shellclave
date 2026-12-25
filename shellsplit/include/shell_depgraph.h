@@ -1596,6 +1596,16 @@ void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
                                   shell_dep_pipe_streams_t *out)
     SHELL_NONNULL(1, 2);
 
+/* Project the same positive direct stream edges for this literal
+ * receiving descriptor instead of stdin. target_fd is numeric and not a
+ * synthetic named-descriptor sentinel. A different local descriptor on
+ * the same owner is a different relation, even if it aliases the pipe.
+ * Output spans retain the graph's edge order and the same ownership. */
+void shell_dep_pipe_streams_build_to_fd(const shell_dep_graph_t *graph,
+                                        uint32_t target_fd,
+                                        shell_dep_pipe_streams_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* For each named simple consumer, store the lowest retained stdout-to-stdin
  * edge ID plus one if the edge joins both definite local pipe pairs to their
  * own original direct endpoints. Otherwise store zero. out has
