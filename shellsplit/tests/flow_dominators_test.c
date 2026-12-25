@@ -6714,6 +6714,10 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
   literal_builtin_route("shopt", "shopt -p | [[ a == a ]]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("shopt", "builtin shopt -pou -- -junk <cfg || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt", "shopt -qo -- -junk braceexpand && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "! [[ a == a ]] | shopt -p",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("set", "set -o", SHELL_DEP_RETURN_EITHER, 1, 0, true,

@@ -371,6 +371,8 @@ check_return(0 TRUE "ulimit -S -t 7 && { ulimit -S -t 3 <missing-dir/no-input ||
 check_return(0 FALSE "ulimit -S -n 64 && ulimit -S -t 7 && [[ $(ulimit -S -n) == 64 && $(ulimit -S -t) == 7 ]]")
 check_return(0 FALSE "ulimit -S -t 7 && ulimit -S -n 64 && [[ $(ulimit -S -n) == 64 && $(ulimit -S -t) == 7 ]]")
 check_return(0 TRUE "ulimit -S -n 64 && { ulimit -S -n 32 <missing-dir/no-input || [[ $(ulimit -S -n) == 64 ]]; }")
+check_return(0 TRUE [==[builtin shopt -pou -- -junk >report; [[ ! -s report && ! -o pipefail ]]]==])
+check_return(1 TRUE [==[shopt -qo -- -junk braceexpand]==])
 check_return(0 FALSE [==[shopt -q -o braceexpand]==])
 check_return(0 FALSE [==[shopt -q -o -- interactive-comments]==])
 check_return(1 TRUE [==[shopt -q braceexpand]==])

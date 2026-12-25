@@ -13057,85 +13057,54 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
   return false;
 }
 
-typedef struct {
-  char head[DEP_WORD_HEAD];
-  size_t length;
-} dep_option_query_word_t;
-
-static SHELL_NONNULL(2) bool dep_option_query_byte(unsigned char byte,
-                                                   void *context) {
-  dep_option_query_word_t *word = context;
-  if (word->length < DEP_WORD_HEAD)
-    word->head[word->length] = (char)byte;
-  ++word->length;
-  return true;
-}
-
-/* Query only, never an option transfer. Decode the original static word
- * once, and use the same pinned namespaces as Bash invocation analysis.
- * All options precede the first operand; after -- a dash starts a name. */
+/* A usage failure has no option transfer. A mutating flag with names
+ * is not a report; only proved hyphenated non-names remain harmless. */
 static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
-  bool options = true, quiet = false, set_namespace = false;
-  bool enabled = false, disabled = false;
-  bool any_unknown = false, any_failing = false, invalid_name = false;
+  bool options = true;
+  unsigned flags = 0;
+  bool any_unknown = false, any_failing = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *operand = &tokens->tokens[i];
-    dep_option_query_word_t word = {0};
-    /* Static scalar decoding is not enough: an active glob or brace
-     * expression is not an exact argument, even without parameter reads. */
+    shell_shopt_word_t word = {0};
     if (!shell_source_visit_static_argument(operand->start, operand->len,
-                                            dep_option_query_byte, &word))
+                                            shell_shopt_word_byte, &word))
       return SHELL_DEP_RETURN_UNPROVED;
-    if (options && word.length > 1u && word.head[0] == '-') {
-      if (word.length == 2u && word.head[1] == '-') {
-        options = false;
-        continue;
-      }
-      if (word.length > DEP_WORD_HEAD)
-        return SHELL_DEP_RETURN_UNPROVED;
-      for (size_t j = 1; j < word.length; ++j) {
-        char flag = word.head[j];
-        if (flag == 'q')
-          quiet = true;
-        else if (flag == 'o')
-          set_namespace = true;
-        else if (flag == 's')
-          enabled = true;
-        else if (flag == 'u')
-          disabled = true;
-        else if (flag != 'p')
-          return SHELL_DEP_RETURN_FAILURE;
-      }
+    switch (shell_shopt_word_kind(&word, options)) {
+    case SHELL_SHOPT_END_OPTIONS:
+      options = false;
       continue;
+    case SHELL_SHOPT_FLAGS:
+      flags |= word.flags;
+      continue;
+    case SHELL_SHOPT_USAGE:
+      return SHELL_DEP_RETURN_FAILURE;
+    case SHELL_SHOPT_OPERAND:
+      options = false;
+      break;
     }
-    options = false;
-    /* With an operand, -s/-u can change a shell option. A filtered
-     * listing is certified only when no option name follows them. */
-    if (enabled || disabled)
+    unsigned mutation = flags & SHELL_SHOPT_MUTATE;
+    if (mutation == SHELL_SHOPT_MUTATE)
+      return SHELL_DEP_RETURN_FAILURE;
+    if (mutation && (!word.length || word.name[0] != '-'))
       return SHELL_DEP_RETURN_UNPROVED;
-    shell_bash_option_state_t state =
-        word.length > DEP_WORD_HEAD
-            ? SHELL_BASH_OPTION_INVALID
-            : shell_bash_option_state(word.head, word.length, set_namespace,
-                                      SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
-    invalid_name |= state == SHELL_BASH_OPTION_INVALID;
-    any_failing |= state == SHELL_BASH_OPTION_OFF;
+    shell_bash_option_state_t state = shell_shopt_operand_state(
+        &word, flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+    any_failing |=
+        state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
     any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
   }
-  /* A conflicting filter or a known disabled/invalid queried name
-   * returns failure even when Bash emits report text or diagnostics.
-   * Output errors can only add failures, not make it succeed. */
-  if ((enabled && disabled) || invalid_name || any_failing)
+  /* With -o, Bash diagnoses invalid names but the mutation succeeds. */
+  if ((flags & SHELL_SHOPT_MUTATE) && any_failing &&
+      (flags & SHELL_SHOPT_SET_NAMESPACE))
+    return SHELL_DEP_RETURN_SUCCESS;
+  if ((flags & SHELL_SHOPT_MUTATE) == SHELL_SHOPT_MUTATE || any_failing)
     return SHELL_DEP_RETURN_FAILURE;
-  if (!quiet)
+  if (!(flags & SHELL_SHOPT_QUIET) || any_unknown)
     return SHELL_DEP_RETURN_EITHER;
-  /* A quiet query with no names has no output and no failing operand.
-   * For a recognized but environment-dependent name, retain both raw
-   * returns. That is different from not certifying the command shape. */
-  return any_unknown ? SHELL_DEP_RETURN_EITHER : SHELL_DEP_RETURN_SUCCESS;
+  return SHELL_DEP_RETURN_SUCCESS;
 }
 
 static inline bool dep_builtin_is_test(shell_source_builtin_kind_t kind) {

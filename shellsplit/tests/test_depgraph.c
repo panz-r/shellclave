@@ -17451,10 +17451,16 @@ TEST(shopt_raw_usage_failure_does_not_certify_mutation) {
     uint8_t expected;
   } cases[] = {
       {"shopt -su", SHELL_DEP_RETURN_FAILURE},
+      {"shopt -su nullglob", SHELL_DEP_RETURN_FAILURE},
+      {"command shopt -s -u -o -- pipefail", SHELL_DEP_RETURN_FAILURE},
+      {"builtin shopt '-sZ' nullglob", SHELL_DEP_RETURN_FAILURE},
+      {"shopt -- nullglob -s extglob", SHELL_DEP_RETURN_FAILURE},
+      {"shopt nullglob -s extglob", SHELL_DEP_RETURN_FAILURE},
       {"command shopt -s -u -o --", SHELL_DEP_RETURN_FAILURE},
       {"builtin shopt '-sZ'", SHELL_DEP_RETURN_FAILURE},
       {"shopt --help", SHELL_DEP_RETURN_FAILURE},
       {"shopt -q -- -s", SHELL_DEP_RETURN_FAILURE},
+      {"shopt -s -- -u", SHELL_DEP_RETURN_FAILURE},
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
@@ -17464,6 +17470,9 @@ TEST(shopt_raw_usage_failure_does_not_certify_mutation) {
     ASSERT(command >= 0);
     ASSERT(graph.nodes[command].cmd.status_builtin_return == cases[i].expected);
   }
+  ASSERT(parse("shopt -s -- -u lastpipe", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("command shopt -- -s nullglob", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("shopt -s nullglob", &graph) == SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 
