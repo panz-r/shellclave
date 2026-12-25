@@ -10193,6 +10193,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           route_keys_t *keys, command_subject_index_t *subjects,
                           sg_error_t *error, bool create);
 
+static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
+    const shell_dep_node_t *node, const sg_effect_clause_t *selector);
+
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
+    finite_binding_keys(const shell_dep_graph_t *graph,
+                        const shell_dep_node_t *node,
+                        const sg_effect_clause_t *selector,
+                        const sg_effect_clause_t *extra_scope,
+                        route_keys_t *keys, command_subject_index_t *subjects,
+                        sg_error_t *error, bool create);
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
@@ -10354,16 +10365,31 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         invocation_count[owner] = slots;
         continue;
       }
-      if (binding && mode == OPEN_STREAM_VERIFY_BINDINGS) {
-        /* Universal verification observes every retained candidate.
-         * These are not multiple attempts by the same invocation and
-         * must never spill into the attempt-count stream. */
-        uint16_t labels = possible_binding_keys(
-            graph, owner, operand, &stream->keys, subjects, &error, true);
+      bool verify_bindings = binding && mode == OPEN_STREAM_VERIFY_BINDINGS;
+      sg_effect_clause_t budget_cwd;
+      const sg_effect_clause_t *budget_scope = NULL;
+      if (binding && flow && !verify_bindings &&
+          has_retained_binding_choices(node, operand)) {
+        if (!cwd_scope)
+          budget_scope = clause;
+        else if (launch_cwd_tree(graph, &node->cmd, &budget_cwd))
+          budget_scope = &budget_cwd;
+      }
+      if (verify_bindings || budget_scope) {
+        /* Project both scopes before charging a binding. Per-key queries
+         * retain each candidate; aggregate queries retain one possible use. */
+        uint16_t labels =
+            verify_bindings
+                ? possible_binding_keys(graph, owner, operand, &stream->keys,
+                                        subjects, &error, true)
+                : finite_binding_keys(graph, node, operand, budget_scope,
+                                      &stream->keys, subjects, &error, true);
         if (error != SG_OK)
           return error;
         if (!labels)
           continue;
+        if (aggregate)
+          labels = 1; /* A possible binding contributes at most one use. */
         uint8_t count = (labels >> 8) ? 2 : 1;
         if (!flow || labels == UINT16_MAX ||
             count > SHELL_DEP_MAX_NODES - stream->count) {
@@ -11461,7 +11487,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
       bound_route_key(graph, owner, selector, keys, subjects, error, create);
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
-  const shell_dep_node_t *node = &graph->nodes[owner];
+  return finite_binding_keys(graph, &graph->nodes[owner], selector, NULL, keys,
+                             subjects, error, create);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
+    finite_binding_keys(const shell_dep_graph_t *graph,
+                        const shell_dep_node_t *node,
+                        const sg_effect_clause_t *selector,
+                        const sg_effect_clause_t *extra_scope,
+                        route_keys_t *keys, command_subject_index_t *subjects,
+                        sg_error_t *error, bool create) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!pack || pack == UINT16_MAX ||
@@ -11478,8 +11514,18 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     if (scope == FACT_UNKNOWN)
       return UINT16_MAX;
     if (scope == FACT_YES) {
-      key = create ? route_key_label(keys, view.path, (uint16_t)view.length)
-                   : route_key_lookup(keys, view.path, (uint16_t)view.length);
+      if (extra_scope && extra_scope->path)
+        scope = test_file_identity(view.path, view.length, view.parent,
+                                   extra_scope);
+      if (scope == FACT_UNKNOWN)
+        return UINT16_MAX;
+      if (scope == FACT_NO) {
+        pack >>= 8;
+        continue;
+      }
+      uint8_t key =
+          create ? route_key_label(keys, view.path, (uint16_t)view.length)
+                 : route_key_lookup(keys, view.path, (uint16_t)view.length);
       if (!key && create)
         return UINT16_MAX;
       if (key && key != (uint8_t)labels)
