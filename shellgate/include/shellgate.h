@@ -1125,7 +1125,9 @@ typedef enum {
   /* REQUIRE or DENY_IF: the exact logical marked_field_argument must
    * belong to the nonempty suffix of an independently reached delimiter.
    * The operand model selects the start of the option window, not the
-   * target field. A value-taking option can consume the would-be marker. */
+   * target field. A value-taking option can consume the would-be marker.
+   * With window_positional_data a declared nonpermuting parser can also
+   * begin the data suffix at its first independent positional field. */
   /* With JOIN_OWNER, ARG_NO_PROTECTED_PARAMETER may use this as a
    * guarded data placement for that same fixed logical field. Both clauses
    * use the same owner and exact invocation shape. In that composition an
@@ -1590,6 +1592,12 @@ typedef struct {
    * for example "--", may also end the scan. The admitted shape must
    * declare a command whose option grammar does not permute data. */
   bool setting_stop_at_operand;
+  /* For ARG_IN_MARKED_TAIL and ARG_TAIL_AFTER_MARKER, the nonpermuting
+   * grammar can also begin the data tail at the first independent
+   * positional field, including that field. Requires setting_stop_at_operand.
+   * Values consumed by an option never start the data tail. An explicit
+   * delimiter still starts the data tail after its own field. */
+  bool window_positional_data;
   /* Optional netstring set of exact nonempty values that a declared
    * decimal operand/setting interprets as unbounded. For example, a
    * model may declare "1:0," rather than treating zero as a finite

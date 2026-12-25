@@ -21998,6 +21998,81 @@ static void test_data_tail_marker_after_separate_option_values(void) {
   st_policy_free(owner);
 }
 
+static void test_expanded_nonpermuting_data_boundary(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("collect_items * * * *");
+  add_command_pattern(shape, "collect_items *");
+  add_command_pattern(shape, "collect_items * *");
+  add_command_pattern(shape, "collect_items * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_items"),
+      .window_value_options = OPERAND_TEXT("2:-L,"),
+      .window_short_option_clusters = true,
+      .setting_stop_at_operand = true,
+      .window_positional_data = true,
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 7316,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
+                .marked_field_argument = 4,
+                .argument_marker = "--",
+                .argument_marker_length = 2,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char source[] = "collect_items -xL $fields";
+  const size_t size = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  field_resolution_t fields = {.argv = "2:--,5:first,5:-data,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH &&
+        result.verdict == SG_VERDICT_ALLOW);
+  fields.argv = "2:--,2:--,5:-data,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH &&
+        result.verdict == SG_VERDICT_ALLOW);
+  fields.argv = "2:--,2:-x,5:-data,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == rule.id && result.verdict == SG_VERDICT_DENY);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  sg_effect_operand_model_t explicit_only = model;
+  explicit_only.window_positional_data = false;
+  sg_effect_rule_t batch[] = {rule, rule};
+  batch[1].id = 7317;
+  batch[1].first.operand_model = &explicit_only;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 2) == SG_OK);
+  check(gate, "collect_items -xL -- first -data", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7317);
+  rule.first.marked_field_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items '' -data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items - -data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -- -data", SG_EFFECT_MATCH, SG_VERDICT_DENY, 7316);
+  model.setting_stop_at_operand = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_data_tail(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -34113,6 +34188,7 @@ int main(void) {
   test_invocation_cwd_tail_tree();
   test_declared_data_argument();
   test_data_tail_marker_after_separate_option_values();
+  test_expanded_nonpermuting_data_boundary();
   test_declared_data_tail();
   test_expanded_data_argument();
   test_disjoint_background_output_operands();

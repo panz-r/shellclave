@@ -1511,6 +1511,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
+  if (model->window_positional_data &&
+      (!marked_data_kind(c->kind) || !model->setting_stop_at_operand))
+    return false;
   if ((model->decimal_units.data || model->decimal_units.length ||
        model->maximum_fraction_digits || model->decimal_unbounded_values.data ||
        model->decimal_unbounded_values.length) &&
@@ -1979,7 +1982,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && marker.length && valid_operand_bytes(marker) &&
            model->argument >= (marked_data_kind(c->kind) ? 1u : 2u) &&
            (c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
-            (c->marked_field_argument > model->argument &&
+            (c->marked_field_argument >=
+                 model->argument + !model->window_positional_data &&
              c->marked_field_argument < SHELL_DEP_MAX_TOKENS)) &&
            (marked_data_kind(c->kind) ? valid_tail_marker_option(model, marker)
                                       : plain_file_model(model));
@@ -3362,6 +3366,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
+          a->window_positional_data == b->window_positional_data &&
           a->window_short_option_clusters == b->window_short_option_clusters &&
           a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
           a->helper_data_short_option_clusters ==
@@ -7873,8 +7878,14 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       continue;
     }
     if (model->setting_stop_at_operand &&
-        !setting_option_shaped(field.payload, field.payload_length))
-      return FACT_NO;
+        !setting_option_shaped(field.payload, field.payload_length)) {
+      if (!model->window_positional_data)
+        return FACT_NO;
+      if (field_index)
+        *field_index = index;
+      *first = field;
+      return FACT_YES;
+    }
     expect_value = option_takes_next_value(&field, model->setting_option,
                                            model->setting_short_alias) ||
                    window_takes_value(&extra, &field) ||
