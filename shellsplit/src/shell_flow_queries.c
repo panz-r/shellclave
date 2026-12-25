@@ -2488,10 +2488,11 @@ uint16_t shell_flow_sparse_label_attempt_limit(
   return flow_occurrences_wider(graph, schedule, labels, limit, NULL, offsets);
 }
 
-uint16_t
-shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
-                                      const shell_flow_schedule_t *schedule,
-                                      const uint16_t *offsets, uint8_t limit) {
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    sparse_total_attempt_limit(const shell_flow_graph_t *graph,
+                               const shell_flow_schedule_t *schedule,
+                               const uint16_t *offsets, uint8_t limit,
+                               const shell_flow_point_set_t *completion_live) {
   if (offsets[graph->point_count] <= limit && schedule->acyclic)
     return SHELL_FLOW_NO_POINT;
   uint8_t longest[SHELL_FLOW_MAX_POINTS];
@@ -2500,6 +2501,8 @@ shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
     memset(longest, 0, graph->point_count);
     for (uint16_t j = 0; j < order->count; ++j) {
       uint16_t point = order->points[j];
+      if (completion_live && !shell_flow_point_contains(completion_live, point))
+        continue;
       unsigned count = longest[point] + offsets[point + 1u] - offsets[point];
       if (count > limit)
         return (uint16_t)(offsets[point] + limit - longest[point]);
@@ -2513,6 +2516,11 @@ shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
     memset(longest, 0, index->count);
     for (uint16_t i = index->count; i; --i) {
       uint16_t c = i - 1u;
+      /* A backward-closed set contains either all or none of an SCC. */
+      if (completion_live &&
+          !shell_flow_point_contains(completion_live,
+                                     index->points[index->offsets[c]]))
+        continue;
       unsigned count = longest[c];
       bool cyclic = shell_flow_component_is_cyclic(index, c);
       for (uint16_t j = index->offsets[c]; j < index->offsets[i]; ++j) {
@@ -2535,6 +2543,21 @@ shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
     }
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t
+shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
+                                      const shell_flow_schedule_t *schedule,
+                                      const uint16_t *offsets, uint8_t limit) {
+  return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL);
+}
+
+uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, uint8_t limit,
+    const shell_flow_point_set_t *completion_live) {
+  return sparse_total_attempt_limit(graph, schedule, offsets, limit,
+                                    completion_live);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,

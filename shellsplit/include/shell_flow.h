@@ -1208,6 +1208,15 @@ uint16_t shell_flow_sparse_total_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, uint8_t limit) SHELL_NONNULL(1, 2, 3);
 
+/* The same cap, restricted to paths that can complete at selected roots.
+ * completion_live is the backward closure of the desired completion points
+ * on the same graph as schedule. An unmodeled or infeasible runtime route
+ * cannot be inferred. No additional storage is needed by the sweep. */
+uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, uint8_t limit,
+    const shell_flow_point_set_t *completion_live) SHELL_NONNULL(1, 2, 3, 5);
+
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations
  * of one label count once. Unrelated paths do not share their key sets.

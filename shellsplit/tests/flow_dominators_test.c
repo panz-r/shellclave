@@ -11675,6 +11675,19 @@ static void bounded_occurrence_product_oracle(void) {
     cyclic += !schedule.acyclic;
     uint8_t aggregate[3u * ATTEMPT_ORACLE_POINTS];
     memset(aggregate, 1, offsets[n]);
+    uint8_t completing[3u * ATTEMPT_ORACLE_POINTS] = {0};
+    uint16_t finish = next_random(&weight_state) % n;
+    shell_flow_reverse_t reverse;
+    shell_flow_point_set_t completion_live;
+    shell_flow_reverse_build(&graph, &reverse);
+    shell_flow_reverse_index(&graph, &reverse, &finish, 1, &completion_live);
+    /* Independent forward walks decide which observations can precede
+     * completion in the product-state oracle. */
+    shell_flow_point_set_t target = {0};
+    shell_flow_point_insert(&target, finish);
+    for (uint16_t at = 0; at < n; ++at)
+      if (shell_flow_find_reached(&graph, at, &target) != SHELL_FLOW_NO_POINT)
+        memset(completing + offsets[at], 1, offsets[at + 1u] - offsets[at]);
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
       bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL);
@@ -11715,6 +11728,17 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
+      memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, completing, limit, sparse_witness,
+                             NULL, offsets);
+      got = shell_flow_sparse_total_attempt_limit_to_completion(
+          &graph, &schedule, offsets, limit, &completion_live);
+      expected = false;
+      for (uint16_t k = 0; k < offsets[n]; ++k)
+        expected |= completing[k] && sparse_witness[k];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && completing[got] && sparse_witness[got]);
     }
   }
   CHECK(acyclic >= 1200 && cyclic >= 100);
