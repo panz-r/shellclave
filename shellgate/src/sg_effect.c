@@ -6529,6 +6529,31 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       position, out, model->helper_data_marker, field_index);
 }
 
+/* The caller already proved the exact helper suffix. Preserve ABSENT
+ * separately from a missing value so only true absence enables fallback. */
+static SHELL_NONNULL(1, 2) setting_evidence_t
+    helper_setting_evidence(const sg_effect_clause_t *clause,
+                            const shell_netstring_view_t *head, size_t length) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  bool marker = clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
+  sg_effect_operand_model_t inner = {
+      .operand_prefix = model->helper_value_prefix,
+      .no_file = model->helper_second_path_prefix,
+      .setting_stop_marker = model->helper_data_marker,
+      .window_value_options = model->helper_data_value_options,
+      .setting_empty_is_value = model->setting_empty_is_value,
+  };
+  sg_effect_clause_t setting = *clause;
+  setting.kind =
+      marker ? SG_EFFECT_COMMAND_LAST_MARKER_IS
+      : clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE
+          ? SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE
+          : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  setting.operand_model = &inner;
+  return scan_explicit_setting(&setting, head->record + head->record_length,
+                               length - head->record_length);
+}
+
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
@@ -6544,27 +6569,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
     return policy;
-  if (helper_last_setting_kind(clause->kind)) {
-    const sg_effect_operand_model_t *model = clause->operand_model;
-    bool marker = clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
-    sg_effect_operand_model_t inner = {
-        .operand_prefix = model->helper_value_prefix,
-        .no_file = model->helper_second_path_prefix,
-        .setting_stop_marker = model->helper_data_marker,
-        .window_value_options = model->helper_data_value_options,
-        .setting_empty_is_value = model->setting_empty_is_value,
-    };
-    sg_effect_clause_t setting = *clause;
-    setting.kind =
-        marker ? SG_EFFECT_COMMAND_LAST_MARKER_IS
-        : clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE
-            ? SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE
-            : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
-    setting.operand_model = &inner;
+  if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(
-        scan_explicit_setting(&setting, head->record + head->record_length,
-                              tail_length - head->record_length));
-  }
+        helper_setting_evidence(clause, head, tail_length));
   if (helper_origin_kind(clause->kind)) {
     const sg_effect_operand_model_t *model = clause->operand_model;
     prepare_origin_model(subjects->source_references, model, subjects->graph);
