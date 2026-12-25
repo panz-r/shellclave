@@ -1899,9 +1899,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     uint32_t flag = c->file_predicate_flag;
     return flag && !(flag & (flag - 1u)) && !(flag & ~known) &&
            !c->owner_policy && !c->peer_policy && !c->operand_model &&
-           (comparison ? c->path && valid_path_components(c->path,
-                                                          c->path_length, false)
-                       : !c->path && !c->path_length);
+           (comparison
+                ? c->path &&
+                      (c->setup_path_at_open_cwd
+                           ? valid_relative_setup_path(c->path, c->path_length)
+                           : valid_path_components(c->path, c->path_length,
+                                                   false))
+                : !c->path && !c->path_length && !c->setup_path_at_open_cwd);
   }
   if (passive_pipeline_body_kind(c->kind))
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
@@ -2540,6 +2544,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (file_observation_kind(r->second.kind))
     return prior_return_action(r->action) && !r->invalidator &&
+           (!r->second.setup_path_at_open_cwd ||
+            (direct_open_scope_kind(r->first.kind) &&
+             r->first.setup_path_at_open_cwd)) &&
            r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
@@ -11299,9 +11306,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
       memo->scope_document == scope_document &&
       same_required_path(memo->path, path) &&
-      (!comparison || same_required_path(memo->test, test)))
+      (!comparison ||
+       (memo->test->setup_path_at_open_cwd == test->setup_path_at_open_cwd &&
+        same_required_path(memo->test, test))))
     return SG_OK;
-  sg_effect_clause_t absolute;
+  sg_effect_clause_t absolute, absolute_observation;
+  char observation_path[SG_EFFECT_MAX_PATH + 1u];
+  const sg_effect_clause_t *observation = test;
   effect_file_key_t scratch;
   const sg_effect_clause_t *selected = path;
   if (scope_document != UINT32_MAX) {
@@ -11326,6 +11337,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     absolute.path_length = file.length;
     absolute.setup_path_at_open_cwd = false;
     selected = &absolute;
+    if (test->setup_path_at_open_cwd) {
+      const char *cwd = graph->cwd_buf.data + doc->cwd_offset;
+      sg_effect_operand_bytes_t base = {cwd, strlen(cwd)};
+      if (!relative_open_selector(base, test, observation_path,
+                                  &absolute_observation)) {
+        memo->uncovered = *reached;
+        memo->test = NULL;
+        return SG_OK;
+      }
+      observation = &absolute_observation;
+    }
   }
   if (!memo->index_ready) {
     /* Bound the shared comparison, standalone, and pipeline census walks.
@@ -11350,7 +11372,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
                                 &graph->edges[memo->index.edge[owner]],
-                                selected, test, comparison)) {
+                                selected, observation, comparison)) {
       const shell_flow_point_t *point = &flow->points[at];
       for (uint8_t e = 0; e < point->successor_count; ++e) {
         uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
@@ -11361,7 +11383,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     uint16_t tail_edge = memo->pipeline_edges[owner];
     if (tail_edge != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
-                                &graph->edges[tail_edge], selected, test,
+                                &graph->edges[tail_edge], selected, observation,
                                 comparison)) {
       uint8_t result = shell_flow_file_metadata_body_results(cmd, outcomes);
       if (result & SHELL_STATUS_SUCCESS)
@@ -11382,7 +11404,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
         memo->groups.edge[comparison ? SHELL_DEP_MAX_EDGES - 1u - i : i];
     const shell_dep_edge_t *edge = &graph->edges[id];
     if (!prior_file_test_matches(graph, keys, &memo->operands, edge, selected,
-                                 test, comparison))
+                                 observation, comparison))
       continue;
     uint8_t owner = (uint8_t)edge->from;
     uint8_t tail = shell_flow_pipeline_file_metadata_group_body_results(

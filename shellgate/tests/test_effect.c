@@ -31935,6 +31935,28 @@ static void test_prior_metadata_uses_selected_open_cwd(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60307);
   check_with_limits(gate, "cd ./job && worker </project/artifact", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_COMPARISON_RESULT,
+      .path = "base",
+      .path_length = sizeof("base") - 1u,
+      .file_predicate_flag = SHELL_FILE_COMPARE_NEWER,
+      .setup_path_at_open_cwd = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && [[ artifact -nt base ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "[[ ./job/artifact -nt ./job/base ]] && cd ./job && worker <artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "[[ ./job/artifact -nt base ]] && cd ./job && worker <artifact",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60307);
+  rule.first.setup_path_at_open_cwd = false;
+  rule.first.path = "/project/job/artifact";
+  rule.first.path_length = sizeof("/project/job/artifact") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(cwd);

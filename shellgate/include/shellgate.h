@@ -1820,6 +1820,8 @@ typedef enum {
    * pathname before exact INPUT_OPEN or OUTPUT_OPEN[_NONAPPEND] setup.
    * For a relative open selector the key is anchored at the original
    * setup's proved CWD, independent of the observation's own CWD.
+   * FILE_COMPARISON_RESULT can also anchor its relative baseline at
+   * that same setup CWD, by setting setup_path_at_open_cwd on both roles.
    * For REQUIRE_PRIOR_FAILURE use the underlying false result; for
    * REQUIRE_PRIOR_RETURN either result suffices. Negation changes its
    * route, not the underlying result. This proves an observation on
