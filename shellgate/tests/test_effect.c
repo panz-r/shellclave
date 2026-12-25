@@ -22743,6 +22743,8 @@ static void test_helper_protected_origin(void) {
   add_command_pattern(owner, "delegate_fixture * * * *");
   st_policy_t *helper = command_policy("worker_fixture *");
   add_command_pattern(helper, "worker_fixture * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * *");
+  add_command_pattern(helper, "worker_fixture --label * --data * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -22816,6 +22818,26 @@ static void test_helper_protected_origin(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, selected_role, buffer, bytes, SG_EFFECT_MATCH,
                       60271);
+  rule.first.helper_value_argument = 1;
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--data");
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; delegate_fixture -- worker_fixture "
+      "--label \"$TOKEN\" --data ordinary trailer; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; delegate_fixture -- worker_fixture "
+      "--label --data --data \"$TOKEN\" trailer; done",
+      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; delegate_fixture -- worker_fixture "
+      "--label --data --data ordinary \"$TOKEN\"; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

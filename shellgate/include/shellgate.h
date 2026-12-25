@@ -1009,6 +1009,8 @@ typedef enum {
    * logical argv. A wrapper-only option value is not part of this suffix.
    * With helper_value_argument nonzero, protect only that exact logical
    * field. Zero checks the entire helper argv, including its head.
+   * With helper_data_marker, the nonzero position instead begins the
+   * option scan and the first field after that marker is protected.
    * No claim about runtime environment or helper output is implied. */
   SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE: the independently admitted helper's two path roles

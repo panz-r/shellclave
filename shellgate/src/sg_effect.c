@@ -1096,12 +1096,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         .window_value_options = model->helper_data_value_options,
     };
     bool target = helper_root_target_kind(c->kind);
-    if ((!target && c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
+    if ((!target && !helper_origin_kind(c->kind) &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||
         (target ? (c->helper_second_path_argument <= c->helper_path_argument ||
                    c->helper_second_path_argument >= SHELL_DEP_MAX_TOKENS)
-                : c->helper_path_argument >= SHELL_DEP_MAX_TOKENS) ||
+                : (!c->helper_path_argument ||
+                   c->helper_path_argument >= SHELL_DEP_MAX_TOKENS)) ||
         !valid_tail_marker_option(&inner, model->helper_data_marker))
       return false;
   }
@@ -6330,6 +6332,26 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   return result;
 }
 
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    locate_helper_field(const sg_effect_operand_model_t *model,
+                        const shell_netstring_view_t *head, size_t length,
+                        size_t position, shell_netstring_view_t *out,
+                        size_t *field_index) {
+  if (!framed_operand_view((const char *)head->record, length, position, out,
+                           NULL))
+    return FACT_UNKNOWN;
+  if (field_index)
+    *field_index = position;
+  if (!model->helper_data_marker.length)
+    return FACT_YES;
+  sg_effect_operand_model_t inner = {
+      .window_value_options = model->helper_data_value_options,
+  };
+  return scan_option_window(
+      &inner, out->record, length - (size_t)(out->record - head->record),
+      position, out, model->helper_data_marker, field_index);
+}
+
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
@@ -6350,7 +6372,15 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     prepare_origin_model(subjects->source_references, model, subjects->graph);
     sg_effect_operand_model_t location = *model;
     location.from_end = false;
-    location.argument = (uint32_t)head_index + clause->helper_value_argument;
+    size_t position = clause->helper_value_argument;
+    if (model->helper_data_marker.length) {
+      shell_netstring_view_t field;
+      fact_truth_t located = locate_helper_field(model, head, tail_length,
+                                                 position, &field, &position);
+      if (located != FACT_YES)
+        return located;
+    }
+    location.argument = (uint32_t)(head_index + position);
     operand_selection_t selected = {0};
     select_certified_operand(node, &location, subjects->arguments,
                              storage->data, sizeof storage->data, &selected,
@@ -6372,31 +6402,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                ? FACT_YES
                : FACT_NO;
   }
-  shell_netstring_view_t field;
-  if (!framed_operand_view((const char *)head->record, tail_length,
-                           clause->helper_path_argument, &field, NULL))
-    return FACT_UNKNOWN;
   const sg_effect_operand_model_t *model = clause->operand_model;
   bool pair = helper_path_pair_kind(clause->kind);
-  shell_netstring_view_t other;
-  if (pair &&
-      !framed_operand_view((const char *)head->record, tail_length,
-                           clause->helper_second_path_argument, &other, NULL))
+  shell_netstring_view_t field, other;
+  if (pair && !framed_operand_view((const char *)head->record, tail_length,
+                                   clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
-  if (model->helper_data_marker.length) {
-    sg_effect_operand_model_t inner = {
-        .window_value_options = model->helper_data_value_options,
-    };
-    shell_netstring_view_t *start = pair ? &other : &field;
-    fact_truth_t window =
-        scan_option_window(&inner, start->record,
-                           tail_length - (size_t)(start->record - head->record),
-                           pair ? clause->helper_second_path_argument
-                                : clause->helper_path_argument,
-                           start, model->helper_data_marker, NULL);
-    if (window != FACT_YES)
-      return window;
-  }
+  fact_truth_t located = locate_helper_field(
+      model, head, tail_length,
+      pair ? clause->helper_second_path_argument : clause->helper_path_argument,
+      pair ? &other : &field, NULL);
+  if (located != FACT_YES)
+    return located;
   if (pair) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_path_prefix;
