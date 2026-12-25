@@ -13492,8 +13492,24 @@ static unsigned dep_ulimit_resource_code(unsigned char selector) {
 enum { DEP_ULIMIT_SOFT = 1u, DEP_ULIMIT_HARD = 2u };
 
 typedef struct {
+  dep_ulimit_numeric_t decimal;
+  char word[sizeof("unlimited") - 1u];
+  size_t length;
+} dep_ulimit_amount_t;
+
+static SHELL_NONNULL(2) bool dep_ulimit_amount_byte(unsigned char byte,
+                                                    void *context) {
+  dep_ulimit_amount_t *amount = context;
+  if (amount->length < sizeof(amount->word))
+    amount->word[amount->length] = (char)byte;
+  ++amount->length;
+  return dep_ulimit_numeric_byte(byte, &amount->decimal);
+}
+
+typedef struct {
   unsigned modes, resource;
   bool opened;
+  dep_ulimit_amount_t attached;
 } dep_ulimit_selector_t;
 
 static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
@@ -13504,7 +13520,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
     return byte == '-';
   }
   if (state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
-    return false;
+    return dep_ulimit_amount_byte(byte, &state->attached);
   if (byte == 'S' || byte == 'H') {
     state->modes |= byte == 'S' ? DEP_ULIMIT_SOFT : DEP_ULIMIT_HARD;
     return true;
@@ -13514,8 +13530,9 @@ static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
 }
 
 /* Mode flags before the one resource letter share a parser whether they
- * are separate arguments or packed with that letter. An attached amount
- * or another option after a resource letter is not this form. */
+ * are separate arguments or packed with that letter. Once a resource
+ * letter is seen, the rest of that same word belongs to its amount.
+ * Never reinterpret the suffix as more option flags. */
 static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
     const dep_token_t *const *words, unsigned count,
     dep_ulimit_selector_t *selector) {
@@ -13532,6 +13549,7 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
       break;
     selector->modes |= word.modes;
     selector->resource = word.resource;
+    selector->attached = word.attached;
     ++i;
   }
   return i;
@@ -13548,7 +13566,8 @@ static SHELL_NONNULL(1) bool dep_ulimit_query_words(
                      dep_token_static_equals(words[0], "--")))
     return true;
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  return dep_ulimit_selector(words, count, &selector) == count;
+  return dep_ulimit_selector(words, count, &selector) == count &&
+         !selector.attached.length;
 }
 
 /* Return the number of literal spans retained, or capacity + 1 when
@@ -13588,42 +13607,44 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return opaque;
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   unsigned next = dep_ulimit_selector(words, count, &selector);
-  if (next == count ||
+  bool attached = selector.attached.length != 0;
+  if ((next == count && !attached) ||
       (count == 1 && (dep_token_static_equals(words[0], "-a") ||
                       dep_token_static_equals(words[0], "--"))))
     return (shell_dep_soft_limit_transfer_t){0};
   bool soft = selector.modes == DEP_ULIMIT_SOFT;
   bool hard = selector.modes == DEP_ULIMIT_HARD;
-  if (count != next + 1u || (soft_only && !soft))
+  if (count != next + (attached ? 0u : 1u) || (soft_only && !soft))
     return opaque;
   unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
                           ? SHELL_FLOW_SOFT_LIMIT_FSIZE
                           : selector.resource;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
-  dep_ulimit_numeric_t amount = {0};
-  const dep_token_t *value = words[next];
-  bool from_soft = dep_token_static_equals(value, "soft");
-  bool from_hard = dep_token_static_equals(value, "hard");
-  bool unlimited = dep_token_static_equals(value, "unlimited");
-  if (!(from_soft || from_hard || unlimited) &&
-      (!shell_source_visit_static_argument(value->start, value->len,
-                                           dep_ulimit_numeric_byte, &amount) ||
-       !amount.numeric))
+  dep_ulimit_amount_t amount = selector.attached;
+  if (!attached &&
+      !shell_source_visit_static_argument(words[next]->start, words[next]->len,
+                                          dep_ulimit_amount_byte, &amount))
+    return opaque;
+  bool from_soft = amount.length == 4u && !memcmp(amount.word, "soft", 4u);
+  bool from_hard = amount.length == 4u && !memcmp(amount.word, "hard", 4u);
+  bool unlimited = amount.length == sizeof(amount.word) &&
+                   !memcmp(amount.word, "unlimited", sizeof(amount.word));
+  if (!(from_soft || from_hard || unlimited) && !amount.decimal.numeric)
     return opaque;
   /* Setters which copy the current soft bound cannot change it. For
    * recognized setrlimit resources, -H writes only the hard bound.
    * Bash has legacy non-setrlimit paths for file size and descriptors;
    * do not claim hard-only preservation for those alternatives. */
-  if (amount.invalid || from_soft ||
+  if ((amount.decimal.numeric && amount.decimal.invalid) || from_soft ||
       (hard && resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
        resource != SHELL_FLOW_SOFT_LIMIT_NOFILE))
     return (shell_dep_soft_limit_transfer_t){0};
   /* Bash may clamp a soft-only infinity request to the actual hard bound.
    * Only a joint change can certify infinity without that runtime fact. */
   result.unlimited = !soft && !hard && unlimited;
-  result.value = hard || unlimited || from_hard || amount.overflow
+  result.value = hard || unlimited || from_hard || amount.decimal.overflow
                      ? SHELL_DEP_SOFT_LIMIT_UNKNOWN
-                     : amount.amount + 1u;
+                     : amount.decimal.amount + 1u;
   return result;
 }
 
