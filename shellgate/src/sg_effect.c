@@ -1788,6 +1788,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED &&
       (!r->max_attempts || r->max_attempts > 3u))
     return false;
+  if (r->background_conflict_proof_only && !background_output_action(r->action))
+    return false;
   if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION &&
       ((r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS &&
         r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
@@ -15053,6 +15055,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                      &subjects, &visits, &background_outputs);
       if (error != SG_OK)
         return error;
+      if (step->rule.background_conflict_proof_only &&
+          background_outputs.conflict != FACT_YES)
+        continue;
       consider(&best, &rank, step, background_outputs.conflict, UINT32_MAX,
                UINT32_MAX, background_outputs.first, background_outputs.second);
       if (background_outputs.conflict == FACT_YES)

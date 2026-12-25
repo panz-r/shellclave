@@ -2170,6 +2170,11 @@ typedef struct {
    * With no classes the rule compares nonempty values byte for byte.
    * The text is copied at installation; no utility semantics are implied. */
   sg_effect_operand_bytes_t pipe_environment_classes;
+  /* For a background independence action, restrict only on proved
+   * same-path evidence from two distinct owners. Unresolved roles and
+   * incomplete captures may prevent proving independence but do not
+   * trigger this form. No claim of actual concurrency is made. */
+  bool background_conflict_proof_only;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

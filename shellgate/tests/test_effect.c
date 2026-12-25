@@ -21997,6 +21997,20 @@ static void test_background_captured_access_for_independent_roles(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
   rule.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_NONE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  rule.background_conflict_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture >private/a & read_fixture <$maybe &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >private/a & read_fixture <private/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[1].id = 60276;
+  both[1].background_conflict_proof_only = false;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, "write_fixture >private/a & read_fixture <$maybe &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60276);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
