@@ -5,6 +5,7 @@
 #include "shell_depgraph.h"
 #include "shell_source_scan_work_internal.h"
 #include "shell_test_grammar_internal.h"
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -23,11 +24,12 @@ enum {
   SHELL_TEST_ERROR_RESULT = 4u
 };
 /* An admitted decimal positional test does not inspect variable state.
- * Index zero names the shell or script; positive indices depend on argv. */
+ * Index zero names the shell or script. Bash compares a signed intmax_t
+ * against number_of_args(), which returns int; larger indices are absent. */
 static inline unsigned shell_test_positional_status(intmax_t index) {
-  return index < 0    ? SHELL_TEST_FALSE
-         : index == 0 ? SHELL_TEST_TRUE
-                      : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  return index < 0 || index > INT_MAX ? SHELL_TEST_FALSE
+         : index == 0                 ? SHELL_TEST_TRUE
+                                      : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
 }
 
 /* The caller has accepted the accumulator as a signed decimal intmax_t. */

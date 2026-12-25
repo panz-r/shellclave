@@ -6761,6 +6761,10 @@ static void quiet_option_routes(void) {
                         false, true);
   literal_builtin_route("[", "[ -v -9223372036854775808 ]",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("test", "test -v 2147483648", SHELL_DEP_RETURN_FAILURE,
+                        1, 0, false, true);
+  literal_builtin_route("[", "[ ! -v 9223372036854775807 ]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("test", "test -v 1", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   literal_builtin_route("test", "command -- test -v 2 || next",
@@ -8283,6 +8287,8 @@ static void signed_positional_predicate_routes(void) {
       {"[[ -v ' +1 ' ]]", SHELL_STATUS_EITHER},
       {"[[ -v -2 || -v '+0' ]]", SHELL_STATUS_SUCCESS},
       {"[[ -v -2 ]] <input", SHELL_STATUS_FAILURE},
+      {"[[ -v 2147483648 ]]", SHELL_STATUS_FAILURE},
+      {"[[ ! -v 9223372036854775807 ]]", SHELL_STATUS_SUCCESS},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
