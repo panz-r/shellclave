@@ -25647,6 +25647,25 @@ static void test_helper_selected_field_is_postmarker_data(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   model.helper_data_stop_at_operand = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.helper_data_positional = false;
+  model.helper_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--invoke");
+  model.window_stop_at_double_dash = true;
+  rule.first.helper_marked_field_argument = 5u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture --invoke archive_fixture -- --data a b c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture --invoke archive_fixture -- --data a b c",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(gate, "delegate_fixture -- --invoke archive_fixture -xT -- --data a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(gate,
+        "delegate_fixture -xL -- --invoke archive_fixture -xT -- --data a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

@@ -1527,8 +1527,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (((model->window_positional_data &&
         (!direct_data_window || !model->setting_stop_at_operand)) ||
        (model->window_stop_at_double_dash && !direct_data_window &&
-        !(c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
-          c->argument_marker_length))))
+        !((c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
+           c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+           c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
+          c->argument_marker_length) &&
+        !(helper_argument_kind(c->kind) &&
+          model->helper_window_marker.length))))
     return false;
   if ((model->decimal_units.data || model->decimal_units.length ||
        model->maximum_fraction_digits || model->decimal_unbounded_values.data ||
@@ -1672,6 +1676,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind) ||
           scalar_window) &&
          model->helper_window_marker.length)))
+    return false;
+  if (model->helper_data_stop_at_double_dash &&
+      (!model->helper_data_marker.length || helper_last_setting_kind(c->kind)))
     return false;
   if (model->helper_data_positional &&
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
@@ -2525,6 +2532,7 @@ static SHELL_NONNULL(1, 2) bool same_outer_helper_window(
     const sg_effect_operand_model_t *a, const sg_effect_operand_model_t *b) {
   return a->argument == b->argument && a->from_end == b->from_end &&
          a->window_short_option_clusters == b->window_short_option_clusters &&
+         a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
          equal_operand_bytes(a->helper_window_marker,
                              b->helper_window_marker) &&
          equal_operand_bytes(a->window_value_options,
@@ -3392,6 +3400,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->window_short_option_clusters == b->window_short_option_clusters &&
           a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
           a->helper_data_positional == b->helper_data_positional &&
+          a->helper_data_stop_at_double_dash ==
+              b->helper_data_stop_at_double_dash &&
           a->helper_data_short_option_clusters ==
               b->helper_data_short_option_clusters &&
           a->setting_allowed_prefixes == b->setting_allowed_prefixes &&
@@ -8178,6 +8188,7 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       .window_value_options = model->helper_data_value_options,
       .setting_stop_at_operand = model->helper_data_stop_at_operand,
       .window_positional_data = model->helper_data_positional,
+      .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
       .window_short_option_clusters = model->helper_data_short_option_clusters,
   };
   const unsigned char *end = head->record + length;
