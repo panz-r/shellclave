@@ -12793,6 +12793,51 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_truncation_of_effective_stdin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("transform_fixture");
+  add_command_pattern(commands, "exec");
+  st_policy_t *owner = command_policy("transform_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60124,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                 .owner_policy = owner,
+                 .path = "/project",
+                 .path_length = sizeof("/project") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_output_opens = true;
+  sg_effect_result_t hit =
+      check_with_limits(gate, "transform_fixture <./input >input >output",
+                        &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60124);
+  CHECK(hit.first_owner == hit.second_owner);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  check_with_limits(gate, "transform_fixture 3<input <&3 >input", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60124);
+  check_with_limits(gate, "transform_fixture <input <other >input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "transform_fixture <input >>input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "transform_fixture <input; transform_fixture >input",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "transform_fixture </dev/stdin >input", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60124);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_stdin_file_matches_declared_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19642,6 +19687,7 @@ int main(void) {
   test_interleaved_open_directions();
   test_stdin_launch_file_in_tree();
   test_stdin_file_matches_declared_operand();
+  test_truncation_of_effective_stdin();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();

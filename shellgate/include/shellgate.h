@@ -309,7 +309,8 @@ typedef enum {
    * Neither append nor read-write qualifies. Use DENY_IF for proved
    * matches, or RESTRICT_ON_MATCH to review an uncertain match.
    * May be unary, or join OWNER|FILE to a COMMAND_FILE_OPERAND declared
-   * as input by its policy. The paired form detects a command's own
+   * as input by its policy, or to COMMAND_STDIN_FILE_IN_TREE for the
+   * selected post-setup stdin file. The paired form detects a command's own
    * requested truncating setup of that same lexical pathname, before the
    * invocation. With missing capture the review form is UNKNOWN and no
    * proof-only match is made. Neither a successful open nor filesystem
@@ -558,7 +559,8 @@ typedef enum {
    * file_path_match select a lexical scope. Retained graphs need
    * capture_input_opens. A compound owner cannot prove an argv match. */
   SG_EFFECT_INPUT_OPEN,
-  /* Unary REQUIRE. A selected external launch needs one proved common
+  /* Unary REQUIRE or the input side of an OUTPUT_OPEN_TRUNCATE join.
+   * A selected external launch needs one proved common
    * input document lexically under path (including the root). Opaque
    * or mixed bindings, inherited descriptors, and unavailable capture
    * do not discharge the requirement. Request capture_launch_stdin on

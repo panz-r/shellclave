@@ -750,7 +750,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            (unary_effect_rule(r) ||
-            (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+            ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+              r->second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (r->first.kind == SG_EFFECT_INPUT_OPEN ||
@@ -1287,6 +1288,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (stdin_requirement_kind(step->rule.first.kind) ||
+        step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
@@ -5635,10 +5637,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
                       const shell_dep_edge_t *edge, effect_file_key_t *open_key,
                       command_subject_index_t *subjects, sg_error_t *error) {
   operand_storage_t storage;
+  const sg_effect_clause_t *input = &rule->second;
+  const shell_dep_node_t *node = &graph->nodes[edge->from];
   const shell_dep_doc_t *operand = NULL;
-  fact_truth_t selected =
-      selected_file_operand(graph, (uint8_t)edge->from, &rule->second, &storage,
-                            &operand, error, subjects);
+  fact_truth_t selected;
+  if (input->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
+    if (node->type != SHELL_NODE_CMD)
+      return FACT_UNKNOWN;
+    selected =
+        memoized_command_test(subjects, node, input->owner_policy, error);
+    if (*error != SG_OK || selected == FACT_NO)
+      return selected;
+    fact_truth_t path = property_test(graph, input, edge->from);
+    if (path < selected)
+      selected = path;
+    if (node->cmd.launch_stdin_file)
+      operand = &graph->nodes[node->cmd.launch_stdin_file - 1u].doc;
+  } else {
+    selected = selected_file_operand(graph, (uint8_t)edge->from, input,
+                                     &storage, &operand, error, subjects);
+  }
   if (selected == FACT_NO || !operand)
     return selected;
   effect_fact_t left = {.owner = edge->from,
