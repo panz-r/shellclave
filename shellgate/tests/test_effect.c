@@ -17798,6 +17798,11 @@ static void test_protected_export_report_name(void) {
   add_command_pattern(commands, "readonly *");
   st_policy_t *listing = command_policy("export -p");
   add_command_pattern(listing, "readonly -p");
+  add_command_pattern(listing, "export -n");
+  add_command_pattern(listing, "export -np --");
+  add_command_pattern(listing, "export -n LEAF");
+  add_command_pattern(commands, "export * *");
+  add_command_pattern(commands, "export * * *");
   add_command_pattern(commands, "declare *");
   add_command_pattern(commands, "typeset * *");
   add_command_pattern(commands, "builtin declare *");
@@ -17823,6 +17828,15 @@ static void test_protected_export_report_name(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
   check_with_limits(gate, "unset LEAF && export -p >public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && export -n >public", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && export -np -- >public",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && export -n LEAF >public",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export LEAF=fixture && export -n LEAF && export -p >public",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export -p >public", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 60165);
   check_with_limits(gate, "export LEAF=fixture && readonly -p >public", &limits,

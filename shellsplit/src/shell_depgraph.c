@@ -13866,8 +13866,12 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if ((dep_token_static_equals(target, "export") ||
-       dep_token_static_equals(target, "readonly")) &&
+  /* Without names, export -n lists the current exported variables;
+   * with a name it instead removes that variable's export attribute. */
+  if (dep_token_static_equals(target, "export") &&
+      dep_builtin_flags_without_operands(tokens, command, "np", 0))
+    return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "readonly") &&
       dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_is_export_declaration(target) &&
