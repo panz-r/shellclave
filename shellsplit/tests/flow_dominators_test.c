@@ -8791,6 +8791,56 @@ static void demanded_metadata_body_results(void) {
   }
 }
 
+static void passive_tail_metadata_census(void) {
+  const char source[] = "first | [[ -f artifact ]] || true; "
+                        "[[ -e upstream ]] | second || true; "
+                        "third | [[ -t 0 && draft -nt archive ]] || true; "
+                        "[[ -e standalone ]] || true; "
+                        "fourth | [[ -f a || -f b ]] || true";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_pipeline_status_index_t index;
+  shell_flow_pipeline_status_index_build(&dep, &flow, &reached, &index);
+  uint16_t edges[SHELL_DEP_MAX_NODES];
+  shell_flow_file_comparison_operands_t operands;
+  shell_flow_file_predicate_index_t standalone;
+  shell_flow_file_metadata_index_build(&dep, &flow, &reached, &standalone,
+                                       &operands);
+  shell_flow_pipeline_file_metadata_index_build(&dep, &index, edges, &operands);
+  unsigned count = 0;
+  for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+    if (edges[owner] == UINT16_MAX)
+      continue;
+    const shell_dep_edge_t *edge = &dep.edges[edges[owner]];
+    const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+    CHECK(edge->from == owner);
+    CHECK(index.head[owner] != SHELL_FLOW_NO_OWNER);
+    if (++count == 1) {
+      CHECK(edge->type == SHELL_EDGE_FILE_TEST);
+      CHECK(shell_flow_file_metadata_body_results(cmd, SHELL_STATUS_EITHER) ==
+            SHELL_STATUS_EITHER);
+    } else {
+      CHECK(edge->type == SHELL_EDGE_FILE_COMPARE);
+      CHECK(operands.doc[0][edge->to] != SHELL_FLOW_NO_OWNER);
+      CHECK(operands.doc[1][edge->to] != SHELL_FLOW_NO_OWNER);
+      CHECK(shell_flow_file_metadata_body_results(cmd, SHELL_STATUS_EITHER) ==
+            SHELL_STATUS_SUCCESS);
+    }
+  }
+  CHECK(count == 2);
+  shell_flow_point_set_t no_completion = {0};
+  shell_flow_pipeline_status_index_build(&dep, &flow, &no_completion, &index);
+  shell_flow_pipeline_file_metadata_index_build(&dep, &index, edges, &operands);
+  for (uint32_t owner = 0; owner < dep.node_count; ++owner)
+    CHECK(edges[owner] == UINT16_MAX);
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -14028,6 +14078,7 @@ int main(void) {
   indexed_file_comparison_order_and_polarity();
   combined_metadata_index_census();
   demanded_metadata_body_results();
+  passive_tail_metadata_census();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();

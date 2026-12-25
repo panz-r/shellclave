@@ -756,6 +756,20 @@ void shell_flow_pipeline_status_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_pipeline_status_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Index both metadata kinds of certified passive pipeline tails by
+ * original owner. Each edge row is a retained FILE_TEST/FILE_COMPARE
+ * relation or UINT16_MAX. Borrow the common ordered comparison operands
+ * from the mixed standalone metadata census. Both inputs use the same
+ * unchanged dep graph. edges_by_owner has at least dep->node_count cells
+ * and is disjoint from all inputs. O(dependency edges + owners), no extra
+ * flow walk or heap storage. A row is not proof the tail body ran: use
+ * body results and pipeline-phase reachability to establish that. */
+void shell_flow_pipeline_file_metadata_index_build(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index, uint16_t *edges_by_owner,
+    const shell_flow_file_comparison_operands_t *operands)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Completion masks conditional on the requested raw result of each
  * represented passive pipeline body. body_status is one of
  * SHELL_STATUS_SUCCESS or SHELL_STATUS_FAILURE, before whole-pipeline

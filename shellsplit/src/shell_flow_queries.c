@@ -816,6 +816,29 @@ void shell_flow_pipeline_status_index_build(
   }
 }
 
+void shell_flow_pipeline_file_metadata_index_build(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index, uint16_t *edges_by_owner,
+    const shell_flow_file_comparison_operands_t *operands) {
+  memset(edges_by_owner, 0xff, dep->node_count * sizeof edges_by_owner[0]);
+  for (uint16_t e = 0; e < dep->edge_count; ++e) {
+    const shell_dep_edge_t *edge = &dep->edges[e];
+    unsigned kind = flow_file_metadata_edge_kind(edge->type);
+    if (!kind)
+      continue;
+    uint8_t head = index->head[edge->from];
+    if (head == SHELL_FLOW_NO_OWNER || !index->normal_return[head])
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[edge->from].cmd;
+    if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+        !shell_dep_pipeline_tail(cmd->status_pipeline) ||
+        kind != flow_file_metadata_kind(cmd, true))
+      continue;
+    if (flow_literal_metadata_edge(dep, edge, operands, true))
+      edges_by_owner[edge->from] = e;
+  }
+}
+
 void shell_flow_pipeline_passive_body_status_build(
     const shell_dep_graph_t *dep,
     const shell_flow_pipeline_status_index_t *index, uint8_t body_status,
