@@ -15254,6 +15254,48 @@ static void test_fresh_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_single_operand_counts_against_common_path_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture *");
+  st_policy_t *probe = command_policy("probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, probe, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60174,
+      .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = commands,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_fixture a; publish_fixture b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60174);
+  check(gate, "publish_fixture ../a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then publish_fixture a; else publish_fixture b; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/logs/a";
+  rule.first.path_length = sizeof("/project/logs/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_fixture logs/a; publish_fixture public/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture logs/a; publish_fixture logs/./a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60174);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(probe);
+}
+
 static void test_declared_path_tail_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23353,6 +23395,7 @@ int main(void) {
   test_keyed_input_open_prior_success();
   test_original_open_modes_select_route_budget();
   test_input_open_route_budgets();
+  test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
   test_combined_pathname_open_budget();
   test_fresh_input_open();

@@ -1470,8 +1470,8 @@ typedef enum {
    * a conflict. An unproved other endpoint cannot erase a proved conflict. */
   SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH,
 
-  /* For a captured pathname-open budget, a COMMAND_FILE_TAIL, or a
-   * selected final stdin/output binding, count all selected attempts on
+  /* For a captured pathname-open budget, a declared file operand or tail,
+   * or a selected final stdin/output binding, count all selected attempts on
    * one modeled route, across identities. A live descriptor counts at
    * most once per reached invocation, not once per candidate pathname.
    * Replaced setup opens do not add to a binding-only budget.

@@ -1135,6 +1135,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
       !combined_open_budget(r) &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
+      r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
       !route_binding_kind(r->first.kind))
     return false;
   if (r->invalidator) {
@@ -1371,6 +1372,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+      r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS)
+    return unary_effect_rule(r);
   if (route_binding_kind(r->first.kind) &&
       (open_budget_action(r->action) ||
        r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY ||
@@ -1575,8 +1579,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
-      (route_binding_kind(rule->first.kind) &&
-       rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS))
+      (rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+       (rule->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+        route_binding_kind(rule->first.kind))))
     return SG_FLOW_OPEN_BUDGET;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
