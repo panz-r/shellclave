@@ -1568,8 +1568,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       !direct_marker_window &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
-    return false;
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) {
+    if ((!marked_data_kind(c->kind) &&
+         c->kind != SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) ||
+        !c->argument_marker ||
+        !setting_option_shaped(c->argument_marker, c->argument_marker_length))
+      return false;
+  }
   if (named_setting_window || direct_marker_window) {
     sg_effect_operand_bytes_t values = model->window_value_options;
     if (!valid_window_value_options(values, model->setting_option) ||
@@ -7724,6 +7729,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       expect_value = false;
       continue;
     }
+    if (model->setting_stop_at_operand &&
+        !setting_option_shaped(field.payload, field.payload_length))
+      return FACT_NO;
     expect_value = option_takes_next_value(&field, model->setting_option,
                                            model->setting_short_alias) ||
                    window_takes_value(&extra, &field);
@@ -7757,6 +7765,20 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return scan_option_window(model, field.record,
                             cursor->used - (size_t)(field.record - argv), start,
                             first, marker, field_index);
+}
+
+/* A helper setting's stop rule belongs to the inner argv only. A
+ * wrapper can still use a positional metadata field before its marker. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    setting_wrapper_window_tail(const sg_effect_operand_model_t *model,
+                                const unsigned char *argv,
+                                const effect_argv_cursor_t *cursor,
+                                shell_netstring_view_t *field,
+                                size_t *field_index) {
+  sg_effect_operand_model_t wrapper = *model;
+  wrapper.setting_stop_at_operand = false;
+  return option_window_tail(&wrapper, argv, cursor, field,
+                            wrapper.helper_window_marker, field_index);
 }
 
 /* Only the fully framed logical fields participate, so quote removal
@@ -7925,11 +7947,10 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
                           sg_error_t *error) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   shell_netstring_view_t field;
-  bool known =
-      model->helper_window_marker.length
-          ? option_window_tail(model, argv, cursor, &field,
-                               model->helper_window_marker, NULL) == FACT_YES
-          : framed_modeled_tail(model, argv, cursor, &field, NULL);
+  bool known = model->helper_window_marker.length
+                   ? setting_wrapper_window_tail(model, argv, cursor, &field,
+                                                 NULL) == FACT_YES
+                   : framed_modeled_tail(model, argv, cursor, &field, NULL);
   if (!known || !field.payload_length)
     return SETTING_UNPROVED;
   size_t length = cursor->used - (size_t)(field.record - argv);
@@ -8195,7 +8216,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         proof = model->data_window_offset ? FACT_UNKNOWN : FACT_YES;
       }
     } else {
-      proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
+      proof = helper_last_setting_kind(clause->kind)
+                  ? setting_wrapper_window_tail(model, argv, &cursor, &first,
+                                                &index)
+                  : option_window_tail(model, argv, &cursor, &first, marker,
+                                       &index);
       if (proved_helper_only && proof != FACT_YES)
         proof = FACT_UNKNOWN;
     }

@@ -1559,9 +1559,10 @@ typedef struct {
    * is unknown unless separately mapped by setting_marker_values.
    * Incompatible with a short primary option or alias. */
   bool setting_equals_only;
-  /* Named last-option settings and exact flag markers (direct or helper):
-   * stop at the first independent positional field, including an empty
-   * field or lone '-'. A marker in this mode must be option-shaped.
+  /* Named last-option settings, exact flag markers (direct or helper), and
+   * direct marked argument placements or prefix checks: stop at the first
+   * independent positional field, including an empty field or lone '-'.
+   * A marker in this mode must be option-shaped.
    * A separate option value is not independent. An explicit delimiter,
    * for example "--", may also end the scan. The admitted shape must
    * declare a command whose option grammar does not permute data. */

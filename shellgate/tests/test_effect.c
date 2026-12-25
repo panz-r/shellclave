@@ -21843,6 +21843,25 @@ static void test_data_tail_marker_after_separate_option_values(void) {
   check(gate, "collect_items --label -- --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         7314);
   check(gate, "collect_items -- --label", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items first -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items first -- value", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items '' -- value", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items - -- value", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items --label first -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label -- first -- value", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  check(gate, "collect_items -- first -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.argument_marker = "BEGIN";
+  rule.first.argument_marker_length = sizeof("BEGIN") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.argument_marker = "--";
+  rule.first.argument_marker_length = 2;
+  model.setting_stop_at_operand = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "collect_items --label", SG_EFFECT_NO_MATCH, 0, 0);
@@ -21888,6 +21907,21 @@ static void test_data_tail_marker_after_separate_option_values(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check(gate, "collect_items --label -- -- item", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 7315);
+  model.setting_stop_at_operand = true;
+  rule.first.marked_field_argument = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --label text -- item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label text first -- item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items first -- item", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items --label first -- item", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_stop_at_operand = false;
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
   rule.first.marked_field_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE;
@@ -24511,6 +24545,16 @@ static void test_helper_declared_last_marker(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "guard_fixture -- fetch_fixture --verify --label -- --no-verify",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
+  model.setting_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture metadata -- fetch_fixture --verify package",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "guard_fixture metadata -- fetch_fixture --verify package "
+        "--no-verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture metadata -- fetch_fixture package --verify",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60270);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
