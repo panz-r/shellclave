@@ -1478,28 +1478,28 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
            !r->first.path_length;
+  bool declared_writer = ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                           r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+                          !r->first.path) ||
+                         launch_output_binding_kind(r->first.kind);
+  bool declared_reader = ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                           r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+                          !r->second.path) ||
+                         launch_input_binding_kind(r->second.kind);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
-    return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-           (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-           r->join == SG_EFFECT_JOIN_FILE && !r->first.path &&
-           !r->second.path && valid_clause(&r->second);
+    return declared_writer && declared_reader &&
+           r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)
-    return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+    return declared_writer &&
            (r->second.kind == SG_EFFECT_COMMAND ||
             r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
            r->second.owner_policy && r->join == SG_EFFECT_JOIN_FILE &&
-           !r->first.path && valid_clause(&r->second);
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)
     return (r->first.kind == SG_EFFECT_COMMAND ||
             r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
-           r->first.owner_policy &&
-           (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-           r->join == SG_EFFECT_JOIN_FILE && !r->second.path &&
-           valid_clause(&r->second);
+           r->first.owner_policy && declared_reader &&
+           r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS)
     return (r->first.kind == SG_EFFECT_COMMAND ||
             r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
@@ -9540,6 +9540,51 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
   return SG_OK;
 }
 
+/* Project the scope at the invocation, but compare the pathname
+ * normalized at its original open. A later cd never rebases a binding. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    bound_route_scope(const shell_dep_graph_t *graph,
+                      const shell_dep_cmd_t *cmd,
+                      const sg_effect_clause_t *selector,
+                      const document_key_view_t *view) {
+  sg_effect_clause_t lexical;
+  if (launch_cwd_file_kind(selector->kind)) {
+    if (!launch_cwd_tree(graph, cmd, &lexical))
+      return FACT_UNKNOWN;
+    selector = &lexical;
+  }
+  return test_file_identity(view->path, view->length, view->parent, selector);
+}
+
+/* Keep the document's lexical view tied to the caller's read scratch.
+ * No scope may use an ambiguous route as its one concrete pathname. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
+    bound_route_view(const shell_dep_graph_t *graph, uint8_t owner,
+                     const sg_effect_clause_t *selector,
+                     command_subject_index_t *subjects, sg_error_t *error,
+                     effect_file_key_t *scratch, document_key_view_t *view) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  uint16_t file =
+      launch_input_binding_kind(selector->kind)
+          ? common_launch_input_document(&node->cmd)
+          : node->cmd.launch_output_files[selector->output_descriptor - 1u];
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return FACT_NO;
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, selector->owner_policy, error);
+  if (*error != SG_OK || subject == FACT_NO)
+    return FACT_NO;
+  if (!file)
+    return FACT_UNKNOWN;
+  *view =
+      retained_document_key(graph, file - 1u, subjects->document_keys, scratch);
+  fact_truth_t scope = bound_route_scope(graph, &node->cmd, selector, view);
+  return subject < scope ? subject : scope;
+}
+
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -9550,6 +9595,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                              bool read, background_output_memo_t *memo,
                              bool *unresolved, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
+  if (route_binding_kind(selector->kind)) {
+    effect_file_key_t scratch;
+    document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
+    fact_truth_t selected = bound_route_view(graph, (uint8_t)owner, selector,
+                                             subjects, error, &scratch, &view);
+    *unresolved =
+        selected == FACT_UNKNOWN ||
+        (selected == FACT_YES &&
+         background_record_key(view, owner, read, paths, memo) == FACT_UNKNOWN);
+    return selected;
+  }
   operand_storage_t storage;
   if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL) {
     const shell_dep_doc_t *doc;
@@ -9917,51 +9973,6 @@ static inline SHELL_NONNULL(1, 2) uint32_t
                      const shell_dep_edge_t *edge) {
   return graph->nodes[edge->from].type == SHELL_NODE_DOC ? edge->to
                                                          : edge->from;
-}
-
-/* Project the scope at the invocation, but compare the pathname
- * normalized at its original open. A later cd never rebases a binding. */
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    bound_route_scope(const shell_dep_graph_t *graph,
-                      const shell_dep_cmd_t *cmd,
-                      const sg_effect_clause_t *selector,
-                      const document_key_view_t *view) {
-  sg_effect_clause_t lexical;
-  if (launch_cwd_file_kind(selector->kind)) {
-    if (!launch_cwd_tree(graph, cmd, &lexical))
-      return FACT_UNKNOWN;
-    selector = &lexical;
-  }
-  return test_file_identity(view->path, view->length, view->parent, selector);
-}
-
-/* Keep the document's lexical view tied to the caller's read scratch.
- * No scope may use an ambiguous route as its one concrete pathname. */
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
-    bound_route_view(const shell_dep_graph_t *graph, uint8_t owner,
-                     const sg_effect_clause_t *selector,
-                     command_subject_index_t *subjects, sg_error_t *error,
-                     effect_file_key_t *scratch, document_key_view_t *view) {
-  const shell_dep_node_t *node = &graph->nodes[owner];
-  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !node->cmd.token_count)
-    return FACT_NO;
-  uint16_t file =
-      launch_input_binding_kind(selector->kind)
-          ? common_launch_input_document(&node->cmd)
-          : node->cmd.launch_output_files[selector->output_descriptor - 1u];
-  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
-    return FACT_NO;
-  fact_truth_t subject =
-      memoized_command_test(subjects, node, selector->owner_policy, error);
-  if (*error != SG_OK || subject == FACT_NO)
-    return FACT_NO;
-  if (!file)
-    return FACT_UNKNOWN;
-  *view =
-      retained_document_key(graph, file - 1u, subjects->document_keys, scratch);
-  fact_truth_t scope = bound_route_scope(graph, &node->cmd, selector, view);
-  return subject < scope ? subject : scope;
 }
 
 /* A selected invocation may offer one operand or a complete suffix. All

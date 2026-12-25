@@ -1679,12 +1679,14 @@ typedef enum {
    * do not establish incompatibility. */
   SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE,
 
-  /* With JOIN_FILE, first declares writes and second declares reads, each
-   * a path-free COMMAND_FILE_OPERAND or COMMAND_FILE_TAIL selector.
-   * Reject a lexical write/write or write/read conflict
-   * between distinct represented background owners. A possible unresolved
-   * conflict cannot discharge the rule. Ignores shell opens and does not
-   * infer runtime concurrency, utility I/O or filesystem identity. */
+  /* With JOIN_FILE, select independent write and read roles. Each can
+   * declare a path-free operand or operand tail. Writes can instead use
+   * a final output-file binding; reads can use a final stdin-file binding.
+   * In those forms the binding's lexical scope applies and surviving
+   * file capture is needed on retained graphs. Mixed selectors work in
+   * the CAPTURED_READS and CAPTURED_WRITES actions as well. A possible
+   * unresolved conflict cannot discharge the rule. No actual I/O,
+   * concurrent execution or filesystem identity is inferred. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
 
   /* Unary COMMAND with an owner policy. Bound the total invocations matching
