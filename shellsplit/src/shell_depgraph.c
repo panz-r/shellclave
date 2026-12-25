@@ -18029,6 +18029,15 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
             file != SHELL_DEP_LAUNCH_FILE_NONE)
           current->cmd.launch_output_files[j] =
               (uint16_t)(remap[file - 1u] + 1u);
+        uint16_t pair = current->cmd.launch_output_alternatives[j];
+        if (pair && pair != UINT16_MAX) {
+          uint8_t first = (uint8_t)pair, second = (uint8_t)(pair >> 8);
+          current->cmd.launch_output_alternatives[j] =
+              (uint16_t)(remap[first - 1u] + 1u);
+          if (second)
+            current->cmd.launch_output_alternatives[j] |=
+                (uint16_t)((remap[second - 1u] + 1u) << 8);
+        }
       }
       if (current->cmd.launch_stdin_file)
         current->cmd.launch_stdin_file =
@@ -20428,8 +20437,34 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
   return mask;
 }
 
+/* Pack actual document alternatives without growing a list per owner.
+ * Opaque routes, non-file routes and saturation never prove containment.
+ * The separate common lexical identity may still survive saturation. */
+_Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "bounded launch document IDs");
+
+static uint16_t dep_add_launch_document(uint16_t pack, uint16_t file) {
+  if (pack == UINT16_MAX || !file || file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return UINT16_MAX;
+  if (!pack)
+    return file;
+  if ((uint8_t)pack == file || (pack >> 8) == file)
+    return pack;
+  if (pack >> 8)
+    return UINT16_MAX;
+  return (uint16_t)(pack | (file << 8));
+}
+
+static uint16_t dep_merge_launch_documents(uint16_t lhs, uint16_t rhs) {
+  if (rhs == UINT16_MAX)
+    return UINT16_MAX;
+  if (!rhs)
+    return lhs;
+  lhs = dep_add_launch_document(lhs, (uint8_t)rhs);
+  return rhs >> 8 ? dep_add_launch_document(lhs, rhs >> 8) : lhs;
+}
+
 typedef struct {
-  uint16_t document;
+  uint16_t document, alternatives;
   uint8_t modes;
 } dep_launch_write_t;
 
@@ -20468,7 +20503,8 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
                                 const shell_dep_edge_t *edges, uint32_t count,
                                 const dep_route_set_t *routes) {
   if (routes->truncated || !routes->count)
-    return (dep_launch_write_t){.modes = SHELL_DEP_LAUNCH_WRITE_UNKNOWN};
+    return (dep_launch_write_t){.alternatives = UINT16_MAX,
+                                .modes = SHELL_DEP_LAUNCH_WRITE_UNKNOWN};
   dep_launch_write_t result = {0};
   for (uint32_t j = 0; j < routes->count; ++j) {
     uint16_t file =
@@ -20476,6 +20512,7 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
     result.document =
         j ? dep_merge_lexical_file_documents(graph, result.document, file)
           : file;
+    result.alternatives = dep_add_launch_document(result.alternatives, file);
     result.modes |= dep_launch_write_mode(graph, file, routes->routes[j]);
   }
   return result;
@@ -20616,6 +20653,8 @@ static void dep_publish_launch_bindings(
           else
             cmd->launch_output_files[i] = dep_merge_lexical_file_documents(
                 graph, cmd->launch_output_files[i], current[i].document);
+          cmd->launch_output_alternatives[i] = dep_merge_launch_documents(
+              cmd->launch_output_alternatives[i], current[i].alternatives);
           cmd->launch_output_modes[i] |= current[i].modes;
         }
         output_files =
@@ -22419,6 +22458,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_stdin_file = 0;
       node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
       node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
+      node->cmd.launch_output_alternatives[0] =
+          node->cmd.launch_output_alternatives[1] = 0;
       node->cmd.launch_output_relation = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
@@ -36412,6 +36453,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.launch_stdin_file = 0;
     node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
     node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
+    node->cmd.launch_output_alternatives[0] =
+        node->cmd.launch_output_alternatives[1] = 0;
     node->cmd.launch_output_relation = 0;
     node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
     node->cmd.arithmetic_expression = NULL;
@@ -38711,6 +38754,8 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.launch_stdin_file = 0;
         node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
         node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
+        node->cmd.launch_output_alternatives[0] =
+            node->cmd.launch_output_alternatives[1] = 0;
         node->cmd.launch_output_relation = 0;
       }
       if (node->cmd.status_pipeline)
@@ -54229,6 +54274,18 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       for (unsigned slot = 0; slot < 2; ++slot) {
         uint16_t file = n->cmd.launch_output_files[slot];
         uint8_t modes = n->cmd.launch_output_modes[slot];
+        uint16_t pair = n->cmd.launch_output_alternatives[slot];
+        if (pair && pair != UINT16_MAX) {
+          uint8_t first = (uint8_t)pair, second = (uint8_t)(pair >> 8);
+          if (!first || first > g->node_count || first == second ||
+              second > g->node_count || !modes ||
+              g->nodes[first - 1u].type != SHELL_NODE_DOC ||
+              g->nodes[first - 1u].doc.kind != SHELL_DOC_FILE ||
+              (second && (g->nodes[second - 1u].type != SHELL_NODE_DOC ||
+                          g->nodes[second - 1u].doc.kind != SHELL_DOC_FILE)))
+            dep_validation_error(
+                &r, "CMD node %u: inconsistent output alternatives", i);
+        }
         if ((file && !modes) || (file == SHELL_DEP_LAUNCH_FILE_NONE &&
                                  (modes & SHELL_DEP_LAUNCH_WRITE_FILE)))
           dep_validation_error(&r, "CMD node %u: inconsistent output mode", i);

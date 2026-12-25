@@ -942,6 +942,12 @@ typedef struct {
    * ordinary opens with the same absolute lexical identity. It is not
    * evidence that they are one setup, have one mode, or transfer bytes. */
   uint16_t launch_output_files[2];
+  /* Optional bounded lexical coverage when write routes name different
+   * documents. Each word packs up to two one-based FILE indices in bytes.
+   * Zero is uncollected; UINT16_MAX means mixed non-file, opaque, or too
+   * many document occurrences. This is a union, not simultaneous writes.
+   * A common lexical representative above remains valid independently. */
+  uint16_t launch_output_alternatives[2];
   /* Per-descriptor union of write-open requests and non-file route classes.
    * Zero means unavailable capture. These grades are independent of
    * lexical equality: the same path can have different modes. */
