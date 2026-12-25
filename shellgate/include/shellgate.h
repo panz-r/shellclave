@@ -1304,6 +1304,8 @@ typedef enum {
    * must be inside the lexical workspace supplied by a declared operand.
    * workspace_descriptor selects fd 0–9; for fd 3–9 an optional
    * workspace_auxiliary_open_modes mask checks original file-open modes.
+   * For fd 1–2, required_output_file_modes optionally admits only selected
+   * original writable modes. This option is not available for fd 0.
    * The original open owns the binding's CWD; the invocation owns the
    * root operand's CWD. A known non-file binding is not in the tree.
    * Retained graphs need the selected class of launch descriptor capture.

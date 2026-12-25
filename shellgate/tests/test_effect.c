@@ -15387,6 +15387,24 @@ static void test_stdio_within_declared_operand_workspace(void) {
       "if probe; then exec 2>tenant/a || exit 1; "
       "else exec 2>outside || exit 1; fi; job_fixture --workspace=tenant",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60643);
+  rule.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "job_fixture --workspace=tenant >>tenant/a 2>&1",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant >tenant/a 2>&1",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  check_with_limits(gate, "job_fixture --workspace=tenant 2>>tenant-other/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>>tenant/a || exit 1; "
+      "else exec 2>tenant/b || exit 1; fi; job_fixture --workspace=tenant",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60643);
+  rule.first.workspace_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.workspace_descriptor = 2;
+  rule.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.kind = SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
   rule.first.workspace_descriptor = 4;
   rule.first.workspace_auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;

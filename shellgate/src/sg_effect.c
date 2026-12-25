@@ -1835,8 +1835,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->no_file.length &&
            c->workspace_descriptor <
                SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT &&
-           (c->workspace_descriptor < SHELL_DEP_LAUNCH_FD_FIRST
-                ? !c->workspace_auxiliary_open_modes
+           (!c->workspace_descriptor ? !c->required_output_file_modes
+            : c->workspace_descriptor < SHELL_DEP_LAUNCH_FD_FIRST
+                ? !(c->required_output_file_modes &
+                    ~SHELL_DEP_LAUNCH_WRITE_FILE)
                 : valid_auxiliary_open_modes(
                       c->workspace_auxiliary_open_modes));
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
@@ -5664,7 +5666,17 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                      : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
       tree.output_descriptor = (uint16_t)fd;
     }
-    return launch_binding_tree_test(g, cmd, &tree, false, keys);
+    path = launch_binding_tree_test(g, cmd, &tree, false, keys);
+    if (path != FACT_NO && fd && fd < SHELL_DEP_LAUNCH_FD_FIRST &&
+        c->required_output_file_modes) {
+      fact_truth_t mode =
+          launch_routes_allowed(cmd->launch_output_modes[fd - 1u],
+                                (uint8_t)c->required_output_file_modes,
+                                SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+      if (mode < path)
+        path = mode;
+    }
+    return path;
   }
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
     uint16_t docs = launch_binding_documents(common_launch_input_document(cmd),
