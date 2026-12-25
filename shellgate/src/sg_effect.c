@@ -271,7 +271,8 @@ static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
-         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK;
+         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
+         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
 }
 
 static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
@@ -1102,6 +1103,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if ((!target && !key && !helper_origin_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_DESTINATION_IS &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||
@@ -1133,6 +1135,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if (c->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK)
       valid_constraint = c->allowed_mode_bits <= 07777u &&
                          !(c->required_mode_bits & ~c->allowed_mode_bits);
+    if (c->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS)
+      valid_constraint = c->destination_length &&
+                         valid_operand_bytes((sg_effect_operand_bytes_t){
+                             c->destination, c->destination_length});
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
           c->helper_path_argument == c->helper_second_path_argument ||
@@ -6447,7 +6453,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                : FACT_NO;
   }
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
-      clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK) {
+      clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_value_prefix;
     const char *value = (const char *)field.payload;
@@ -6458,6 +6465,15 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       return octal_mode_test(
           value + prefix.length, field.payload_length - prefix.length,
           clause->required_mode_bits, clause->allowed_mode_bits);
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS)
+      return equal_operand_bytes(
+                 (sg_effect_operand_bytes_t){value + prefix.length,
+                                             field.payload_length -
+                                                 prefix.length},
+                 (sg_effect_operand_bytes_t){clause->destination,
+                                             clause->destination_length})
+                 ? FACT_YES
+                 : FACT_NO;
     return decimal_interval(value + prefix.length,
                             field.payload_length - prefix.length,
                             clause->minimum_decimal, clause->maximum_decimal);
@@ -6644,6 +6660,14 @@ static SHELL_NONNULL(1,
            a->helper_value_argument == b->helper_value_argument &&
            a->required_mode_bits == b->required_mode_bits &&
            a->allowed_mode_bits == b->allowed_mode_bits;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS)
+    return a->peer_policy == b->peer_policy &&
+           a->helper_value_argument == b->helper_value_argument &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->destination,
+                                           a->destination_length},
+               (sg_effect_operand_bytes_t){b->destination,
+                                           b->destination_length});
   if (helper_path_kind(a->kind) ||
       a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&

@@ -1101,6 +1101,11 @@ typedef enum {
    * Select helper_value_argument, optionally inside helper_data_marker.
    * Does not infer actual permissions or a utility's mode grammar. */
   SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK,
+  /* Unary REQUIRE: the independently admitted helper's declared
+   * destination field must equal the policy-owned destination bytes.
+   * Select helper_value_argument and optional helper_value_prefix, with
+   * optional helper_data_marker. Does not resolve network destinations. */
+  SG_EFFECT_COMMAND_HELPER_DESTINATION_IS,
 } sg_effect_kind_t;
 
 typedef struct {
