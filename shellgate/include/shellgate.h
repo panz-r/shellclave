@@ -1201,8 +1201,11 @@ typedef enum {
    * invocation must cover each modeled exit route; creator setup failure
    * does not seed it. Use this when a failed creator might leave a
    * resource behind. Does not assert any creation or removal occurred.
-   * For cleanup from descriptor setup, use REQUIRE_CLEANUP_ATTEMPT with
-   * the output-open selector instead. */
+   * COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE can select
+   * the first role's live lexical file binding instead. Declare the
+   * cleanup's path-free FILE_OPERAND and use JOIN_FILE. Capture that
+   * launch binding on retained graphs. For cleanup from descriptor
+   * setup instead, use REQUIRE_CLEANUP_ATTEMPT with an open selector. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN,
 
   /* Two COMMAND clauses with borrowed owner policies, no join or

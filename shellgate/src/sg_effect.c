@@ -1076,7 +1076,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+  if ((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+       r->action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN) &&
       route_binding_kind(r->first.kind))
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
@@ -8497,9 +8498,8 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   for (uint16_t i = 0; i < graph->node_count; ++i) {
-    sg_effect_operand_bytes_t key;
-    fact_truth_t match = selected_command_key(
-        &graph->nodes[i], creator, &storage, &key, &error, subjects, NULL);
+    fact_truth_t match = route_occurrence(graph, (uint8_t)i, creator, &storage,
+                                          &error, subjects);
     if (error != SG_OK)
       return error;
     if (match != FACT_NO) {
@@ -8588,8 +8588,9 @@ static SHELL_NONNULL(1, 3, 4, 5) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
-/* Both selectors are path-free. Intern only keys mentioned by creators;
- * a cleanup for any other key cannot discharge a selected obligation. */
+/* Only the creating invocation can supply a lexical key. Intern it once
+ * even if its successful and failed returns both seed cleanup. A cleanup
+ * for any other key cannot discharge this selected obligation. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     keyed_cleanup_witness(const sg_effect_step_t *step,
                           const shell_dep_graph_t *graph,
@@ -8617,12 +8618,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   cleanup_seed_view_t seeds = cleanup_seeds(
       commands,
       step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
-  /* Seed the selected reached return phases, never descriptor setup. */
+  uint8_t owner_key[SHELL_DEP_MAX_NODES];
+  memset(owner_key, UINT8_MAX - 1u, graph->node_count);
+  /* Seed the selected reached return phases, never descriptor setup.
+   * In particular, both raw returns of one invocation share its binding. */
   for (uint16_t j = 0; j < seeds.count; ++j) {
     uint16_t at = cleanup_seed_at(seeds, j);
     uint8_t owner = flow->points[at].owner;
-    uint8_t key = classified_route_key(graph, owner, &step->rule.first, &keys,
-                                       &storage, &error, subjects, true);
+    uint8_t key = owner_key[owner];
+    if (key == UINT8_MAX - 1u) {
+      key = classified_route_key(graph, owner, &step->rule.first, &keys,
+                                 &storage, &error, subjects, true);
+      owner_key[owner] = key;
+    }
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
@@ -9789,6 +9797,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
                                   &setup_opens, &open_attempts, &cleanup_index,
                                   &schedule, &visits, &best, &rank, &subjects);
       } else if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
+                 route_binding_kind(step->rule.first.kind) ||
                  (modeled && !step->rule.first.path))
         error =
             eval_keyed_cleanup(step, graph, modeled ? &flow : NULL, &commands,
