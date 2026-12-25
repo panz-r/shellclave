@@ -1285,6 +1285,13 @@ typedef enum {
    * applies to launch routes, not process behavior or file identity.
    * Retained graphs need launch stdin capture. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES,
+  /* REQUIRE or DENY_IF: a selected output binding may be a file in
+   * path (or the invocation CWD if omitted) with a selected original
+   * mode, or an explicitly admitted non-file route. Declare both
+   * scoped_output_file_modes and allowed_nonfile_output_routes.
+   * Inherited/opaque routes cannot satisfy a non-file allowance.
+   * This checks the surviving output, not earlier overridden opens. */
+  SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES,
   /* The same exact-path prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value
@@ -1614,6 +1621,8 @@ typedef struct {
   const st_policy_t *peer_policy;
   /* Required only for operand roles, otherwise NULL. Copied at install. */
   const sg_effect_operand_model_t *operand_model;
+  uint8_t scoped_output_file_modes; /* Nonempty launch WRITE_FILE subset. */
+  uint8_t allowed_nonfile_output_routes; /* PIPE, CLOSED or NONE. */
   union {
     /* Inclusive lower bound for pathname setup limits. */
     uint32_t minimum_setup_file_size_kib;
