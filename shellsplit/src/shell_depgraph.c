@@ -13825,25 +13825,12 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   return result;
 }
 
-/* A single selector with no operand lists options. No general set form
- * is certified: even a positional-only form can change shell state. */
-static SHELL_NONNULL(1) bool dep_set_option_report(
-    const dep_token_list_t *tokens, uint32_t command) {
-  uint32_t argument = command + 1u;
-  while (argument < tokens->count && dep_skip_nonargument(tokens, &argument))
-    ;
-  return argument < tokens->count &&
-         (dep_token_static_equals(&tokens->tokens[argument], "-o") ||
-          dep_token_static_equals(&tokens->tokens[argument], "+o")) &&
-         dep_builtin_no_operands(tokens, argument);
-}
-
-/* A sequence of literal short clusters and named options is a silent
- * success when every request preserves the fixed executor state. Require
- * one operand for each named selector and exclude queries, positionals,
- * and ambiguous multi-selector clusters. Command setup may still fail. */
-static SHELL_NONNULL(1) bool dep_set_preserves_clean(
-    const dep_token_list_t *tokens, uint32_t command) {
+/* Literal short clusters and named requests share the source semantics'
+ * clean-state classification. A final unsatisfied selector is a report,
+ * not a silent success. An option where an earlier selector expects a
+ * name is outside this exact grammar. */
+static SHELL_NONNULL(1) uint8_t
+    dep_set_literal_return(const dep_token_list_t *tokens, uint32_t command) {
   unsigned char pending = 0;
   bool seen = false;
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
@@ -13853,22 +13840,24 @@ static SHELL_NONNULL(1) bool dep_set_preserves_clean(
     shell_set_word_t word = SHELL_SET_WORD_INIT;
     if (!shell_source_visit_static_argument(arg->start, arg->len,
                                             shell_set_word_byte, &word))
-      return false;
+      return SHELL_DEP_RETURN_UNPROVED;
     if (pending) {
       if (word.sign || !shell_set_preserves_clean(
                            pending, shell_set_word_named_state(&word)))
-        return false;
+        return SHELL_DEP_RETURN_UNPROVED;
       pending = 0;
     } else {
       if (!word.sign || word.position <= 1u || !word.valid || word.changes ||
           word.selectors > 1u)
-        return false;
+        return SHELL_DEP_RETURN_UNPROVED;
       if (word.selectors)
         pending = word.sign;
     }
     seen = true;
   }
-  return seen && !pending;
+  return !seen     ? SHELL_DEP_RETURN_UNPROVED
+         : pending ? SHELL_DEP_RETURN_EITHER
+                   : SHELL_DEP_RETURN_SUCCESS;
 }
 
 /* These reports ignore static surplus operands once option scanning
@@ -14232,12 +14221,8 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
   if (dep_token_static_equals(target, "history") &&
       dep_history_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if (dep_token_static_equals(target, "set")) {
-    if (dep_set_option_report(tokens, command))
-      return SHELL_DEP_RETURN_EITHER;
-    if (dep_set_preserves_clean(tokens, command))
-      return SHELL_DEP_RETURN_SUCCESS;
-  }
+  if (dep_token_static_equals(target, "set"))
+    return dep_set_literal_return(tokens, command);
   if (dep_token_static_equals(target, "wait"))
     return dep_wait_return(tokens, command);
   if (dep_token_static_equals(target, "unset"))
@@ -35058,8 +35043,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!dep_loop_help_report(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
-        if (!dep_set_option_report(&tokens, command_word) &&
-            !dep_set_preserves_clean(&tokens, command_word))
+        if (!dep_set_literal_return(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
@@ -51661,8 +51645,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "set")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           (dep_set_option_report(&argv, 0) ||
-            dep_set_preserves_clean(&argv, 0));
+           dep_set_literal_return(&argv, 0);
   }
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;

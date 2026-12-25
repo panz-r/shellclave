@@ -6742,6 +6742,13 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
   literal_builtin_route("set", "( builtin set +o ) || next",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("set", "set +ff -BB -o | [[ a == a ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route(
+      "set", "command -- set -Bo interactive-comments '+of' >report && next",
+      SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
+  literal_builtin_route("set", "( builtin set +o pipefail -Bo ) || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("set", "set +o pipefail && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
   literal_builtin_route("set", "command -- set '+f' <config || next",
