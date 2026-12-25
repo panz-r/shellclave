@@ -926,6 +926,11 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
+  /* One-based FILE document supplying every modeled fd-0 read route.
+   * Zero means no exact common document, including unresolved inputs,
+   * distinct documents, non-file bindings and unavailable capture.
+   * Published with capture_launch_stdin, not a byte use or identity claim. */
+  uint16_t launch_stdin_file;
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
