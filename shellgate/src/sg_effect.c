@@ -11187,6 +11187,35 @@ typedef struct {
   bool index_ready;
 } prior_file_test_memo_t;
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
+    const shell_dep_graph_t *graph, document_key_context_t *keys,
+    const shell_flow_file_comparison_operands_t *operands,
+    const shell_dep_edge_t *edge, const sg_effect_clause_t *path,
+    const sg_effect_clause_t *test, bool comparison) {
+  if (edge->type !=
+      (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST))
+    return false;
+  uint32_t flag = test->file_predicate_flag;
+  uint32_t left = edge->to;
+  effect_file_key_t scratch;
+  if (comparison) {
+    if (graph->nodes[edge->to].file_comparison.predicates != flag)
+      return false;
+    uint8_t right = operands->doc[1][edge->to];
+    document_key_view_t baseline =
+        retained_document_key(graph, right, keys, &scratch);
+    if (test_file_identity(baseline.path, baseline.length, baseline.parent,
+                           test) != FACT_YES)
+      return false;
+    left = operands->doc[0][edge->to];
+  } else if (edge->flags != flag) {
+    return false;
+  }
+  document_key_view_t file = retained_document_key(graph, left, keys, &scratch);
+  return test_file_identity(file.path, file.length, file.parent, path) ==
+         FACT_YES;
+}
+
 /* A lexical test is a fact on a modeled outcome edge. Cutting the point
  * would incorrectly credit the opposite edge, including paths that
  * continue after a denied or inverted result. */
@@ -11213,28 +11242,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
     if (at == SHELL_FLOW_NO_POINT)
       continue;
     const shell_dep_edge_t *edge = &graph->edges[memo->index.edge[owner]];
-    if (edge->type !=
-        (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST))
-      continue;
-    uint32_t left = edge->to;
-    effect_file_key_t scratch;
-    if (comparison) {
-      if (graph->nodes[edge->to].file_comparison.predicates != flag)
-        continue;
-      uint8_t right = memo->operands.doc[1][edge->to];
-      document_key_view_t baseline =
-          retained_document_key(graph, right, keys, &scratch);
-      if (test_file_identity(baseline.path, baseline.length, baseline.parent,
-                             test) != FACT_YES)
-        continue;
-      left = memo->operands.doc[0][edge->to];
-    } else if (edge->flags != flag) {
-      continue;
-    }
-    document_key_view_t file =
-        retained_document_key(graph, left, keys, &scratch);
-    if (test_file_identity(file.path, file.length, file.parent, path) !=
-        FACT_YES)
+    if (!prior_file_test_matches(graph, keys, &memo->operands, edge, path, test,
+                                 comparison))
       continue;
     const shell_flow_point_t *point = &flow->points[at];
     for (uint8_t e = 0; e < point->successor_count; ++e) {
