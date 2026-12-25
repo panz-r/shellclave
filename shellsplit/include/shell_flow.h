@@ -633,7 +633,8 @@ uint32_t shell_flow_soft_limit_seed_mask(
  * transfer inside its scope; either scoped return restores the parent.
  * An unsupported invocation can change a bound even on failure. A certified
  * single-resource request with an unresolved value affects that resource
- * only on raw success. */
+ * only on raw success. A certified finite hard cap narrows the possible
+ * soft range on raw success without overwriting a smaller known value. */
 void shell_flow_soft_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,

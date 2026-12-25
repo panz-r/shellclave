@@ -104,6 +104,9 @@ typedef struct {
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount
    * without reducing the encoding's largest finite amount. */
   bool unlimited;
+  /* A finite hard-only update caps the existing soft range on raw success;
+   * it does not assign that amount as the new soft bound. */
+  bool caps_soft;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE

@@ -9190,6 +9190,18 @@ static void test_inherited_cpu_soft_limit(void) {
   check(gate, "ulimit -St7 && { ulimit -St12 -n16; worker; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
 
+  check(gate, "ulimit -Ht7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Ht8 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -Ht7 || worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -S -t 4 && { ulimit -Ht7; worker; }", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -S -t 7 && { ulimit -Ht4 || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -H -u 512 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4847);
+
   sg_effect_rule_t limits[] = {rule, rule};
   limits[0].id = 4848;
   limits[0].first.maximum_cpu_seconds = 12;

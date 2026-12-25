@@ -169,8 +169,9 @@ static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
 
 static inline bool
 shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
-  return limit.unlimited || (limit.value != SHELL_DEP_SOFT_LIMIT_NONE &&
-                             limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN);
+  return !limit.caps_soft &&
+         (limit.unlimited || (limit.value != SHELL_DEP_SOFT_LIMIT_NONE &&
+                              limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN));
 }
 
 static inline uint16_t shell_dep_env_operation(uint16_t effect) {

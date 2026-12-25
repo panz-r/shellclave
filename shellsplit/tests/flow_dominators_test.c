@@ -9340,6 +9340,14 @@ static void limit_queries_preserve_launch_state(void) {
                       SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
 }
 
+static void hard_cap_narrows_soft_limit_interval(void) {
+  expect_scoped_limit("ulimit -Ht7 && worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, 8);
+  expect_scoped_limit("ulimit -St3 && ulimit -Ht7 && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -St9 && { ulimit -Ht7 || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 10, 10);
+}
+
 static void scoped_limit_uses_shared_scope_ports(void) {
   const char source[] = "( true ); ( ulimit -S -c 0 && worker ); ( true )";
   static shell_dep_graph_t graph;
@@ -9404,6 +9412,7 @@ static void numeric_umask_facts(void) {
   scoped_umask_and_limit_share_restore_ports();
   scoped_limit_uses_shared_scope_ports();
   limit_queries_preserve_launch_state();
+  hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
   expect_scoped_limit(

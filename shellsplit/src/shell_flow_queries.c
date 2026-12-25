@@ -970,6 +970,15 @@ flow_soft_limit_after(const shell_dep_graph_t *dep,
     return before;
   if (effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN && !effect.unlimited)
     return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
+  if (effect.caps_soft) {
+    /* The CFG does not use this domain to remove a raw success edge.
+     * If its facts conflict, do not publish an invalid empty interval. */
+    if (before.lower > effect.value)
+      return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
+    if (before.upper > effect.value)
+      before.upper = effect.value;
+    return before;
+  }
   return (shell_flow_soft_limit_range_t){effect.value, effect.value};
 }
 
@@ -1013,7 +1022,7 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
     uint8_t owner = graph->points[commands->success[i]].owner;
     shell_dep_soft_limit_transfer_t effect =
         dep->nodes[owner].cmd.status_soft_limit;
-    if (shell_dep_soft_limit_exact(effect))
+    if (shell_dep_soft_limit_exact(effect) || effect.caps_soft)
       seeds |= UINT32_C(1) << effect.resource;
   }
   return seeds;
