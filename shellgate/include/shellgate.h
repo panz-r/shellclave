@@ -909,6 +909,11 @@ typedef enum {
    * canonical; opt in to CWD-relative entries with relative_environment_root.
    * Inherited values require retained launch-environment capture. */
   SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST,
+  /* Unary REQUIRE or DENY_IF: a policy-declared mode argument is one to
+   * four octal digits. Require required_mode_bits and reject bits outside
+   * allowed_mode_bits. No utility grammar or actual permissions are inferred.
+   */
+  SG_EFFECT_COMMAND_OCTAL_MODE_MASK,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1083,6 +1088,7 @@ typedef struct {
     /* Inclusive field-count bounds for WORD_FIELDS. Zero is a count. */
     size_t minimum_fields;
     size_t minimum_decimal;
+    size_t required_mode_bits;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
      * may be empty. No shell quotation is applied. */
@@ -1099,6 +1105,7 @@ typedef struct {
     /* SIZE_MAX means no upper bound for WORD_FIELDS. */
     size_t maximum_fields;
     size_t maximum_decimal;
+    size_t allowed_mode_bits;
     /* Inclusive lower bound for COMMAND_*_SOFT_LIMIT. Zero preserves an
      * upper-bound-only rule. REQUIRE needs the modeled range contained
      * in the interval; DENY_IF contributes only a proved disjoint range.

@@ -20729,6 +20729,51 @@ static void test_relative_operand_matches_surviving_launch_binding(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_octal_mode_mask(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("set_mode_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t mode = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("set_mode_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60196,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_OCTAL_MODE_MASK,
+                .owner_policy = owner,
+                .operand_model = &mode,
+                .required_mode_bits = 0400,
+                .allowed_mode_bits = 0640},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode_fixture 0640 private/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_mode_fixture 400 private/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_mode_fixture 0777 private/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60196);
+  check(gate, "set_mode_fixture 0200 private/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60196);
+  check(gate, "set_mode_fixture 4640 private/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60196);
+  check(gate, "set_mode_fixture 0780 private/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60196);
+  check(gate, "set_mode_fixture 'u+r' private/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60196);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode_fixture 'u+r' private/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_mode_fixture 0777 private/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60196);
+  rule.first.required_mode_bits = 0100;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_lock_update_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -25207,6 +25252,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
+  test_declared_octal_mode_mask();
   test_declared_lock_update_key();
   test_declared_setting_environment_fallback();
   test_declared_last_verification_setting();

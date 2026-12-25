@@ -218,13 +218,15 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
          protected_parameter_kind(kind) || source_field_bounds(kind) ||
-         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
+         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
 }
 
 static bool numeric_argv_bounds(sg_effect_kind_t kind) {
   return source_field_bounds(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
-         kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
+         kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
 }
 
 static bool operand_kind(sg_effect_kind_t kind) {
@@ -929,6 +931,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             !model->no_file.length) &&
            (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
             plain_file_model(model));
+  if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
+    return c->owner_policy && !model->no_file.length &&
+           c->allowed_mode_bits <= 07777u &&
+           !(c->required_mode_bits & ~c->allowed_mode_bits);
   if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
     return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
            !model->no_file.length;
@@ -3592,6 +3598,24 @@ static SHELL_NONNULL(1) fact_truth_t
   return above || value < low ? FACT_NO : FACT_YES;
 }
 
+/* Shape policies declare a numeric mode spelling. Symbolic modes and
+ * malformed or wider fields are not silently parsed as a numeric prefix. */
+static SHELL_NONNULL(1) fact_truth_t
+    octal_mode_test(const char *digits, size_t length, size_t required,
+                    size_t allowed) {
+  if (!length || length > 4)
+    return FACT_UNKNOWN;
+  unsigned mode = 0;
+  for (size_t j = 0; j < length; ++j) {
+    unsigned digit = (unsigned char)digits[j] - (unsigned)'0';
+    if (digit > 7u)
+      return FACT_UNKNOWN;
+    mode = (mode << 3) | digit;
+  }
+  return (mode & required) == required && !(mode & ~allowed) ? FACT_YES
+                                                             : FACT_NO;
+}
+
 /* Compare one certified operand. Neither a destination string nor a
  * numeric interval implies the external command actually obeys it. */
 static fact_truth_t
@@ -3612,6 +3636,9 @@ modeled_value_requirement(const shell_dep_node_t *node,
     if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
       proof = decimal_interval(value, length, c->minimum_decimal,
                                c->maximum_decimal);
+    else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
+      proof = octal_mode_test(value, length, c->required_mode_bits,
+                              c->allowed_mode_bits);
     else
       proof = length == c->destination_length &&
                       !memcmp(value, c->destination, length)
@@ -5552,6 +5579,9 @@ static SHELL_NONNULL(1,
                                     a->protected_parameter_length},
         (sg_effect_operand_bytes_t){b->protected_parameter,
                                     b->protected_parameter_length});
+  if (a->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
+    return a->required_mode_bits == b->required_mode_bits &&
+           a->allowed_mode_bits == b->allowed_mode_bits;
   if (a->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
     return a->minimum_decimal == b->minimum_decimal &&
            a->maximum_decimal == b->maximum_decimal;
@@ -5587,6 +5617,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
+    case SG_EFFECT_COMMAND_OCTAL_MODE_MASK:
       value = modeled_value_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
