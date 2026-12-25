@@ -131,12 +131,16 @@ static bool source_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
 }
 
+static bool setting_set_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+}
+
 static bool declared_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS ||
-         kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET ||
-         kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
+         setting_set_kind(kind) || kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
@@ -487,11 +491,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            model->operand_prefix.length && !model->no_file.length &&
            !model->unresolved_prefix.length;
   }
-  if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET) {
+  if (setting_set_kind(c->kind)) {
     sg_effect_operand_bytes_t values = {c->setting_value,
                                         c->setting_value_length};
     return c->owner_policy && !model->from_end &&
            model->operand_prefix.length && !model->no_file.length &&
+           (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
+            !memchr(model->operand_prefix.data, '=',
+                    model->operand_prefix.length)) &&
            !model->unresolved_prefix.length && valid_setting_set(values);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
@@ -3738,7 +3745,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
              (sg_effect_operand_bytes_t){(const char *)value, length},
              (sg_effect_operand_bytes_t){clause->setting_value,
                                          clause->setting_value_length},
-             clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET)
+             setting_set_kind(clause->kind))
              ? SETTING_MATCH
              : SETTING_MISMATCH;
 }
@@ -3751,7 +3758,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
-  bool separate_value = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
+  bool hybrid = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  bool separate_value =
+      hybrid || clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool expect_value = false;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
   shell_netstring_iter_t iter;
@@ -3776,9 +3785,17 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         last_value = field.payload;
         last_length = field.payload_length;
         expect_value = false;
-      } else {
-        expect_value =
-            same_operand_word(field.payload, field.payload_length, prefix);
+      } else if (same_operand_word(field.payload, field.payload_length,
+                                   prefix)) {
+        expect_value = true;
+      } else if (hybrid && field.payload_length > prefix.length &&
+                 field.payload[prefix.length] == '=' &&
+                 !memcmp(field.payload, prefix.data, prefix.length)) {
+        size_t start = prefix.length + 1u;
+        if (field.payload_length == start)
+          return SETTING_UNPROVED;
+        last_value = field.payload + start;
+        last_length = field.payload_length - start;
       }
       continue;
     }
@@ -4831,7 +4848,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             step, graph, names, env,
             (sg_effect_operand_bytes_t){clause->setting_value,
                                         clause->setting_value_length},
-            visits, clause->kind == SG_EFFECT_COMMAND_LAST_SETTING_IN_SET);
+            visits, setting_set_kind(clause->kind));
         if (error != SG_OK)
           return error;
         profile_ready = true;

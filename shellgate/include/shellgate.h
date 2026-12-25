@@ -592,6 +592,14 @@ typedef enum {
    * Request capture_launch_output_files on a retained graph. No output,
    * runtime file identity, or containment through symlinks is established. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+  /* Unary REQUIRE, or explicit half of a setting-with-environment
+   * fallback. In the admitted shape, both an exact setting_option followed
+   * by a nonempty value and setting_option=value update the same setting.
+   * Last occurrence wins across both spellings. A separate value is data
+   * even when it resembles either form. An incomplete explicit occurrence
+   * cannot fall through. setting_value holds one to eight nonempty
+   * netstrings; declare the full option grammar in shape_policy. */
+  SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
 } sg_effect_kind_t;
 
 typedef struct {
