@@ -20163,6 +20163,23 @@ static void test_data_tail_marker_after_separate_option_values(void) {
         7314);
   check(gate, "collect_items --label", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         7314);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  rule.first.marked_field_argument = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --label -- -- item", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label -- stray -- item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  check(gate, "collect_items -- first", SG_EFFECT_MATCH, SG_VERDICT_DENY, 7314);
+  check(gate, "collect_items -- first second third", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[1].id = 7315;
+  both[1].first.marked_field_argument = 3;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "collect_items --label -- -- item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7315);
+  rule.first.marked_field_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

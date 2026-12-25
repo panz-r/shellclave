@@ -272,10 +272,14 @@ static bool helper_argument_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE;
 }
 
+static bool marked_data_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+         kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
-         kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
-         kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA || marked_data_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          helper_argument_kind(kind) || declared_setting_kind(kind) ||
@@ -1008,7 +1012,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->window_value_options.length &&
-      !(c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+      !(marked_data_kind(c->kind) ||
         (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
          c->argument_marker_length) ||
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -1184,15 +1188,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            valid_tail_marker_option(&layout, marker);
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
-      c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER) {
+      marked_data_kind(c->kind)) {
     sg_effect_operand_bytes_t marker = {c->argument_marker,
                                         c->argument_marker_length};
     return c->owner_policy && marker.length && valid_operand_bytes(marker) &&
-           model->argument >=
-               (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ? 1u : 2u) &&
-           (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER
-                ? valid_tail_marker_option(model, marker)
-                : plain_file_model(model));
+           model->argument >= (marked_data_kind(c->kind) ? 1u : 2u) &&
+           (c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
+            (c->marked_field_argument > model->argument &&
+             c->marked_field_argument < SHELL_DEP_MAX_TOKENS)) &&
+           (marked_data_kind(c->kind) ? valid_tail_marker_option(model, marker)
+                                      : plain_file_model(model));
   }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     sg_effect_operand_bytes_t marker = {c->argument_marker,
@@ -2008,8 +2013,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
-      numeric_argv_bounds(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+      numeric_argv_bounds(r->first.kind) || marked_data_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -2307,7 +2311,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (file_tree_requirement_kind(rule->first.kind) ||
       operand_file_binding_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
-      rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+      marked_data_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       numeric_argv_bounds(rule->first.kind) ||
@@ -6335,8 +6339,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   bool marked_prefix =
       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX && marker.length;
   if (shape == FACT_YES &&
-      (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
-       marked_helper || marked_prefix)) {
+      (marked_data_kind(clause->kind) || marked_helper || marked_prefix)) {
     shell_netstring_view_t first;
     size_t index = 0;
     if (marked_prefix) {
@@ -6353,6 +6356,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     } else {
       proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
     }
+    if (proof == FACT_YES &&
+        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
+        (clause->marked_field_argument < index ||
+         clause->marked_field_argument >= cursor.fields))
+      proof = FACT_NO;
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
       proof = helper_arguments
@@ -6469,6 +6477,9 @@ static SHELL_NONNULL(1,
   if (source_field_bounds(a->kind))
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields;
+  if (a->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
+      a->marked_field_argument != b->marked_field_argument)
+    return false;
   return equal_operand_bytes(
       (sg_effect_operand_bytes_t){a->argument_marker,
                                   a->argument_marker_length},
@@ -6502,6 +6513,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
     case SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER:
+    case SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL:
     case SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;

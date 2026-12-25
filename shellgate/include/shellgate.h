@@ -1060,6 +1060,12 @@ typedef enum {
   SG_EFFECT_COMMAND_FILE_IS_ENV_PATH,
   SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH,
+
+  /* REQUIRE or DENY_IF: the exact logical marked_field_argument must
+   * belong to the nonempty suffix of an independently reached delimiter.
+   * The operand model selects the start of the option window, not the
+   * target field. A value-taking option can consume the would-be marker. */
+  SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
   /* Like AUX_FD_FILE_COUNT but count distinct canonical lexical paths,
    * not live slots. Aliased slots or separately opened identical paths
    * count once. Unresolved slots/modes can increase the upper bound; no
@@ -1205,6 +1211,7 @@ typedef struct {
     uint32_t helper_key_argument;
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
     uint32_t helper_value_argument;
+    uint32_t marked_field_argument; /* Positive final argv index. */
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
     /* fd 1 or 2 for output and stdin/output descriptor predicates. */
