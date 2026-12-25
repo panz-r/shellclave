@@ -884,9 +884,11 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
-  /* One nonempty literal file-metadata primary determines the result of a
-   * certified test/[, including inversion and neutral terms. Signed
-   * SHELL_DEP_TEST_FILE_* describes the raw result, not an on-disk fact. */
+  /* A single literal file-metadata primary determines a certified test/[
+   * raw result, including in an admitted pipeline, or a covered compound
+   * [[ ]] body result. Signed SHELL_DEP_TEST_FILE_* denotes same/opposite
+   * truth before leading !. Inversion of the primary or an enclosing
+   * Boolean group is retained; this is not an on-disk fact. */
   int8_t status_file_test_polarity;
   /* A foreground stage made solely of certified pathname and descriptor setup.
    * There is no assignment, argument evaluation, or command invocation.

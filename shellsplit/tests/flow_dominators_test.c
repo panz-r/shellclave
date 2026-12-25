@@ -8333,6 +8333,46 @@ static void single_literal_builtin_file_polarity(void) {
   }
 }
 
+static void compound_unary_metadata_polarity(void) {
+  static const struct {
+    const char *source;
+    int8_t polarity;
+  } cases[] = {
+      {"[[ -f artifact && -n yes ]]", 1},
+      {"[[ -z no || -f artifact ]]", 1},
+      {"[[ ! -f artifact && -n yes ]]", -1},
+      {"[[ ! ( -f artifact && -n yes ) ]] <receipt", -1},
+      {"! [[ -f artifact && -n yes ]]", 1},
+      {"[[ -f artifact && ( -n yes || -e hidden ) ]]", 1},
+      {"[[ -f artifact && ( -e alternate || -n yes ) ]]", 0},
+      {"[[ -f artifact && -t 0 ]]", 0},
+      {"[[ -f artifact || -n yes ]]", 0},
+      {"[[ -n yes || -f hidden ]]", 0},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned conditions = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_CONDITIONAL)
+        continue;
+      ++conditions;
+      CHECK(node->cmd.status_file_test_polarity == cases[i].polarity);
+      if (cases[i].polarity) {
+        node->cmd.status_file_test_polarity = -cases[i].polarity;
+        CHECK(!shell_dep_graph_validate(&dep).valid);
+        node->cmd.status_file_test_polarity = cases[i].polarity;
+      }
+    }
+    CHECK(conditions == 1);
+  }
+}
+
 static void signed_positional_predicate_routes(void) {
   static const struct {
     const char *source;
@@ -13871,6 +13911,7 @@ int main(void) {
   literal_local_predicate();
   ordered_document_predicate_routes();
   single_literal_builtin_file_polarity();
+  compound_unary_metadata_polarity();
   signed_positional_predicate_routes();
   predicate_edge_result_masks();
   indexed_file_predicate_paths_and_polarity();

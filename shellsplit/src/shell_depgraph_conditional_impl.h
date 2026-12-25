@@ -42,6 +42,49 @@ static SHELL_NONNULL(1, 3) void dep_condition_reference(const char *name,
   dep_parameter_read(name, length, &reads);
 }
 
+/* A unique passive metadata test can carry orientation through neutral
+ * short-circuit siblings. A second observed primary erases orientation even
+ * when its Boolean is absorbed: the result index must never choose between
+ * two retained pathname observations. */
+typedef struct {
+  bool observed;
+  int8_t polarity;
+} dep_condition_metadata_t;
+
+static dep_condition_metadata_t
+dep_condition_metadata_primary(const shell_conditional_primary_t *primary,
+                               bool covered, bool known) {
+  if (!covered)
+    return (dep_condition_metadata_t){0};
+  bool unary = shell_conditional_file(primary->predicate);
+  bool comparison = shell_dep_conditional_file_comparison(primary->predicate);
+  return (dep_condition_metadata_t){
+      .observed = unary || comparison,
+      .polarity = unary && !known
+                      ? (primary->negated ? -SHELL_DEP_TEST_FILE_UNARY
+                                          : SHELL_DEP_TEST_FILE_UNARY)
+                      : 0};
+}
+
+static dep_condition_metadata_t
+dep_condition_metadata_join(dep_condition_metadata_t left,
+                            dep_condition_metadata_t right, uint8_t left_status,
+                            uint8_t right_status, uint8_t enter) {
+  if (!(left_status & enter))
+    return left;
+  if (left.observed && right.observed)
+    return (dep_condition_metadata_t){.observed = true};
+  if (left.observed)
+    return (dep_condition_metadata_t){
+        .observed = true,
+        .polarity = right_status == enter ? left.polarity : 0};
+  if (right.observed)
+    return (dep_condition_metadata_t){
+        .observed = true,
+        .polarity = left_status == enter ? right.polarity : 0};
+  return (dep_condition_metadata_t){0};
+}
+
 /* Completion follows the last primary in this subtree, including skipped
  * primaries. Carry its parsed boundary through the existing traversal so guard
  * release precedes later operands without rescanning or reordering events. */
@@ -49,6 +92,7 @@ typedef struct {
   uint32_t end;
   uint8_t status;
   bool covered, intrinsic;
+  dep_condition_metadata_t metadata;
 } dep_condition_result_t;
 
 static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
@@ -252,6 +296,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   result->covered = qualified && !operation->operands[0].dynamic &&
                     !operation->operands[1].dynamic &&
                     dep_condition_flow_primary(primary->predicate, known);
+  result->metadata =
+      dep_condition_metadata_primary(primary, result->covered, known);
   shell_test_set_condition_result(ctx->program, operation->index, known, truth);
   if (shell_source_scratch_exhausted())
     return SHELL_DEP_ETRUNC;
@@ -285,6 +331,7 @@ typedef struct dep_condition_frame {
   dep_condition_step_t step;
   bool active, left_covered, left_intrinsic;
   uint8_t left_status;
+  dep_condition_metadata_t left_metadata;
 } dep_condition_frame_t;
 
 typedef struct {
@@ -364,6 +411,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       dep_condition_frame_t *top = operation->top;
       shell_condition_operation_t node_operation = top->node->operation;
       if (node_operation == SHELL_CONDITION_NOT) {
+        operation->result.metadata.polarity =
+            -operation->result.metadata.polarity;
         uint8_t status = operation->result.status;
         operation->result.status =
             ((status & DEP_STATUS_MAY_SUCCEED) ? DEP_STATUS_MAY_FAIL : 0) |
@@ -376,6 +425,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
             conjunction ? DEP_STATUS_MAY_FAIL : DEP_STATUS_MAY_SUCCEED;
         if (top->step == DEP_CONDITION_LEFT) {
           top->left_status = operation->result.status;
+          top->left_metadata = operation->result.metadata;
           top->left_covered = operation->result.covered;
           top->left_intrinsic = operation->result.intrinsic;
           operation->index = top->node->right;
@@ -402,6 +452,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         operation->result.intrinsic =
             top->left_intrinsic &&
             (!(top->left_status & enter) || operation->result.intrinsic);
+        operation->result.metadata = dep_condition_metadata_join(
+            top->left_metadata, operation->result.metadata, top->left_status,
+            operation->result.status, enter);
         operation->result.status =
             (top->left_status & skip) |
             ((top->left_status & enter) ? operation->result.status : 0);
@@ -443,6 +496,8 @@ static SHELL_NONNULL(1) void dep_condition_publish_flow(
   cmd->conditional_status_covered =
       !ctx->depth && !cmd->conditional_operand_count && !cmd->backgrounded &&
       operation->result.covered;
+  if (cmd->conditional_status_covered)
+    cmd->status_file_test_polarity = operation->result.metadata.polarity;
 }
 
 static SHELL_NONNULL(1) void dep_condition_operation_end(

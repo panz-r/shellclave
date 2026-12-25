@@ -40877,7 +40877,7 @@ typedef struct {
 static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
     unsigned index, bool *reachable, bool *truth, bool *total,
-    dep_loop_condition_t *loop);
+    dep_loop_condition_t *loop, dep_condition_metadata_t *metadata);
 
 /* Borrow the binding of one plain scalar expansion, not composites,
  * arrays or special parameters. */
@@ -41803,7 +41803,7 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
   bool reached[SHELL_CONDITIONAL_MAX_NODES] = {false};
   if (!dep_walk_conditional_reachability(NULL, &condition, condition.root,
                                          file_compares ? reached : NULL,
-                                         success, &total, &loop))
+                                         success, &total, &loop, NULL))
     return dep_composition_status(loop.status);
   if (file_compares)
     for (unsigned j = 0; j < condition.count; ++j) {
@@ -48432,16 +48432,20 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
 static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
     unsigned index, bool *reachable, bool *truth, bool *total,
-    dep_loop_condition_t *loop) {
+    dep_loop_condition_t *loop, dep_condition_metadata_t *metadata) {
   typedef struct reachability_frame {
     struct reachability_frame *parent;
     shell_source_stack_mark_t mark;
     const shell_condition_node_t *node;
-    bool right, left_known, left_total;
+    bool right, left_known, left_total, left_value;
+    dep_condition_metadata_t left_metadata;
   } reachability_frame_t;
   shell_source_stack_mark_t root_mark = shell_source_stack_mark();
   reachability_frame_t *top = NULL;
   bool known, value, complete;
+  dep_condition_metadata_t observed = {0};
+  if (metadata)
+    *metadata = observed;
   for (;;) {
     const shell_condition_node_t *node = &condition->nodes[index];
     if (node->operation != SHELL_CONDITION_PRIMARY) {
@@ -48473,19 +48477,35 @@ static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
       known = complete = true;
     } else
       known = dep_compound_literal_primary(cmd, node, &value, &complete);
+    if (metadata)
+      observed =
+          dep_condition_metadata_primary(&node->primary, complete, known);
     while (top) {
       shell_condition_operation_t operation = top->node->operation;
       bool conjunction = operation == SHELL_CONDITION_AND;
       bool decisive = conjunction ? !value : value;
       if (operation == SHELL_CONDITION_NOT) {
         value = !value;
+        observed.polarity = -observed.polarity;
       } else if (top->right) {
+        if (metadata)
+          observed = dep_condition_metadata_join(
+              top->left_metadata, observed,
+              !top->left_known  ? DEP_STATUS_EITHER
+              : top->left_value ? DEP_STATUS_MAY_SUCCEED
+                                : DEP_STATUS_MAY_FAIL,
+              !known  ? DEP_STATUS_EITHER
+              : value ? DEP_STATUS_MAY_SUCCEED
+                      : DEP_STATUS_MAY_FAIL,
+              conjunction ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL);
         known &= top->left_known || (top->left_total && decisive);
         complete &= top->left_total;
       } else if (!known || !decisive) {
         top->right = true;
         top->left_known = known;
         top->left_total = complete;
+        top->left_value = value;
+        top->left_metadata = observed;
         index = top->node->right;
         break;
       }
@@ -48494,6 +48514,8 @@ static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
       shell_source_stack_rewind(mark);
     }
     if (!top) {
+      if (metadata)
+        *metadata = observed;
       *truth = value;
       *total = complete;
       return known;
@@ -48512,8 +48534,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_mark_potentially_reached_condition_nodes(
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
-  (void)dep_walk_conditional_reachability(cmd, condition, condition->root,
-                                          reachable, &truth, &total, NULL);
+  (void)dep_walk_conditional_reachability(
+      cmd, condition, condition->root, reachable, &truth, &total, NULL, NULL);
   if (shell_source_scratch_exhausted())
     for (unsigned i = 0; i < condition->count; ++i)
       reachable[i] = true;
@@ -48597,13 +48619,16 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
+  dep_condition_metadata_t metadata = {0};
   bool known = dep_walk_conditional_reachability(
-      cmd, condition, condition->root, NULL, &truth, &total, NULL);
+      cmd, condition, condition->root, NULL, &truth, &total, NULL, &metadata);
   bool complete = !shell_source_scratch_exhausted();
   known &= complete;
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
-  if (cmd->conditional_status_covered && (!complete || !total || known))
+  if (cmd->conditional_status_covered &&
+      (!complete || !total || known ||
+       cmd->status_file_test_polarity != metadata.polarity))
     return false;
   return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
                                                     : SHELL_CONDITIONAL_FALSE);
@@ -48858,8 +48883,8 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
-  (void)dep_walk_conditional_reachability(cmd, &condition, condition.root,
-                                          reachable, &truth, &total, NULL);
+  (void)dep_walk_conditional_reachability(
+      cmd, &condition, condition.root, reachable, &truth, &total, NULL, NULL);
   bool proved =
       !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
   shell_source_operation_end();
@@ -54764,7 +54789,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       bool export_listing = false;
       if (n->cmd.status_builtin_return
               ? !dep_validation_builtin_return(n, &export_listing)
-              : n->cmd.status_file_test_polarity != 0)
+              : n->cmd.status_file_test_polarity != 0 &&
+                    !(n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+                      n->cmd.conditional_status_covered))
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_env &&
           (n->execution_ordinal || n->cmd.status_pipeline ||
