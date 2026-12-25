@@ -2979,72 +2979,79 @@ static SHELL_NONNULL(1, 2,
                                              const shell_dep_cmd_t *cmd,
                                              sg_effect_clause_t *tree);
 
-static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
-                                     const shell_dep_cmd_t *cmd,
-                                     const sg_effect_clause_t *c,
-                                     document_key_context_t *keys) {
-  bool unknown = false;
-  bool count = c->kind == SG_EFFECT_AUX_FD_FILE_COUNT;
-  unsigned lower = 0, upper = 0;
-  bool all_inside = c->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE;
-  bool lacks = all_inside || c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
-               c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
-  sg_effect_clause_t lexical;
-  shell_flow_owner_set_t checked = {0};
-  uint32_t first = c->auxiliary_descriptor
-                       ? c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST
-                       : 0;
+typedef struct {
+  uint8_t lower, upper;
+} launch_file_slot_span_t;
+
+/* A slot is one possible capability, even when multiple slots borrow the
+ * same document. Resolve membership using the original open's identity. */
+static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
+    launch_file_slot_span(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *selector,
+                          document_key_context_t *keys) {
+  launch_file_slot_span_t count = {0};
+  uint32_t first =
+      selector->auxiliary_descriptor
+          ? selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST
+          : 0;
   uint32_t end =
-      c->auxiliary_descriptor ? first + 1u : SHELL_DEP_LAUNCH_FD_COUNT;
+      selector->auxiliary_descriptor ? first + 1u : SHELL_DEP_LAUNCH_FD_COUNT;
+  sg_effect_clause_t lexical;
+  const sg_effect_clause_t *scope = selector;
+  if (!selector->path && selector->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE) {
+    if (launch_cwd_tree(graph, cmd, &lexical)) {
+      lexical.kind = selector->kind;
+      scope = &lexical;
+    } else {
+      scope = NULL;
+    }
+  }
   for (uint32_t slot = first; slot < end; ++slot) {
     uint16_t file = cmd->launch_files[slot];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
       continue;
     if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
-      unknown = true;
-      ++upper;
+      ++count.upper;
       continue;
     }
     uint8_t document = (uint8_t)(file - 1u);
-    if (!count) {
-      if (shell_flow_owner_contains(&checked, document))
-        continue;
-      shell_flow_owner_insert(&checked, document);
-    }
-    uint8_t mode = g->nodes[document].doc.path_open_mode;
-    if (c->auxiliary_open_modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
-        !(c->auxiliary_open_modes & (1u << mode)))
+    uint8_t mode = graph->nodes[document].doc.path_open_mode;
+    if (selector->auxiliary_open_modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
+        !(selector->auxiliary_open_modes & (1u << mode)))
       continue;
-    if (!c->path && !count) {
-      if (!launch_cwd_tree(g, cmd, &lexical))
-        return FACT_UNKNOWN;
-      lexical.kind = c->kind;
-      lexical.auxiliary_open_modes = c->auxiliary_open_modes;
-      c = &lexical;
-    }
-    fact_truth_t matches = retained_path_test(g, c, document, keys);
-    if (matches == FACT_YES && c->auxiliary_open_modes &&
+    fact_truth_t match =
+        scope ? retained_path_test(graph, scope, document, keys) : FACT_UNKNOWN;
+    if (match == FACT_YES && selector->auxiliary_open_modes &&
         mode == SHELL_DEP_PATH_OPEN_NONE)
-      matches = FACT_UNKNOWN;
-    if (count) {
-      lower += matches == FACT_YES;
-      upper += matches != FACT_NO;
-    } else {
-      if (matches == FACT_YES)
-        return lacks ? FACT_NO : FACT_YES;
-      unknown |= matches == FACT_UNKNOWN;
-    }
+      match = FACT_UNKNOWN;
+    count.lower += match == FACT_YES;
+    count.upper += match != FACT_NO;
   }
-  if (count) {
-    if (lower > c->maximum_auxiliary_files ||
-        upper < c->minimum_auxiliary_files)
+  return count;
+}
+
+static fact_truth_t launch_file_test(const shell_dep_graph_t *graph,
+                                     const shell_dep_cmd_t *cmd,
+                                     const sg_effect_clause_t *clause,
+                                     document_key_context_t *keys) {
+  launch_file_slot_span_t count =
+      launch_file_slot_span(graph, cmd, clause, keys);
+  if (clause->kind == SG_EFFECT_AUX_FD_FILE_COUNT) {
+    if (count.lower > clause->maximum_auxiliary_files ||
+        count.upper < clause->minimum_auxiliary_files)
       return FACT_NO;
-    return lower >= c->minimum_auxiliary_files &&
-                   upper <= c->maximum_auxiliary_files
+    return count.lower >= clause->minimum_auxiliary_files &&
+                   count.upper <= clause->maximum_auxiliary_files
                ? FACT_YES
                : FACT_UNKNOWN;
   }
-  return unknown ? FACT_UNKNOWN : lacks ? FACT_YES : FACT_NO;
+  bool lacks = clause->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
+               clause->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
+               clause->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+  return count.lower   ? (lacks ? FACT_NO : FACT_YES)
+         : count.upper ? FACT_UNKNOWN
+                       : (lacks ? FACT_YES : FACT_NO);
 }
 
 /* Mixed route classes need not coexist. The modeled union only proves
