@@ -1818,6 +1818,8 @@ typedef enum {
   /* A FILE_PREDICATE_RESULT second role instead requires a modeled
    * positive underlying metadata test of the same requested lexical
    * pathname before exact INPUT_OPEN or OUTPUT_OPEN[_NONAPPEND] setup.
+   * For a relative open selector the key is anchored at the original
+   * setup's proved CWD, independent of the observation's own CWD.
    * For REQUIRE_PRIOR_FAILURE use the underlying false result; for
    * REQUIRE_PRIOR_RETURN either result suffices. Negation changes its
    * route, not the underlying result. This proves an observation on

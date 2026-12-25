@@ -2484,11 +2484,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   default:
     return false;
   }
-  /* Direct relative open selectors are implemented by the reached
-   * setup census, not by application-level verifier or budget roles. */
+  /* Relative opens use the reached setup census. A metadata prerequisite
+   * also joins the selected occurrence's resolved lexical identity. */
   if (r->first.setup_path_at_open_cwd &&
       direct_open_scope_kind(r->first.kind) && r->action != SG_EFFECT_DENY_IF &&
-      r->action != SG_EFFECT_RESTRICT_ON_MATCH)
+      r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
+      !(prior_return_action(r->action) &&
+        file_observation_kind(r->second.kind)))
     return false;
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       (file_requirement_kind(r->second.kind) &&
@@ -11247,6 +11249,7 @@ typedef struct {
   const sg_effect_clause_t *test;
   uint8_t outcomes;
   bool index_ready;
+  uint32_t scope_document; /* UINT32_MAX for a rule-authored absolute path. */
 } prior_file_test_memo_t;
 
 /* Both observation domains select the original metadata operation by
@@ -11288,14 +11291,42 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     const shell_flow_point_set_t *reached, document_key_context_t *keys,
     prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
     const sg_effect_clause_t *test, uint8_t outcomes,
-    const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits) {
+    const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits,
+    uint32_t scope_document) {
   bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
   uint32_t flag = test->file_predicate_flag;
   if (memo->test && memo->test->kind == test->kind &&
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
+      memo->scope_document == scope_document &&
       same_required_path(memo->path, path) &&
       (!comparison || same_required_path(memo->test, test)))
     return SG_OK;
+  sg_effect_clause_t absolute;
+  effect_file_key_t scratch;
+  const sg_effect_clause_t *selected = path;
+  if (scope_document != UINT32_MAX) {
+    document_key_view_t file =
+        retained_document_key(graph, scope_document, keys, &scratch);
+    const shell_dep_doc_t *doc = &graph->nodes[scope_document].doc;
+    /* A relative selector can pick different absolute files on different
+     * routes through an unknown CWD. A representative edge cannot stand
+     * for those other paths, even when its own spelling is absolute. */
+    if (!doc->cwd_known || !doc->cwd_absolute || file.parent ||
+        file.length == FILE_KEY_UNKNOWN) {
+      memo->uncovered = *reached;
+      memo->test = NULL;
+      return SG_OK;
+    }
+    unsigned charge = graph->node_count + 3u * flow->point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    absolute = *path;
+    absolute.path = file.path;
+    absolute.path_length = file.length;
+    absolute.setup_path_at_open_cwd = false;
+    selected = &absolute;
+  }
   if (!memo->index_ready) {
     /* Bound the shared comparison, standalone, and pipeline census walks.
      * Policies with no possible selected operation never start this work. */
@@ -11318,8 +11349,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
-                                &graph->edges[memo->index.edge[owner]], path,
-                                test, comparison)) {
+                                &graph->edges[memo->index.edge[owner]],
+                                selected, test, comparison)) {
       const shell_flow_point_t *point = &flow->points[at];
       for (uint8_t e = 0; e < point->successor_count; ++e) {
         uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
@@ -11330,7 +11361,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     uint16_t tail_edge = memo->pipeline_edges[owner];
     if (tail_edge != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
-                                &graph->edges[tail_edge], path, test,
+                                &graph->edges[tail_edge], selected, test,
                                 comparison)) {
       uint8_t result = shell_flow_file_metadata_body_results(cmd, outcomes);
       if (result & SHELL_STATUS_SUCCESS)
@@ -11350,8 +11381,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     uint16_t id =
         memo->groups.edge[comparison ? SHELL_DEP_MAX_EDGES - 1u - i : i];
     const shell_dep_edge_t *edge = &graph->edges[id];
-    if (!prior_file_test_matches(graph, keys, &memo->operands, edge, path, test,
-                                 comparison))
+    if (!prior_file_test_matches(graph, keys, &memo->operands, edge, selected,
+                                 test, comparison))
       continue;
     uint8_t owner = (uint8_t)edge->from;
     uint8_t tail = shell_flow_pipeline_file_metadata_group_body_results(
@@ -11383,6 +11414,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->path = path;
+  memo->scope_document = scope_document;
   memo->test = test;
   memo->outcomes = outcomes;
   return SG_OK;
@@ -11440,7 +11472,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
       error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
                                   memo, target, &step->rule.second,
                                   prior_observation_outcomes(step->rule.action),
-                                  pipeline, visits);
+                                  pipeline, visits, UINT32_MAX);
       if (error != SG_OK)
         return error;
       cut_ready = true;
@@ -11489,18 +11521,33 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     return error;
   uint16_t edge = targets.unmodeled;
   if (edge == UINT16_MAX && targets.any) {
-    error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
-                                memo, target, &step->rule.second,
-                                prior_observation_outcomes(step->rule.action),
-                                pipeline, visits);
-    if (error != SG_OK)
-      return error;
+    bool relative = target->setup_path_at_open_cwd;
+    if (!relative) {
+      error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
+                                  memo, target, &step->rule.second,
+                                  prior_observation_outcomes(step->rule.action),
+                                  pipeline, visits, UINT32_MAX);
+      if (error != SG_OK)
+        return error;
+    }
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       uint8_t owner = flow->points[at].owner;
-      if (targets.by_owner[owner] != UINT16_MAX &&
-          shell_flow_point_contains(&memo->uncovered, at)) {
-        edge = targets.by_owner[owner];
+      uint16_t candidate = targets.by_owner[owner];
+      if (candidate == UINT16_MAX)
+        continue;
+      if (relative) {
+        const shell_dep_edge_t *open = &graph->edges[candidate];
+        uint32_t document = input ? open->from : open->to;
+        error = prior_file_test_cut(
+            graph, flow, reached, subjects->document_keys, memo, target,
+            &step->rule.second, prior_observation_outcomes(step->rule.action),
+            pipeline, visits, document);
+        if (error != SG_OK)
+          return error;
+      }
+      if (shell_flow_point_contains(&memo->uncovered, at)) {
+        edge = candidate;
         break;
       }
     }
