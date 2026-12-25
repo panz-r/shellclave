@@ -8561,6 +8561,12 @@ static void read_only_registry_routes(void) {
   literal_builtin_route("complete",
                         "( builtin complete -p -- missing >report )",
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("compopt", "( compopt )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("compopt", "( builtin compopt -DEI -- demo >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("compopt", "command compopt -- true || fallback",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("exec", "exec <input", SHELL_DEP_RETURN_SUCCESS, 1, 1,
                         true, true);
   literal_builtin_route("exec", "exec <input || fallback",
@@ -8571,6 +8577,11 @@ static void read_only_registry_routes(void) {
       "enable -d demo",
       "enable -p -- demo",
       "enable \"$mode\"",
+      "compopt -o filenames demo",
+      "compopt +o filenames demo",
+      "compopt -Do filenames",
+      "compopt -p",
+      "compopt \"$mode\"",
       "complete -c demo",
       "complete -r demo",
       "complete -p -r demo",

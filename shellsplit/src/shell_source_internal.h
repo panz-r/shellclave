@@ -9233,13 +9233,14 @@ shell_source_registry_builtin(shell_source_builtin_kind_t kind) {
   return kind == SHELL_SOURCE_BUILTIN_ALIAS ||
          kind == SHELL_SOURCE_BUILTIN_TRAP ||
          kind == SHELL_SOURCE_BUILTIN_ENABLE ||
-         kind == SHELL_SOURCE_BUILTIN_COMPLETE;
+         kind == SHELL_SOURCE_BUILTIN_COMPLETE ||
+         kind == SHELL_SOURCE_BUILTIN_COMPOPT;
 }
 
 typedef struct {
   unsigned char first[2];
   size_t length;
-  bool name, enable_flags;
+  bool name, enable_flags, compopt_flags;
 } shell_registry_word_t;
 
 static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
@@ -9251,13 +9252,16 @@ static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
                 (word->length != 0 && byte == '-');
   word->enable_flags &=
       word->length ? shell_ascii_in("anps", byte) : byte == '-';
+  word->compopt_flags &=
+      word->length ? shell_ascii_in("DEI", byte) : byte == '-';
   ++word->length;
   return true;
 }
 
 static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
     shell_builtin_registry_query_t *query, const char *raw, size_t length) {
-  shell_registry_word_t word = {.name = true, .enable_flags = true};
+  shell_registry_word_t word = {
+      .name = true, .enable_flags = true, .compopt_flags = true};
   if (!shell_source_visit_static_argument(raw, length, shell_registry_word_byte,
                                           &word) ||
       !word.length)
@@ -9268,13 +9272,23 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
       query->ended = true;
       return true;
     }
-    if (word.first[1] == 'p') {
+    if (word.first[1] == 'p' && query->kind != SHELL_SOURCE_BUILTIN_COMPOPT) {
       query->print = true;
       return true;
     }
   }
   if (query->kind == SHELL_SOURCE_BUILTIN_ENABLE)
     return !query->ended && word.length > 1u && word.enable_flags;
+  if (query->kind == SHELL_SOURCE_BUILTIN_COMPOPT) {
+    /* -D/-E/-I select a registry entry; only +/-o changes its options. */
+    if (!query->ended && !query->named && word.length > 1u &&
+        word.compopt_flags)
+      return true;
+    if (!query->ended && !query->named && word.first[0] == '+')
+      return false;
+    query->named = true;
+    return word.name;
+  }
   query->named = true;
   return word.name &&
          (query->kind == SHELL_SOURCE_BUILTIN_ALIAS || query->print);
