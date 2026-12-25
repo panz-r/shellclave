@@ -27338,6 +27338,59 @@ static void test_declared_lock_update_key(void) {
   st_policy_free(commands);
 }
 
+static void test_direct_typed_value_in_declared_data_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("bounded_fixture --label * * *");
+  add_command_pattern(shape, "bounded_fixture --label * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t value = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("bounded_fixture"),
+      .data_window_marker = OPERAND_TEXT("--value"),
+      .data_window_offset = 1u,
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .window_stop_at_double_dash = true,
+      .setting_stop_at_operand = true,
+      .window_positional_data = true,
+      .operand_prefix = OPERAND_TEXT("seconds="),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61131,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_IN_RANGE,
+                .owner_policy = shape,
+                .operand_model = &value,
+                .minimum_decimal = 1u,
+                .maximum_decimal = 30u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "bounded_fixture --label seconds=31 context seconds=30",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "bounded_fixture --label --value --value context seconds=31",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61131);
+  check(gate, "bounded_fixture --label --value -- context seconds=30",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 61131);
+  rule.first.kind = SG_EFFECT_COMMAND_DESTINATION_IS;
+  rule.first.destination = "https://packages.invalid/stage";
+  rule.first.destination_length = sizeof("https://packages.invalid/stage") - 1u;
+  value.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("registry=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "bounded_fixture --label registry=https://outside.invalid context "
+        "registry=https://packages.invalid/stage",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "bounded_fixture --label registry=https://packages.invalid/stage "
+        "context registry=https://outside.invalid",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61131);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_deadline_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -34733,6 +34786,7 @@ int main(void) {
   test_declared_last_verification_pair();
   test_declared_last_setting_set();
   test_declared_marker_absence();
+  test_direct_typed_value_in_declared_data_tail();
   test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_source_tail_fields();

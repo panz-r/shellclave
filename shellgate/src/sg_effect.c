@@ -1517,7 +1517,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   bool scalar_window =
       c->kind == SG_EFFECT_COMMAND_KEY ||
-      c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
+      destination_kind(c->kind) || c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       file_requirement_kind(c->kind) || env_workspace_operand_kind(c->kind) ||
       ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
        !helper_origin_kind(c->kind));
@@ -5732,9 +5733,14 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
                                               uint32_t *slot) {
   const sg_effect_operand_model_t *model = c->operand_model;
   operand_selection_t selection;
-  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects, false))
+  bool candidate = model->data_window_marker.length
+                       ? read_marked_operand(node, model, storage, subjects,
+                                             &selection, error, false)
+                       : read_modeled_operand(node, model, storage->data,
+                                              sizeof(storage->data), &selection,
+                                              (sg_effect_operand_bytes_t){0},
+                                              error, subjects, false);
+  if (!candidate)
     return FACT_NO;
   size_t length;
   fact_truth_t proof = FACT_UNKNOWN;
