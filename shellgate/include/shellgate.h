@@ -850,6 +850,15 @@ typedef enum {
    * open. Omit path and file_path_match. Unknown CWD cannot prove an event
    * outside the scope; aggregate budgets can count bounded possible members. */
   SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
+  /* Unary REQUIRE or DENY_IF: count file-bearing slots among the tracked
+   * auxiliary descriptors (or the selected slot). A duplicate descriptor
+   * counts separately. An optional canonical path scopes the original files
+   * to that lexical tree; omit it for every file. Mode filters still apply.
+   * Each unresolved slot can contribute at most one possible file. REQUIRE
+   * needs the whole count range inside the declared interval; DENY_IF needs
+   * a disjoint range. Retained graphs need capture_launch_fds. No claim is
+   * made about inherited non-file descriptors, runtime aliases or I/O. */
+  SG_EFFECT_AUX_FD_FILE_COUNT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -974,10 +983,16 @@ typedef struct {
   };
   /* sg_effect_path_match_t for FSIZE and umask setup requirements.
    * Separate from the tagged numeric bounds above. Zero is exact. */
-  uint8_t setup_file_path_match;
+  union {
+    uint8_t setup_file_path_match;
+    uint8_t minimum_auxiliary_files; /* Inclusive for AUX_FD_FILE_COUNT. */
+  };
   /* Output mode bits for FSIZE and umask setup requirements: APPEND,
    * TRUNCATE, READ_WRITE. Zero selects every original output mode. */
-  uint8_t setup_path_open_modes;
+  union {
+    uint8_t setup_path_open_modes;
+    uint8_t maximum_auxiliary_files; /* Inclusive for AUX_FD_FILE_COUNT. */
+  };
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.
    * The selected consumer endpoint is still stdin. */

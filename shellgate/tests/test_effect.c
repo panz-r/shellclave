@@ -13774,6 +13774,69 @@ static void test_launch_output_file_in_tree(void) {
   st_policy_free(commands);
 }
 
+static void test_auxiliary_file_slot_count_is_route_bounded(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "exec");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker_fixture");
+  sg_effect_rule_t rule = {
+      .id = 60185,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_AUX_FD_FILE_COUNT,
+                .owner_policy = worker,
+                .minimum_auxiliary_files = 1,
+                .maximum_auxiliary_files = 1},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<a 4<&3 3<&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<a 4<&3", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60185);
+  check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60185);
+  check_with_limits(gate, "exec 3<a && worker_fixture 4<&3 3<&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/private";
+  rule.first.path_length = sizeof("/project/private") - 1u;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<private/a 4>private/b 5<public",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char mixed[] = "worker_fixture 3<private/a 4<private/../public";
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    60185);
+  rule.first.minimum_auxiliary_files = 0;
+  rule.first.maximum_auxiliary_files = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first.minimum_auxiliary_files = 1;
+  rule.first.maximum_auxiliary_files = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<&3", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60185);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_fds = false;
+  const char script[] = "worker_fixture 3<private/a";
+  CHECK(shell_dep_graph_parse(script, sizeof script - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t uncaptured;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncaptured) ==
+        SG_OK);
+  CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60185);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_auxiliary_descriptor_scope_and_mode(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23823,6 +23886,7 @@ int main(void) {
   test_invocation_cwd_in_declared_workspace();
   test_declared_empty_option_values_are_not_fallbacks();
   test_mixed_option_setting_precedence();
+  test_auxiliary_file_slot_count_is_route_bounded();
   test_auxiliary_descriptor_scope_and_mode();
   test_auxiliary_file_tree_handoff();
   test_launch_stdin_output_files_distinct();

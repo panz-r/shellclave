@@ -234,10 +234,15 @@ static bool cwd_kind(sg_effect_kind_t kind) {
          cwd_tree_kind(kind);
 }
 
+static bool launch_file_requirement_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
+         kind == SG_EFFECT_AUX_FD_FILE_COUNT;
+}
+
 static bool launch_file_tree_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE ||
          kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE ||
-         kind == SG_EFFECT_AUX_FD_FILES_IN_TREE;
+         launch_file_requirement_kind(kind);
 }
 
 static bool launch_file_kind(sg_effect_kind_t kind) {
@@ -1023,9 +1028,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     bool path_ok =
         c->path ? valid_path_components(c->path, c->path_length,
                                         launch_file_tree_kind(c->kind))
-                : c->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE && !c->path_length;
+                : launch_file_requirement_kind(c->kind) && !c->path_length;
+    bool count = c->kind == SG_EFFECT_AUX_FD_FILE_COUNT;
     return path_ok &&
-           (c->kind != SG_EFFECT_AUX_FD_FILES_IN_TREE || c->owner_policy) &&
+           (!launch_file_requirement_kind(c->kind) || c->owner_policy) &&
+           (!count ||
+            (c->minimum_auxiliary_files <= c->maximum_auxiliary_files &&
+             c->maximum_auxiliary_files <= SHELL_DEP_LAUNCH_FD_COUNT)) &&
            !(c->auxiliary_open_modes & ~modes) &&
            (!fd ||
             (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
@@ -1475,7 +1484,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (launch_disjoint_kind(r->first.kind) ||
       launch_cwd_file_kind(r->first.kind) ||
       route_binding_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
+      launch_file_requirement_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (launch_route_class_kind(r->first.kind) ||
@@ -1702,7 +1711,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
-      rule->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
+      launch_file_requirement_kind(rule->first.kind) ||
       (launch_cwd_file_kind(rule->first.kind) &&
        (rule->action == SG_EFFECT_REQUIRE ||
         rule->action == SG_EFFECT_DENY_IF)) ||
@@ -2955,6 +2964,8 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      document_key_context_t *keys) {
   bool unknown = false;
+  bool count = c->kind == SG_EFFECT_AUX_FD_FILE_COUNT;
+  unsigned lower = 0, upper = 0;
   bool all_inside = c->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE;
   bool lacks = all_inside || c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
                c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
@@ -2971,17 +2982,20 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
       continue;
     if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
       unknown = true;
+      ++upper;
       continue;
     }
     uint8_t document = (uint8_t)(file - 1u);
-    if (shell_flow_owner_contains(&checked, document))
-      continue;
-    shell_flow_owner_insert(&checked, document);
+    if (!count) {
+      if (shell_flow_owner_contains(&checked, document))
+        continue;
+      shell_flow_owner_insert(&checked, document);
+    }
     uint8_t mode = g->nodes[document].doc.path_open_mode;
     if (c->auxiliary_open_modes && mode != SHELL_DEP_PATH_OPEN_NONE &&
         !(c->auxiliary_open_modes & (1u << mode)))
       continue;
-    if (!c->path) {
+    if (!c->path && !count) {
       if (!launch_cwd_tree(g, cmd, &lexical))
         return FACT_UNKNOWN;
       lexical.kind = c->kind;
@@ -2992,9 +3006,23 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
     if (matches == FACT_YES && c->auxiliary_open_modes &&
         mode == SHELL_DEP_PATH_OPEN_NONE)
       matches = FACT_UNKNOWN;
-    if (matches == FACT_YES)
-      return lacks ? FACT_NO : FACT_YES;
-    unknown |= matches == FACT_UNKNOWN;
+    if (count) {
+      lower += matches == FACT_YES;
+      upper += matches != FACT_NO;
+    } else {
+      if (matches == FACT_YES)
+        return lacks ? FACT_NO : FACT_YES;
+      unknown |= matches == FACT_UNKNOWN;
+    }
+  }
+  if (count) {
+    if (lower > c->maximum_auxiliary_files ||
+        upper < c->minimum_auxiliary_files)
+      return FACT_NO;
+    return lower >= c->minimum_auxiliary_files &&
+                   upper <= c->maximum_auxiliary_files
+               ? FACT_YES
+               : FACT_UNKNOWN;
   }
   return unknown ? FACT_UNKNOWN : lacks ? FACT_YES : FACT_NO;
 }
