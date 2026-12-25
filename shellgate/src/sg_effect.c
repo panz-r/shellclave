@@ -3685,18 +3685,42 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
   return out;
 }
 
+/* Both paths are resolved lexical identities. Each root is borrowed
+ * from the installed rule. A strict descendant has a nonempty subpath;
+ * the root itself and similarly prefixed sibling trees do not count. */
+static SHELL_NONNULL(2) sg_effect_operand_bytes_t
+    file_operand_subpath(document_key_view_t file,
+                         const sg_effect_clause_t *root) {
+  size_t n = root->path_length;
+  if (file.length <= n ||
+      !path_in_lexical_tree(file.path, file.length, root->path, n))
+    return (sg_effect_operand_bytes_t){0};
+  size_t skip = n + (n != 1u);
+  return (sg_effect_operand_bytes_t){file.path + skip, file.length - skip};
+}
+
 /* Both lexical identities use the CWD of their own occurrence. In
  * particular, an earlier redirected descriptor does not move when a
  * later invocation changes working directory. */
 static SHELL_NONNULL(1, 3, 4) fact_truth_t
     launch_file_matches_operand(const shell_dep_graph_t *graph, uint16_t files,
                                 const file_projection_t *operand,
-                                document_key_context_t *keys) {
+                                document_key_context_t *keys,
+                                const sg_effect_clause_t *operand_root,
+                                const sg_effect_clause_t *binding_root) {
   if (!files)
     return FACT_NO;
   if (files == UINT16_MAX || operand->length == FILE_KEY_UNKNOWN ||
       operand->parent)
     return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t wanted = {operand->path, operand->length};
+  if (operand_root) {
+    wanted = file_operand_subpath(
+        (document_key_view_t){operand->path, operand->length, false},
+        operand_root);
+    if (!wanted.length)
+      return FACT_NO;
+  }
   unsigned grades = 0;
   do {
     effect_file_key_t scratch;
@@ -3704,12 +3728,13 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
         retained_document_key(graph, (uint8_t)files - 1u, keys, &scratch);
     if (binding.length == FILE_KEY_UNKNOWN || binding.parent)
       return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t candidate =
+        binding_root
+            ? file_operand_subpath(binding, binding_root)
+            : (sg_effect_operand_bytes_t){binding.path, binding.length};
     fact_truth_t truth =
-        equal_operand_bytes(
-            (sg_effect_operand_bytes_t){binding.path, binding.length},
-            (sg_effect_operand_bytes_t){operand->path, operand->length})
-            ? FACT_YES
-            : FACT_NO;
+        candidate.length && equal_operand_bytes(candidate, wanted) ? FACT_YES
+                                                                   : FACT_NO;
     grades |= 1u << truth;
     files >>= 8;
   } while (files);
@@ -3751,14 +3776,14 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
         launch_binding_documents(common_launch_input_document(&node->cmd),
                                  node->cmd.launch_stdin_alternatives);
     path = launch_file_matches_operand(g, docs, &projected,
-                                       subjects->document_keys);
+                                       subjects->document_keys, NULL, NULL);
   } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
     unsigned fd = c->output_descriptor - 1u;
     uint16_t docs =
         launch_binding_documents(node->cmd.launch_output_files[fd],
                                  node->cmd.launch_output_alternatives[fd]);
     path = launch_file_matches_operand(g, docs, &projected,
-                                       subjects->document_keys);
+                                       subjects->document_keys, NULL, NULL);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
@@ -7144,20 +7169,6 @@ static SHELL_NONNULL(1) size_t
   return end;
 }
 
-/* Both paths are resolved lexical identities. Each root is borrowed
- * from the installed rule. A strict descendant has a nonempty subpath;
- * the root itself and similarly prefixed sibling trees do not count. */
-static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
-    file_operand_subpath(const effect_file_key_t *file,
-                         const sg_effect_clause_t *root) {
-  size_t n = root->path_length;
-  if (file->length <= n ||
-      !path_in_lexical_tree(file->bytes, file->length, root->path, n))
-    return (sg_effect_operand_bytes_t){0};
-  size_t skip = n + (n != 1u);
-  return (sg_effect_operand_bytes_t){file->bytes + skip, file->length - skip};
-}
-
 /* A positive requirement must not confuse an unknown field with a
  * proved different one. Both models have one command subject, but their
  * independently declared shapes still have to supply the two fields. */
@@ -7184,10 +7195,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
           !a.has_parent_component && !b.has_parent_component) {
         bool acceptable;
         if (rule->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
-          sg_effect_operand_bytes_t left =
-              file_operand_subpath(&a, &rule->first);
-          sg_effect_operand_bytes_t right =
-              file_operand_subpath(&b, &rule->second);
+          sg_effect_operand_bytes_t left = file_operand_subpath(
+              (document_key_view_t){a.bytes, a.length, false}, &rule->first);
+          sg_effect_operand_bytes_t right = file_operand_subpath(
+              (document_key_view_t){b.bytes, b.length, false}, &rule->second);
           acceptable = left.length && equal_operand_bytes(left, right);
         } else if (operand_root_relation(rule->action))
           acceptable =
