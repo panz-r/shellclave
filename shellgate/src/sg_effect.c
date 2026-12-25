@@ -1698,7 +1698,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                   setup_path_selector_kind(r->first.kind) &&
                   open_verifier_role(&r->second)) ||
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-                  r->first.kind == SG_EFFECT_INPUT_OPEN) ||
+                  setup_path_selector_kind(r->first.kind)) ||
                  batch_invocation_verification(r));
     if ((!file && !key && !output && !tail) ||
         (!output && (c->path || c->path_length)) || !valid_clause(c))
@@ -1880,6 +1880,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (!r->second.path || (exact_open_scope(&r->first) &&
                                 same_required_path(&r->first, &r->second)));
   }
+  if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+      setup_path_selector_kind(r->first.kind) &&
+      !output_open_kind(r->first.kind))
+    return (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+            r->first.path_open_modes == OPEN_BUDGET_READ) &&
+           r->join == SG_EFFECT_JOIN_FILE &&
+           ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->second.path) ||
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+            launch_output_binding_kind(r->second.kind)) &&
+           valid_clause(&r->second);
   if (pathname_budget_kind(r->first.kind)) {
     if (prior_return_action(r->action))
       return r->join == SG_EFFECT_JOIN_FILE && open_verifier_role(&r->second) &&
@@ -1903,13 +1914,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))
       return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
              valid_clause(&r->second);
-    if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-        r->first.kind == SG_EFFECT_INPUT_OPEN)
-      return ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-               !r->second.path) ||
-              r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-              launch_output_binding_kind(r->second.kind)) &&
-             r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     if (open_budget_action(r->action))
       return unary_effect_rule(r);
     if (prior_return_action(r->action)) {
@@ -2334,9 +2338,10 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (setup_path_selector_kind(rule->first.kind) &&
       prior_return_action(rule->action) && open_verifier_role(&rule->second))
     return SG_FLOW_OPEN_KEY_PRIOR;
+  if (setup_path_selector_kind(rule->first.kind) &&
+      rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
+    return SG_FLOW_OPEN_KEY_PRIOR;
   if (input_open || output_open_kind(rule->first.kind)) {
-    if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
-      return SG_FLOW_OPEN_KEY_PRIOR;
     if (open_budget_action(rule->action))
       return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)

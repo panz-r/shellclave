@@ -12659,6 +12659,21 @@ static void test_mode_scoped_open_prerequisite(void) {
   CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
   check_with_limits(gate, "cd ./job && { verify_fixture a || : >a <a; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && { verify_fixture a && : <a; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { verify_fixture a && { : >a; : <a; }; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60261);
+  check_with_limits(gate,
+                    "cd ./job && { verify_fixture a && { : >b; : <a; }; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && : </project/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_open_modes |= 1u << SHELL_DEP_PATH_OPEN_READ_WRITE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(verify);

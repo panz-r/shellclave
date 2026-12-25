@@ -1694,7 +1694,10 @@ typedef enum {
    * invocation operand, a final stdin binding, or every member of a
    * declared invocation tail. A tail observer may also use a single
    * declared producer or a surviving output binding. These observer roles
-   * test freshness at invocation, after any captured setup writes. */
+   * test freshness at invocation, after any captured setup writes. To restrict
+   * the consumer by its own lexical workspace, use
+   * PATHNAME_OPEN_BUDGET_IN_CWD_TREE and select only the READ open mode.
+   * Captured writes still invalidate its key. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
   /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand;
