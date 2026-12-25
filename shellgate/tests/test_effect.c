@@ -15228,6 +15228,77 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   st_policy_free(use);
 }
 
+static void test_batch_route_exclusion(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_fixture * *");
+  add_command_pattern(commands, "submit_fixture");
+  add_command_pattern(commands, "submit_fixture *");
+  add_command_pattern(commands, "submit_fixture * *");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *producer = command_policy("assemble_fixture * *");
+  st_policy_t *consumer = command_policy("submit_fixture");
+  add_command_pattern(consumer, "submit_fixture *");
+  add_command_pattern(consumer, "submit_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t produce = {
+      .shape_policy = producer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t consume = {
+      .shape_policy = consumer,
+      .command = OPERAND_TEXT("submit_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60234,
+      .action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = consumer,
+                .operand_model = &consume},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = producer,
+                 .operand_model = &produce},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  const struct {
+    const char *script;
+    bool overlaps;
+  } cases[] = {
+      {"assemble_fixture a b; submit_fixture c ./a", true},
+      {"submit_fixture c ./a; assemble_fixture a b", true},
+      {"assemble_fixture a b; submit_fixture c d", false},
+      {"assemble_fixture a b; submit_fixture ../d c", true},
+      {"if probe; then assemble_fixture a b; else submit_fixture a c; fi",
+       false},
+      {"if probe; then assemble_fixture a b; else submit_fixture ../d c; fi",
+       false},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); ++j)
+    check_with_limits(
+        gate, cases[j].script, &limits,
+        cases[j].overlaps ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+        cases[j].overlaps ? SG_VERDICT_DENY : 0, cases[j].overlaps ? 60234 : 0);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture c a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture b c", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60234);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(producer);
+  st_policy_free(consumer);
+}
+
 static void test_live_file_binding_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -25441,6 +25512,7 @@ int main(void) {
   test_final_file_binding_requires_prior_verification();
   test_cleanup_of_selected_launch_binding();
   test_lexical_route_exclusion_uses_final_file_bindings();
+  test_batch_route_exclusion();
   test_live_file_binding_route_budgets();
   test_prior_success_uses_verifiers_final_binding();
   test_workspace_relative_route_keys();

@@ -1472,6 +1472,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
              launch_input_binding_kind(r->second.kind))) &&
            valid_clause(&r->second);
+  if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
+      (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))
+    return r->join == SG_EFFECT_JOIN_FILE &&
+           (lexical_route_role(&r->first) ||
+            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           (lexical_route_role(&r->second) ||
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       !combined_open_budget(r) &&
       r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
@@ -11752,12 +11761,212 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return SG_OK;
 }
 
+typedef struct {
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint8_t keys[2u * SHELL_DEP_MAX_NODES];
+  uint8_t presence[SHELL_FLOW_MAX_POINTS];
+  uint64_t known[ROUTE_KEY_PLANES];
+  uint16_t used;
+  uint8_t first_owner;
+  bool opaque;
+} batch_role_stream_t;
+
+static SHELL_NONNULL(1) void batch_role_push(batch_role_stream_t *stream,
+                                             uint8_t key) {
+  if (!key)
+    key = ROUTE_KEY_UNRESOLVED;
+  stream->keys[stream->used++] = key;
+  if (key == ROUTE_KEY_UNRESOLVED) {
+    stream->opaque = true;
+  } else {
+    unsigned lane = (key - 1u) / 64u;
+    stream->known[lane] |= shell_flow_label_bit(key, 1u + 64u * lane);
+  }
+}
+
+/* One shared lexical key arena labels both roles. Multiple exact fields
+ * remain distinct within a point; an unproved field is tracked separately
+ * and cannot fabricate a definite identity. */
+static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const sg_effect_clause_t *selector, command_subject_index_t *subjects,
+    route_keys_t *keys, batch_role_stream_t *stream) {
+  stream->used = 0;
+  stream->opaque = false;
+  stream->first_owner = SHELL_FLOW_NO_OWNER;
+  memset(stream->known, 0, sizeof stream->known);
+  unsigned count = flow ? flow->point_count : graph->node_count;
+  memset(stream->presence, 0, count);
+  uint16_t cursor = 0;
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t at = 0; at < count; ++at) {
+    uint16_t start = stream->used;
+    stream->offsets[at] = start;
+    if (flow && (cursor == commands->invocation_count ||
+                 commands->invocation[cursor] != at))
+      continue;
+    ++cursor;
+    uint8_t owner = flow ? flow->points[at].owner : (uint8_t)at;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (selector->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+      unsigned char argv[EFFECT_ARGV_CAPACITY];
+      path_tail_t tail;
+      fact_truth_t subject = select_file_tail(node, selector, &storage,
+                                              subjects, argv, &tail, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_UNKNOWN) {
+        if (stream->used == sizeof stream->keys)
+          return SG_ERR_TRUNC;
+        batch_role_push(stream, ROUTE_KEY_UNRESOLVED);
+      } else if (subject == FACT_YES) {
+        shell_dep_doc_t doc;
+        fact_truth_t field;
+        while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+          if (stream->used == sizeof stream->keys)
+            return SG_ERR_TRUNC;
+          uint8_t key =
+              field == FACT_YES
+                  ? classified_file_target(graph, &doc, keys, true, true)
+                  : ROUTE_KEY_UNRESOLVED;
+          batch_role_push(stream, key);
+        }
+      }
+    } else {
+      uint16_t labels;
+      if (route_binding_kind(selector->kind))
+        labels = possible_binding_keys(graph, owner, selector, keys, subjects,
+                                       &error);
+      else {
+        uint8_t key =
+            classified_operand_route_key(graph, owner, selector, keys, &storage,
+                                         &error, subjects, true, true);
+        labels = key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
+      }
+      if (error != SG_OK)
+        return error;
+      if (labels == UINT16_MAX)
+        labels = ROUTE_KEY_UNRESOLVED;
+      for (; labels; labels >>= 8) {
+        if (stream->used == sizeof stream->keys)
+          return SG_ERR_TRUNC;
+        batch_role_push(stream, (uint8_t)labels);
+      }
+    }
+    if (stream->used != start) {
+      if (stream->first_owner == SHELL_FLOW_NO_OWNER)
+        stream->first_owner = owner;
+      stream->presence[at] = 1;
+      for (uint16_t j = start; j < stream->used; ++j)
+        if (stream->keys[j] == ROUTE_KEY_UNRESOLVED) {
+          stream->presence[at] = ROUTE_KEY_UNRESOLVED;
+          break;
+        }
+    }
+  }
+  stream->offsets[count] = stream->used;
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t batch_shared_key(
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
+    const batch_role_stream_t *before, const batch_role_stream_t *after) {
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS], clear[SHELL_FLOW_MAX_POINTS] = {0};
+  for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane) {
+    unsigned base = 1u + 64u * lane;
+    uint64_t common = before->known[lane] & after->known[lane];
+    if (!common)
+      continue;
+    memset(seeds, 0, flow->point_count * sizeof(*seeds));
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t at = commands->invocation[j];
+      uint64_t keys = 0;
+      for (uint16_t k = before->offsets[at]; k < before->offsets[at + 1u]; ++k)
+        if (before->keys[k] != ROUTE_KEY_UNRESOLVED)
+          keys |= shell_flow_label_bit(before->keys[k], base);
+      route_seed_after(flow, at, seeds, keys & common);
+    }
+    ensure_flow_schedule(flow, reached, schedule);
+    uint16_t found = shell_flow_sparse_mask_barrier(
+        flow, &schedule->value, seeds, after->offsets, after->keys, clear,
+        (uint8_t)base);
+    if (found != SHELL_FLOW_NO_POINT)
+      for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+        uint16_t at = commands->invocation[j];
+        if (after->offsets[at] <= found && found < after->offsets[at + 1u])
+          return at;
+      }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t batch_exclusion_witness(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
+    forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
+    command_subject_index_t *subjects) {
+  unsigned charge = 2u * (flow ? flow->point_count : graph->node_count) +
+                    4u * SHELL_DEP_MAX_NODES;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  *owner_out = SHELL_FLOW_NO_OWNER;
+  route_keys_t keys;
+  route_keys_init(&keys);
+  batch_role_stream_t roles[2];
+  sg_error_t error = project_batch_exclusion_role(
+      graph, flow, commands, &step->rule.first, subjects, &keys, &roles[0]);
+  if (error != SG_OK || !roles[0].used)
+    return error;
+  error = project_batch_exclusion_role(
+      graph, flow, commands, &step->rule.second, subjects, &keys, &roles[1]);
+  if (error != SG_OK || !roles[1].used)
+    return error;
+  if (!flow) {
+    bool overlap = roles[0].opaque || roles[1].opaque;
+    for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
+      overlap |= (roles[0].known[lane] & roles[1].known[lane]) != 0;
+    if (overlap)
+      *owner_out = roles[1].first_owner;
+    return SG_OK;
+  }
+  for (unsigned i = 0; i < 2; ++i) {
+    const batch_role_stream_t *before = &roles[i], *after = &roles[1u - i];
+    uint16_t found = SHELL_FLOW_NO_POINT;
+    if (before->opaque)
+      found =
+          shared_single_key(flow, commands, before->presence, after->presence,
+                            cache, ROUTE_KEY_UNRESOLVED, 0);
+    if (found == SHELL_FLOW_NO_POINT && after->opaque)
+      found =
+          shared_single_key(flow, commands, before->presence, after->presence,
+                            cache, 0, ROUTE_KEY_UNRESOLVED);
+    if (found == SHELL_FLOW_NO_POINT)
+      found =
+          batch_shared_key(flow, commands, reached, schedule, before, after);
+    if (found != SHELL_FLOW_NO_POINT) {
+      *owner_out = flow->points[found].owner;
+      break;
+    }
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
     const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
     forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
     command_subject_index_t *subjects) {
+  if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+      step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    return batch_exclusion_witness(step, graph, flow, commands, reached,
+                                   schedule, cache, visits, owner_out,
+                                   subjects);
   unsigned scan = flow ? flow->point_count : graph->node_count;
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;

@@ -1353,7 +1353,8 @@ typedef enum {
    * with the configured outcome. This is per route and analysis unit, not
    * the graph-wide scope join and not a claim about actual utility effects.
    * For lexical roles use JOIN_FILE. Each side may declare a path-free
-   * COMMAND_FILE_OPERAND or select a final file binding in a lexical tree
+   * COMMAND_FILE_OPERAND, a COMMAND_FILE_TAIL containing all its selected
+   * fields, or a final file binding in a lexical tree
    * (COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE). Request
    * the corresponding launch captures on retained graphs. Compare absolute
    * lexical identities from each occurrence's CWD. Unresolved paths,
