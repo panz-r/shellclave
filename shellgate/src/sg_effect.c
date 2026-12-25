@@ -2566,10 +2566,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (direct_open_scope_kind(r->first.kind) &&
              r->first.setup_path_at_open_cwd)) &&
            r->join == SG_EFFECT_JOIN_FILE &&
-           (direct_open_scope_kind(r->first.kind)
-                ? r->first.path != NULL
-                : r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                      exact_open_scope(&r->first)) &&
+           (!direct_open_scope_kind(r->first.kind) || r->first.path) &&
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
@@ -11510,6 +11507,48 @@ static uint8_t prior_observation_outcomes(sg_effect_action_t action) {
          ((mask & PRIOR_RAW_FAILURE) ? SHELL_STATUS_FAILURE : 0u);
 }
 
+/* A complete declared suffix is a set of simultaneous use obligations,
+ * not alternatives. A result for one path cannot discharge the rest.
+ * When flow is NULL, reached and pipeline are also NULL and any
+ * selected tail remains unproved. */
+static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    command_subject_index_t *subjects, prior_file_test_memo_t *memo,
+    uint16_t at, const shell_flow_pipeline_status_index_t *pipeline,
+    uint32_t *visits, uint8_t owner, bool *uncovered) {
+  const sg_effect_clause_t *target = &step->rule.first;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  operand_storage_t storage;
+  path_tail_t tail;
+  sg_error_t error = SG_OK;
+  fact_truth_t subject =
+      select_file_tail(node, target, &storage, subjects, argv, &tail, &error);
+  if (error != SG_OK)
+    return error;
+  *uncovered = subject != FACT_NO;
+  if (subject != FACT_YES || !flow)
+    return SG_OK;
+  shell_dep_doc_t doc;
+  fact_truth_t field;
+  while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+    if (*visits == SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
+    if (field != FACT_YES)
+      return SG_OK;
+    error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
+                                memo, target, &step->rule.second,
+                                prior_observation_outcomes(step->rule.action),
+                                pipeline, visits, UINT32_MAX, &doc);
+    if (error != SG_OK || shell_flow_point_contains(&memo->uncovered, at))
+      return error;
+  }
+  *uncovered = false;
+  return SG_OK;
+}
+
 /* A configured exact path makes the check conditional on that path.
  * Otherwise derive an exact lexical key from each admitted operand.
  * Both require a modeled invocation, not the command's setup. */
@@ -11534,6 +11573,19 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     }
     if (cut_ready && !shell_flow_point_contains(&memo->uncovered, at))
       continue;
+    if (!target->path && target->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+      bool uncovered;
+      sg_error_t error =
+          prior_operand_tail(step, graph, flow, reached, subjects, memo, at,
+                             pipeline, visits, owner, &uncovered);
+      if (error != SG_OK)
+        return error;
+      if (!uncovered)
+        continue;
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+               UINT32_MAX);
+      break;
+    }
     const shell_dep_doc_t *doc;
     sg_error_t error = SG_OK;
     fact_truth_t selected =

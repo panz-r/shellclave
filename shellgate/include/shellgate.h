@@ -1244,11 +1244,11 @@ typedef enum {
   /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
    * REQUIRE_PRIOR_RETURN, with JOIN_FILE and a scoped pathname open or
    * a declared file operand first role. With no fixed selector path, use
-   * the invocation's proved exact operand key. Select one certified unary
-   * metadata predicate by file_predicate_flag; bounded test/[ forms are
-   * included alongside passive [[ ]]. A tree scope checks each selected
-   * original open against that occurrence's exact lexical pathname.
-   * A certified passive pipeline tail contributes only when its raw
+   * the invocation's proved exact operand key, or each key of its declared
+   * tail. Select one certified unary metadata predicate by file_predicate_flag;
+   * bounded test/[ forms are included alongside passive [[ ]]. A tree scope
+   * checks each selected original open against that occurrence's exact lexical
+   * pathname. A certified passive pipeline tail contributes only when its raw
    * body outcome proves the selected primary; failed setup and a
    * short-circuit path bypassing the primary are not credited. */
   SG_EFFECT_FILE_PREDICATE_RESULT,
