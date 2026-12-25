@@ -932,7 +932,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->first.kind == SG_EFFECT_INPUT_OPEN ||
                    r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
                    route_binding_kind(r->first.kind)) &&
-                  r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND));
+                  (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                   route_binding_kind(r->second.kind))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
@@ -959,6 +960,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (launch_output_file_kind(r->second.kind) &&
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
+          r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
           combined_open_budget(r)) &&
          r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
@@ -1081,6 +1083,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
+  if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+      route_binding_kind(r->second.kind))
+    return (route_binding_kind(r->first.kind) ||
+            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->first.path)) &&
+           r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||

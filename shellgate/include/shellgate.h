@@ -939,8 +939,11 @@ typedef enum {
    * not runtime identity, contents or artifact versions.
    * For COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE first,
    * observe the final lexical binding at invocation, after descriptor
-   * setup. The second clause declares a path-free verifier operand with
-   * JOIN_FILE. An optional invalidator has the same path-free grammar.
+   * setup. With JOIN_FILE, the second clause declares either a path-free
+   * verifier operand or a final stdin/output file-in-tree role. The latter
+   * can also verify a path-free operand target; it observes the verifier's
+   * successful return and common binding, not what the verifier read or
+   * wrote. An optional invalidator remains a path-free declared operand.
    * Request the corresponding launch capture on retained graphs. This
    * is separate from checking verification before an earlier open. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
