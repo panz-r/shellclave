@@ -32797,6 +32797,68 @@ static void test_declared_mutation_expires_prior_metadata(void) {
   st_policy_free(writers);
 }
 
+static void test_declared_binding_expires_prior_metadata(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *writer = command_policy("peer");
+  const char root[] = "/project";
+  const char input[] = "/project/a";
+  const char baseline[] = "/project/b";
+  sg_effect_clause_t mutator = {
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+      .owner_policy = writer,
+      .path = root,
+      .path_length = sizeof(root) - 1u,
+      .output_descriptor = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60717,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = input,
+                .path_length = sizeof(input) - 1u},
+      .second = {.kind = SG_EFFECT_FILE_COMPARISON_RESULT,
+                 .path = baseline,
+                 .path_length = sizeof(baseline) - 1u,
+                 .file_predicate_flag = SHELL_FILE_COMPARE_NEWER},
+      .invalidator = &mutator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate, "[[ a -nt b ]] && { peer 2>b; worker <a; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60717);
+  check_with_limits(gate, "[[ a -nt b ]] && { peer 2>c; worker <a; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a -nt b ]] && { peer 2>b 2>c; worker <a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a -nt b ]] && { peer 2>b || worker <a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60717);
+  check_with_limits(
+      gate, "[[ a -nt b ]] && { peer 2>b; [[ b -ot a ]] && worker <a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  mutator = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+      .owner_policy = writer,
+      .path = root,
+      .path_length = sizeof(root) - 1u,
+      .auxiliary_descriptor = 3,
+      .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_fds = true;
+  check_with_limits(gate, "[[ a -nt b ]] && { peer 3>b; worker <a; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60717);
+  check_with_limits(gate, "[[ a -nt b ]] && { peer 3<b; worker <a; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(writer);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -33715,6 +33777,7 @@ int main(void) {
   test_prior_metadata_uses_declared_invocation_operand();
   test_prior_metadata_checks_whole_declared_path_tail();
   test_declared_mutation_expires_prior_metadata();
+  test_declared_binding_expires_prior_metadata();
   test_pipeline_metadata_group_keeps_body_and_setup_distinct();
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();

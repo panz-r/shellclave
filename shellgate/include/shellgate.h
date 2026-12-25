@@ -2537,6 +2537,10 @@ typedef struct {
    * output descriptor and lexical scope for the writer, including when
    * the prerequisite is a failure or either raw return. It resets proof
    * on possible invocation, not merely on opening a replaced binding.
+   * For a prior metadata observation, either observed lexical operand can
+   * be invalidated by that declared binding, including a comparison baseline.
+   * Use metadata_reset_on_output separately to also cover captured setup
+   * opens that did not survive to invocation.
    * An auxiliary binding can be an invalidator with explicit writable open
    * modes. On retained graphs use capture_launch_output_files or
    * capture_launch_fds, respectively.

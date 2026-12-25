@@ -2568,11 +2568,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         !(c->auxiliary_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR));
     bool output = prior_return_action(r->action) &&
                   (launch_output_binding_kind(c->kind) || auxiliary_writer) &&
-                  (batch_invocation_verification(r) ||
-                   setup_path_selector_kind(r->first.kind) ||
-                   lexical_route_role(&r->first)) &&
-                  (lexical_route_role(&r->second) ||
-                   r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL);
+                  (file_observation_kind(r->second.kind) ||
+                   ((batch_invocation_verification(r) ||
+                     setup_path_selector_kind(r->first.kind) ||
+                     lexical_route_role(&r->first)) &&
+                    (lexical_route_role(&r->second) ||
+                     r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)));
     bool tail = c->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
                 ((prior_return_action(r->action) &&
                   (file_observation_kind(r->second.kind) ||
@@ -11749,6 +11750,31 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
     return false;
+  if (metadata_launch_binding_kind(query->selector->kind)) {
+    uint16_t docs =
+        metadata_binding_documents(graph, &node->cmd, query->selector);
+    if (!docs ||
+        memoized_command_test(query->subjects, node,
+                              query->selector->owner_policy, error) == FACT_NO)
+      return false;
+    if (*error != SG_OK || docs == UINT16_MAX)
+      return true;
+    for (; docs; docs >>= 8) {
+      if (*visits == SG_EFFECT_MAX_VISITS) {
+        *error = SG_ERR_TRUNC;
+        return true;
+      }
+      ++*visits;
+      effect_file_key_t scratch;
+      document_key_view_t key = retained_document_key(
+          graph, (uint8_t)docs - 1u, query->subjects->document_keys, &scratch);
+      if (metadata_binding_scope(graph, &node->cmd, query->selector, key) !=
+              FACT_NO &&
+          metadata_key_touches(key, path, baseline))
+        return true;
+    }
+    return false;
+  }
   if (query->selector->kind != SG_EFFECT_COMMAND_FILE_TAIL) {
     const shell_dep_doc_t *doc = NULL;
     fact_truth_t match = selected_file_operand(
