@@ -25441,6 +25441,67 @@ static void test_diagnostic_provenance_on_declared_descriptor_path(void) {
   st_policy_free(shape);
 }
 
+static void test_protected_argument_requires_same_field_data_placement(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("archive_fixture * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  sg_effect_operand_model_t source = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("archive_fixture"),
+      .argument = 3,
+  };
+  const sg_effect_operand_model_t window = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("archive_fixture"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62205,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .owner_policy = owner,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .operand_model = &source},
+      .second = {.kind = SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
+                 .owner_policy = owner,
+                 .argument_marker = "--",
+                 .argument_marker_length = 2,
+                 .marked_field_argument = 3,
+                 .operand_model = &window},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "archive_fixture --label -- \"$PRIVATE_LABEL\" -- member",
+                      buffer, bytes, SG_EFFECT_MATCH, 62205);
+  check_source_fields(
+      gate, "archive_fixture -- safe \"$PRIVATE_LABEL\" --label member", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "archive_fixture \"$PRIVATE_LABEL\" safe ordinary -- member",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "archive_fixture --label -- literal -- member",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.marked_field_argument = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.marked_field_argument = 3;
+  source.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31957,6 +32018,7 @@ int main(void) {
   test_literal_origin_on_selected_input_class();
   test_direct_option_prefix_after_selected_data_offset();
   test_diagnostic_provenance_on_declared_descriptor_path();
+  test_protected_argument_requires_same_field_data_placement();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();

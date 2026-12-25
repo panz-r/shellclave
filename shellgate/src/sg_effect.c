@@ -2173,6 +2173,13 @@ static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
           rule->second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES);
 }
 
+static bool origin_data_position_rule(const sg_effect_rule_t *rule) {
+  return (rule->action == SG_EFFECT_REQUIRE ||
+          rule->action == SG_EFFECT_DENY_IF) &&
+         rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
+         rule->second.kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
+}
+
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (environment_pipe_kind(rule->second.kind) ||
@@ -2666,6 +2673,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (creator_cleanup_action(r->action) && route_binding_kind(r->second.kind))
     return lexical_route_role(&r->first) && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
+  if (origin_data_position_rule(r)) {
+    const sg_effect_operand_model_t *origin = r->first.operand_model;
+    const sg_effect_operand_model_t *window = r->second.operand_model;
+    return r->join == SG_EFFECT_JOIN_OWNER &&
+           r->first.owner_policy == r->second.owner_policy &&
+           valid_clause(&r->second) && !origin->from_end &&
+           !origin->data_window_marker.length &&
+           origin->argument == r->second.marked_field_argument &&
+           origin->shape_policy == window->shape_policy &&
+           equal_operand_bytes(origin->command, window->command);
+  }
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       (stdin_requirement_kind(r->second.kind) &&
        !origin_binding_scope_rule(r) &&
@@ -8284,6 +8302,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_OK;
   bool destination = destination_kind(clause->kind);
   bool origin_binding_scope = origin_binding_scope_rule(&step->rule);
+  bool origin_data_position = origin_data_position_rule(&step->rule);
   bool argv_property = argv_property_kind(clause->kind);
   bool launch_property = launch_requirement_kind(clause->kind);
   operand_storage_t storage;
@@ -8314,6 +8333,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
               ? origin_operand_binding_scope(graph, binding, owner, &storage,
                                              &error, subjects, file_cache)
               : property_test(graph, binding, owner, subjects->document_keys);
+      if (error != SG_OK)
+        return error;
+      if (scope == FACT_NO)
+        continue;
+    }
+    if (origin_data_position) {
+      /* A failed authored placement is the scope witness. This also warms
+       * admitted argv membership before the source-word projection. */
+      scope = framed_argv_requirement(node, &step->rule.second, &storage,
+                                      &error, subjects, false, 0);
       if (error != SG_OK)
         return error;
       if (scope == FACT_NO)

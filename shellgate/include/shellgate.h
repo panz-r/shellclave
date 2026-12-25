@@ -1122,6 +1122,11 @@ typedef enum {
    * belong to the nonempty suffix of an independently reached delimiter.
    * The operand model selects the start of the option window, not the
    * target field. A value-taking option can consume the would-be marker. */
+  /* With JOIN_OWNER, ARG_NO_PROTECTED_PARAMETER may use this as a
+   * guarded data placement for that same fixed logical field. Both clauses
+   * use the same owner and exact invocation shape. In that composition an
+   * origin violation is actionable only outside the declared data window,
+   * not when the field's post-marker membership is proved. */
   SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
 
   /* REQUIRE or DENY_IF: every requested pathname in a declared nonempty
