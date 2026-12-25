@@ -26623,6 +26623,23 @@ static void test_declared_last_setting_set(void) {
   model.setting_marker_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--profile,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_equals_only = true;
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--profile,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer --profile obsolete",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "transport_fixture peer --profile --profile=old",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate, "transport_fixture peer --profile=old --profile",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_marker_values = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "PROFILE=modern transport_fixture peer --profile old",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-p");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -26803,6 +26820,15 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate,
         "REGISTRY=internal launcher_fixture -- inspect_fixture -- --external",
         SG_EFFECT_NO_MATCH, 0, 0);
+  selector.setting_equals_only = true;
+  selector.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("10:--registry,8:internal,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launcher_fixture -- inspect_fixture --registry external",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launcher_fixture -- inspect_fixture --registry --registry=external",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   rule.first.operand_model = &model;
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   sg_effect_operand_model_t deadline = model;

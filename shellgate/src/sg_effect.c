@@ -1094,7 +1094,7 @@ static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
                                         : (sg_effect_operand_bytes_t){0};
   if ((alias.length && stop.length >= alias.length &&
        !memcmp(stop.data, alias.data, alias.length)) ||
-      equal_operand_bytes(stop, option) ||
+      (!model->setting_equals_only && equal_operand_bytes(stop, option)) ||
       (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS &&
        equal_operand_bytes(stop, model->rejecting_marker)))
     return false;
@@ -1370,6 +1370,19 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY &&
       !helper_last_setting_kind(c->kind))
     return false;
+  if (model->setting_equals_only) {
+    bool helper = helper_last_setting_kind(c->kind);
+    sg_effect_operand_bytes_t option =
+        helper ? model->helper_value_prefix : model->setting_option;
+    sg_effect_operand_bytes_t alias =
+        helper ? model->helper_second_path_prefix : model->setting_short_alias;
+    if ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
+         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
+        option.length <= 2u || memcmp(option.data, "--", 2) || alias.length)
+      return false;
+  }
   bool named_setting_window =
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
@@ -1492,6 +1505,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           .window_value_options = values,
           .setting_empty_is_value = model->setting_empty_is_value,
           .setting_marker_values = model->setting_marker_values,
+          .setting_equals_only = model->setting_equals_only,
       };
       sg_effect_clause_t setting = {.kind = helper_setting_projection_kind(c),
                                     .operand_model = &inner};
@@ -2925,6 +2939,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->data_window_offset == b->data_window_offset &&
           a->strip_key_suffix == b->strip_key_suffix &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
+          a->setting_equals_only == b->setting_equals_only &&
           a->setting_empty_is_value == b->setting_empty_is_value &&
           equal_operand_bytes(a->command, b->command) &&
           equal_operand_bytes(a->file_prefix, b->file_prefix) &&
@@ -6895,6 +6910,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         last_length = field.payload_length;
         expect_value = false;
       } else if (option_takes_next_value(&field, prefix, short_option)) {
+        if (clause->operand_model->setting_equals_only)
+          return SETTING_UNPROVED;
         expect_value = true;
       } else if (short_option.length &&
                  field.payload_length > short_option.length &&
@@ -7333,6 +7350,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .decimal_units = model->decimal_units,
       .maximum_fraction_digits = model->maximum_fraction_digits,
       .setting_marker_values = model->setting_marker_values,
+      .setting_equals_only = model->setting_equals_only,
   };
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);

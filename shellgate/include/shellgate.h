@@ -1479,6 +1479,11 @@ typedef struct {
    * declared requested quantity exactly, without rounding it to base units.
    * No signs, exponent, or implicit unit syntax is added. */
   uint8_t maximum_fraction_digits;
+  /* Named IN_SET and DECIMAL_RANGE options may take a value only in
+   * --name=VALUE form. A bare --name never consumes the next field; it
+   * is unknown unless separately mapped by setting_marker_values.
+   * Incompatible with a short primary option or alias. */
+  bool setting_equals_only;
 } sg_effect_operand_model_t;
 
 typedef enum {
