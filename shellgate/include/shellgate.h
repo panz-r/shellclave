@@ -1245,7 +1245,12 @@ typedef enum {
    * REQUIRE_PRIOR_RETURN, with JOIN_FILE and a scoped pathname open or
    * a declared file operand first role. With no fixed selector path, use
    * the invocation's proved exact operand key, or each key of its declared
-   * tail. Select one certified unary metadata predicate by file_predicate_flag;
+   * tail. A final fd-0 file binding may also serve as the first role:
+   * check each in-scope lexical alternative at invocation, rather than a
+   * replaced open. Known non-file bindings do not select a subject;
+   * unavailable bindings do not establish compliance. Retained graphs need
+   * capture_launch_stdin for this role. Select one certified unary metadata
+   * predicate by file_predicate_flag;
    * bounded test/[ forms are included alongside passive [[ ]]. A tree scope
    * checks each selected original open against that occurrence's exact lexical
    * pathname. A certified passive pipeline tail contributes only when its raw
@@ -2622,13 +2627,13 @@ typedef struct {
    * compared status is still its enclosing pipeline's normal result.
    * Zero places no phase condition. */
   uint8_t pipeline_completion_phase; /* sg_effect_pipeline_completion_phase_t */
-  /* For metadata prerequisites of declared file operands/tails or input
-   * opens: also invalidate either observed pathname on represented shell
-   * output opens or file routes. Opens count before completion, even if a
-   * later setup action fails. A conflicting output in the input's own setup
-   * blocks proof without assuming an ordering inside that setup phase.
-   * Requires output-open capture on retained graphs. This is lexical and
-   * does not infer actual writes or runtime identity. */
+  /* For metadata prerequisites of declared file operands/tails, input
+   * opens or final stdin pathnames: also invalidate either observed pathname on
+   * represented shell output opens or file routes. Opens count before
+   * completion, even if a later setup action fails. A conflicting output in the
+   * input's own setup blocks proof without assuming an ordering inside that
+   * setup phase. Requires output-open capture on retained graphs. This is
+   * lexical and does not infer actual writes or runtime identity. */
   bool metadata_reset_on_output;
   /* Equal/different same-invocation command keys only. Interpret each
    * selected key as an absolute lexical pathname after stripping authored
