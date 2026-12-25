@@ -1378,7 +1378,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
       !(r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
         (r->first.kind == SG_EFFECT_INPUT_OPEN ||
-         output_open_kind(r->first.kind))))
+         output_open_kind(r->first.kind))) &&
+      !(r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+        r->first.kind == SG_EFFECT_INPUT_OPEN))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (background_output_action(r->action) || open_budget_action(r->action))
@@ -1429,6 +1431,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_INPUT_OPEN)
       return ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
                !r->second.path) ||
+              r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
               launch_output_binding_kind(r->second.kind)) &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     if (open_budget_action(r->action))
@@ -9721,14 +9724,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
 }
 
 /* Only already interned observer identities matter. A verified known
- * member clears its own lane, whereas an opaque invalidator may set all.
- * The same projection and argv layout apply at either command phase. */
+ * member clears its own lane. When non-NULL, unknown records owners
+ * whose possible additional effects must not be used as proof. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const uint16_t *points, uint16_t count, const sg_effect_clause_t *selector,
     route_keys_t *keys, command_subject_index_t *subjects,
-    uint64_t planes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES], bool invalidating) {
+    uint64_t planes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
+    shell_flow_owner_set_t *unknown) {
   memset(planes, 0, sizeof(*planes) * ROUTE_KEY_PLANES);
+  if (unknown)
+    *unknown = (shell_flow_owner_set_t){0};
   operand_storage_t storage;
   unsigned fields = 0;
   for (uint16_t j = 0; j < count; ++j) {
@@ -9743,8 +9749,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
       return error;
     if (subject == FACT_NO)
       continue;
-    bool unknown = subject != FACT_YES;
-    while (subject == FACT_YES && !(invalidating && unknown)) {
+    bool unresolved = subject != FACT_YES;
+    while (subject == FACT_YES) {
       shell_dep_doc_t doc;
       fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
       if (field == FACT_NO)
@@ -9756,15 +9762,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
               ? classified_file_target(graph, &doc, keys, false, true)
               : ROUTE_KEY_UNRESOLVED;
       if (label == ROUTE_KEY_UNRESOLVED)
-        unknown = true;
+        unresolved = true;
       else if (label) {
         unsigned bit = label - 1u;
         planes[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
       }
     }
-    if (invalidating && unknown)
-      for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
-        planes[lane][owner] = UINT64_MAX;
+    if (unknown && unresolved)
+      shell_flow_owner_insert(unknown, owner);
   }
   return SG_OK;
 }
@@ -9916,11 +9921,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint8_t single[SHELL_FLOW_MAX_POINTS];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } barrier;
+  shell_flow_owner_set_t opaque_producer;
   sg_error_t error =
       multiple_barriers
-          ? project_open_tail_keys(graph, flow, commands->success,
-                                   commands->success_count, verifier,
-                                   &stream->keys, subjects, barrier.tail, false)
+          ? project_open_tail_keys(
+                graph, flow,
+                freshness_outputs ? commands->invocation : commands->success,
+                freshness_outputs ? commands->invocation_count
+                                  : commands->success_count,
+                verifier, &stream->keys, subjects, barrier.tail,
+                freshness_outputs ? &opaque_producer : NULL)
           : project_open_key_phases(
                 graph, flow, commands->success, commands->success_count,
                 verifier, &stream->keys, subjects, barrier.single, false);
@@ -9953,12 +9963,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint8_t single[SHELL_FLOW_MAX_POINTS];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } reset;
+  shell_flow_owner_set_t opaque_reset;
   bool multi = invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   if (invalidator) {
     error = multi ? project_open_tail_keys(graph, flow, commands->invocation,
                                            commands->invocation_count,
                                            invalidator, &stream->keys, subjects,
-                                           reset.tail, true)
+                                           reset.tail, &opaque_reset)
                   : project_open_key_phases(graph, flow, commands->invocation,
                                             commands->invocation_count,
                                             invalidator, &stream->keys,
@@ -9975,11 +9986,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       *edge_out = stream->edges[0];
       return SG_OK;
     }
-    error = project_open_key_phases(graph, flow, commands->invocation,
-                                    commands->invocation_count, verifier,
-                                    &stream->keys, subjects, attempts, true);
-    if (error != SG_OK)
-      return error;
+    if (!multiple_barriers) {
+      error = project_open_key_phases(graph, flow, commands->invocation,
+                                      commands->invocation_count, verifier,
+                                      &stream->keys, subjects, attempts, true);
+      if (error != SG_OK)
+        return error;
+    }
   }
   ensure_flow_schedule(flow, reached, schedule);
   uint64_t seeds[SHELL_FLOW_MAX_POINTS];
@@ -9992,8 +10005,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       for (uint16_t k = 0; k < commands->invocation_count; ++k) {
         uint16_t at = commands->invocation[k];
         uint64_t changed =
-            multi ? reset.tail[(base - 1u) / 64u][flow->points[at].owner] & all
-                  : route_invalidated_bits(reset.single[at], base, all);
+            !multi ? route_invalidated_bits(reset.single[at], base, all)
+            : shell_flow_owner_contains(&opaque_reset, flow->points[at].owner)
+                ? all
+                : reset.tail[(base - 1u) / 64u][flow->points[at].owner];
         route_seed_after(flow, at, seeds, changed);
       }
     }
@@ -10005,9 +10020,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       }
       for (uint16_t k = 0; k < commands->invocation_count; ++k) {
         uint16_t at = commands->invocation[k];
-        seeds[at] |= writes[lane][flow->points[at].owner] & all;
-        route_seed_after(flow, at, seeds,
-                         route_invalidated_bits(attempts[at], base, all));
+        uint8_t owner = flow->points[at].owner;
+        seeds[at] |= writes[lane][owner] & all;
+        uint64_t changed = !multiple_barriers
+                               ? route_invalidated_bits(attempts[at], base, all)
+                           : shell_flow_owner_contains(&opaque_producer, owner)
+                               ? all
+                               : barrier.tail[lane][owner];
+        route_seed_after(flow, at, seeds, changed);
       }
     }
     seeds[SHELL_FLOW_ENTRY_ID] |= all;

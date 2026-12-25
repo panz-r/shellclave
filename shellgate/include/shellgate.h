@@ -1423,7 +1423,11 @@ typedef enum {
    * COMMAND_OUTPUT_FILE_IN_TREE as its second clause. A successful
    * producer needs the matching final write binding on the selected
    * descriptor, not merely an earlier open of that pathname. The
-   * launch output binding must be captured on retained graphs. */
+   * launch output binding must be captured on retained graphs.
+   * For INPUT_OPEN, a COMMAND_FILE_TAIL producer establishes every exact
+   * declared output on raw success and potentially clobbers those outputs on
+   * any attempt. An unresolved member can clobber any key but cannot prove
+   * that key was produced. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
   /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand;

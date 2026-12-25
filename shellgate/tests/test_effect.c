@@ -15734,6 +15734,88 @@ static void test_fresh_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_fresh_input_opens_from_batch_producer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_fixture * *");
+  add_command_pattern(commands, "inspect_fixture");
+  add_command_pattern(commands, "update_fixture * *");
+  add_command_pattern(commands, ":");
+  st_policy_t *producer = command_policy("assemble_fixture * *");
+  st_policy_t *invalidator = command_policy("update_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t produce = {
+      .shape_policy = producer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t invalidate = {
+      .shape_policy = invalidator,
+      .command = OPERAND_TEXT("update_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_clause_t invalidating = {
+      .kind = SG_EFFECT_COMMAND_FILE_TAIL,
+      .owner_policy = invalidator,
+      .operand_model = &invalidate,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60181,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = producer,
+                 .operand_model = &produce},
+      .invalidator = &invalidating,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "assemble_fixture a b && inspect_fixture <a <./b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a ./a && inspect_fixture <a <b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate, "assemble_fixture a b; inspect_fixture <a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate, "assemble_fixture a odd/../b && inspect_fixture <a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a odd/../b && inspect_fixture <b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { assemble_fixture c d; "
+                    "inspect_fixture <a <b; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { assemble_fixture c a; "
+                    "inspect_fixture <a <b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { assemble_fixture c x/../y; "
+                    "inspect_fixture <a <b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { update_fixture c b; "
+                    "inspect_fixture <a <b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { : >b; inspect_fixture <a <b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { : >b; "
+                    "assemble_fixture a b && inspect_fixture <a <b; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a b <a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60181);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(producer);
+  st_policy_free(invalidator);
+}
+
 static void test_attempt_budget_filters_modeled_completions(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24427,6 +24509,7 @@ int main(void) {
   test_pathname_budget_uses_each_occurrence_workspace();
   test_combined_pathname_open_budget();
   test_fresh_input_open();
+  test_fresh_input_opens_from_batch_producer();
   test_final_file_binding_requires_prior_verification();
   test_cleanup_of_selected_launch_binding();
   test_lexical_route_exclusion_uses_final_file_bindings();
