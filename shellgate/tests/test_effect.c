@@ -26357,6 +26357,23 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "REGISTRY=internal launcher_fixture -- inspect_fixture",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_operand_model_t short_registry = model;
+  short_registry.helper_value_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("-r");
+  rule.first.operand_model = &short_registry;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture -rexternal",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture -r internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launcher_fixture -- inspect_fixture -r", SG_EFFECT_NO_MATCH, 0,
+        0);
+  short_registry.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("-rdata");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.operand_model = &model;
   sg_effect_clause_t environment = rule.second;
   rule.second = (sg_effect_clause_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

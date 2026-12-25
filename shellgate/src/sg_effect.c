@@ -1043,6 +1043,23 @@ static bool valid_short_setting_option(sg_effect_operand_bytes_t option) {
           (option.data[1] >= 'A' && option.data[1] <= 'Z'));
 }
 
+/* Both validation and evaluation use the same normalized setting grammar
+ * for the helper's independently admitted argv. */
+static SHELL_NONNULL(1) sg_effect_kind_t
+    helper_setting_projection_kind(const sg_effect_clause_t *clause) {
+  switch (clause->kind) {
+  case SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS:
+    return SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  case SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE:
+    return SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  default:
+    return valid_short_setting_option(
+               clause->operand_model->helper_value_prefix)
+               ? SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET
+               : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  }
+}
+
 static SHELL_NONNULL(1) bool valid_setting_alias(
     const sg_effect_operand_model_t *model) {
   sg_effect_operand_bytes_t alias = model->setting_short_alias;
@@ -1381,14 +1398,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_operand_model_t inner = {.setting_option = option,
                                          .setting_short_alias = alias,
                                          .setting_stop_marker = stop};
-      sg_effect_clause_t setting = {.kind =
-                                        SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+      sg_effect_clause_t setting = {.kind = helper_setting_projection_kind(c),
                                     .operand_model = &inner};
-      if (last_decimal)
-        setting.kind = SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
       valid_constraint =
           ((option.length > 2u && !memcmp(option.data, "--", 2)) ||
-           (last_decimal && valid_short_setting_option(option))) &&
+           valid_short_setting_option(option)) &&
           !memchr(option.data, '=', option.length) &&
           valid_setting_alias(&inner) && valid_setting_stop(&setting) &&
           valid_window_value_options(values, option) &&
@@ -6984,7 +6998,6 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     helper_setting_evidence(const sg_effect_clause_t *clause,
                             const shell_netstring_view_t *head, size_t length) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  bool marker = clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
   sg_effect_operand_model_t inner = {
       .operand_prefix = model->helper_value_prefix,
       .no_file = model->helper_second_path_prefix,
@@ -6994,11 +7007,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .decimal_units = model->decimal_units,
   };
   sg_effect_clause_t setting = *clause;
-  setting.kind =
-      marker ? SG_EFFECT_COMMAND_LAST_MARKER_IS
-      : clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE
-          ? SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE
-          : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  setting.kind = helper_setting_projection_kind(clause);
   setting.operand_model = &inner;
   return scan_explicit_setting(&setting, head->record + head->record_length,
                                length - head->record_length);
