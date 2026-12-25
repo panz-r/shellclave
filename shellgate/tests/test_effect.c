@@ -30943,6 +30943,8 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   add_command_pattern(commands, "exit 1");
   add_command_pattern(owner, "clean_paths --label * -- * *");
   add_command_pattern(commands, "clean_paths --label * -- * *");
+  add_command_pattern(owner, "clean_paths --label * * *");
+  add_command_pattern(commands, "clean_paths --label * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -31080,6 +31082,35 @@ static void test_declared_file_tail_under_effective_workspace(void) {
       gate,
       "JOB_ROOT=$unsure DEFAULT_ROOT=a/x clean_paths --label -- -- a/x a/x",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  model.setting_stop_at_operand = true;
+  model.window_positional_data = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=a/x DEFAULT_ROOT=b/y clean_paths --label -- "
+                    "a/x /project/a/./x",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=a/x DEFAULT_ROOT=b/y clean_paths --label -- "
+                    "a/x b/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate,
+                    "JOB_ROOT=$unsure DEFAULT_ROOT=a/x clean_paths --label -- "
+                    "a/x a/x",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=a:b DEFAULT_ROOT=c clean_paths --label b/skip "
+                    "a/x b/y",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=a DEFAULT_ROOT=b clean_paths --label a/skip "
+                    "a/x b/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate,
+                    "JOB_ROOT=a:b DEFAULT_ROOT=c clean_paths --label -- "
+                    "-first -second",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

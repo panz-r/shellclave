@@ -1604,8 +1604,9 @@ typedef struct {
    * for example "--", may also end the scan. The admitted shape must
    * declare a command whose option grammar does not permute data. */
   bool setting_stop_at_operand;
-  /* A marked argument placement or direct declared pathname window
-   * can begin at the first independent positional field, including that
+  /* A marked argument placement or supported direct pathname window
+   * (including effective workspace tails) can begin at the first
+   * independent positional field, including that
    * field. Requires setting_stop_at_operand. Values consumed by an option
    * never start the data tail. An explicit delimiter still starts the data
    * tail after its own field. Use only for an admitted nonpermuting form. */

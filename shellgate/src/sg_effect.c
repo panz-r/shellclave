@@ -1517,7 +1517,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       (!model->setting_stop_at_operand ||
        (!marked_data_kind(c->kind) && !marked_word_fields &&
         (!(c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-           scoped_path_tail_kind(c->kind)) ||
+           scoped_path_tail_kind(c->kind) ||
+           env_workspace_tail_kind(c->kind)) ||
          !model->path_window_marker.length))))
     return false;
   if ((model->decimal_units.data || model->decimal_units.length ||
