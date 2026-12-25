@@ -1381,6 +1381,27 @@ uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
                                   const uint8_t *barrier, uint8_t first_label)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* One plane of labelled edge cuts. Bits correspond to the same nonzero
+ * first_label as seeds and observations. Slot order is exactly the
+ * source point's outgoing successor order. Only existing slots are read. */
+typedef struct {
+  uint64_t successor[2];
+} shell_flow_edge_mask_t;
+
+/* A label is removed on the selected edge, not at either endpoint. At a
+ * point observe the incoming bits joined with its seeds before any cuts.
+ * The schedule describes the intended root's full closure in this graph;
+ * seed and edge_cut spans have point_count entries. With NULL offsets
+ * observe has one label per point; otherwise offsets has point_count + 1
+ * entries delimiting sorted-by-point slices of the logical observations.
+ * Return the matching observation index (point ID without offsets), or
+ * SHELL_FLOW_NO_POINT. The caller owns all inputs; no heap or recursion. */
+uint16_t shell_flow_mask_edge_barrier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
+    const shell_flow_edge_mask_t *edge_cut, uint8_t first_label)
+    SHELL_NONNULL(1, 2, 3, 5, 6);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and

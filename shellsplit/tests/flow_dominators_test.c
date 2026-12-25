@@ -11810,6 +11810,73 @@ static void cut_matches_one_key_planes(void) {
   }
 }
 
+static void edge_cut_planes_match_individual_byte_bitmap_walks(void) {
+  uint32_t random = 0xff6a00c3u;
+  for (unsigned trial = 0; trial < 2400; ++trial) {
+    shell_flow_graph_t graph = {.point_count = 17};
+    for (uint16_t at = 0; at + 1u < graph.point_count; ++at) {
+      graph.points[at].successor_count =
+          (trial & 1u) || at + 2u < graph.point_count ? 2 : 1;
+      graph.points[at].successor[0] = at + 1u;
+      uint32_t bits = next_random(&random);
+      graph.points[at].successor[1] =
+          trial & 1u || at + 2u == graph.point_count
+              ? (uint16_t)(bits % (at + 1u))
+              : (uint16_t)(at + 2u + bits % (graph.point_count - at - 2u));
+    }
+    shell_flow_point_set_t whole;
+    shell_flow_forward_index(&graph, 0, &whole);
+    shell_flow_schedule_t schedule;
+    shell_flow_schedule_build(&graph, &whole, &schedule);
+    CHECK(schedule.acyclic == !(trial & 1u));
+    uint8_t base = trial & 2u ? 192 : 1;
+    uint64_t seeds[17] = {0};
+    shell_flow_edge_mask_t cuts[17] = {0};
+    uint16_t offsets[18];
+    uint8_t observe[34];
+    unsigned used = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      uint32_t bits = next_random(&random);
+      if ((bits & 7u) < 3u)
+        seeds[at] = bits & 8u ? 1u : UINT64_C(1) << 63u;
+      for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
+        cuts[at].successor[e] =
+            ((bits >> (e * 2u + 4u)) & 1u) |
+            ((uint64_t)((bits >> (e * 2u + 5u)) & 1u) << 63u);
+      offsets[at] = (uint16_t)used;
+      for (unsigned k = 0; k < (bits >> 8u) % 3u; ++k)
+        observe[used++] = (uint8_t)(base + (((bits >> (k + 10u)) & 1u) * 63u));
+    }
+    offsets[graph.point_count] = (uint16_t)used;
+    bool expected[34] = {0};
+    bool any = false;
+    for (unsigned k = 0; k < 2; ++k) {
+      uint8_t label = (uint8_t)(base + 63u * k);
+      uint64_t bit = shell_flow_label_bit(label, base);
+      shell_flow_point_set_t roots = {0}, reached;
+      shell_flow_edge_cuts_t blocked = {0};
+      for (uint16_t id = 0; id < graph.point_count; ++id) {
+        if (seeds[id] & bit)
+          shell_flow_point_insert(&roots, id);
+        for (uint8_t e = 0; e < graph.points[id].successor_count; ++e)
+          if (cuts[id].successor[e] & bit)
+            shell_flow_point_insert(&blocked.edge[e], id);
+      }
+      shell_flow_forward_edge_cut_index(&graph, &roots, &blocked, &reached);
+      for (uint16_t id = 0; id < graph.point_count; ++id)
+        if (shell_flow_point_contains(&reached, id))
+          for (uint16_t j = offsets[id]; j < offsets[id + 1u]; ++j)
+            if (observe[j] == label)
+              any = expected[j] = true;
+    }
+    uint16_t actual = shell_flow_mask_edge_barrier(
+        &graph, &schedule, seeds, offsets, observe, cuts, base);
+    CHECK(any == (actual != SHELL_FLOW_NO_POINT));
+    if (any)
+      CHECK(actual < used && expected[actual]);
+  }
+}
+
 static void find_target_at_root(void) {
   shell_flow_graph_t graph = {.point_count = 1};
   shell_flow_point_set_t targets = {0};
@@ -14039,6 +14106,7 @@ int main(void) {
   find_disconnected_target();
   find_target_at_root();
   cut_matches_one_key_planes();
+  edge_cut_planes_match_individual_byte_bitmap_walks();
   cut_successor_backedge();
   cut_successor_projection();
   late_ordered_budget_labels();

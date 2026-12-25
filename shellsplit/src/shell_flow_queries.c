@@ -2840,12 +2840,14 @@ static inline SHELL_NONNULL(1) uint16_t
 typedef struct {
   const uint8_t *labels;
   const uint64_t *masks;
+  const shell_flow_edge_mask_t *edges;
 } flow_barrier_view_t;
 
 static inline uint64_t flow_stop_mask(flow_barrier_view_t stop, uint16_t point,
                                       unsigned base) {
-  return stop.labels ? shell_flow_label_bit(stop.labels[point], base)
-                     : stop.masks[point];
+  return stop.labels  ? shell_flow_label_bit(stop.labels[point], base)
+         : stop.masks ? stop.masks[point]
+                      : 0;
 }
 
 static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
@@ -3060,6 +3062,12 @@ static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
   return (before | seed) & ~flow_stop_mask(barrier, at, base);
 }
 
+static inline uint64_t flow_label_edge_transfer(flow_barrier_view_t barrier,
+                                                uint16_t at, uint16_t edge,
+                                                uint64_t bits) {
+  return barrier.edges ? bits & ~barrier.edges[at].successor[edge] : bits;
+}
+
 static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
     flow_label_barrier_ordered(const shell_flow_graph_t *graph,
                                const shell_flow_order_t *order,
@@ -3080,7 +3088,8 @@ static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
       continue;
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e)
-      incoming[next.points[e]] |= bits;
+      incoming[next.points[e]] |=
+          flow_label_edge_transfer(barrier, id, e, bits);
   }
   return SHELL_FLOW_NO_POINT;
 }
@@ -3130,8 +3139,9 @@ static SHELL_NONNULL(1, 4, 5) uint16_t
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e) {
       uint16_t to = next.points[e];
-      if (bits & ~incoming[to]) {
-        incoming[to] |= bits;
+      uint64_t carried = flow_label_edge_transfer(barrier, id, e, bits);
+      if (carried & ~incoming[to]) {
+        incoming[to] |= carried;
         flow_scheduled_queue(&work, to);
       }
     }
@@ -3186,6 +3196,15 @@ uint16_t shell_flow_sparse_mask_barrier(
     const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
     const uint64_t *barrier, uint8_t first_label) {
   flow_barrier_view_t view = {.masks = barrier};
+  return sparse_label_barrier(graph, schedule, seeds, offsets, observe, view,
+                              first_label);
+}
+
+uint16_t shell_flow_mask_edge_barrier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
+    const shell_flow_edge_mask_t *edge_cut, uint8_t first_label) {
+  flow_barrier_view_t view = {.edges = edge_cut};
   return sparse_label_barrier(graph, schedule, seeds, offsets, observe, view,
                               first_label);
 }
