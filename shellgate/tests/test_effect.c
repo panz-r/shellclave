@@ -12933,6 +12933,10 @@ static void test_launch_stdin_output_files_distinct(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("filter_fixture");
   add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 0");
   st_policy_t *owner = command_policy("filter_fixture");
@@ -12964,6 +12968,18 @@ static void test_launch_stdin_output_files_distinct(void) {
                     0, 0);
   check_with_limits(gate, "exit 0; filter_fixture <data >>data", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a >out/a || exit 1; "
+                    "else exec <in/b >out/b || exit 1; fi; filter_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a >in/b || exit 1; "
+                    "else exec <in/b >in/a || exit 1; fi; filter_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60134);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <in/b || exit 1; fi; filter_fixture >in/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60134);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

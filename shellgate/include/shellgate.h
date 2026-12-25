@@ -649,8 +649,9 @@ typedef enum {
    * lexical file on fd 0 and the chosen output_descriptor (1 or 2),
    * including append and read-write output. Omit path. Request both
    * launch stdin and launch output files on retained graphs. A known
-   * absence of a script-established file on either side suffices; mixed
-   * or unresolved bindings do not prove disjointness. This is separate
+   * absence of a script-established file on either side suffices; finite
+   * alternatives must be disjoint across both sets. Unresolved pairs do
+   * not prove disjointness. This is separate
    * from checking pathname opens and does not resolve runtime aliases. */
   SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT,
   /* Unary REQUIRE or DENY_IF. At a selected external launch, the effective

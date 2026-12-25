@@ -2601,18 +2601,9 @@ static SHELL_NONNULL(1) uint16_t
              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    lexical_launch_files_distinct(const shell_dep_graph_t *graph,
-                                  const shell_dep_cmd_t *cmd,
-                                  const sg_effect_clause_t *clause,
-                                  document_key_context_t *keys) {
-  uint16_t input = common_launch_input_document(cmd);
-  uint16_t output = cmd->launch_output_files[clause->output_descriptor - 1u];
-  if (input == SHELL_DEP_LAUNCH_FILE_NONE ||
-      output == SHELL_DEP_LAUNCH_FILE_NONE)
-    return FACT_YES;
-  if (!input || !output)
-    return FACT_UNKNOWN;
+static SHELL_NONNULL(1, 4) fact_truth_t
+    lexical_launch_pair_distinct(const shell_dep_graph_t *graph, uint8_t input,
+                                 uint8_t output, document_key_context_t *keys) {
   if (input == output)
     return FACT_NO;
   effect_file_key_t a_scratch, b_scratch;
@@ -2625,6 +2616,37 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return FACT_UNKNOWN;
   return a.length != b.length || memcmp(a.path, b.path, a.length) ? FACT_YES
                                                                   : FACT_NO;
+}
+
+/* Joins in the two descriptor summaries are independent. Require every
+ * Cartesian pair to be disjoint before passing; a possibly equal pair is
+ * not proof that the equal bindings occurred together. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    lexical_launch_files_distinct(const shell_dep_graph_t *graph,
+                                  const shell_dep_cmd_t *cmd,
+                                  const sg_effect_clause_t *clause,
+                                  document_key_context_t *keys) {
+  unsigned fd = clause->output_descriptor - 1u;
+  uint16_t input = common_launch_input_document(cmd);
+  uint16_t output = cmd->launch_output_files[fd];
+  if (input == SHELL_DEP_LAUNCH_FILE_NONE ||
+      output == SHELL_DEP_LAUNCH_FILE_NONE)
+    return FACT_YES;
+  if (input && output)
+    return lexical_launch_pair_distinct(graph, (uint8_t)input, (uint8_t)output,
+                                        keys);
+  if (!input)
+    input = cmd->launch_stdin_alternatives;
+  if (!output)
+    output = cmd->launch_output_alternatives[fd];
+  if (!input || input == UINT16_MAX || !output || output == UINT16_MAX)
+    return FACT_UNKNOWN;
+  for (; input; input >>= 8)
+    for (uint16_t out = output; out; out >>= 8)
+      if (lexical_launch_pair_distinct(graph, (uint8_t)input, (uint8_t)out,
+                                       keys) != FACT_YES)
+        return FACT_UNKNOWN;
+  return FACT_YES;
 }
 
 /* Shellsplit owns wrapper selection and lexical normalization. This
