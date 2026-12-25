@@ -58,6 +58,7 @@ typedef struct {
 
 struct sg_effect_plan {
   size_t count;
+  uint32_t limit_resources;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
   bool setup_umask, setup_fsize, file_projection_reuse, exact_environment,
       source_origins;
@@ -1748,6 +1749,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   if (!plan)
     return SG_ERR_MEMORY;
   plan->count = count;
+  plan->limit_resources = 0;
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = plan->setup_fsize = false;
@@ -1773,8 +1775,15 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       plan->setup_umask = true;
-    if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
+    if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT) {
       plan->setup_fsize = true;
+      plan->limit_resources |= UINT32_C(1) << SHELL_FLOW_SOFT_LIMIT_FSIZE;
+    } else {
+      shell_flow_soft_limit_resource_t resource =
+          soft_limit_resource(step->rule.first.kind);
+      if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
+        plan->limit_resources |= UINT32_C(1) << resource;
+    }
     plan->launch_captures |= open_budget_captures(&step->rule.first) |
                              background_open_captures(step->rule.action);
     if (plan->setup_umask || plan->setup_fsize ||
@@ -10431,13 +10440,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
              UINT32_MAX, witness, UINT32_MAX);
   return SG_OK;
 }
-static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
+/* Single-resource evaluation needs no heap. If a second seeded rule
+ * reaches evaluation, reserve only rows the plan and shared flow can use,
+ * not one full row for every resource supported by the library. */
+typedef struct {
+  shell_flow_soft_limit_index_t first, *extra;
+  uint8_t slot[SHELL_FLOW_SOFT_LIMIT_COUNT], used;
+} limit_rows_t;
+
+static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
+    limit_rows_t *rows, shell_flow_soft_limit_resource_t resource,
+    uint32_t eligible, sg_error_t *error) {
+  uint8_t slot = rows->slot[resource];
+  if (!slot) {
+    if (rows->used == 1u) {
+      size_t count = 0;
+      for (; eligible; eligible &= eligible - 1u)
+        ++count;
+      rows->extra = malloc((count - 1u) * sizeof(*rows->extra));
+      if (!rows->extra) {
+        *error = SG_ERR_MEMORY;
+        return NULL;
+      }
+    }
+    slot = rows->slot[resource] = ++rows->used;
+  }
+  return slot == 1u ? &rows->first : &rows->extra[slot - 2u];
+}
+
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
                 scalar_origin_context_t *scalar_origins,
-                document_key_context_t *document_keys,
-                void **environment_rows) {
+                document_key_context_t *document_keys, void **environment_rows,
+                limit_rows_t *limit_rows) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -10458,7 +10495,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
   uint8_t umask_clear_indexed = 0;
   uint16_t umask_clear[2];
   shell_flow_umask_index_t umask;
-  shell_flow_soft_limit_index_t soft_limits[SHELL_FLOW_SOFT_LIMIT_COUNT];
   shell_flow_soft_limit_setup_index_t setup_fsize;
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
@@ -10812,6 +10848,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
         }
         uint32_t bit = UINT32_C(1) << resource;
         if (limit_seeds & bit) {
+          shell_flow_soft_limit_index_t *row =
+              limit_row(limit_rows, resource,
+                        limit_seeds & plan->limit_resources, &error);
+          if (error != SG_OK)
+            return error;
           if (!(limit_indexed & bit)) {
             if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
               return SG_ERR_TRUNC;
@@ -10819,13 +10860,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
             ensure_flow_schedule(&flow, &reached, &schedule);
             shell_flow_soft_limit_index_build_phases(
                 graph, &flow, &commands, &schedule.value, limit_seeds, resource,
-                &soft_limits[resource],
+                row,
                 resource == SHELL_FLOW_SOFT_LIMIT_FSIZE && plan->setup_fsize
                     ? &setup_fsize
                     : NULL);
             limit_indexed |= bit;
           }
-          limit_index = &soft_limits[resource];
+          limit_index = row;
         }
       }
       bool decided = false;
@@ -10974,9 +11015,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                    graph->scalar_assignment_count &&
                    !(graph->status & ~SHELL_DEP_STATUS_SAIR_CASE);
   void *environment_rows = NULL;
+  limit_rows_t limit_rows;
+  memset(limit_rows.slot, 0, sizeof limit_rows.slot);
+  limit_rows.used = 0;
+  limit_rows.extra = NULL;
   sg_error_t error =
       effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
-                  &keys, &environment_rows);
+                  &keys, &environment_rows, &limit_rows);
+  free(limit_rows.extra);
   free(environment_rows);
   free(keys.arena);
   free(context.events);

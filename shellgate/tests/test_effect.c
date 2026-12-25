@@ -9422,7 +9422,26 @@ static void test_inherited_descriptor_soft_limit(void) {
   check(gate, "ulimit -S -n 64 && { ulimit -S -n unlimited; worker; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4874);
 
+  static const char both_limits[] =
+      "ulimit -S -n 64 && ulimit -S -t 7 && worker";
+  CHECK(shell_dep_graph_parse(both_limits, sizeof both_limits - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  sg_test_alloc_reset();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  size_t one_resource_allocations = sg_test_alloc_count();
+  CHECK(borrowed.status == SG_EFFECT_NO_MATCH);
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  sg_test_alloc_reset();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_test_alloc_count() == one_resource_allocations + 1u);
+  sg_test_alloc_fail_at(one_resource_allocations + 1u);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_ERR_MEMORY);
+  sg_test_alloc_reset();
   check(gate, "ulimit -S -n 64 && ulimit -S -t 7 && worker", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "ulimit -S -t 7 && ulimit -S -n 64 && worker", SG_EFFECT_NO_MATCH,
