@@ -108,20 +108,35 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
          to->doc.kind == SHELL_DOC_FILE && shell_dep_setup_fd(edge->source_fd);
 }
 
-/* A certified surviving stdin FILE is an invocation dependency, not new
- * setup. Persistent redirections can supply it without any redirect at
- * the consuming owner. Accept only the represented complete FILE summary. */
-static SHELL_NONNULL(1, 2, 3, 4) bool control_retained_stdin(
+/* A certified surviving FILE is an invocation dependency, not new setup.
+ * A persistent redirection may supply it without a local redirect. Keep
+ * other reads and writes opaque, including replaced opens on diagnostics. */
+static SHELL_NONNULL(1, 2, 3, 4) bool control_retained_binding(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
     const shell_dep_node_t *from, const shell_dep_node_t *to) {
-  if (edge->type != SHELL_EDGE_READ || edge->dir != SHELL_DIR_FORWARD ||
-      edge->flags || edge->target_fd != 0 || from->type != SHELL_NODE_DOC ||
-      from->doc.kind != SHELL_DOC_FILE || to->type != SHELL_NODE_CMD ||
-      to->cmd.launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_FILE)
+  if (edge->dir != SHELL_DIR_FORWARD || edge->flags)
     return false;
-  unsigned index = edge->from + 1u;
-  uint16_t pair = to->cmd.launch_stdin_alternatives;
-  uint16_t common = to->cmd.launch_stdin_file;
+  unsigned index;
+  uint16_t common, pair;
+  if (edge->type == SHELL_EDGE_READ && edge->target_fd == 0 &&
+      from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
+      to->type == SHELL_NODE_CMD &&
+      to->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE) {
+    index = edge->from + 1u;
+    common = to->cmd.launch_stdin_file;
+    pair = to->cmd.launch_stdin_alternatives;
+  } else if ((edge->type == SHELL_EDGE_WRITE ||
+              edge->type == SHELL_EDGE_APPEND) &&
+             (edge->source_fd == 1 || edge->source_fd == 2) &&
+             from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_DOC &&
+             to->doc.kind == SHELL_DOC_FILE) {
+    index = edge->to + 1u;
+    unsigned lane = edge->source_fd - 1u;
+    common = from->cmd.launch_output_files[lane];
+    pair = from->cmd.launch_output_alternatives[lane];
+  } else {
+    return false;
+  }
   if (common == index ||
       (pair != UINT16_MAX && ((uint8_t)pair == index || (pair >> 8) == index)))
     return true;
@@ -532,7 +547,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         from->cmd.status_builtin_return)
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
-        control_file_io(e, from, to) || control_retained_stdin(g, e, from, to))
+        control_file_io(e, from, to) ||
+        control_retained_binding(g, e, from, to))
       continue;
     control_connector_t connector = control_connector(e->type);
     uint8_t from_id = e->from;
