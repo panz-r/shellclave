@@ -349,6 +349,7 @@ static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
 
 static bool lexical_tail_window_kind(sg_effect_kind_t kind) {
   return scoped_path_tail_kind(kind) ||
+         kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
          kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL || env_workspace_tail_kind(kind);
 }
@@ -2051,7 +2052,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                                 SG_EFFECT_COMMAND_FILE_IN_TREE)
                     : !c->path_length);
   if (c->kind == SG_EFFECT_PERMISSION_TARGET_TAIL)
-    return c->owner_policy && c->path && plain_file_model(model) &&
+    return c->owner_policy && c->path &&
+           (model->path_window_marker.length
+                ? valid_tail_marker_option(model, model->path_window_marker)
+                : plain_file_model(model)) &&
            c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
            valid_path_components(c->path, c->path_length,
                                  c->file_path_match != SG_EFFECT_PATH_EXACT);

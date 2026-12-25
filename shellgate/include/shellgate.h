@@ -986,7 +986,9 @@ typedef enum {
   /* A complete declared argv target suffix for the OCTAL_MODE_MASK
    * requirement. Every member is interpreted as a requested pathname;
    * any in-scope member selects the request. This does not inspect modes
-   * on disk, nor follow links or imply a recursive effect. */
+   * on disk, nor follow links or imply a recursive effect.
+   * An optional path_window_marker locates targets after declared options,
+   * without treating an option value as a permission target. */
   SG_EFFECT_PERMISSION_TARGET_TAIL,
   /* Like FILE_TAIL_IN_ENV_TREE, but each requested field may be inside
    * any of up to eight roots in one effective colon-separated value.
