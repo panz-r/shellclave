@@ -13320,18 +13320,31 @@ static void test_interleaved_open_directions(void) {
         .outcome = SG_VERDICT_DENY,
         .first = {.kind = output ? SG_EFFECT_OUTPUT_OPEN : SG_EFFECT_INPUT_OPEN,
                   .owner_policy = emit,
-                  .path = "/project/private",
-                  .path_length = sizeof("/project/private") - 1u,
+                  .path = j % 4u < 2u ? "/project" : "/project/private",
+                  .path_length = j % 4u < 2u ? sizeof("/project") - 1u
+                                             : sizeof("/project/private") - 1u,
                   .file_path_match = SG_EFFECT_PATH_IN_TREE},
     };
   }
-  /* Reuse one lexical scope without mixing input and output owners.
+  /* Use changing lexical scopes without rescanning the underlying paths.
    * The last selector is the only one admitting the actual input owner. */
   rules[RULES - 1u].first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
   sg_effect_result_t hit = check_with_limits(
       gate, "inspect_fixture <>private/item <public >public-output", &limits,
       SG_EFFECT_MATCH, SG_VERDICT_DENY, RULES);
+  /* Borrow the already built graph. The 2,048 rules switch scopes, but
+   * only the retained documents are normalized. Allow both scopes to run
+   * their phase tests, not one normalization per policy. */
+  size_t before =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+  sg_effect_result_t repeated;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &repeated) ==
+        SG_OK);
+  CHECK(repeated.status == SG_EFFECT_MATCH && repeated.rule_id == RULES);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION) -
+            before <
+        256u);
   CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
   CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
   check_with_limits(gate, "inspect_fixture <public >private/item", &limits,

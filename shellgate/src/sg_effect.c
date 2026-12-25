@@ -3204,6 +3204,7 @@ typedef struct {
   bool ready, input_ready;
   bool input_proved;
   const sg_effect_clause_t *scope;
+  document_key_context_t *keys;
   uint8_t path_truth[SHELL_DEP_MAX_NODES];
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
   /* Zero means no eligible witness of the indicated class can be proved. */
@@ -3287,9 +3288,20 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                          effect_file_key_t *key) {
   if (!clause->path)
     return FACT_YES;
-  if (!index->path_truth[document])
-    index->path_truth[document] =
-        1u + cached_path_test(graph, &graph->nodes[document].doc, clause, key);
+  if (!index->path_truth[document] || key) {
+    effect_file_key_t scratch;
+    document_key_view_t view =
+        retained_document_key(graph, document, index->keys, &scratch);
+    if (key) {
+      key->length = view.length;
+      key->has_parent_component = view.parent;
+      if (view.length != FILE_KEY_UNKNOWN)
+        memcpy(key->bytes, view.path, view.length);
+    }
+    if (!index->path_truth[document])
+      index->path_truth[document] =
+          1u + test_file_identity(view.path, view.length, view.parent, clause);
+  }
   return (fact_truth_t)(index->path_truth[document] - 1u);
 }
 
@@ -8886,6 +8898,7 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_error_t
   setup_open_index_t setup_opens;
   setup_opens.ready = setup_opens.input_ready = false;
   setup_opens.scope = NULL;
+  setup_opens.keys = document_keys;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
