@@ -876,6 +876,13 @@ typedef enum {
    * parent components still do not pass. This is a declared lexical path
    * list, not executable search, symlink resolution or a utility contract. */
   SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST,
+  /* Unary TOTAL_PATH_ATTEMPTS selector. Count each selected auxiliary file
+   * slot at each reached invocation, not the setup opens or actual I/O.
+   * Optional lexical path tree, original open modes and one numeric slot
+   * filter the same launch evidence as AUX_FD_FILE_COUNT. Unknown slots can
+   * contribute at most one possible capability per launch. Request capture
+   * on retained graphs for more than this pessimistic bound. */
+  SG_EFFECT_AUX_FD_FILE_SLOT,
 } sg_effect_kind_t;
 
 typedef struct {

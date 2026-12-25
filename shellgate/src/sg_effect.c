@@ -251,6 +251,7 @@ static bool launch_file_requirement_kind(sg_effect_kind_t kind) {
 static bool launch_file_tree_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE ||
          kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE ||
+         kind == SG_EFFECT_AUX_FD_FILE_SLOT ||
          launch_file_requirement_kind(kind);
 }
 
@@ -1038,13 +1039,17 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                           (1u << SHELL_DEP_PATH_OPEN_APPEND) |
                           (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
     uint8_t fd = c->auxiliary_descriptor;
-    bool path_ok =
-        c->path ? valid_path_components(c->path, c->path_length,
-                                        launch_file_tree_kind(c->kind))
-                : launch_file_requirement_kind(c->kind) && !c->path_length;
+    bool path_ok = c->path
+                       ? valid_path_components(c->path, c->path_length,
+                                               launch_file_tree_kind(c->kind))
+                       : (launch_file_requirement_kind(c->kind) ||
+                          c->kind == SG_EFFECT_AUX_FD_FILE_SLOT) &&
+                             !c->path_length;
     bool count = c->kind == SG_EFFECT_AUX_FD_FILE_COUNT;
     return path_ok &&
-           (!launch_file_requirement_kind(c->kind) || c->owner_policy) &&
+           ((!launch_file_requirement_kind(c->kind) &&
+             c->kind != SG_EFFECT_AUX_FD_FILE_SLOT) ||
+            c->owner_policy) &&
            (!count ||
             (c->minimum_auxiliary_files <= c->maximum_auxiliary_files &&
              c->maximum_auxiliary_files <= SHELL_DEP_LAUNCH_FD_COUNT)) &&
@@ -1242,6 +1247,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       !combined_open_budget(r) &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
+      r->first.kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
       !route_binding_kind(r->first.kind))
     return false;
   if (r->invalidator) {
@@ -1302,6 +1308,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
+    return false;
+  if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
+    return r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+           unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -1702,6 +1713,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
        open_budget_action(rule->action)) ||
       (rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
        (rule->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+        rule->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT ||
         route_binding_kind(rule->first.kind))))
     return SG_FLOW_OPEN_BUDGET;
   if (input_open || output_open_kind(rule->first.kind)) {
@@ -7186,6 +7198,9 @@ static SHELL_NONNULL(1,
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (!pathname_budget_kind(a->kind) ||
           a->path_open_modes == b->path_open_modes) &&
+         (a->kind != SG_EFFECT_AUX_FD_FILE_SLOT ||
+          (a->auxiliary_descriptor == b->auxiliary_descriptor &&
+           a->auxiliary_open_modes == b->auxiliary_open_modes)) &&
          scope_path_match(a) == scope_path_match(b) &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length));
@@ -9015,6 +9030,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     bool binding = route_binding_kind(operand->kind);
     bool command = operand->kind == SG_EFFECT_COMMAND;
+    bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
     operand_storage_t storage;
     uint16_t fields = 0;
     uint16_t total = flow ? phases->invocation_count : graph->node_count;
@@ -9028,7 +9044,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
-      if (command) {
+      if (command || aux_slots) {
         fact_truth_t subject =
             direct_operand_owner(&node->cmd)
                 ? memoized_command_test(subjects, node, operand->owner_policy,
@@ -9038,13 +9054,21 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           return error;
         if (subject == FACT_NO)
           continue;
-        if (!flow || stream->count == SHELL_DEP_MAX_NODES) {
+        uint8_t slots = aux_slots
+                            ? launch_file_slot_span(graph, &node->cmd, operand,
+                                                    subjects->document_keys)
+                                  .upper
+                            : 1;
+        if (!slots)
+          continue;
+        if (!flow || slots > SHELL_DEP_MAX_NODES - stream->count) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
           return SG_OK;
         }
         invocation_start[owner] = (uint8_t)stream->count;
-        source_labels[stream->count++] = 1u;
-        invocation_count[owner] = 1u;
+        memset(source_labels + stream->count, 1, slots);
+        stream->count += slots;
+        invocation_count[owner] = slots;
         continue;
       }
       path_tail_t tail;
@@ -9278,6 +9302,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     charge += flow ? commands->invocation_count : graph->node_count;
     if (operand->kind == SG_EFFECT_COMMAND_FILE_TAIL)
       charge += SHELL_DEP_MAX_NODES; /* Max framed suffix fields examined. */
+    if (operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT)
+      charge +=
+          (flow ? commands->invocation_count : graph->node_count) *
+          (operand->auxiliary_descriptor ? 1u : SHELL_DEP_LAUNCH_FD_COUNT);
   }
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;

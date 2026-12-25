@@ -13862,6 +13862,58 @@ static void test_launch_output_file_in_tree(void) {
   st_policy_free(commands);
 }
 
+static void test_auxiliary_slots_count_as_route_capabilities(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  st_policy_t *worker = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t limits[] = {
+      {.id = 60191,
+       .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+       .outcome = SG_VERDICT_DENY,
+       .max_attempts = 1,
+       .first = {.kind = SG_EFFECT_AUX_FD_FILE_SLOT,
+                 .owner_policy = worker,
+                 .path = "/project/private",
+                 .path_length = sizeof("/project/private") - 1u,
+                 .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ}},
+      {0},
+  };
+  shell_dep_limits_t capture = SHELL_DEP_LIMITS_DEFAULT;
+  capture.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<&3", &capture,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60191);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<&3 3<&-", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<private/a 4>private/b", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 3<private/a && { worker_fixture; worker_fixture; }",
+                    &capture, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60191);
+  check_with_limits(gate,
+                    "if probe; then worker_fixture 3<private/a; "
+                    "else worker_fixture 4<private/b; fi",
+                    &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  limits[1] = limits[0];
+  limits[0].first.auxiliary_descriptor = 3;
+  limits[1].id = 60192;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<&3", &capture,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60192);
+  limits[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_auxiliary_file_slot_count_is_route_bounded(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24095,6 +24147,7 @@ int main(void) {
   test_invocation_cwd_in_declared_workspace();
   test_declared_empty_option_values_are_not_fallbacks();
   test_mixed_option_setting_precedence();
+  test_auxiliary_slots_count_as_route_capabilities();
   test_auxiliary_file_slot_count_is_route_bounded();
   test_auxiliary_descriptor_scope_and_mode();
   test_auxiliary_file_tree_handoff();
