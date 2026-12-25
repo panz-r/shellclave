@@ -14198,6 +14198,23 @@ static void test_output_file_matches_declared_operand(void) {
       "if probe; then exec 2>data/a || exit 1; "
       "else exec 2>data/b || exit 1; fi; emit_fixture --output=data/a",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60132);
+  rule.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit_fixture --output=logs/run >>./logs/run 2>&1",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_fixture --output=logs/run >./logs/run 2>&1",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(gate,
+                    "emit_fixture --output=logs/run 2>>logs/run 2>logs/run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>>data/a || exit 1; "
+      "else exec 2>data/a || exit 1; fi; emit_fixture --output=data/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60132);
+  rule.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.required_output_file_modes = 0;
   rule.first.output_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;

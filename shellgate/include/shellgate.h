@@ -689,7 +689,10 @@ typedef enum {
    * request capture_launch_output_files on a retained graph. All retained
    * alternatives must agree to prove equality or inequality. A setup open,
    * an uncertain binding or lexical identity, and a non-file sink cannot
-   * discharge this requirement. This does not claim that bytes are written. */
+   * discharge this requirement. This does not claim that bytes are written. An
+   * optional required_output_file_modes mask also checks the surviving original
+   * TRUNCATE, APPEND or READ_WRITE mode; a replaced open does not satisfy it.
+   */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
   /* Unary REQUIRE. The selected fd 1 or 2 must be supplied by an
    * append-mode pathname redirect on every modeled alternative. The
@@ -1259,6 +1262,8 @@ typedef struct {
     uint16_t path_open_modes;
     /* Subset described by COMMAND_OUTPUT_ROUTES, for that kind only. */
     uint16_t allowed_output_routes;
+    /* COMMAND_OUTPUT_FILE_IS_OPERAND only; zero imposes no mode test. */
+    uint16_t required_output_file_modes;
   };
 } sg_effect_clause_t;
 

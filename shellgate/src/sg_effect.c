@@ -1120,6 +1120,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
     return c->owner_policy && !c->path && !c->path_length &&
            !model->no_file.length &&
+           !(c->required_output_file_modes & ~SHELL_DEP_LAUNCH_WRITE_FILE) &&
            (c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
     return c->owner_policy && !c->path && !c->path_length &&
@@ -4151,6 +4152,14 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                  node->cmd.launch_output_alternatives[fd]);
     path = launch_file_matches_operand(g, docs, &projected,
                                        subjects->document_keys, NULL, NULL);
+    if (path != FACT_NO && c->required_output_file_modes) {
+      fact_truth_t mode =
+          launch_routes_allowed(node->cmd.launch_output_modes[fd],
+                                (uint8_t)c->required_output_file_modes,
+                                SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+      if (mode < path)
+        path = mode;
+    }
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
