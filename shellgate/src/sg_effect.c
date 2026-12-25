@@ -868,8 +868,11 @@ static SHELL_NONNULL(1) bool valid_auxiliary_selector(
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
-         valid_environment_name(c->environment_name,
-                                c->environment_name_length) &&
+         (c->workspace_root_precedence
+              ? valid_env_profile(c->environment_precedence,
+                                  c->environment_precedence_length)
+              : valid_environment_name(c->environment_name,
+                                       c->environment_name_length)) &&
          (!env_workspace_output_kind(c->kind) || c->output_descriptor == 1 ||
           c->output_descriptor == 2) &&
          (c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
@@ -1061,6 +1064,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->workspace_root_precedence &&
+      (!env_workspace_kind(c->kind) || env_workspace_tail_kind(c->kind) ||
+       c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST))
+    return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind))
     return false;
   if (c->operand_model)
@@ -2319,7 +2326,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_repeat = 0;
-    } else if (layered || env_profile_kind(step->rule.first.kind)) {
+    } else if (layered || env_profile_kind(step->rule.first.kind) ||
+               step->rule.first.workspace_root_precedence) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
       const sg_effect_clause_t *clause =
           layered ? &step->rule.second : &step->rule.first;
@@ -6775,6 +6783,48 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
                                       cwd.length);
 }
 
+typedef struct {
+  const sg_effect_clause_t *clause;
+  document_key_view_t path;
+  const document_key_view_t *other;
+  sg_effect_operand_bytes_t cwd;
+} workspace_winner_t;
+
+static SHELL_NONNULL(2) fact_truth_t
+    test_workspace_winner(sg_effect_operand_bytes_t bytes, const void *data) {
+  const workspace_winner_t *test = data;
+  return launch_value_predicate(test->clause, bytes, test->path, test->other,
+                                test->cwd.data, test->cwd.length);
+}
+
+/* Retain each descriptor alternative for this owner only. As with a
+ * single environment name, the independent path and setting choices are
+ * checked as a product, not correlated by their array positions. */
+static SHELL_NONNULL(1, 2, 3, 7, 8, 9) fact_truth_t
+    workspace_winners_test(const env_flow_context_t *ctx,
+                           env_prefix_index_t *index,
+                           const sg_effect_clause_t *clause, uint8_t owner,
+                           document_key_view_t path, uint16_t alternatives,
+                           document_key_context_t *keys, uint32_t *visits,
+                           sg_error_t *error, sg_effect_operand_bytes_t cwd) {
+  effect_file_key_t first_scratch, second_scratch;
+  document_key_view_t other;
+  workspace_winner_t test = {clause, path, NULL, cwd};
+  if (alternatives && alternatives != UINT16_MAX) {
+    test.path = retained_document_key(ctx->graph, (uint8_t)alternatives - 1u,
+                                      keys, &first_scratch);
+    uint8_t second = (uint8_t)(alternatives >> 8);
+    if (second) {
+      other =
+          retained_document_key(ctx->graph, second - 1u, keys, &second_scratch);
+      test.other = &other;
+    }
+  }
+  return effective_env_winners_test(ctx, index, owner, visits, error,
+                                    test_workspace_winner, &test, true,
+                                    FACT_NO);
+}
+
 /* Keep alternative roots separate: two roots can reject different fields
  * of the same suffix. Decode each requested path once, then apply every
  * still-live root to that immutable lexical identity. */
@@ -6961,6 +7011,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
                         : SETTING_LITERAL,
             .bytes = {value, value_length}},
         visits, FACT_UNKNOWN, false);
+  } else if (c->workspace_root_precedence) {
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    compiled_env_profile(step, c->environment_precedence, names);
+    error =
+        index_env_profile(graph, names, step->env_profile_count, index, visits);
   } else {
     bool name_only = need_absence || workspace || cwd_path_list;
     const char *name =
@@ -6975,7 +7030,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
   if (error != SG_OK)
     return error;
   const env_inherited_entry_t *inherited = NULL;
-  bool effective = exact_env_kind(c->kind) && !profile;
+  bool effective =
+      exact_env_kind(c->kind) && !profile && !c->workspace_root_precedence;
   bool presence_only = need_absence && proof_only && !report;
   if (presence_only && flow) {
     error = prepare_env_row(ctx, index, 0, visits);
@@ -7095,7 +7151,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     }
     if (path_disproved)
       need_row = false;
-    if (!has_operand && (profile || need_row)) {
+    if (!has_operand && (profile || need_row ||
+                         (!path_disproved && c->workspace_root_precedence))) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
         return error;
@@ -7124,6 +7181,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
+    } else if (c->workspace_root_precedence) {
+      sg_effect_operand_bytes_t cwd =
+          c->relative_environment_root
+              ? canonical_command_cwd(graph, &node->cmd)
+              : (sg_effect_operand_bytes_t){0};
+      predicate = workspace_winners_test(
+          ctx, index, c, (uint8_t)i, path, path_alternatives,
+          subjects->document_keys, visits, &error, cwd);
+      if (error != SG_OK)
+        return error;
     } else {
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
       shell_flow_env_alternatives_t actual = launch_env_alternatives(

@@ -23942,6 +23942,34 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "JOB_ROOT=/outside:/project-other worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
+  rule.first.environment_precedence_length =
+      sizeof("JOB_ROOT:DEFAULT_ROOT") - 1u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project:/other DEFAULT_ROOT=/outside worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=/outside DEFAULT_ROOT=/project worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "JOB_ROOT= DEFAULT_ROOT=/project worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "JOB_ROOT=$root DEFAULT_ROOT=/project worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate,
+                    "unset -v JOB_ROOT && DEFAULT_ROOT=/other:/project worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v JOB_ROOT && DEFAULT_ROOT=/outside worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "DEFAULT_ROOT=/project worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/outside && JOB_ROOT=/project worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.environment_precedence = "JOB_ROOT:JOB_ROOT";
+  rule.first.environment_precedence_length = sizeof("JOB_ROOT:JOB_ROOT") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
