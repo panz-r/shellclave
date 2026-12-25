@@ -3474,7 +3474,7 @@ enum {
 typedef struct {
   const sg_effect_operand_model_t *model;
   origin_operand_t selected[SHELL_DEP_MAX_NODES];
-  uint64_t suffix_words[SHELL_DEP_MAX_NODES];
+  uint64_t contributing_words[SHELL_DEP_MAX_NODES];
   origin_word_entry_t words[ORIGIN_WORD_SLOTS];
 } source_reference_memo_t;
 
@@ -5929,8 +5929,6 @@ static SHELL_NONNULL(1, 2, 3) void prepare_origin_model(
       (!memo->model || !equal_operand_model(memo->model, model))) {
     memo->model = model;
     memset(memo->selected, 0, graph->node_count * sizeof(*memo->selected));
-    memset(memo->suffix_words, 0,
-           graph->node_count * sizeof(*memo->suffix_words));
   }
 }
 
@@ -6015,10 +6013,10 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   return FACT_UNKNOWN;
 }
 
-/* The ordinary selector already mapped the first logical field to an
- * original token. Following contributing tokens need no second argv
- * framing. A selected multi-field word is unproved even when only some
- * of its fields are in the suffix. */
+/* The selector maps its first logical field to an original token.
+ * The owner-wide mask is independent of the model, starting token, and
+ * protected name. A selected multi-field word is still unproved when
+ * only some of its fields are in the suffix. */
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_tail_proof(const shell_dep_node_t *node, uint32_t first,
                       const sg_effect_clause_t *clause,
@@ -6026,10 +6024,10 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   if (!first)
     return FACT_UNKNOWN;
   size_t owner = (size_t)(node - subjects->graph->nodes);
-  uint64_t *known = &subjects->source_references->suffix_words[owner];
+  uint64_t *known = &subjects->source_references->contributing_words[owner];
   if (!*known) {
     uint64_t mask = 1u;
-    for (uint32_t token = first; token < node->cmd.token_count; ++token) {
+    for (uint32_t token = 1u; token < node->cmd.token_count; ++token) {
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, subjects->arguments, token);
       /* Exact membership certified every unresolved static word during
@@ -6040,7 +6038,7 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     *known = mask;
   }
   fact_truth_t proof = FACT_YES;
-  for (uint64_t pending = *known & ~UINT64_C(1); pending;
+  for (uint64_t pending = *known & (UINT64_MAX << first); pending;
        pending &= pending - 1u) {
     uint32_t token = shell_ctz64(pending);
     fact_truth_t next = origin_word_proof(node, token, clause, subjects, error);
@@ -15024,9 +15022,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   }
   source_reference_memo_t origin_references;
   origin_references.model = NULL;
-  if (plan->source_origins)
+  if (plan->source_origins) {
+    memset(origin_references.contributing_words, 0,
+           graph->node_count * sizeof(*origin_references.contributing_words));
     for (size_t i = 0; i < ORIGIN_WORD_SLOTS; ++i)
       origin_references.words[i].token = 0;
+  }
   command_subject_index_t subjects = {.graph = graph,
                                       .arguments = arguments,
                                       .source_references = &origin_references,

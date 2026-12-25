@@ -23444,6 +23444,57 @@ static void test_helper_protected_origin(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_origin_distinct_suffix_starts(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * * * *");
+  st_policy_t *helper = command_policy("worker_fixture --data * --data *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 60344,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind =
+                     SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .protected_parameter = "TOKEN",
+                 .protected_parameter_length = sizeof("TOKEN") - 1u,
+                 .helper_value_argument = 3,
+                 .operand_model = &model}},
+      {0},
+  };
+  rules[1] = rules[0];
+  rules[1].id = 60345;
+  rules[1].first.helper_value_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "for item in one; do TOKEN=hello; "
+                      "delegate_fixture -- worker_fixture --data "
+                      "\"$TOKEN\" --data literal; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 60345);
+  check_source_fields(gate,
+                      "for item in one; do TOKEN=hello; "
+                      "delegate_fixture -- worker_fixture --data "
+                      "literal --data \"$TOKEN\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 60344);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_scoped_helper_diagnostic_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29192,6 +29243,7 @@ int main(void) {
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
   test_scoped_helper_diagnostic_origin();
+  test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
