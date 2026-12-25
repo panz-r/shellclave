@@ -1858,7 +1858,7 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
   return (protected_parameter_kind(origin) || literal_source_kind(origin)) &&
          (rule->action == SG_EFFECT_REQUIRE ||
           (rule->action == SG_EFFECT_DENY_IF &&
-           protected_parameter_kind(origin) && !helper_origin_kind(origin)));
+           protected_parameter_kind(origin)));
 }
 
 static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
@@ -2378,7 +2378,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
   if (helper_origin_kind(r->first.kind))
-    return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
+    return (r->action == SG_EFFECT_REQUIRE ||
+            (r->action == SG_EFFECT_DENY_IF &&
+             helper_protected_origin_kind(r->first.kind))) &&
+           unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) || marked_data_kind(r->first.kind) ||
@@ -6768,13 +6771,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                          const shell_netstring_view_t *head, sg_error_t *error,
                          size_t tail_length, const shell_dep_node_t *node,
                          command_subject_index_t *subjects,
-                         operand_storage_t *storage, size_t head_index) {
+                         operand_storage_t *storage, size_t head_index,
+                         bool proved_helper_only) {
   if (!head->payload_length)
-    return FACT_NO;
+    return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
   fact_truth_t policy =
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
-    return policy;
+    return proved_helper_only ? FACT_UNKNOWN : policy;
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(
         helper_setting_evidence(clause, head, tail_length));
@@ -6789,7 +6793,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       fact_truth_t located = locate_helper_field(model, head, tail_length,
                                                  position, &field, &position);
       if (located != FACT_YES)
-        return located;
+        return proved_helper_only ? FACT_UNKNOWN : located;
     }
     location.argument = (uint32_t)(head_index + position);
     operand_selection_t selected = {0};
@@ -6927,7 +6931,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
                             operand_storage_t *storage, sg_error_t *error,
-                            command_subject_index_t *subjects) {
+                            command_subject_index_t *subjects,
+                            bool proved_helper_only) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -6974,6 +6979,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         proof = FACT_YES; /* An explicit delimiter with an empty suffix. */
     } else {
       proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
+      if (proved_helper_only && proof != FACT_YES)
+        proof = FACT_UNKNOWN;
     }
     if (proof == FACT_YES &&
         clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
@@ -6986,13 +6993,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                 cursor.used - (size_t)(first.record - argv));
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
-      proof = helper_arguments
-                  ? helper_argument_test(clause, &first, error, tail, node,
-                                         subjects, storage, index)
-              : first.payload_length
-                  ? match_effect_argv(clause->peer_policy, first.record, tail,
-                                      error)
-                  : FACT_NO;
+      proof =
+          helper_arguments ? helper_argument_test(clause, &first, error, tail,
+                                                  node, subjects, storage,
+                                                  index, proved_helper_only)
+          : first.payload_length ? match_effect_argv(clause->peer_policy,
+                                                     first.record, tail, error)
+                                 : FACT_NO;
     }
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
@@ -7020,7 +7027,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       else if (helper_argument_kind(clause->kind)) {
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
-            operand_slot_for_width(model, cursor.fields));
+            operand_slot_for_width(model, cursor.fields), proved_helper_only);
       } else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
@@ -7039,6 +7046,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
+  bool proved_helper_only;
 } argv_property_memo_t;
 
 static SHELL_NONNULL(1,
@@ -7137,8 +7145,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                            const sg_effect_clause_t *clause,
                            const shell_dep_node_t *node, uint32_t owner,
                            operand_storage_t *storage, sg_error_t *error,
-                           command_subject_index_t *subjects) {
-  if (!memo->clause || !same_argv_property(memo->clause, clause)) {
+                           command_subject_index_t *subjects, bool deny_if) {
+  /* A wrong helper or missing marker can fail REQUIRE, but only an
+   * admitted helper and a contributing protected source prove DENY_IF. */
+  bool proved_helper_only =
+      deny_if && helper_protected_origin_kind(clause->kind);
+  if (!memo->clause || memo->proved_helper_only != proved_helper_only ||
+      !same_argv_property(memo->clause, clause)) {
+    memo->proved_helper_only = proved_helper_only;
     memo->clause = clause;
     memset(memo->truth, EFFECT_SUBJECT_UNTESTED, subjects->graph->node_count);
   }
@@ -7152,7 +7166,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER:
     case SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL:
     case SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX:
-      value = framed_argv_requirement(node, clause, storage, error, subjects);
+      value = framed_argv_requirement(node, clause, storage, error, subjects,
+                                      proved_helper_only);
       break;
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_OCTAL_MODE_MASK:
@@ -7170,11 +7185,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       value = source_origin_requirement(node, clause, storage, error, subjects);
       break;
     default:
-      value =
-          helper_argument_kind(clause->kind)
-              ? framed_argv_requirement(node, clause, storage, error, subjects)
-              : data_argument_requirement(node, clause, storage, error,
-                                          subjects);
+      value = helper_argument_kind(clause->kind)
+                  ? framed_argv_requirement(node, clause, storage, error,
+                                            subjects, proved_helper_only)
+                  : data_argument_requirement(node, clause, storage, error,
+                                              subjects);
       break;
     }
     if (*error != SG_OK)
@@ -7565,10 +7580,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                   &error, subjects)
         : launch_property
             ? requirement_test(graph, clause, owner, &error, subjects)
-        : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
-                                                 &storage, &error, subjects)
-        : destination   ? modeled_value_requirement(node, clause, &storage,
-                                                    &error, subjects, NULL)
+        : argv_property
+            ? memoized_argv_property(form_memo, clause, node, owner, &storage,
+                                     &error, subjects,
+                                     step->rule.action == SG_EFFECT_DENY_IF)
+        : destination ? modeled_value_requirement(node, clause, &storage,
+                                                  &error, subjects, NULL)
                       : file_requirement(graph, clause, owner, &storage, &error,
                                          subjects, file_cache);
     if (error != SG_OK)
@@ -9099,9 +9116,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
       return error;
     if (peer == FACT_NO)
       continue;
-    fact_truth_t violation =
-        memoized_argv_property(origin, &step->rule.first, &graph->nodes[owner],
-                               owner, &storage, &error, subjects);
+    fact_truth_t violation = memoized_argv_property(
+        origin, &step->rule.first, &graph->nodes[owner], owner, &storage,
+        &error, subjects, step->rule.action == SG_EFFECT_DENY_IF);
     if (error != SG_OK)
       return error;
     if (peer < violation)
@@ -9692,7 +9709,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
       violation = framed_argv_requirement(node, &step->rule.first, &first,
-                                          &error, subjects);
+                                          &error, subjects, false);
     } else if (relative_binding) {
       violation = relative_binding_violation(graph, &step->rule, (uint8_t)owner,
                                              &first, subjects, &error);

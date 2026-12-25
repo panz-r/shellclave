@@ -1031,6 +1031,11 @@ typedef enum {
    * form to an observed pipe or stderr sink. The observed descriptor
    * belongs to the outer invocation; only the declared helper argument
    * is tested, and emission by the helper is not inferred. */
+  /* DENY_IF is proof-only: without the admitted helper shape, exact
+   * source selection, and witnessed protected origin there is no match.
+   * In contrast, REQUIRE can reject an unproved or excluded helper form.
+   * JOIN_OWNER may select the same wrapper's observed descriptor route;
+   * this neither observes execution of the helper nor proves emission. */
   SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE: the independently admitted helper's two path roles
    * must request different canonical absolute files in the same lexical

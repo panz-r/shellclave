@@ -23846,7 +23846,38 @@ static void test_scoped_helper_diagnostic_origin(void) {
       gate, "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\" 2>other",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   rule.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate, "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\" 2>log",
+      buffer, bytes, SG_EFFECT_MATCH, 60343);
+  check_source_fields(
+      gate, "delegate_fixture -- other_fixture \"$PRIVATE_LABEL\" 2>log",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "delegate_fixture other worker_fixture \"$PRIVATE_LABEL\" 2>log",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "delegate_fixture -- worker_fixture \"$OTHER_LABEL\" 2>log", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t strict_rule = rule;
+  strict_rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &strict_rule, 1) == SG_OK);
+  check_source_fields(
+      gate, "delegate_fixture -- other_fixture \"$PRIVATE_LABEL\" 2>log",
+      buffer, bytes, SG_EFFECT_MATCH, 60343);
+  sg_effect_rule_t both[] = {rule, strict_rule};
+  both[0].id = 60352;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_source_fields(
+      gate, "delegate_fixture -- other_fixture \"$PRIVATE_LABEL\" 2>log",
+      buffer, bytes, SG_EFFECT_MATCH, 60343);
+  rule.join = 0;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 60343);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
