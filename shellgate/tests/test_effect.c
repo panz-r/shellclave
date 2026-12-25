@@ -15053,6 +15053,63 @@ static void test_exact_auxiliary_environment_path(void) {
   st_policy_free(owner);
 }
 
+static void test_auxiliary_environment_protected_roots(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "unset -v *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("worker_fixture");
+  sg_effect_rule_t rule = {
+      .id = 60296,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .environment_name = "PRIVATE",
+                .environment_name_length = sizeof("PRIVATE") - 1u,
+                .relative_environment_root = true,
+                .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PRIVATE=./cred:/project/keys worker_fixture 3<public/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PRIVATE=./cred:/project/keys worker_fixture 3<keys/in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60296);
+  check_with_limits(gate,
+                    "PRIVATE=./cred worker_fixture 3<cred/in 3<&- 4>cred/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIVATE=./cred worker_fixture 3<cred/../public/in",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60296);
+  check_with_limits(gate,
+                    "PRIVATE=./cred worker_fixture 3<cred/in 4<other/../x",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60296);
+  check_with_limits(gate, "unset -v PRIVATE && worker_fixture 3<public/in",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60296);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "PRIVATE:DEFAULT_PRIVATE";
+  rule.first.environment_precedence_length =
+      sizeof("PRIVATE:DEFAULT_PRIVATE") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "unset -v PRIVATE && DEFAULT_PRIVATE=./cred worker_fixture 3<cred/in",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60296);
+  check_with_limits(
+      gate, "PRIVATE='' DEFAULT_PRIVATE=./cred worker_fixture 3<cred/in",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_auxiliary_file_tree_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29480,6 +29537,7 @@ int main(void) {
   test_auxiliary_descriptor_scope_and_mode();
   test_auxiliary_file_tree_handoff();
   test_exact_auxiliary_environment_path();
+  test_auxiliary_environment_protected_roots();
   test_auxiliary_stdio_lexical_separation();
   test_stdout_stderr_separate_lexical_files();
   test_launch_stdin_output_files_distinct();

@@ -123,12 +123,17 @@ static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
 }
 
+static bool env_workspace_auxiliary_list_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
+}
+
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return env_workspace_cwd_kind(kind) ||
          executable_environment_roots_kind(kind) ||
          env_workspace_operand_kind(kind) || env_workspace_output_kind(kind) ||
          env_workspace_input_kind(kind) || env_workspace_tail_kind(kind) ||
-         kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+         env_workspace_auxiliary_list_kind(kind) ||
          kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH;
 }
 
@@ -1099,7 +1104,7 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
                                        c->environment_name_length)) &&
          (!env_workspace_output_kind(c->kind) || c->output_descriptor == 1 ||
           c->output_descriptor == 2) &&
-         (c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+         (!env_workspace_auxiliary_list_kind(c->kind) ||
           valid_auxiliary_selector(c)) &&
          (c->kind != SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH ||
           (c->auxiliary_descriptor && valid_auxiliary_selector(c))) &&
@@ -2920,7 +2925,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_file_kind(step->rule.second.kind) ||
         (step->rule.invalidator &&
          auxiliary_route_binding_kind(step->rule.invalidator->kind)) ||
-        step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
+        env_workspace_auxiliary_list_kind(step->rule.first.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
@@ -8073,6 +8078,9 @@ static SHELL_NONNULL(2) fact_truth_t
                                  retained_document_key(test->graph, file - 1u,
                                                        test->keys, &scratch),
                                  &roots);
+    if (test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST &&
+        one != FACT_UNKNOWN)
+      one = one == FACT_YES ? FACT_NO : FACT_YES;
     if (one == FACT_NO && test->selected[slot] == FACT_UNKNOWN)
       one = FACT_UNKNOWN;
     if (one < member)
@@ -8106,7 +8114,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9) fact_truth_t
   }
   if (any == FACT_NO)
     return FACT_YES;
-  test.no_roots = any == FACT_YES ? FACT_NO : FACT_UNKNOWN;
+  test.no_roots =
+      any == FACT_YES &&
+              clause->kind != SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST
+          ? FACT_NO
+          : FACT_UNKNOWN;
   /* Only the precedence branch passes a null alternatives argument. */
   if (!actual)
     return effective_env_winners_test(ctx, index, owner, visits, error,
@@ -8711,7 +8723,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
               ? canonical_command_cwd(graph, &node->cmd)
               : (sg_effect_operand_bytes_t){0};
       predicate =
-          c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST
+          env_workspace_auxiliary_list_kind(c->kind)
               ? workspace_auxiliary_predicate(ctx, index, &node->cmd, c, NULL,
                                               subjects->document_keys,
                                               (uint8_t)i, visits, &error, cwd)
@@ -8728,7 +8740,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (cwd_path_list || c->relative_environment_root)
         wanted = canonical_command_cwd(graph, &node->cmd);
       predicate =
-          c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST
+          env_workspace_auxiliary_list_kind(c->kind)
               ? workspace_auxiliary_predicate(
                     ctx, index, &node->cmd, c, &actual, subjects->document_keys,
                     (uint8_t)i, visits, &error, wanted)

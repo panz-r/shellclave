@@ -1158,6 +1158,15 @@ typedef enum {
    * this requirement. Retained graphs need launch fd and env capture.
    * This checks a capability, never actual reads or filesystem identity. */
   SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH,
+  /* REQUIRE or DENY_IF: all selected surviving auxiliary pathname
+   * capabilities must be outside a sensitive root list carried by the
+   * effective launch environment. Known absence of selected files passes.
+   * If a capability may survive but no admissible root value is known,
+   * separation is unknown, not proved. A proved selected binding within
+   * a root violates even if another binding is opaque. Original modes,
+   * declared precedence, and invocation-relative roots work as for
+   * AUX_FD_FILES_IN_ENV_PATH_LIST. This does not resolve runtime links. */
+  SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
