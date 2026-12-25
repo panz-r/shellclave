@@ -12793,6 +12793,71 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_keyed_input_open_prior_success(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "verify_path *");
+  add_command_pattern(commands, "update_path *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verify = command_policy("verify_path *");
+  st_policy_t *update = command_policy("update_path *");
+  const sg_effect_operand_model_t verifier = {.shape_policy = verify,
+                                              .command =
+                                                  OPERAND_TEXT("verify_path"),
+                                              .argument = 1};
+  const sg_effect_operand_model_t updater = {.shape_policy = update,
+                                             .command =
+                                                 OPERAND_TEXT("update_path"),
+                                             .argument = 1};
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = update,
+      .operand_model = &updater,
+  };
+  const sg_effect_rule_t rule = {
+      .id = 60117,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = verify,
+                 .operand_model = &verifier},
+      .invalidator = &invalidator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(
+      gate, "verify_path ./private/a && inspect_fixture <private/a <public",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, "verify_path private/b && inspect_fixture <private/a", &limits,
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
+  check_with_limits(gate,
+                    "verify_path private/a && update_path private/b && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a && update_path private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  check_with_limits(gate,
+                    "update_path private/a && verify_path private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(update);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
 static void test_input_open_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19259,6 +19324,7 @@ int main(void) {
   test_scoped_output_open();
   test_scoped_input_open();
   test_input_open_prior_success();
+  test_keyed_input_open_prior_success();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();

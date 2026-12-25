@@ -549,7 +549,7 @@ typedef enum {
    * allowed values after '=' as one to eight nonempty netstrings. A missing
    * or unresolved winner does not prove a mismatch. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
-  /* Unary DENY_IF or RESTRICT_ON_MATCH, or the target of an unkeyed
+  /* Unary DENY_IF or RESTRICT_ON_MATCH, or a target of
    * REQUIRE_PRIOR_SUCCESS. An input-capable pathname open
    * at a reached setup phase, including an open whose binding is later
    * replaced; not a claim that data was read. Optional path and
@@ -757,7 +757,8 @@ typedef enum {
    * owner policy filters the setup owner. Possible in-scope opens with
    * no modeled phase are unproved. Without retained output-open capture
    * the rule contributes UNKNOWN even when no edge can be reported.
-   * For same-path verification, select OUTPUT_OPEN[_NONAPPEND] unscoped,
+   * INPUT_OPEN works with its corresponding input capture. For same-path
+   * verification, select OUTPUT_OPEN[_NONAPPEND] or INPUT_OPEN unscoped,
    * at an exact lexical path, inside a tree, or outside a tree; second
    * is a path-free COMMAND_FILE_OPERAND and join is JOIN_FILE. Each
    * possible open needs earlier raw verifier success for its lexical

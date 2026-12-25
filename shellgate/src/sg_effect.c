@@ -641,7 +641,7 @@ static bool fresh_file_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
 }
 
-static SHELL_NONNULL(1) bool exact_output_scope(
+static SHELL_NONNULL(1) bool exact_open_scope(
     const sg_effect_clause_t *clause) {
   return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
 }
@@ -689,6 +689,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                 (fresh_file_action(r->action) ||
                  (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
                   (output_open_kind(r->first.kind) ||
+                   r->first.kind == SG_EFFECT_INPUT_OPEN ||
                    r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND) &&
                   r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
@@ -735,6 +736,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            equal_operand_bytes(root->command, target->command);
   }
   if (r->first.kind == SG_EFFECT_INPUT_OPEN) {
+    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+        r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+      return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+             valid_clause(&r->second);
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
       return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
              !r->join && valid_clause(&r->second);
@@ -763,7 +768,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
-             (!r->second.path || (exact_output_scope(&r->first) &&
+             (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
       if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
@@ -996,6 +1001,10 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (rule->first.kind == SG_EFFECT_INPUT_OPEN &&
+      rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+      rule->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+    return SG_FLOW_OPEN_KEY_PRIOR;
   if (rule->first.kind == SG_EFFECT_INPUT_OPEN)
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
                ? SG_FLOW_INPUT_OPEN | SG_FLOW_PRIOR
@@ -1203,7 +1212,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
 static SHELL_NONNULL(1) bool cleanup_shares_exact_path(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
-         output_open_kind(rule->first.kind) && exact_output_scope(&rule->first);
+         output_open_kind(rule->first.kind) && exact_open_scope(&rule->first);
 }
 
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
@@ -6602,34 +6611,47 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_route_stream_t *stream, const sg_effect_clause_t *operand) {
   stream->count = 0;
   stream->unproved = UINT16_MAX;
-  index_setup_opens(graph, phases, opens);
-  if (clause->path)
-    prepare_open_scope(opens, clause);
+  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
+  if (!input) {
+    index_setup_opens(graph, phases, opens);
+    if (clause->path)
+      prepare_open_scope(opens, clause);
+  }
   route_keys_init(&stream->keys);
-  bool exact = exact_output_scope(clause);
+  bool exact = exact_open_scope(clause);
   uint8_t fixed_label = 0;
   uint8_t seen[SHELL_DEP_MAX_NODES] = {0}, counts[SHELL_DEP_MAX_NODES] = {0};
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
   sg_error_t error = SG_OK;
-  for (uint16_t j = 0; j < opens->count; ++j) {
-    uint16_t i = opens->edges[j];
+  uint32_t candidates = input ? graph->edge_count : opens->count;
+  for (uint32_t j = 0; j < candidates; ++j) {
+    uint16_t i = input ? (uint16_t)j : opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
-    if (seen[edge->to])
+    effect_fact_t observation;
+    if (input && !project_input_open_phase(graph, i, phases, &observation))
       continue;
-    seen[edge->to] = 1;
+    uint32_t document = input ? edge->from : edge->to;
+    uint32_t owner_id = input ? edge->to : edge->from;
+    if (seen[document])
+      continue;
+    seen[document] = 1;
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
-    fact_truth_t path = setup_open_matches(graph, opens, clause, j, &key);
+    fact_truth_t path =
+        input ? cached_path_test(graph, observation.document, clause, &key)
+              : setup_open_matches(graph, opens, clause, (uint16_t)j, &key);
     if (path == FACT_NO)
       continue;
     fact_truth_t owner = memoized_command_test(
-        subjects, &graph->nodes[edge->from], clause->owner_policy, &error);
+        subjects, &graph->nodes[owner_id], clause->owner_policy, &error);
     if (error != SG_OK)
       return error;
     if (owner == FACT_NO)
       continue;
-    if (opens->phase_truth[j] != FACT_YES || (!exact && path == FACT_UNKNOWN)) {
+    fact_truth_t phase =
+        input ? observation.certainty : (fact_truth_t)opens->phase_truth[j];
+    if (phase != FACT_YES || (!exact && path == FACT_UNKNOWN)) {
       stream->unproved = i;
       return SG_OK;
     }
@@ -6642,7 +6664,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                       (uint16_t)clause->path_length);
       label = fixed_label;
     } else {
-      resolve_file_key(graph, &graph->nodes[edge->to].doc, &key);
+      resolve_file_key(graph, &graph->nodes[document].doc, &key);
       label =
           key.length == FILE_KEY_UNKNOWN
               ? 0
@@ -6655,7 +6677,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     uint16_t slot = stream->count++;
     source_edges[slot] = i;
     source_labels[slot] = label;
-    ++counts[edge->from];
+    ++counts[owner_id];
   }
   uint16_t open_count = stream->count;
   uint8_t invocation[SHELL_DEP_MAX_NODES];
@@ -6742,7 +6764,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   stream->offsets[flow->point_count] = next;
   for (uint16_t j = 0; j < open_count; ++j) {
     uint16_t i = source_edges[j];
-    uint16_t slot = cursor[graph->edges[i].from]++;
+    uint16_t slot = cursor[input ? graph->edges[i].to : graph->edges[i].from]++;
     stream->edges[slot] = i;
     stream->labels[slot] = source_labels[j];
   }
@@ -7178,7 +7200,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         open_route_index_t *memo, flow_schedule_cache_t *schedule,
         uint32_t *visits, sg_effect_result_t *best, int *rank,
         command_subject_index_t *subjects) {
-  if (!graph->output_opens_captured) {
+  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
+  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -7214,7 +7237,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   }
   if (edge != UINT16_MAX)
     consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-             graph->edges[edge].from, UINT32_MAX);
+             input ? graph->edges[edge].to : graph->edges[edge].from,
+             UINT32_MAX);
   return SG_OK;
 }
 
