@@ -2698,6 +2698,10 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
     if (cmd->launch_stdin_file)
       return retained_path_test(g, c, cmd->launch_stdin_file - 1u, keys);
+    if (cmd->launch_stdin_alternatives &&
+        cmd->launch_stdin_alternatives != UINT16_MAX)
+      return retained_path_alternatives(g, c, cmd->launch_stdin_alternatives,
+                                        keys);
     return launch_stdin_allowed(cmd->launch_stdin_routes,
                                 SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
                ? FACT_NO

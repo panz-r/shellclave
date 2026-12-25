@@ -13593,6 +13593,52 @@ static void test_workspace_input_across_alternative_opens(void) {
   st_policy_free(owner);
 }
 
+static void test_read_scope_over_alternative_lexical_targets(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_rule_t rule = {
+      .id = 60155,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                .path = "/project/in",
+                .path_length = sizeof("/project/in") - 1u,
+                .owner_policy = inspect},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <in/b || exit 1; fi; inspect_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <outside || exit 1; fi; inspect_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60155);
+  check_with_limits(gate,
+                    "if probe; then exec <outside/a || exit 1; "
+                    "else exec <outside/b || exit 1; fi; inspect_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60155);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec </dev/null || exit 1; fi; inspect_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60155);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(inspect);
+}
+
 static void test_stdin_launch_file_in_tree(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -21177,6 +21223,7 @@ int main(void) {
   test_input_open_cleanup();
   test_interleaved_open_directions();
   test_workspace_input_across_alternative_opens();
+  test_read_scope_over_alternative_lexical_targets();
   test_stdin_launch_file_in_tree();
   test_stdin_file_matches_declared_operand();
   test_truncation_of_effective_stdin();
