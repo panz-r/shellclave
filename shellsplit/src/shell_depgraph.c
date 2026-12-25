@@ -13698,6 +13698,47 @@ static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
          dep_ulimit_query_words(words, count);
 }
 
+typedef enum {
+  DEP_ULIMIT_WRITABLE_UNKNOWN,
+  DEP_ULIMIT_WRITABLE_INVALID,
+  DEP_ULIMIT_WRITABLE_NUMBER,
+  DEP_ULIMIT_WRITABLE_SOFT,
+  DEP_ULIMIT_WRITABLE_HARD,
+  DEP_ULIMIT_WRITABLE_UNLIMITED,
+} dep_ulimit_setting_kind_t;
+
+/* Classify one option-owned amount after the report alternatives have
+ * been excluded. Use exactly the same ownership and token bytes to
+ * certify an argument failure or compile a possible resource change. */
+static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
+    dep_ulimit_setting(const dep_token_t *const *words, unsigned count,
+                       dep_ulimit_selector_t *selector,
+                       dep_ulimit_amount_t *amount) {
+  if (count > DEP_ULIMIT_SET_WORDS)
+    return DEP_ULIMIT_WRITABLE_UNKNOWN;
+  unsigned next = dep_ulimit_selector(words, count, selector);
+  bool attached = selector->attached.length != 0;
+  if (count != next + (attached ? 0u : 1u))
+    return DEP_ULIMIT_WRITABLE_UNKNOWN;
+  *amount = selector->attached;
+  if (!attached &&
+      !shell_source_visit_static_argument(words[next]->start, words[next]->len,
+                                          dep_ulimit_amount_byte, amount))
+    return DEP_ULIMIT_WRITABLE_UNKNOWN;
+  if (amount->length == 4u) {
+    if (!memcmp(amount->word, "soft", 4u))
+      return DEP_ULIMIT_WRITABLE_SOFT;
+    if (!memcmp(amount->word, "hard", 4u))
+      return DEP_ULIMIT_WRITABLE_HARD;
+  }
+  if (amount->length == sizeof(amount->word) &&
+      !memcmp(amount->word, "unlimited", sizeof(amount->word)))
+    return DEP_ULIMIT_WRITABLE_UNLIMITED;
+  return amount->length && !amount->decimal.invalid
+             ? DEP_ULIMIT_WRITABLE_NUMBER
+             : DEP_ULIMIT_WRITABLE_INVALID;
+}
+
 /* Only exact single-resource forms get a typed transfer. An opaque
  * invocation can partially mutate a resource, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
@@ -13713,14 +13754,15 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return opaque;
   if (dep_ulimit_query_words(words, count))
     return (shell_dep_soft_limit_transfer_t){0};
-  if (count > DEP_ULIMIT_SET_WORDS)
-    return opaque;
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  unsigned next = dep_ulimit_selector(words, count, &selector);
-  bool attached = selector.attached.length != 0;
+  dep_ulimit_amount_t amount;
+  dep_ulimit_setting_kind_t kind =
+      dep_ulimit_setting(words, count, &selector, &amount);
+  if (kind == DEP_ULIMIT_WRITABLE_INVALID)
+    return (shell_dep_soft_limit_transfer_t){0};
   bool soft = selector.modes == DEP_ULIMIT_SOFT;
   bool hard = selector.modes == DEP_ULIMIT_HARD;
-  if (count != next + (attached ? 0u : 1u) || (soft_only && !soft))
+  if (kind == DEP_ULIMIT_WRITABLE_UNKNOWN || (soft_only && !soft))
     return opaque;
   unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
                           ? SHELL_FLOW_SOFT_LIMIT_FSIZE
@@ -13728,26 +13770,18 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   if (resource == DEP_ULIMIT_UNTRACKED)
     return opaque;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
-  dep_ulimit_amount_t amount = selector.attached;
-  if (!attached &&
-      !shell_source_visit_static_argument(words[next]->start, words[next]->len,
-                                          dep_ulimit_amount_byte, &amount))
-    return opaque;
-  bool from_soft = amount.length == 4u && !memcmp(amount.word, "soft", 4u);
-  bool from_hard = amount.length == 4u && !memcmp(amount.word, "hard", 4u);
-  bool unlimited = amount.length == sizeof(amount.word) &&
-                   !memcmp(amount.word, "unlimited", sizeof(amount.word));
-  if (!(from_soft || from_hard || unlimited) && !amount.decimal.numeric)
-    return opaque;
+  bool from_soft = kind == DEP_ULIMIT_WRITABLE_SOFT;
+  bool from_hard = kind == DEP_ULIMIT_WRITABLE_HARD;
+  bool unlimited = kind == DEP_ULIMIT_WRITABLE_UNLIMITED;
   /* Copying the current soft amount leaves it unchanged. For recognized
    * setrlimit resources, -H writes only the hard amount; a successful
    * finite cap proves the old soft amount did not exceed the new hard one.
    * Keep Bash's legacy file-size and descriptor backends conservative. */
-  if ((amount.decimal.numeric && amount.decimal.invalid) || from_soft)
+  if (from_soft)
     return (shell_dep_soft_limit_transfer_t){0};
   if (hard && resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
       resource != SHELL_FLOW_SOFT_LIMIT_NOFILE) {
-    if (!amount.decimal.numeric || amount.decimal.overflow)
+    if (kind != DEP_ULIMIT_WRITABLE_NUMBER || amount.decimal.overflow)
       return (shell_dep_soft_limit_transfer_t){0};
     result.value = amount.decimal.amount + 1u;
     result.caps_soft = true;
