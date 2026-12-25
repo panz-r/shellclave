@@ -7381,6 +7381,42 @@ static SHELL_NONNULL(1, 2) bool window_takes_value(
   return false;
 }
 
+static SHELL_NONNULL(1) void add_window_short_option(
+    uint64_t *bits, sg_effect_operand_bytes_t option) {
+  if (option.length == 2u && option.data[0] == '-' && option.data[1] != '-') {
+    unsigned code = (unsigned char)option.data[1];
+    bits[code / 64u] |= UINT64_C(1) << (code % 64u);
+  }
+}
+
+/* The admitted invocation decides whether the first byte denotes a
+ * short-option cluster. A value-taking member owns the remaining bytes,
+ * so letters in that suffix cannot introduce another option. */
+static SHELL_NONNULL(1, 2) size_t
+    window_short_cluster_value_offset(const uint64_t *values,
+                                      const shell_netstring_view_t *field) {
+  size_t len = field->payload_length;
+  const unsigned char *text = field->payload;
+  if (len < 3u || text[0] != '-' || text[1] == '-')
+    return 0;
+  for (size_t j = 1; j < len; ++j) {
+    unsigned code = text[j];
+    if (values[code / 64u] & (UINT64_C(1) << (code % 64u)))
+      return j + 1u;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 2) void window_short_value_options(
+    const window_option_view_t *extra, uint64_t *bits,
+    sg_effect_operand_bytes_t value, sg_effect_operand_bytes_t alias) {
+  memset(bits, 0, 4u * sizeof *bits);
+  for (size_t i = 0; i < extra->count; ++i)
+    add_window_short_option(bits, extra->options[i]);
+  add_window_short_option(bits, value);
+  add_window_short_option(bits, alias);
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
@@ -7736,31 +7772,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   return (setting_projection_t){evidence, subject};
 }
 
-static SHELL_NONNULL(1) void add_window_short_option(
-    uint64_t *bits, sg_effect_operand_bytes_t option) {
-  if (option.length == 2u && option.data[0] == '-' && option.data[1] != '-') {
-    unsigned code = (unsigned char)option.data[1];
-    bits[code / 64u] |= UINT64_C(1) << (code % 64u);
-  }
-}
-
-/* The admitted invocation decides whether the first byte denotes a
- * short-option cluster. A value-taking member owns the remaining bytes,
- * so letters in that suffix cannot introduce another option. */
-static SHELL_NONNULL(1, 2) bool window_short_cluster_takes_next(
-    const uint64_t *values, const shell_netstring_view_t *field) {
-  size_t len = field->payload_length;
-  const unsigned char *text = field->payload;
-  if (len < 3u || text[0] != '-' || text[1] == '-')
-    return false;
-  for (size_t j = 1; j < len; ++j) {
-    unsigned code = text[j];
-    if (values[code / 64u] & (UINT64_C(1) << (code % 64u)))
-      return j + 1u == len;
-  }
-  return false;
-}
-
 /* Start at one exact framed field. The wrapper and its admitted helper
  * can declare independent option windows over the same logical argv. */
 static SHELL_NONNULL(1, 2, 5) fact_truth_t
@@ -7774,12 +7785,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   window_option_view_t extra;
   window_option_view(model->window_value_options, &extra);
   uint64_t short_values[4] = {0};
-  if (model->window_short_option_clusters) {
-    for (size_t i = 0; i < extra.count; ++i)
-      add_window_short_option(short_values, extra.options[i]);
-    add_window_short_option(short_values, model->setting_option);
-    add_window_short_option(short_values, model->setting_short_alias);
-  }
+  if (model->window_short_option_clusters)
+    window_short_value_options(&extra, short_values, model->setting_option,
+                               model->setting_short_alias);
   bool expect_value = false;
   size_t index = start;
   for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
@@ -7795,7 +7803,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
                                            model->setting_short_alias) ||
                    window_takes_value(&extra, &field) ||
                    (model->window_short_option_clusters &&
-                    window_short_cluster_takes_next(short_values, &field));
+                    window_short_cluster_value_offset(short_values, &field) ==
+                        field.payload_length &&
+                    field.payload_length > 0u);
     if (expect_value)
       continue;
     if (same_operand_word(field.payload, field.payload_length, marker)) {
