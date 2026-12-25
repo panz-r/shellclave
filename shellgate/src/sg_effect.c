@@ -1129,7 +1129,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
     return false;
   if (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
-      !combined_open_budget(r) && r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL)
+      !combined_open_budget(r) &&
+      r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
+      !route_binding_kind(r->first.kind))
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
@@ -1568,7 +1570,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
-       open_budget_action(rule->action)))
+       open_budget_action(rule->action)) ||
+      (route_binding_kind(rule->first.kind) &&
+       rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS))
     return SG_FLOW_OPEN_BUDGET;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)

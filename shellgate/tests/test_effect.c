@@ -14521,6 +14521,7 @@ static void test_live_file_binding_route_budgets(void) {
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("audit_fixture");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "exit 1");
@@ -14583,6 +14584,37 @@ static void test_live_file_binding_route_budgets(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncaptured) ==
         SG_OK);
   CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60152);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then audit_fixture <logs/a; "
+                    "else audit_fixture <logs/b; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <logs/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "audit_fixture <logs/a <logs/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  const char *reused[] = {
+      "if probe; then exec <logs/a || exit 1; "
+      "else exec <logs/b || exit 1; fi; audit_fixture; audit_fixture",
+      "audit_fixture <logs/a; audit_fixture <logs/../b",
+  };
+  for (size_t j = 0; j < sizeof reused / sizeof *reused; ++j)
+    check_with_limits(gate, reused[j], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 60152);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
+  rule.first.output_descriptor = 2;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { audit_fixture 2>>a; audit_fixture 2>>b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  check_with_limits(
+      gate, "cd ./job && { audit_fixture 2>>a; audit_fixture 2>>/project/b; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
