@@ -1,3 +1,4 @@
+#include "shell_depgraph_internal.h"
 #include "shell_flow_program_internal.h"
 #include "shell_source_internal.h"
 
@@ -105,6 +106,39 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
           edge->type == SHELL_EDGE_APPEND) &&
          control_file_owner(from) && to->type == SHELL_NODE_DOC &&
          to->doc.kind == SHELL_DOC_FILE && shell_dep_setup_fd(edge->source_fd);
+}
+
+/* A certified surviving stdin FILE is an invocation dependency, not new
+ * setup. Persistent redirections can supply it without any redirect at
+ * the consuming owner. Accept only the represented complete FILE summary. */
+static SHELL_NONNULL(1, 2, 3, 4) bool control_retained_stdin(
+    const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
+    const shell_dep_node_t *from, const shell_dep_node_t *to) {
+  if (edge->type != SHELL_EDGE_READ || edge->dir != SHELL_DIR_FORWARD ||
+      edge->flags || edge->target_fd != 0 || from->type != SHELL_NODE_DOC ||
+      from->doc.kind != SHELL_DOC_FILE || to->type != SHELL_NODE_CMD ||
+      to->cmd.launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_FILE)
+    return false;
+  unsigned index = edge->from + 1u;
+  uint16_t pair = to->cmd.launch_stdin_alternatives;
+  uint16_t common = to->cmd.launch_stdin_file;
+  if (common == index ||
+      (pair != UINT16_MAX && ((uint8_t)pair == index || (pair >> 8) == index)))
+    return true;
+  /* The binding census keeps a representative per lexical class, while
+   * the graph preserves each original dependency. A different original
+   * open can therefore be a member of the same certified class. */
+  const shell_dep_doc_t *actual = &graph->nodes[index - 1u].doc;
+  if (pair != UINT16_MAX) {
+    for (; pair; pair >>= 8) {
+      const shell_dep_doc_t *represented =
+          &graph->nodes[(uint8_t)pair - 1u].doc;
+      if (shell_dep_launch_file_relation(graph, actual, represented) ==
+          SHELL_DEP_LAUNCH_OUTPUT_SHARED)
+        return true;
+    }
+  }
+  return false;
 }
 
 static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
@@ -498,7 +532,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         from->cmd.status_builtin_return)
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
-        control_file_io(e, from, to))
+        control_file_io(e, from, to) || control_retained_stdin(g, e, from, to))
       continue;
     control_connector_t connector = control_connector(e->type);
     uint8_t from_id = e->from;

@@ -15532,6 +15532,9 @@ static void test_live_file_binding_route_budgets(void) {
   CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60152);
   rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, alternatives, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  shell_flow_graph_t alternative_flow;
+  CHECK(shell_flow_graph_build(&graph, &alternative_flow));
   check_with_limits(gate,
                     "if probe; then audit_fixture <logs/a; "
                     "else audit_fixture <logs/b; fi",

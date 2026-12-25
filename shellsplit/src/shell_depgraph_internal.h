@@ -252,6 +252,14 @@ bool shell_dep_doc_file_identity_from_decoded(
     const char *decoded, size_t length, char *destination, size_t capacity,
     shell_dep_file_identity_t *identity) SHELL_NONNULL(1, 2, 3, 5, 7);
 
+/* Compare FILE documents from this graph using the lexical classes used by
+ * the launch publisher. Different original opens can be in one class;
+ * unresolved aliases never prove equality or inequality. */
+uint8_t shell_dep_launch_file_relation(const shell_dep_graph_t *graph,
+                                       const shell_dep_doc_t *a,
+                                       const shell_dep_doc_t *b)
+    SHELL_NONNULL(1, 2, 3);
+
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 bool shellsplit_test_composed_emission_contract(void);
 bool shellsplit_test_loop_word_cache_cutoff_contract(void);

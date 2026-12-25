@@ -20650,10 +20650,9 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_launch_output_path(
 /* Different opens are never the same occurrence. For a lexical output
  * query, however, two ordinary pathname opens can represent the same
  * target. Require two complete, alias-conservative normalizations. */
-static SHELL_NONNULL(1, 2, 3) uint8_t
-    dep_launch_output_documents(const shell_dep_graph_t *graph,
-                                const shell_dep_doc_t *a,
-                                const shell_dep_doc_t *b) {
+uint8_t shell_dep_launch_file_relation(const shell_dep_graph_t *graph,
+                                       const shell_dep_doc_t *a,
+                                       const shell_dep_doc_t *b) {
   if (a == b)
     return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
   char lhs[4096], rhs[4096];
@@ -20686,13 +20685,13 @@ static SHELL_NONNULL(1) uint16_t
     return file;
   const shell_dep_doc_t *doc = &graph->nodes[file - 1u].doc;
   uint8_t first = (uint8_t)pack, second = (uint8_t)(pack >> 8);
-  if (dep_launch_output_documents(graph, &graph->nodes[first - 1u].doc, doc) ==
-      SHELL_DEP_LAUNCH_OUTPUT_SHARED)
+  if (shell_dep_launch_file_relation(graph, &graph->nodes[first - 1u].doc,
+                                     doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED)
     return pack;
   if (!second)
     return (uint16_t)(pack | (file << 8));
-  return dep_launch_output_documents(graph, &graph->nodes[second - 1u].doc,
-                                     doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED
+  return shell_dep_launch_file_relation(graph, &graph->nodes[second - 1u].doc,
+                                        doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED
              ? pack
              : UINT16_MAX;
 }
@@ -20822,7 +20821,7 @@ static SHELL_NONNULL(1, 2) uint8_t
           ? dep_launch_route_document(graph, edges, count, right)
           : NULL;
   if (lhs && rhs)
-    return dep_launch_output_documents(graph, &lhs->doc, &rhs->doc);
+    return shell_dep_launch_file_relation(graph, &lhs->doc, &rhs->doc);
   if ((!lhs && !left_pipe) || (!rhs && !right_pipe))
     return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
   /* Distinct pipes were handled above. A pipe and a pathname are
