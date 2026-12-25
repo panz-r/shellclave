@@ -12283,6 +12283,83 @@ static void test_output_open_cleanup(void) {
   st_policy_free(commands);
 }
 
+static void test_prior_success_for_declared_batch_invocations(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify_fixture *");
+  add_command_pattern(commands, "verify_fixture * *");
+  add_command_pattern(commands, "publish_fixture *");
+  add_command_pattern(commands, "publish_fixture * *");
+  add_command_pattern(commands, "revise_fixture * *");
+  add_command_pattern(commands, ":");
+  st_policy_t *verify = command_policy("verify_fixture *");
+  add_command_pattern(verify, "verify_fixture * *");
+  st_policy_t *publish = command_policy("publish_fixture *");
+  add_command_pattern(publish, "publish_fixture * *");
+  st_policy_t *revise = command_policy("revise_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t verifier = {
+      .shape_policy = verify,
+      .command = OPERAND_TEXT("verify_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t target = {
+      .shape_policy = publish,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t revision = {
+      .shape_policy = revise,
+      .command = OPERAND_TEXT("revise_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_FILE_TAIL,
+      .owner_policy = revise,
+      .operand_model = &revision,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60194,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = publish,
+                .operand_model = &target},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = verify,
+                 .operand_model = &verifier},
+      .invalidator = &invalidator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_fixture a b && publish_fixture b ./a", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "verify_fixture a && publish_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60194);
+  check(gate, "verify_fixture a && verify_fixture b && publish_fixture a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_fixture a b; publish_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60194);
+  check(gate, "verify_fixture a b && { : >b; publish_fixture b; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_fixture a b && revise_fixture c b && publish_fixture a b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  check(gate,
+        "verify_fixture a b && revise_fixture c b && verify_fixture b && "
+        "publish_fixture a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_fixture a && verify_fixture b && publish_fixture b a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(verify);
+  st_policy_free(publish);
+  st_policy_free(revise);
+}
+
 static void test_scoped_open_verification(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -25198,6 +25275,7 @@ int main(void) {
   test_launch_output_file_in_tree();
   test_builtin_report_launch_output();
   test_output_open_prior_success();
+  test_prior_success_for_declared_batch_invocations();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
   test_exact_open_verification();

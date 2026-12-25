@@ -1179,16 +1179,20 @@ static bool fresh_file_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
 }
 
-/* A batch demand or producer uses the shared sparse observation stream
- * at invocation. Unlike an INPUT_OPEN demand, it follows successful setup. */
-static SHELL_NONNULL(1) bool batch_invocation_freshness(
+/* Both batch relations use sparse invocation observations. Freshness
+ * gives producer attempts and captured output setup a separate stale lane;
+ * prior success considers only policy-declared invalidating effects. */
+static SHELL_NONNULL(1) bool batch_invocation_verification(
     const sg_effect_rule_t *r) {
-  return r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-         (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-          (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
-           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-             !r->first.path) ||
-            launch_input_binding_kind(r->first.kind))));
+  bool fresh = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  if (!fresh && r->action != SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
+    return false;
+  return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+          ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+            !r->first.path) ||
+           launch_input_binding_kind(r->first.kind) ||
+           (!fresh && launch_output_binding_kind(r->first.kind))));
 }
 
 static SHELL_NONNULL(1) bool exact_open_scope(
@@ -1322,29 +1326,32 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
-    bool file = c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-                (fresh_file_action(r->action) ||
-                 (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-                  (output_open_kind(r->first.kind) ||
-                   r->first.kind == SG_EFFECT_INPUT_OPEN ||
-                   r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                   route_binding_kind(r->first.kind)) &&
-                  (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                   route_binding_kind(r->second.kind) ||
-                   ((r->first.kind == SG_EFFECT_INPUT_OPEN ||
-                     output_open_kind(r->first.kind)) &&
-                    r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))));
+    bool file =
+        c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+        (fresh_file_action(r->action) || batch_invocation_verification(r) ||
+         (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+          (output_open_kind(r->first.kind) ||
+           r->first.kind == SG_EFFECT_INPUT_OPEN ||
+           r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+           route_binding_kind(r->first.kind)) &&
+          (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+           route_binding_kind(r->second.kind) ||
+           ((r->first.kind == SG_EFFECT_INPUT_OPEN ||
+             output_open_kind(r->first.kind)) &&
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
                r->second.kind == SG_EFFECT_COMMAND_KEY &&
                c->kind == SG_EFFECT_COMMAND_KEY;
-    bool output = r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-                  launch_output_binding_kind(c->kind) &&
-                  (output_open_kind(r->first.kind) ||
-                   r->first.kind == SG_EFFECT_INPUT_OPEN ||
-                   lexical_route_role(&r->first)) &&
-                  lexical_route_role(&r->second);
+    bool output =
+        r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+        launch_output_binding_kind(c->kind) &&
+        (batch_invocation_verification(r) || output_open_kind(r->first.kind) ||
+         r->first.kind == SG_EFFECT_INPUT_OPEN ||
+         lexical_route_role(&r->first)) &&
+        (lexical_route_role(&r->second) ||
+         r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL);
     bool tail = c->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
                 ((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
                   (r->first.kind == SG_EFFECT_INPUT_OPEN ||
@@ -1352,7 +1359,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                   open_verifier_role(&r->second)) ||
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   r->first.kind == SG_EFFECT_INPUT_OPEN) ||
-                 batch_invocation_freshness(r));
+                 batch_invocation_verification(r));
     if ((!file && !key && !output && !tail) ||
         (!output && (c->path || c->path_length)) || !valid_clause(c))
       return false;
@@ -1438,12 +1445,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       lexical_route_role(&r->first))
     return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
-  if (batch_invocation_freshness(r))
+  if (batch_invocation_verification(r))
     return r->join == SG_EFFECT_JOIN_FILE &&
            ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->second.path) ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            launch_output_binding_kind(r->second.kind)) &&
+            launch_output_binding_kind(r->second.kind) ||
+            (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+             launch_input_binding_kind(r->second.kind))) &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       !combined_open_budget(r) &&
@@ -1851,7 +1860,7 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (batch_invocation_freshness(rule))
+  if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (rule->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
@@ -10348,7 +10357,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         open_route_index_t *memo, flow_schedule_cache_t *schedule,
         uint32_t *visits, sg_effect_result_t *best, int *rank,
         command_subject_index_t *subjects) {
-  bool invocation = batch_invocation_freshness(&step->rule);
+  bool invocation = batch_invocation_verification(&step->rule);
   bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if (!invocation &&
@@ -10372,7 +10381,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
-  if (flow && edge == UINT16_MAX && memo->stream.count && invocation &&
+  if (flow && edge == UINT16_MAX && memo->stream.count && invocation && fresh &&
       !graph->output_opens_captured)
     edge = memo->stream.edges[0];
   if (flow && edge == UINT16_MAX && memo->stream.count) {
