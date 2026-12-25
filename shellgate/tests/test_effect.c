@@ -13987,6 +13987,38 @@ static void test_common_lexical_output_across_alternative_opens(void) {
                     "else exec 2>./logs/run || exit 1; fi; audit_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shell_dep_graph_validate(&graph).valid);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST,
+      .owner_policy = owner,
+      .output_descriptor = 2,
+      .environment_name = "AUDIT_ROOTS",
+      .environment_name_length = sizeof("AUDIT_ROOTS") - 1u,
+      .relative_environment_root = true,
+  };
+  rule.action = SG_EFFECT_REQUIRE;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "AUDIT_ROOTS=/other:./audit audit_fixture 2>>audit/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "AUDIT_ROOTS=/other:./audit audit_fixture 2>>elsewhere/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60142);
+  check_with_limits(
+      gate, "AUDIT_ROOTS=/other:./audit audit_fixture 2>>audit/log 2>audit/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60142);
+  check_with_limits(gate, "AUDIT_ROOTS=$root audit_fixture 2>audit/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60142);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>audit/log || exit 1; "
+                    "else exec 2>other/log || exit 1; fi; "
+                    "AUDIT_ROOTS=./audit:./other audit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60142);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>audit/log || exit 1; "
+                    "else exec 2>>other/log || exit 1; fi; "
+                    "AUDIT_ROOTS=./audit:./other audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

@@ -951,6 +951,10 @@ typedef enum {
    * Select slots and original modes as for AUX_FD_FILES_IN_TREE. Retained
    * graphs need both launch-fd and launch-environment capture. */
   SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST,
+  /* The selected stdout/stderr binding must be a lexical file in the
+   * effective root list and must have been opened in append mode. The
+   * joined mode and path evidence are graded separately. */
+  SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
