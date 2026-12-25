@@ -728,11 +728,11 @@ typedef enum {
    * requirement; outside-scope opens are not compared. */
   SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
   /* Unary REQUIRE or DENY_IF at a certified operand-free Bash export
-   * listing selected by owner_policy. Require that environment_name be
-   * absent from the inherited export state. A temporary prefix is not
-   * itself an inherited export. REQUIRE restricts an unresolved state;
-   * DENY_IF needs proved presence. With JOIN_OWNER, an optional
-   * COMMAND_OUTPUT_FILE_IN_TREE or COMMAND_OUTPUT_ROUTES second clause
+   * listing (export, declare -x, or typeset -x) selected by owner_policy.
+   * Require that environment_name be absent from the inherited export state. A
+   * temporary prefix is not itself an inherited export. REQUIRE restricts an
+   * unresolved state; DENY_IF needs proved presence. With JOIN_OWNER, an
+   * optional COMMAND_OUTPUT_FILE_IN_TREE or COMMAND_OUTPUT_ROUTES second clause
    * on fd 1 and the same owner policy selects the listing's surviving output
    * boundary. A route set does not establish a specific recipient. Replaced
    * setup opens do not qualify. No assertion about emitted bytes,

@@ -13780,6 +13780,14 @@ static SHELL_NONNULL(1) bool dep_declaration_report(
   return true;
 }
 
+/* These two spellings are the same Bash declaration builtin. The
+ * EITHER certificate is reserved for its operand-free export report. */
+static SHELL_NONNULL(1) bool dep_is_export_declaration(
+    const dep_token_t *target) {
+  return dep_token_static_equals(target, "declare") ||
+         dep_token_static_equals(target, "typeset");
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13861,6 +13869,10 @@ static SHELL_NONNULL(1, 2) uint8_t
   if ((dep_token_static_equals(target, "export") ||
        dep_token_static_equals(target, "readonly")) &&
       dep_declaration_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
+  if (dep_is_export_declaration(target) &&
+      dep_builtin_flags_without_operands(tokens, command, "px",
+                                         UINT32_C(1) << ('x' - 'a')))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "pwd")) {
     if (dep_bad_short_options(tokens, command, "LP", false, NULL))
@@ -14902,7 +14914,8 @@ static SHELL_NONNULL(1) uint16_t
           dep_token_static_equals(&target, "cd"))
         return SHELL_DEP_ENV_CWD;
       if (cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
-          dep_token_static_equals(&target, "export"))
+          (dep_token_static_equals(&target, "export") ||
+           dep_is_export_declaration(&target)))
         return SHELL_DEP_ENV_EXPORT_REPORT;
     }
     return SHELL_DEP_ENV_PRESERVE;
@@ -20469,6 +20482,8 @@ static SHELL_NONNULL(1) bool dep_builtin_output_command(
     return false;
   uint32_t target = cmd->effective_command_token;
   dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
+  if (dep_is_export_declaration(&word))
+    return true;
   static const char *const emitters[] = {
       "echo", "printf", "pwd",    "times", "umask", "ulimit", "set",
       "type", "help",   "caller", "dirs",  "hash",  "export", "readonly"};
@@ -47205,6 +47220,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "dirs") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
+      dep_is_export_declaration(&target) ||
       dep_token_static_equals(&target, "readonly")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&

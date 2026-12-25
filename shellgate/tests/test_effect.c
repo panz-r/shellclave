@@ -17656,6 +17656,14 @@ static void test_protected_export_report_name(void) {
   add_command_pattern(commands, "readonly *");
   st_policy_t *listing = command_policy("export -p");
   add_command_pattern(listing, "readonly -p");
+  add_command_pattern(commands, "declare *");
+  add_command_pattern(commands, "typeset * *");
+  add_command_pattern(commands, "builtin declare *");
+  add_command_pattern(listing, "declare -xp");
+  add_command_pattern(listing, "declare -p");
+  add_command_pattern(listing, "declare -x");
+  add_command_pattern(listing, "typeset -px --");
+  add_command_pattern(listing, "builtin declare -xp");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60165,
@@ -17676,6 +17684,16 @@ static void test_protected_export_report_name(void) {
   check_with_limits(gate, "export -p >public", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 60165);
   check_with_limits(gate, "export LEAF=fixture && readonly -p >public", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && declare -xp >public", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && typeset -px -- >public",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && builtin declare -xp >public",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "unset LEAF && declare -x >public", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && declare -p >public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   /* A retained graph can recognize the listing without collecting export
    * state. Missing evidence is not absence of a command or protected name. */
@@ -17711,6 +17729,11 @@ static void test_protected_export_report_name(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "export LEAF=fixture && export -p >public/list",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate,
+                    "export LEAF=fixture && builtin declare -xp >public/list",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && typeset -px -- >private/list",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export LEAF=fixture && export -p >private/list",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
