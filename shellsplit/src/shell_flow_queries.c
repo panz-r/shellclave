@@ -715,6 +715,20 @@ static inline SHELL_NONNULL(1, 3) bool flow_pipeline_add_continuation(
   return any;
 }
 
+static inline SHELL_NONNULL(1, 4) bool flow_pipeline_add_completion_cuts(
+    const shell_flow_point_t *point, uint16_t at, uint8_t return_mask,
+    shell_flow_edge_cuts_t *cuts) {
+  bool any = false;
+  for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+    uint8_t status = shell_flow_returning_edge_status(point, edge);
+    if (!(status & (uint8_t)~return_mask)) {
+      shell_flow_point_insert(&cuts->edge[edge], at);
+      any = true;
+    }
+  }
+  return any;
+}
+
 bool shell_flow_pipeline_phase_continuation_roots(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
@@ -758,13 +772,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_pipeline_select_continuations(
       if (roots)
         any |= flow_pipeline_add_continuation(point, return_mask, roots);
       else
-        for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
-          uint8_t status = shell_flow_returning_edge_status(point, edge);
-          if (!(status & (uint8_t)~return_mask)) {
-            shell_flow_point_insert(&cuts->edge[edge], at);
-            any = true;
-          }
-        }
+        any |= flow_pipeline_add_completion_cuts(point, at, return_mask, cuts);
     }
   }
   return any;
