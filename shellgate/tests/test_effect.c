@@ -5990,6 +5990,14 @@ static void test_pipe_environment_precedence(void) {
   reverse[0].second.environment_precedence = "OUT_ALL:OUT_COLLATE:EXTRA";
   reverse[0].second.environment_precedence_length =
       sizeof("OUT_ALL:OUT_COLLATE:EXTRA") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, reverse, 1) == SG_OK);
+  check(gate,
+        "OUT_ALL='' OUT_COLLATE='' sort_rows | "
+        "OUT_ALL='' OUT_COLLATE='' EXTRA=C join_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 164);
+  reverse[0].second.environment_precedence = "IN_ALL:IN_COLLATE:EXTRA";
+  reverse[0].second.environment_precedence_length =
+      sizeof("IN_ALL:IN_COLLATE:EXTRA") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, reverse, 1) == SG_ERR_INVALID);
   char equivalent[] = "12:1:C,5:POSIX,,4:1:X,,";
   paired.pipe_environment_classes =

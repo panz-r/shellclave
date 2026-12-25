@@ -54,6 +54,7 @@ typedef struct {
     uint16_t env_name_length;
     uint16_t pipeline_repeat;
     uint16_t env_profile_lengths[ENV_PREFIX_WIDTH];
+    uint16_t pipe_profile_lengths[2u * ENV_PREFIX_WIDTH];
   };
 } sg_effect_step_t;
 
@@ -1956,6 +1957,23 @@ static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
           rule->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE);
 }
 
+/* Each role keeps an independent order. Only distinct names consume
+ * inherited-state rows or prefix-census storage. */
+static SHELL_NONNULL(1, 3) size_t
+    distinct_pipe_profile_names(const sg_effect_operand_bytes_t *left,
+                                size_t count_left,
+                                const sg_effect_operand_bytes_t *right,
+                                size_t count_right) {
+  size_t unique = count_left;
+  for (size_t j = 0; j < count_right; ++j) {
+    size_t i = 0;
+    while (i < count_left && !equal_operand_bytes(left[i], right[j]))
+      ++i;
+    unique += i == count_left;
+  }
+  return unique;
+}
+
 static bool pipe_env_equality_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
          action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
@@ -2614,13 +2632,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       return true;
     if (r->second.kind != SG_EFFECT_COMMAND_ENV_PRECEDENCE)
       return false;
-    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-    return split_env_profile(r->first.environment_precedence,
-                             r->first.environment_precedence_length, names) +
-               split_env_profile(r->second.environment_precedence,
-                                 r->second.environment_precedence_length,
-                                 names) <=
-           ENV_PREFIX_WIDTH;
+    sg_effect_operand_bytes_t left[ENV_PREFIX_WIDTH], right[ENV_PREFIX_WIDTH];
+    size_t n = split_env_profile(r->first.environment_precedence,
+                                 r->first.environment_precedence_length, left);
+    size_t m =
+        split_env_profile(r->second.environment_precedence,
+                          r->second.environment_precedence_length, right);
+    return distinct_pipe_profile_names(left, n, right, m) <= ENV_PREFIX_WIDTH;
   }
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
       r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
@@ -3237,12 +3255,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->env_profile_lengths[j] = (uint16_t)names[j].length;
       if (pipe_env_precedence_rule(&step->rule) &&
           step->rule.second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE) {
+        sg_effect_operand_bytes_t names_right[ENV_PREFIX_WIDTH];
         size_t right = split_env_profile(
             step->rule.second.environment_precedence,
-            step->rule.second.environment_precedence_length, names);
+            step->rule.second.environment_precedence_length, names_right);
         step->env_profile_count |= (uint8_t)(right << 4);
         for (size_t j = 0; j < right; ++j)
-          step->env_profile_lengths[n + j] = (uint16_t)names[j].length;
+          step->pipe_profile_lengths[n + j] = (uint16_t)names_right[j].length;
       }
     } else {
       step->env_name_length =
@@ -9512,7 +9531,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     orders[1] = orders[0];
   const char *part = step->rule.second.environment_precedence;
   for (size_t j = 0; j < right; ++j) {
-    size_t length = step->env_profile_lengths[left + j], row = 0;
+    size_t length = step->pipe_profile_lengths[left + j], row = 0;
     sg_effect_operand_bytes_t name = {part, length};
     while (row < total && !equal_operand_bytes(name, names[row]))
       ++row;
