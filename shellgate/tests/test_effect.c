@@ -14679,7 +14679,7 @@ static void test_keyed_input_open_prior_success(void) {
       .owner_policy = update,
       .operand_model = &updater,
   };
-  const sg_effect_rule_t rule = {
+  sg_effect_rule_t rule = {
       .id = 60117,
       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
       .outcome = SG_VERDICT_DENY,
@@ -14715,7 +14715,38 @@ static void test_keyed_input_open_prior_success(void) {
                     "update_path private/a && verify_path private/a && "
                     "inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *verify_binding = command_policy("verify_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, verify_binding, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .owner_policy = verify_binding,
+      .path = "/project/private",
+      .path_length = sizeof("/project/private") - 1u,
+  };
+  rule.first.owner_policy = commands;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  check_with_limits(
+      gate, "verify_fixture <private/a && inspect_fixture <private/a <public",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "verify_fixture <private/a <private/b && inspect_fixture <private/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  check_with_limits(gate,
+                    "verify_fixture <private/a && update_path private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  rule.second.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.second.output_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_fixture >private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(verify_binding);
   st_policy_free(update);
   st_policy_free(verify);
   st_policy_free(commands);

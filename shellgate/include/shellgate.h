@@ -923,6 +923,9 @@ typedef enum {
    * unresolved operand actually names is not inferred. Missing capture,
    * unmodeled setup, or unresolved identity in a multi-path scope stays
    * unproved; unresolved verifier operands do not establish success.
+   * The verifier can instead select a final stdin/output file-in-tree
+   * binding with JOIN_FILE. Its common binding keys its raw success; a
+   * different open later replaced at that verifier does not count.
    * A path-free COMMAND_FILE_OPERAND invalidator can make an earlier
    * verification stale before a later open; see invalidator below.
    * Alternatively both clauses are COMMAND_KEY, with no join. Every

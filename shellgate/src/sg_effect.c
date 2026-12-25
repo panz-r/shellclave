@@ -1029,9 +1029,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
-      if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
-        return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
-               valid_clause(&r->second);
+      if (lexical_route_role(&r->second))
+        return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
              !r->join && valid_clause(&r->second);
     }
@@ -1315,7 +1314,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
     if (rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-        rule->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+        lexical_route_role(&rule->second))
       return SG_FLOW_OPEN_KEY_PRIOR;
     uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
