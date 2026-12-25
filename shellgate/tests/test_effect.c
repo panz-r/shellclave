@@ -18188,6 +18188,25 @@ static void test_distinct_path_targets_on_selected_completions(void) {
   check(gate, source, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60239);
   rules[0].max_attempts = 4;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  rules[0].max_attempts = 2;
+  rules[0].budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  rules[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "! discard_many -- a b && ! discard_many -- c && true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60239);
+  check(gate, "! discard_many -- a b && ! discard_many -- ./b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a b && discard_many -- c && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! discard_many -- a b && ! discard_many -- c && false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+  rules[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "discard_many -- a b && discard_many -- c && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60239);
+  check(gate, "! discard_many -- a b && ! discard_many -- c && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

@@ -1825,7 +1825,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
          r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
-         r->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED);
+         proved_path_budget_action(r->action) ||
+         distinct_target_cap(r->action));
     if ((r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS &&
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
@@ -2516,7 +2517,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
       rule->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
-      (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+      ((rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+        distinct_target_cap(rule->action)) &&
        rule->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) ||
       (pathname_budget_kind(rule->first.kind) &&
        open_budget_action(rule->action)) ||
