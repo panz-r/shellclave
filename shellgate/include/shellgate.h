@@ -743,8 +743,8 @@ typedef enum {
   SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE,
   /* Unary REQUIRE or DENY_IF. Every element of a declared nonempty
    * filename suffix must be inside the launch root named by environment_name.
-   * Select the same direct argv suffix as COMMAND_FILE_TAIL. For retained
-   * graphs, request capture_launch_env. The comparison is lexical; it
+   * Select the same fixed or marker-located suffix as COMMAND_FILE_TAIL. For
+   * retained graphs, request capture_launch_env. The comparison is lexical; it
    * does not resolve traversal or other utility behavior. */
   SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
   /* Unary REQUIRE or DENY_IF. Grade the post-setup routes for fd 1 or
@@ -1069,6 +1069,12 @@ typedef enum {
    * The operand model selects the start of the option window, not the
    * target field. A value-taking option can consume the would-be marker. */
   SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL,
+
+  /* REQUIRE or DENY_IF: every requested pathname in a declared nonempty
+   * tail must equal the selected effective environment pathname. The
+   * optional path_window_marker locates targets after modeled option
+   * values. Each possible winner is graded separately. */
+  SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH,
   /* Like AUX_FD_FILE_COUNT but count distinct canonical lexical paths,
    * not live slots. Aliased slots or separately opened identical paths
    * count once. Unresolved slots/modes can increase the upper bound; no

@@ -89,7 +89,8 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
 
 static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
 }
 
 static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
@@ -278,7 +279,8 @@ static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
 }
 
 static bool lexical_tail_window_kind(sg_effect_kind_t kind) {
-  return scoped_path_tail_kind(kind) || kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  return scoped_path_tail_kind(kind) || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         env_workspace_tail_kind(kind);
 }
 
 static bool marked_data_kind(sg_effect_kind_t kind) {
@@ -1151,7 +1153,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (env_workspace_operand_kind(c->kind) || env_workspace_tail_kind(c->kind))
     return valid_environment_selector(c) &&
            (!env_workspace_operand_kind(c->kind) || !model->no_file.length) &&
-           (!env_workspace_tail_kind(c->kind) || plain_file_model(model));
+           (!env_workspace_tail_kind(c->kind) ||
+            (model->path_window_marker.length
+                 ? valid_tail_marker_option(model, model->path_window_marker)
+                 : plain_file_model(model)));
   if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
     return c->owner_policy && !model->no_file.length &&
            c->allowed_mode_bits <= 07777u &&
@@ -7714,7 +7719,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
                         batch_workspace_root_t *declared, uint8_t count,
-                        bool absent, uint32_t *visits, sg_error_t *error) {
+                        bool absent, uint32_t *visits, sg_error_t *error,
+                        bool exact) {
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
     active += declared[j].validity == FACT_YES;
@@ -7735,7 +7741,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
         continue;
       fact_truth_t contained =
-          path_in_environment_root_list(file, &entry->roots);
+          exact ? launch_path_in_environment_scope(
+                      file, entry->roots.members[0], LAUNCH_PATH_EXACT)
+                : path_in_environment_root_list(file, &entry->roots);
       if (contained < entry->result)
         entry->result = contained;
       active -= contained == FACT_NO;
@@ -7760,10 +7768,12 @@ static SHELL_NONNULL(1) void prepare_batch_workspace_root(
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const shell_flow_env_alternatives_t *roots, path_tail_t *tail,
-    uint32_t *visits, sg_error_t *error, bool relative_enabled, bool lists) {
+    uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause) {
   if (roots->opaque_value)
     return FACT_UNKNOWN;
   batch_workspace_root_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  bool relative_enabled = clause->relative_environment_root;
+  bool lists = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
   sg_effect_operand_bytes_t cwd = relative_enabled
                                       ? canonical_command_cwd(graph, cmd)
                                       : (sg_effect_operand_bytes_t){0};
@@ -7773,8 +7783,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
         &declared[j], (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
         relative_enabled, lists);
   }
-  return scan_workspace_tail(graph, cmd, tail, declared, roots->count,
-                             roots->may_be_absent, visits, error);
+  return scan_workspace_tail(
+      graph, cmd, tail, declared, roots->count, roots->may_be_absent, visits,
+      error, clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH);
 }
 
 enum {
@@ -7834,8 +7845,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
                                  collect_workspace_winner, &options, true,
                                  FACT_YES, &absent) != FACT_YES)
     return FACT_UNKNOWN;
-  return scan_workspace_tail(ctx->graph, cmd, tail, winners.declared,
-                             winners.count, absent, visits, error);
+  return scan_workspace_tail(
+      ctx->graph, cmd, tail, winners.declared, winners.count, absent, visits,
+      error, clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH);
 }
 
 /* A suffix needs its own framing scratch only when this policy selects it.
@@ -7868,11 +7880,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   shell_flow_env_alternatives_t roots = launch_env_alternatives(
       local, index->active_inherited[0], owner, storage);
   return requirement_violation(
-      subject,
-      workspace_tail_predicate(
-          ctx->graph, &node->cmd, &roots, &tail, visits, error,
-          clause->relative_environment_root,
-          clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST));
+      subject, workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
+                                        visits, error, clause));
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.

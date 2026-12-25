@@ -25946,6 +25946,8 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   add_command_pattern(commands, "unset * *");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "exit 1");
+  add_command_pattern(owner, "clean_paths --label * -- * *");
+  add_command_pattern(commands, "clean_paths --label * -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -26063,6 +26065,26 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   check_with_limits(gate,
                     "JOB_ROOT=$unsure DEFAULT_ROOT=a:b clean_paths -- a/x b/y",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
+  model.argument = 1;
+  model.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=a/x DEFAULT_ROOT=b/y clean_paths --label -- "
+                    "-- a/x /project/a/./x",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "JOB_ROOT=a/x DEFAULT_ROOT=b/y clean_paths --label -- -- a/x b/y",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(
+      gate, "JOB_ROOT=a DEFAULT_ROOT=b/y clean_paths --label -- -- a/x a/x",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(
+      gate,
+      "JOB_ROOT=$unsure DEFAULT_ROOT=a/x clean_paths --label -- -- a/x a/x",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
