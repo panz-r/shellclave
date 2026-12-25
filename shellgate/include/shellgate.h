@@ -549,7 +549,8 @@ typedef enum {
    * allowed values after '=' as one to eight nonempty netstrings. A missing
    * or unresolved winner does not prove a mismatch. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
-  /* Unary DENY_IF or RESTRICT_ON_MATCH. An input-capable pathname open
+  /* Unary DENY_IF or RESTRICT_ON_MATCH, or the target of an unkeyed
+   * REQUIRE_PRIOR_SUCCESS. An input-capable pathname open
    * at a reached setup phase, including an open whose binding is later
    * replaced; not a claim that data was read. Optional path and
    * file_path_match select a lexical scope. Retained graphs need

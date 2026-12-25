@@ -734,10 +734,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
-  if (r->first.kind == SG_EFFECT_INPUT_OPEN)
+  if (r->first.kind == SG_EFFECT_INPUT_OPEN) {
+    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
+      return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+             !r->join && valid_clause(&r->second);
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            unary_effect_rule(r);
+  }
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -993,7 +997,9 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->first.kind == SG_EFFECT_INPUT_OPEN)
-    return SG_FLOW_INPUT_OPEN;
+    return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
+               ? SG_FLOW_INPUT_OPEN | SG_FLOW_PRIOR
+               : SG_FLOW_INPUT_OPEN;
   if (output_open_kind(rule->first.kind)) {
     if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         rule->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
@@ -3039,6 +3045,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
                       const shell_dep_edge_t *edge, effect_file_key_t *open_key,
                       command_subject_index_t *subjects, sg_error_t *error);
 
+/* A projected input open can be unreachable, covered, or unmodeled.
+ * Both recognition and precedence use exactly this interpretation. */
+static SHELL_NONNULL(1, 4) bool project_input_open_phase(
+    const shell_dep_graph_t *graph, uint32_t edge,
+    const shell_flow_command_index_t *phases, effect_fact_t *fact) {
+  if (!project(graph, edge, SG_EFFECT_INPUT_OPEN, fact))
+    return false;
+  uint8_t phase =
+      phases ? phases->setup_status[fact->owner] : SHELL_FLOW_SETUP_UNMODELED;
+  if (phase == SHELL_FLOW_SETUP_UNREACHED)
+    return false;
+  fact->certainty = phase == SHELL_FLOW_SETUP_REACHED ? FACT_YES : FACT_UNKNOWN;
+  return true;
+}
+
 /* Use the same reached setup census and lexical document projection
  * as the output side. No invocation or successful-open inference. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
@@ -3062,17 +3083,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   *visits += graph->edge_count;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     effect_fact_t fact;
-    if (!project(graph, i, SG_EFFECT_INPUT_OPEN, &fact))
+    if (!project_input_open_phase(graph, i, phases, &fact) ||
+        (proof_only && fact.certainty != FACT_YES))
       continue;
-    uint8_t phase =
-        phases ? phases->setup_status[fact.owner] : SHELL_FLOW_SETUP_UNMODELED;
-    if (phase == SHELL_FLOW_SETUP_UNREACHED)
-      continue;
-    if (phase != SHELL_FLOW_SETUP_REACHED) {
-      if (proof_only)
-        continue;
-      fact.certainty = FACT_UNKNOWN;
-    }
     sg_error_t error = SG_OK;
     fact_truth_t truth =
         clause_test(graph, clause, &fact, NULL, &error, subjects);
@@ -5336,6 +5349,28 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
   memset(targets->by_owner, 0xff, graph->node_count * sizeof(uint16_t));
   targets->unmodeled = UINT16_MAX;
   targets->any = false;
+  if (clause->kind == SG_EFFECT_INPUT_OPEN) {
+    for (uint32_t i = 0; i < graph->edge_count; ++i) {
+      effect_fact_t fact;
+      if (!project_input_open_phase(graph, i, phases, &fact) ||
+          targets->by_owner[fact.owner] != UINT16_MAX)
+        continue;
+      sg_error_t error = SG_OK;
+      fact_truth_t subject =
+          clause_test(graph, clause, &fact, NULL, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+      if (fact.certainty != FACT_YES) {
+        targets->unmodeled = (uint16_t)i;
+        break;
+      }
+      targets->by_owner[fact.owner] = (uint16_t)i;
+      targets->any = true;
+    }
+    return SG_OK;
+  }
   index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
@@ -5375,10 +5410,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
     setup_open_index_t *opens) {
   const sg_effect_clause_t *target = &step->rule.first;
   const st_policy_t *verifier = step->rule.second.owner_policy;
-  bool open_target = output_open_kind(target->kind);
+  bool input_open = target->kind == SG_EFFECT_INPUT_OPEN;
+  bool open_target = input_open || output_open_kind(target->kind);
   /* Byte routes omit overwritten or closed bindings. Their absence cannot
    * discharge a strict open obligation, even when there is no edge witness. */
-  if (open_target && !g->output_opens_captured) {
+  if (open_target &&
+      !(input_open ? g->input_opens_captured : g->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -5412,7 +5449,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
         return error;
       if (targets.unmodeled != UINT16_MAX) {
         q.edge = targets.unmodeled;
-        q.witness = (uint8_t)g->edges[q.edge].from;
+        q.witness =
+            (uint8_t)(input_open ? g->edges[q.edge].to : g->edges[q.edge].from);
       } else if (targets.any) {
         q.open_edges = targets.by_owner;
       }
