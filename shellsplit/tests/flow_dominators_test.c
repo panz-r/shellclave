@@ -8627,6 +8627,10 @@ static void read_only_registry_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("trap", "( ! trap )", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
+  literal_builtin_route("trap", "( trap '-l' -- >signals )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("trap", "builtin trap -l SIGTERM | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
   literal_builtin_route("enable", "( command -- enable -anps -- >report )",
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("enable", "( ! enable -n )", SHELL_DEP_RETURN_EITHER, 1,
@@ -8681,6 +8685,8 @@ static void read_only_registry_routes(void) {
       "alias x'='true",
       "trap true EXIT",
       "trap - EXIT",
+      "trap -l \"$signal\"",
+      "trap -l -z SIGTERM",
       "trap -p \"$signal\"",
       "command builtin alias -p x=true",
       "builtin trap -- - EXIT",

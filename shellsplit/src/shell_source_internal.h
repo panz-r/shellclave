@@ -9296,7 +9296,10 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
       query->ended = true;
       return true;
     }
-    if (word.first[1] == 'p' && query->kind != SHELL_SOURCE_BUILTIN_COMPOPT) {
+    /* Trap's two report modes differ in content, not whether they can
+     * install an action; the shared proof tracks only the latter. */
+    if ((word.first[1] == 'p' && query->kind != SHELL_SOURCE_BUILTIN_COMPOPT) ||
+        (word.first[1] == 'l' && query->kind == SHELL_SOURCE_BUILTIN_TRAP)) {
       query->print = true;
       return true;
     }
