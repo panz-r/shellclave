@@ -1221,6 +1221,61 @@ static bool valid_decimal_units(sg_effect_operand_bytes_t spec) {
   return status == SHELL_NETSTRING_DONE;
 }
 
+typedef struct {
+  sg_effect_operand_bytes_t marker, value;
+} setting_marker_value_t;
+
+static SHELL_NONNULL(1,
+                     2) bool read_setting_marker(shell_netstring_iter_t *iter,
+                                                 setting_marker_value_t *out) {
+  shell_netstring_view_t marker, value;
+  if (shell_netstring_iter_next(iter, &marker) != SHELL_NETSTRING_OK ||
+      shell_netstring_iter_next(iter, &value) != SHELL_NETSTRING_OK)
+    return false;
+  *out = (setting_marker_value_t){
+      {(const char *)marker.payload, marker.payload_length},
+      {(const char *)value.payload, value.payload_length}};
+  return true;
+}
+
+static SHELL_NONNULL(1) bool valid_setting_marker_values(
+    const sg_effect_clause_t *clause) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t spec = model->setting_marker_values;
+  if (!spec.length)
+    return !spec.data;
+  if (!valid_operand_bytes(spec))
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)spec.data,
+                            spec.length);
+  sg_effect_operand_bytes_t seen[EFFECT_SETTING_SET_LIMIT];
+  size_t count = 0;
+  while (iter.offset < iter.length) {
+    setting_marker_value_t entry;
+    if (count == EFFECT_SETTING_SET_LIMIT ||
+        !read_setting_marker(&iter, &entry) || entry.marker.length < 2u ||
+        entry.marker.data[0] != '-' ||
+        (entry.marker.length == 2u && entry.marker.data[1] == '-') ||
+        memchr(entry.marker.data, '=', entry.marker.length) ||
+        (!entry.value.length && !model->setting_empty_is_value) ||
+        equal_operand_bytes(entry.marker, model->setting_stop_marker) ||
+        !valid_window_value_options(model->window_value_options, entry.marker))
+      return false;
+    sg_effect_operand_model_t marker_layout = *model;
+    sg_effect_clause_t marker_clause = *clause;
+    marker_layout.setting_stop_marker = entry.marker;
+    marker_clause.operand_model = &marker_layout;
+    if (!valid_setting_stop(&marker_clause))
+      return false;
+    for (size_t j = 0; j < count; ++j)
+      if (equal_operand_bytes(seen[j], entry.marker))
+        return false;
+    seen[count++] = entry.marker;
+  }
+  return count != 0;
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
@@ -1271,6 +1326,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
        !valid_decimal_units(model->decimal_units)))
     return false;
+  if ((model->setting_marker_values.data ||
+       model->setting_marker_values.length) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+      ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET) ||
+       !valid_setting_marker_values(c)))
+    return false;
   bool scalar_window =
       c->kind == SG_EFFECT_COMMAND_KEY ||
       c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -1305,8 +1367,19 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY &&
       !helper_last_setting_kind(c->kind))
     return false;
+  bool named_setting_window =
+      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
+      c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
+      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  if (named_setting_window) {
+    sg_effect_operand_bytes_t values = model->window_value_options;
+    if (!valid_window_value_options(values, model->setting_option) ||
+        !valid_window_value_options(values, model->setting_short_alias) ||
+        !valid_window_value_options(values, model->setting_stop_marker))
+      return false;
+  }
   if (model->window_value_options.length &&
-      !(marked_data_kind(c->kind) ||
+      !(named_setting_window || marked_data_kind(c->kind) ||
         (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
          c->argument_marker_length) ||
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -1409,9 +1482,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_operand_bytes_t alias = model->helper_second_path_prefix;
       sg_effect_operand_bytes_t stop = model->helper_data_marker;
       sg_effect_operand_bytes_t values = model->helper_data_value_options;
-      sg_effect_operand_model_t inner = {.setting_option = option,
-                                         .setting_short_alias = alias,
-                                         .setting_stop_marker = stop};
+      sg_effect_operand_model_t inner = {
+          .setting_option = option,
+          .setting_short_alias = alias,
+          .setting_stop_marker = stop,
+          .window_value_options = values,
+          .setting_empty_is_value = model->setting_empty_is_value,
+          .setting_marker_values = model->setting_marker_values,
+      };
       sg_effect_clause_t setting = {.kind = helper_setting_projection_kind(c),
                                     .operand_model = &inner};
       valid_constraint =
@@ -1422,6 +1500,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_window_value_options(values, option) &&
           valid_window_value_options(values, alias) &&
           valid_window_value_options(values, stop) &&
+          (last_decimal || valid_setting_marker_values(&setting)) &&
           (last_decimal ? c->minimum_decimal <= c->maximum_decimal
                         : valid_setting_set_with_empty(
                               (sg_effect_operand_bytes_t){
@@ -2831,7 +2910,7 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->unresolved_prefix.length + m->helper_window_marker.length +
          m->helper_second_path_prefix.length + m->window_value_options.length +
          m->helper_data_marker.length + m->helper_data_value_options.length +
-         m->decimal_units.length;
+         m->decimal_units.length + m->setting_marker_values.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -2855,7 +2934,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->helper_data_marker, b->helper_data_marker) &&
           equal_operand_bytes(a->helper_data_value_options,
                               b->helper_data_value_options) &&
-          equal_operand_bytes(a->decimal_units, b->decimal_units));
+          equal_operand_bytes(a->decimal_units, b->decimal_units) &&
+          equal_operand_bytes(a->setting_marker_values,
+                              b->setting_marker_values));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -3134,6 +3215,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->helper_data_marker, next_text);
     copy_operand_bytes(&model->helper_data_value_options, next_text);
     copy_operand_bytes(&model->decimal_units, next_text);
+    copy_operand_bytes(&model->setting_marker_values, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -6681,6 +6763,18 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   bool skip_value = false;
   window_option_view_t extra;
   window_option_view(clause->operand_model->window_value_options, &extra);
+  setting_marker_value_t marker_values[EFFECT_SETTING_SET_LIMIT];
+  size_t marker_count = 0;
+  if (clause->operand_model->setting_marker_values.length) {
+    sg_effect_operand_bytes_t spec =
+        clause->operand_model->setting_marker_values;
+    shell_netstring_iter_t marker_iter;
+    shell_netstring_iter_init(&marker_iter, (const unsigned char *)spec.data,
+                              spec.length);
+    while (marker_count < EFFECT_SETTING_SET_LIMIT &&
+           read_setting_marker(&marker_iter, &marker_values[marker_count]))
+      ++marker_count;
+  }
   bool expect_value = false;
   bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
@@ -6714,6 +6808,19 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     if (!expect_value && window_takes_value(&extra, &field)) {
       skip_value = true;
       continue;
+    }
+    if (!expect_value) {
+      size_t j = 0;
+      while (j < marker_count &&
+             !same_operand_word(field.payload, field.payload_length,
+                                marker_values[j].marker))
+        ++j;
+      if (j != marker_count) {
+        sg_effect_operand_bytes_t value = marker_values[j].value;
+        last_value = (const unsigned char *)value.data;
+        last_length = value.length;
+        continue;
+      }
     }
     if (separate_value) {
       if (expect_value) {
@@ -7159,6 +7266,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .window_value_options = model->helper_data_value_options,
       .setting_empty_is_value = model->setting_empty_is_value,
       .decimal_units = model->decimal_units,
+      .setting_marker_values = model->setting_marker_values,
   };
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);

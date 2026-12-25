@@ -26554,6 +26554,36 @@ static void test_declared_last_setting_set(void) {
   CHECK(sg_gate_set_effect_rules(gate, comparisons, 2) == SG_OK);
   check_with_limits(gate, "PROFILE=modern transport_fixture peer", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4919);
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  rule.first.setting_value = allowed;
+  rule.first.setting_value_length = sizeof(allowed) - 1u;
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile");
+  model.setting_stop_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  char marker_values[] = "8:--strict,6:strict,8:--legacy,3:old,";
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t){marker_values, sizeof(marker_values) - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  marker_values[0] = '!';
+  check_with_limits(gate, "PROFILE=old transport_fixture peer --strict",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "PROFILE=modern transport_fixture peer --profile=strict --legacy",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate, "transport_fixture peer --legacy --profile=strict",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --label --legacy",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PROFILE=modern transport_fixture peer -- --legacy",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--profile,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -26720,6 +26750,21 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate, "launcher_fixture -- publish_fixture --registry=external",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.second = environment;
+  sg_effect_operand_model_t selector = model;
+  selector.setting_marker_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "10:--internal,8:internal,10:--external,8:external,");
+  rule.first.operand_model = &selector;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launcher_fixture -- inspect_fixture --registry=internal --external",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "launcher_fixture -- inspect_fixture --registry=external --internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture -- --external",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.operand_model = &model;
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   sg_effect_operand_model_t deadline = model;
   deadline.helper_value_prefix =

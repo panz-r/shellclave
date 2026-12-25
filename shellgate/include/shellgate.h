@@ -1466,6 +1466,13 @@ typedef struct {
    * base units. Unknown suffixes or malformed quantities prove no
    * violation; no unit spelling or runtime behavior is built in. */
   sg_effect_operand_bytes_t decimal_units;
+  /* Named-option IN_SET clauses may assign values to up to eight exact
+   * standalone option markers in the same window and last-wins order.
+   * Frame (marker, value) pairs as adjacent netstrings, for example
+   * "12:--no-confirm,3:off,". Markers consumed as another option's
+   * argument or outside the window do not select a value. No flag
+   * semantics are built in. */
+  sg_effect_operand_bytes_t setting_marker_values;
 } sg_effect_operand_model_t;
 
 typedef enum {
