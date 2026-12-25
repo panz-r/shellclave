@@ -702,6 +702,34 @@ static bool valid_effective_env_profile(const char *text, size_t length,
                  : value.length && valid_operand_bytes(value));
 }
 
+/* A delimiter is never simultaneously a setting token in the declared
+ * layout. Distinguish exact markers, attached prefixes, and named options. */
+static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
+  const sg_effect_operand_model_t *model = c->operand_model;
+  sg_effect_operand_bytes_t stop = model->setting_stop_marker;
+  sg_effect_operand_bytes_t option = model->operand_prefix;
+  if (!stop.length)
+    return true;
+  if (equal_operand_bytes(stop, option) ||
+      (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS &&
+       equal_operand_bytes(stop, model->rejecting_marker)))
+    return false;
+  if (!option.length || stop.length <= option.length ||
+      memcmp(stop.data, option.data, option.length))
+    return true;
+  switch (c->kind) {
+  case SG_EFFECT_COMMAND_LAST_SETTING_IS:
+  case SG_EFFECT_COMMAND_LAST_SETTING_IN_SET:
+  case SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET:
+    return false;
+  case SG_EFFECT_COMMAND_LAST_OPTION_IN_SET:
+  case SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE:
+    return stop.data[option.length] != '=';
+  default:
+    return true;
+  }
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
@@ -729,6 +757,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
+  if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
+    return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
@@ -752,20 +782,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_bytes_t fallback = {c->setting_value,
                                           c->setting_value_length};
     return c->owner_policy && !model->from_end && accept.length &&
-           reject.length && !model->unresolved_prefix.length &&
-           !equal_operand_bytes(accept, reject) &&
+           reject.length && !equal_operand_bytes(accept, reject) &&
            valid_operand_bytes(fallback);
   }
   if (c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT) {
     return c->owner_policy && !c->path && !c->path_length && !model->from_end &&
-           model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length;
+           model->operand_prefix.length && !model->no_file.length;
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) {
     sg_effect_operand_bytes_t option = model->setting_option;
     return c->owner_policy && !model->from_end && option.length &&
-           !model->no_file.length && !model->unresolved_prefix.length &&
-           !memchr(option.data, '=', option.length) &&
+           !model->no_file.length && !memchr(option.data, '=', option.length) &&
            c->minimum_decimal <= c->maximum_decimal;
   }
   if (setting_set_kind(c->kind)) {
@@ -783,7 +810,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
             !memchr(model->operand_prefix.data, '=',
                     model->operand_prefix.length)) &&
-           !model->unresolved_prefix.length && valid_setting_set(values);
+           valid_setting_set(values);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS) {
@@ -791,8 +818,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                        c->setting_value_length};
     return c->owner_policy && !model->from_end &&
            model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length && value.length &&
-           valid_operand_bytes(value);
+           value.length && valid_operand_bytes(value);
   }
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
       c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE)
@@ -4779,6 +4805,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool expect_value = false;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
+  sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_evidence_t last = absent_marker ? SETTING_MATCH : SETTING_ABSENT;
@@ -4787,7 +4814,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   for (;;) {
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
-    if (status == SHELL_NETSTRING_DONE)
+    if (status == SHELL_NETSTRING_DONE ||
+        (status == SHELL_NETSTRING_OK && !expect_value && stop.length &&
+         same_operand_word(field.payload, field.payload_length, stop)))
       return expect_value ? SETTING_UNPROVED
              : last_value
                  ? setting_value_evidence(clause, last_value, last_length)

@@ -899,6 +899,11 @@ typedef struct {
     /* Optional exact parser word spelling for WORD_FIELDS, without
      * removing quotes. A mismatch leaves the obligation unproved. */
     sg_effect_operand_bytes_t source_spelling;
+    /* Optional declared-setting delimiter. Stop scanning at this exact
+     * independent field, not when it is consumed as a separate option's
+     * value. Zero preserves full-suffix scanning. The shape policy still
+     * covers the complete final argv and owns the delimiter's meaning. */
+    sg_effect_operand_bytes_t setting_stop_marker;
   };
   uint32_t argument;
   bool from_end;

@@ -13832,6 +13832,29 @@ static void test_mixed_option_setting_precedence(void) {
   check(gate, "PROFILE=modern transport_fixture", SG_EFFECT_NO_MATCH, 0, 0);
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-pp");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile");
+  model.setting_stop_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport_fixture --profile=strict -- --profile=legacy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=modern transport_fixture -- --profile=legacy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture --profile -- --profile=modern",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture --profile --", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
+  sg_effect_rule_t stacked[] = {rule, rule};
+  sg_effect_operand_model_t full_suffix = model;
+  full_suffix.setting_stop_marker = (sg_effect_operand_bytes_t){0};
+  stacked[1].id = 60177;
+  stacked[1].first.operand_model = &full_suffix;
+  CHECK(sg_gate_set_effect_rules(gate, stacked, 2) == SG_OK);
+  check(gate, "transport_fixture --profile=strict -- --profile=legacy",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60177);
+  model.setting_stop_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile=legacy");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
