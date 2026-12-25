@@ -92,7 +92,8 @@ static bool env_workspace_kind(sg_effect_kind_t kind) {
 
 static bool env_path_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES;
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE;
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -899,6 +900,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_effective_env_profile(
                c->environment_precedence, c->environment_precedence_length,
                c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
+  if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE)
+    return c->owner_policy &&
+           valid_environment_name(c->environment_name,
+                                  c->environment_name_length);
   if (env_path_list_kind(c->kind)) {
     const char *name = c->environment_assignment;
     size_t length = c->environment_assignment_length;
@@ -1733,6 +1738,8 @@ _Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
                "compiled environment name length");
 static SHELL_NONNULL(1) uint16_t
     compiled_environment_name_length(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE)
+    return (uint16_t)clause->environment_name_length;
   if (env_literal_kind(clause->kind) || env_path_list_kind(clause->kind)) {
     const char *name = clause->environment_assignment;
     const char *equals =
@@ -5763,10 +5770,12 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
 
 /* Root declarations are already framed and bounded by installation. A
  * path-list entry is checked against the union, with segment boundaries. */
-static SHELL_NONNULL(2, 3) fact_truth_t
+static SHELL_NONNULL(2) fact_truth_t
     env_path_list_test(sg_effect_operand_bytes_t value,
                        const sg_effect_clause_t *clause, const char *root,
                        size_t root_length) {
+  if (!root)
+    return FACT_UNKNOWN;
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t count = 0;
   if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
@@ -6014,6 +6023,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
   bool report = c->kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT;
   bool need_absence = env_absence_kind(c->kind);
   bool workspace = env_workspace_kind(c->kind);
+  bool cwd_path_list = c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE;
   bool has_operand = c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
   operand_storage_t operands;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
@@ -6043,7 +6053,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
             .bytes = {value, value_length}},
         visits, FACT_UNKNOWN, false);
   } else {
-    bool name_only = need_absence || workspace;
+    bool name_only = need_absence || workspace || cwd_path_list;
     const char *name =
         name_only ? c->environment_name : c->environment_assignment;
     size_t name_length = step->env_name_length;
@@ -6201,12 +6211,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
       shell_flow_env_alternatives_t actual = launch_env_alternatives(
           index->latest[0][i], inherited, (uint8_t)i, storage);
+      sg_effect_operand_bytes_t wanted = {value, value_length};
+      if (cwd_path_list) {
+        wanted = command_cwd_bytes(graph, &node->cmd);
+        if (wanted.data &&
+            !valid_path_components(wanted.data, wanted.length, true))
+          wanted = (sg_effect_operand_bytes_t){0};
+      }
       predicate = path_alternatives && path_alternatives != UINT16_MAX
                       ? workspace_binding_alternatives(graph, c, &actual,
                                                        path_alternatives,
                                                        subjects->document_keys)
-                      : launch_environment_predicate(c, &actual, path, value,
-                                                     value_length);
+                      : launch_environment_predicate(
+                            c, &actual, path, wanted.data, wanted.length);
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;

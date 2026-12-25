@@ -832,6 +832,13 @@ typedef enum {
    * a proved violation. Request capture_launch_output_files. This does
    * not establish runtime file identity or any bytes written. */
   SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE,
+  /* Unary REQUIRE or DENY_IF: interpret the exact effective launch value
+   * of environment_name as a colon-separated canonical absolute path list.
+   * Check each entry against the invocation's own canonical lexical CWD.
+   * No empty entries or ambient lookup are inferred. Request capture_launch_env
+   * for inherited values. Unknown CWD or unresolved values do not prove
+   * containment or escape; the policy does not resolve any executable. */
+  SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
