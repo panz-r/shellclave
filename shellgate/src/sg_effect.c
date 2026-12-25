@@ -2913,10 +2913,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
 }
 
 typedef struct {
-  /* Setup candidates retain graph order at the low end. Remaining file
-   * outputs grow from the high end, so no edge ID is stored twice. */
-  uint16_t edges[SHELL_DEP_MAX_EDGES], count, other_count;
-  bool ready;
+  /* Output setup candidates retain graph order at the low end. Input
+   * setups follow when requested; remaining outputs grow from the high
+   * end. Directions cannot share edge IDs even for one read-write open. */
+  uint16_t edges[SHELL_DEP_MAX_EDGES], count, other_count, input_count;
+  bool ready, input_ready;
+  bool input_proved;
   const sg_effect_clause_t *scope;
   uint8_t path_truth[SHELL_DEP_MAX_NODES];
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
@@ -2992,9 +2994,22 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
   memset(index->path_truth, 0, sizeof index->path_truth);
 }
 
-/* Shared by every setup-path consumer. The cached relation belongs to the
- * occurrence (including its CWD), not just the spelling on the edge. */
+/* A document stores one immutable lexical identity even when a read-write
+ * open has edges in both directions. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    cached_open_document(const shell_dep_graph_t *graph,
+                         setup_open_index_t *index,
+                         const sg_effect_clause_t *clause, uint32_t document,
+                         effect_file_key_t *key) {
+  if (!clause->path)
+    return FACT_YES;
+  if (!index->path_truth[document])
+    index->path_truth[document] =
+        1u + cached_path_test(graph, &graph->nodes[document].doc, clause, key);
+  return (fact_truth_t)(index->path_truth[document] - 1u);
+}
+
+static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
     cached_open_scope_key(const shell_dep_graph_t *graph,
                           setup_open_index_t *index,
                           const sg_effect_clause_t *clause, uint16_t slot,
@@ -3002,11 +3017,7 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!clause->path)
     return FACT_YES;
   uint16_t edge = indexed_file_output(index, slot);
-  uint32_t document = graph->edges[edge].to;
-  if (!index->path_truth[document])
-    index->path_truth[document] =
-        1u + cached_path_test(graph, &graph->nodes[document].doc, clause, key);
-  return (fact_truth_t)(index->path_truth[document] - 1u);
+  return cached_open_document(graph, index, clause, graph->edges[edge].to, key);
 }
 
 static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -3061,12 +3072,35 @@ static SHELL_NONNULL(1, 4) bool project_input_open_phase(
   return true;
 }
 
+/* Input roles share one sparse projection, built only if used. Output
+ * entries occupy disjoint edges and keep their original ordering. */
+static SHELL_NONNULL(1, 3) void index_input_opens(
+    const shell_dep_graph_t *graph, const shell_flow_command_index_t *phases,
+    setup_open_index_t *index) {
+  if (index->input_ready)
+    return;
+  index_setup_opens(graph, phases, index);
+  index->input_count = 0;
+  index->input_proved = false;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    effect_fact_t fact;
+    if (!project_input_open_phase(graph, i, phases, &fact))
+      continue;
+    uint16_t slot = index->count + index->input_count++;
+    index->edges[slot] = (uint16_t)i;
+    index->phase_truth[slot] = (uint8_t)fact.certainty;
+    index->input_proved |= fact.certainty == FACT_YES;
+  }
+  index->input_ready = true;
+}
+
 /* Use the same reached setup census and lexical document projection
  * as the output side. No invocation or successful-open inference. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     eval_input_open(const sg_effect_step_t *step,
                     const shell_dep_graph_t *graph,
                     const shell_flow_command_index_t *phases,
+                    setup_open_index_t *opens,
                     command_subject_index_t *subjects, uint32_t *visits,
                     sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
@@ -3082,17 +3116,32 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    effect_fact_t fact;
-    if (!project_input_open_phase(graph, i, phases, &fact) ||
-        (proof_only && fact.certainty != FACT_YES))
+  index_input_opens(graph, phases, opens);
+  if (proof_only && !opens->input_proved)
+    return SG_OK;
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  for (uint16_t j = 0; j < opens->input_count; ++j) {
+    uint16_t slot = opens->count + j;
+    fact_truth_t phase = (fact_truth_t)opens->phase_truth[slot];
+    if (proof_only && phase != FACT_YES)
+      continue;
+    uint16_t i = opens->edges[slot];
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    fact_truth_t truth =
+        cached_open_document(graph, opens, clause, edge->from, NULL);
+    if (phase < truth)
+      truth = phase;
+    if (truth == FACT_NO || (proof_only && truth != FACT_YES))
       continue;
     sg_error_t error = SG_OK;
-    fact_truth_t truth =
-        clause_test(graph, clause, &fact, NULL, &error, subjects);
+    fact_truth_t subject = memoized_command_test(
+        subjects, &graph->nodes[edge->to], clause->owner_policy, &error);
     if (error != SG_OK)
       return error;
-    consider(best, rank, step, truth, i, UINT32_MAX, fact.owner, UINT32_MAX);
+    if (subject < truth)
+      truth = subject;
+    consider(best, rank, step, truth, i, UINT32_MAX, edge->to, UINT32_MAX);
     if (truth == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -8445,7 +8494,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
   setup_open_index_t setup_opens;
-  setup_opens.ready = false;
+  setup_opens.ready = setup_opens.input_ready = false;
   setup_opens.scope = NULL;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
@@ -8610,8 +8659,9 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     }
     if (queries & SG_FLOW_INPUT_OPEN) {
       bool decided = false;
-      error = eval_input_open(step, graph, modeled ? &commands : NULL,
-                              &subjects, &visits, &best, &rank, &decided);
+      error =
+          eval_input_open(step, graph, modeled ? &commands : NULL, &setup_opens,
+                          &subjects, &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)

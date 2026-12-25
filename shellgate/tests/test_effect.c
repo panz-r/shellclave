@@ -12793,6 +12793,50 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_interleaved_open_directions(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "emit_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *emit = command_policy("emit_fixture");
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  enum { RULES = 2048 };
+  sg_effect_rule_t *rules = calloc(RULES, sizeof(*rules));
+  CHECK(rules);
+  for (unsigned j = 0; j < RULES; ++j) {
+    bool output = j % 2u == 0;
+    rules[j] = (sg_effect_rule_t){
+        .id = j + 1u,
+        .action = SG_EFFECT_DENY_IF,
+        .outcome = SG_VERDICT_DENY,
+        .first = {.kind = output ? SG_EFFECT_OUTPUT_OPEN : SG_EFFECT_INPUT_OPEN,
+                  .owner_policy = emit,
+                  .path = "/project/private",
+                  .path_length = sizeof("/project/private") - 1u,
+                  .file_path_match = SG_EFFECT_PATH_IN_TREE},
+    };
+  }
+  /* Reuse one lexical scope without mixing input and output owners.
+   * The last selector is the only one admitting the actual input owner. */
+  rules[RULES - 1u].first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  sg_effect_result_t hit = check_with_limits(
+      gate, "inspect_fixture <>private/item <public >public-output", &limits,
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, RULES);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  check_with_limits(gate, "inspect_fixture <public >private/item", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  free(rules);
+  sg_gate_free(gate);
+  st_policy_free(emit);
+  st_policy_free(commands);
+}
+
 static void test_input_open_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19508,6 +19552,7 @@ int main(void) {
   test_input_open_route_budgets();
   test_fresh_input_open();
   test_input_open_cleanup();
+  test_interleaved_open_directions();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
