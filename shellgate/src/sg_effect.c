@@ -184,7 +184,7 @@ static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
          kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE ||
-         kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE;
+         kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
 }
 
 static bool operand_file_binding_kind(sg_effect_kind_t kind) {
@@ -1219,14 +1219,18 @@ static SHELL_NONNULL(1) bool valid_tail_marker_option(
            !memcmp(marker.data, alias.data, alias.length));
 }
 
+static bool valid_auxiliary_open_modes(unsigned selected) {
+  const unsigned modes = (1u << SHELL_DEP_PATH_OPEN_READ) |
+                         (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                         (1u << SHELL_DEP_PATH_OPEN_APPEND) |
+                         (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
+  return !(selected & ~modes);
+}
+
 static SHELL_NONNULL(1) bool valid_auxiliary_selector(
     const sg_effect_clause_t *clause) {
-  const uint8_t modes = (1u << SHELL_DEP_PATH_OPEN_READ) |
-                        (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
-                        (1u << SHELL_DEP_PATH_OPEN_APPEND) |
-                        (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
   uint8_t fd = clause->auxiliary_descriptor;
-  return !(clause->auxiliary_open_modes & ~modes) &&
+  return valid_auxiliary_open_modes(clause->auxiliary_open_modes) &&
          (!fd || (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
                   fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT));
 }
@@ -1828,9 +1832,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
-  if (c->kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
+  if (c->kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE)
     return c->owner_policy && !c->path && !c->path_length &&
-           !model->no_file.length && c->output_descriptor <= 2u;
+           !model->no_file.length &&
+           c->workspace_descriptor <
+               SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT &&
+           (c->workspace_descriptor < SHELL_DEP_LAUNCH_FD_FIRST
+                ? !c->workspace_auxiliary_open_modes
+                : valid_auxiliary_open_modes(
+                      c->workspace_auxiliary_open_modes));
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
       c->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE)
     return c->owner_policy && !model->no_file.length && !c->path &&
@@ -3548,14 +3558,18 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           SG_CAPTURE_LAUNCH_AUX | (step->rule.first.auxiliary_peer_descriptor
                                        ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                        : SG_CAPTURE_LAUNCH_STDIN);
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
-      plan->launch_captures |= step->rule.first.output_descriptor
-                                   ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
-                                   : SG_CAPTURE_LAUNCH_STDIN;
-    if (step->rule.second.kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
-      plan->launch_captures |= step->rule.second.output_descriptor
-                                   ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
-                                   : SG_CAPTURE_LAUNCH_STDIN;
+    const sg_effect_clause_t *workspace_roles[2] = {&step->rule.first,
+                                                    &step->rule.second};
+    for (unsigned role = 0; role < 2; ++role) {
+      const sg_effect_clause_t *scope = workspace_roles[role];
+      if (scope->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE)
+        continue;
+      unsigned fd = scope->workspace_descriptor;
+      plan->launch_captures |= fd >= SHELL_DEP_LAUNCH_FD_FIRST
+                                   ? SG_CAPTURE_LAUNCH_AUX
+                               : fd ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
+                                    : SG_CAPTURE_LAUNCH_STDIN;
+    }
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
@@ -5634,19 +5648,23 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                               const file_projection_t *projected,
                               document_key_context_t *keys) {
   fact_truth_t path;
-  if (c->kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE) {
-    if (projected->length != FILE_KEY_UNKNOWN && !projected->parent &&
-        valid_path_components(projected->path, projected->length, true)) {
-      sg_effect_clause_t tree = {
-          .kind = c->output_descriptor ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
-                                       : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-          .path = projected->path,
-          .path_length = projected->length,
-          .output_descriptor = c->output_descriptor,
-      };
-      return launch_binding_tree_test(g, cmd, &tree, false, keys);
+  if (c->kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE) {
+    if (projected->length == FILE_KEY_UNKNOWN || projected->parent ||
+        !valid_path_components(projected->path, projected->length, true))
+      return FACT_UNKNOWN;
+    unsigned fd = c->workspace_descriptor;
+    sg_effect_clause_t tree = {.path = projected->path,
+                               .path_length = projected->length};
+    if (fd >= SHELL_DEP_LAUNCH_FD_FIRST) {
+      tree.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+      tree.auxiliary_descriptor = (uint8_t)fd;
+      tree.auxiliary_open_modes = (uint8_t)c->workspace_auxiliary_open_modes;
+    } else {
+      tree.kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
+                     : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+      tree.output_descriptor = (uint16_t)fd;
     }
-    return FACT_UNKNOWN;
+    return launch_binding_tree_test(g, cmd, &tree, false, keys);
   }
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
     uint16_t docs = launch_binding_documents(common_launch_input_document(cmd),

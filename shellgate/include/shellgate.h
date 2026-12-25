@@ -1298,16 +1298,19 @@ typedef enum {
    * capability cannot prove a conflict or separation from another
    * possibly selected slot. Retained graphs need launch-fd capture. */
   SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT,
-  /* REQUIRE or DENY_IF: a surviving stdio pathname must be inside the
-   * canonical lexical workspace supplied by a policy-declared operand.
-   * Select stdin (0), stdout (1) or stderr (2) with output_descriptor.
+  /* REQUIRE or DENY_IF: the selected surviving descriptor pathname
+   * must be inside the lexical workspace supplied by a declared operand.
+   * workspace_descriptor selects fd 0–9; for fd 3–9 an optional
+   * workspace_auxiliary_open_modes mask checks original file-open modes.
    * The original open owns the binding's CWD; the invocation owns the
-   * declared operand's CWD. A known non-file binding is not in the tree.
-   * Retained graphs need the corresponding standard descriptor capture. */
-  /* A source-provenance rule with JOIN_OWNER can use this as a scope.
+   * root operand's CWD. A known non-file binding is not in the tree.
+   * Retained graphs need the selected class of launch descriptor capture.
+   * A source-provenance rule with JOIN_OWNER can use this as a scope.
    * The authored lexical tree argument is independent of the selected
    * protected or code-bearing argv field. The surviving fd must match. */
   SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
+  SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE =
+      SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
   /* REQUIRE or DENY_IF: a selected launch's stdin must be a pathname
    * inside path, or a separately admitted non-inherited route class.
    * allowed_stdin_routes selects DOCUMENT, PIPE, NULL or NO_READ;
@@ -1576,9 +1579,9 @@ typedef struct {
     uint32_t file_predicate_flag;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
-    /* fd 1 or 2 for output predicates; STDIO_FILE_IN_OPERAND_TREE
-     * also accepts 0 for stdin. */
-    uint16_t output_descriptor;
+    uint16_t output_descriptor;    /* fd 1 or 2 for output predicates. */
+    uint16_t workspace_descriptor; /* fd 0–9 for
+                                      DESCRIPTOR_FILE_IN_OPERAND_TREE. */
     /* AUX_FD_* only. Zero selects every open; otherwise use a bit
      * union of 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,TRUNCATE,READ_WRITE}.
      * Unclassified opens cannot prove that they lack a selected mode. */
@@ -1715,6 +1718,8 @@ typedef struct {
      * COMMAND_OUTPUT_FILE_IS_OPERAND zero imposes no mode test;
      * COMMAND_OUTPUT_FILE_MODE_IN_{TREE,ENV_PATH_LIST} require modes. */
     uint16_t required_output_file_modes;
+    /* Optional 1u << SHELL_DEP_PATH_OPEN_* mask for fd 3–9 only. */
+    uint16_t workspace_auxiliary_open_modes;
   };
 } sg_effect_clause_t;
 

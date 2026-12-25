@@ -15372,7 +15372,26 @@ static void test_stdio_within_declared_operand_workspace(void) {
       "if probe; then exec 2>tenant/a || exit 1; "
       "else exec 2>outside || exit 1; fi; job_fixture --workspace=tenant",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60643);
-  rule.first.output_descriptor = 3;
+  rule.first.kind = SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
+  rule.first.workspace_descriptor = 4;
+  rule.first.workspace_auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "job_fixture --workspace=tenant 3<tenant/a 4<&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant 4>tenant/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  check_with_limits(gate, "job_fixture --workspace=tenant 4<tenant-other/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  check_with_limits(
+      gate, "exec 4<tenant/a && cd ./tenant && job_fixture --workspace=.",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "exec 4<outside && cd ./tenant && job_fixture --workspace=.",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  rule.first.workspace_descriptor = 10;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.workspace_descriptor = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
