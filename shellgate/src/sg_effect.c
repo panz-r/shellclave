@@ -194,7 +194,8 @@ static bool destination_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_origin_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER;
+  return kind == SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER ||
+         kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER;
 }
 
 static bool protected_parameter_kind(sg_effect_kind_t kind) {
@@ -1114,6 +1115,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         !valid_tail_marker_option(&inner, model->helper_data_marker))
       return false;
   }
+  if (c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER &&
+      !model->helper_data_marker.length)
+    return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
   if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
@@ -6399,7 +6403,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     select_certified_operand(node, &location, subjects->arguments,
                              storage->data, sizeof storage->data, &selected,
                              (sg_effect_operand_bytes_t){0}, true, 0);
-    if (clause->helper_value_argument)
+    if (clause->helper_value_argument &&
+        clause->kind !=
+            SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER)
       return origin_word_proof(node, selected.source_token, clause, subjects,
                                error);
     return origin_tail_proof(node, selected.source_token, clause, subjects,

@@ -22975,6 +22975,21 @@ static void test_helper_protected_origin(void) {
       "for item in one; do TOKEN=hello; delegate_fixture -- worker_fixture "
       "--label --data --data ordinary \"$TOKEN\"; done",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; delegate_fixture -- worker_fixture "
+      "--label \"$TOKEN\" --data ordinary trailer; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for item in one; do TOKEN=hello; tmp=\"$TOKEN\"; "
+                      "delegate_fixture -- worker_fixture "
+                      "--label --data --data ordinary \"$tmp\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  model.helper_data_value_options = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

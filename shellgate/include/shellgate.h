@@ -1106,6 +1106,11 @@ typedef enum {
    * Select helper_value_argument and optional helper_value_prefix, with
    * optional helper_data_marker. Does not resolve network destinations. */
   SG_EFFECT_COMMAND_HELPER_DESTINATION_IS,
+  /* Unary REQUIRE: prove every field in the independently admitted helper
+   * data suffix is free of a protected parameter. helper_value_argument
+   * starts the mandatory helper_data_marker scan. Option values before
+   * that marker are not part of this sink. */
+  SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER,
 } sg_effect_kind_t;
 
 typedef struct {
