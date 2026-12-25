@@ -24667,6 +24667,20 @@ static void test_helper_declared_last_option(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "guard_fixture -- publish_fixture --registry=internal --registry",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60274);
+  model.helper_data_short_option_clusters = true;
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,2:-L,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- publish_fixture -xrpublic -xr internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -xrinternal -xr public",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60274);
+  check(gate, "guard_fixture -- publish_fixture -xrinternal -xL -rpublic",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -xrinternal -xLr -rpublic",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60274);
+  check(gate, "guard_fixture -- publish_fixture -xrinternal -xr",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60274);
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
   rule.first.minimum_decimal = 1;
   rule.first.maximum_decimal = 60;
@@ -24685,6 +24699,12 @@ static void test_helper_declared_last_option(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "guard_fixture -- publish_fixture --deadline=60 -t",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60274);
+  check(gate, "guard_fixture -- publish_fixture -xt200 -xt 50",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -xt50 -xt61", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60274);
+  check(gate, "guard_fixture -- publish_fixture -xt50 -xt", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60274);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

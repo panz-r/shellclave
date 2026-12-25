@@ -1550,7 +1550,9 @@ typedef struct {
   bool helper_data_stop_at_operand;
   /* Apply the same short-cluster grammar inside helper_data_marker's window.
    * The inner value-taking options come only from helper_data_value_options,
-   * and the inner marker starts with "--". The wrapper opts in separately. */
+   * and the inner marker starts with "--". Named helper settings can also
+   * select their own short alias inside a cluster; the same restrictions
+   * as direct named settings apply. The wrapper opts in separately. */
   bool helper_data_short_option_clusters;
   /* Optional policy-authored unsigned quantity units for decimal operand
    * and last-option range clauses. The latter grade explicit, environment
