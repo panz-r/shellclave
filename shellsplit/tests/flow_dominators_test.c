@@ -8861,11 +8861,22 @@ static void read_only_named_declaration_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("declare", "builtin declare -px NAME || fallback",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("declare", "( declare -F >functions )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("typeset", "builtin typeset '-fF' -- deploy fallback",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("declare", "command -- declare -f worker || fallback",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   expect_declaration_environment_role("declare -x",
                                       SHELL_DEP_ENV_EXPORT_REPORT);
   expect_declaration_environment_role("export -p", SHELL_DEP_ENV_EXPORT_REPORT);
   expect_declaration_environment_role("declare -px NAME",
                                       SHELL_DEP_ENV_PRESERVE);
+  expect_declaration_environment_role("declare -F", SHELL_DEP_ENV_PRESERVE);
+  expect_declaration_environment_role("typeset -f worker",
+                                      SHELL_DEP_ENV_PRESERVE);
+  unproved_builtin_report("declare -fx NAME");
+  unproved_builtin_report("declare -F \"$name\"");
   unproved_builtin_report("declare -x NAME");
   unproved_builtin_report("export -p NAME");
   unproved_builtin_report("declare -p \"$name\"");

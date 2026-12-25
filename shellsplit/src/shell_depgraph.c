@@ -13885,6 +13885,35 @@ static SHELL_NONNULL(1) bool dep_named_declaration_report(
   return names != 0;
 }
 
+/* declare/typeset with only -f/-F report functions without changing
+ * attributes. An attribute flag such as -x would instead permit a
+ * mutation, so do not generalize this to arbitrary declaration options. */
+static SHELL_NONNULL(1) bool dep_function_declaration_report(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool options = true, function = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
+    dep_short_options_t flags = {.allowed = "fF"};
+    if (options &&
+        shell_source_visit_static_argument(word->start, word->len,
+                                           dep_short_option_byte, &flags) &&
+        flags.phase == 2 && !flags.bad) {
+      function = true;
+      continue;
+    }
+    options = false;
+    if (!function || !dep_declaration_query_name(word))
+      return false;
+  }
+  return function;
+}
+
 /* An operand-free unset never changes a binding. The two mutually
  * exclusive namespaces still produce Bash's usage failure with no names. */
 static SHELL_NONNULL(1) uint8_t
@@ -14065,7 +14094,8 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_is_export_declaration(target) &&
-      dep_named_declaration_report(tokens, command))
+      (dep_named_declaration_report(tokens, command) ||
+       dep_function_declaration_report(tokens, command)))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "pwd")) {
     if (dep_bad_short_options(tokens, command, "LP", false, NULL))
