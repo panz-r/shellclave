@@ -1236,7 +1236,9 @@ typedef enum {
    * key by a final binding, distinct from its original pathname opens.
    * For captured opens, a path-free COMMAND_FILE_TAIL cleanup can discharge
    * the corresponding obligation for every known member at the chosen
-   * invocation or raw-success phase. Unknown members do not prove cleanup. */
+   * invocation or raw-success phase. A lexical command creator may also
+   * select that batch cleanup; its own return is not a later cleanup.
+   * Unknown members do not prove cleanup. */
   SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
   /* One COMMAND_FILE_OPERAND clause, no path, second clause, or join.
    * On each modeled route, selected invocations may name at most one

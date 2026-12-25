@@ -1405,6 +1405,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
+  if (creator_cleanup_action(r->action) &&
+      r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+      lexical_route_role(&r->first))
+    return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       !combined_open_budget(r) &&
       r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
@@ -9934,25 +9938,25 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
-    scoped_open_cleanup_witness(
-        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-        cleanup_stop_span_t stop, const shell_flow_point_set_t *reached,
-        const sg_effect_clause_t *clean, cleanup_flow_index_t *exits,
-        flow_schedule_cache_t *schedule, open_route_stream_t *stream,
-        command_subject_index_t *subjects, uint16_t *edge_out) {
-  bool multiple = clean->kind == SG_EFFECT_COMMAND_FILE_TAIL;
-  union {
-    uint8_t single[SHELL_FLOW_MAX_POINTS];
-    uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
-  } stops;
+/* Collect batch witnesses by the existing cleanup phase and path arena.
+ * The stop projector does not promote uncertain argv members. Use the same
+ * reverse traversal for capture observations and command-return observations.
+ */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
+    batch_cleanup_bypass(const shell_dep_graph_t *graph,
+                         const shell_flow_graph_t *flow,
+                         const shell_flow_point_set_t *reached,
+                         cleanup_stop_span_t stop,
+                         const sg_effect_clause_t *clean,
+                         cleanup_flow_index_t *exits,
+                         flow_schedule_cache_t *schedule, route_keys_t *keys,
+                         const uint16_t *offsets, const uint8_t *labels,
+                         command_subject_index_t *subjects, uint16_t *witness,
+                         bool observe_after_stop) {
+  uint64_t labels_by_owner[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   sg_error_t error =
-      multiple
-          ? project_open_tail_keys(graph, flow, stop.points, stop.count, clean,
-                                   &stream->keys, subjects, stops.tail, NULL)
-          : project_open_key_phases(graph, flow, stop.points, stop.count, clean,
-                                    &stream->keys, subjects, stops.single,
-                                    false);
+      project_open_tail_keys(graph, flow, stop.points, stop.count, clean, keys,
+                             subjects, labels_by_owner, NULL);
   if (error != SG_OK)
     return error;
   ensure_flow_schedule(flow, reached, schedule);
@@ -9963,26 +9967,61 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     ensure_cleanup_reverse(flow, exits);
     reverse = &exits->reverse;
   }
-  uint16_t at = SHELL_FLOW_NO_POINT;
-  if (multiple) {
-    uint64_t masks[SHELL_FLOW_MAX_POINTS];
-    for (unsigned base = 1; base <= stream->keys.count; base += 64u) {
-      unsigned lane = (base - 1u) / 64u;
-      memset(masks, 0, flow->point_count * sizeof(*masks));
-      for (uint16_t j = 0; j < stop.count; ++j) {
-        uint16_t point = stop.points[j];
-        masks[point] = stops.tail[lane][flow->points[point].owner];
-      }
-      at = shell_flow_sparse_mask_exit_bypass(
-          flow, &schedule->value, reverse, &exits->exit_points, stream->offsets,
-          stream->labels, masks, (uint8_t)base, stream->keys.count);
-      if (at != SHELL_FLOW_NO_POINT)
-        break;
+  *witness = SHELL_FLOW_NO_POINT;
+  uint64_t masks[SHELL_FLOW_MAX_POINTS];
+  for (unsigned base = 1; base <= keys->count; base += 64u) {
+    unsigned lane = (base - 1u) / 64u;
+    memset(masks, 0, flow->point_count * sizeof(*masks));
+    for (uint16_t j = 0; j < stop.count; ++j) {
+      uint16_t point = stop.points[j];
+      masks[point] = labels_by_owner[lane][flow->points[point].owner];
     }
-  } else
+    *witness = observe_after_stop
+                   ? shell_flow_mask_exit_after_stop(
+                         flow, &schedule->value, reverse, &exits->exit_points,
+                         NULL, labels, masks, (uint8_t)base, keys->count)
+                   : shell_flow_sparse_mask_exit_bypass(
+                         flow, &schedule->value, reverse, &exits->exit_points,
+                         offsets, labels, masks, (uint8_t)base, keys->count);
+    if (*witness != SHELL_FLOW_NO_POINT)
+      break;
+  }
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+    scoped_open_cleanup_witness(
+        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+        cleanup_stop_span_t stop, const shell_flow_point_set_t *reached,
+        const sg_effect_clause_t *clean, cleanup_flow_index_t *exits,
+        flow_schedule_cache_t *schedule, open_route_stream_t *stream,
+        command_subject_index_t *subjects, uint16_t *edge_out) {
+  uint16_t at;
+  if (clean->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+    sg_error_t error = batch_cleanup_bypass(
+        graph, flow, reached, stop, clean, exits, schedule, &stream->keys,
+        stream->offsets, stream->labels, subjects, &at, false);
+    if (error != SG_OK)
+      return error;
+  } else {
+    uint8_t stops[SHELL_FLOW_MAX_POINTS];
+    sg_error_t error =
+        project_open_key_phases(graph, flow, stop.points, stop.count, clean,
+                                &stream->keys, subjects, stops, false);
+    if (error != SG_OK)
+      return error;
+    ensure_flow_schedule(flow, reached, schedule);
+    const shell_flow_reverse_t *reverse = NULL;
+    if (schedule->value.acyclic)
+      ensure_cleanup_exits(flow, exits);
+    else {
+      ensure_cleanup_reverse(flow, exits);
+      reverse = &exits->reverse;
+    }
     at = shell_flow_sparse_label_exit_bypass(
         flow, &schedule->value, reverse, &exits->exit_points, stream->offsets,
-        stream->labels, stops.single, stream->keys.count);
+        stream->labels, stops, stream->keys.count);
+  }
   *edge_out = at == SHELL_FLOW_NO_POINT ? UINT16_MAX : stream->edges[at];
   return SG_OK;
 }
@@ -10655,12 +10694,27 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_ERR_TRUNC;
   *visits += size;
 
+  cleanup_stop_span_t stops =
+      cleanup_stops(commands, step->rule.cleanup_requires_success);
+  if (step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+    if (SHELL_DEP_MAX_NODES > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += SHELL_DEP_MAX_NODES;
+    uint16_t at;
+    error = batch_cleanup_bypass(graph, flow, reached, stops,
+                                 &step->rule.second, index, schedule, &keys,
+                                 NULL, observe, subjects, &at, true);
+    if (error != SG_OK)
+      return error;
+    if (at != SHELL_FLOW_NO_POINT)
+      *owner_out = flow->points[at].owner;
+    return SG_OK;
+  }
+
   memset(stop, 0, size);
   uint16_t sites[SHELL_DEP_MAX_NODES + 1u];
   uint8_t stopped_keys = 0;
   memset(sites, 0, (keys.count + 1u) * sizeof(*sites));
-  cleanup_stop_span_t stops =
-      cleanup_stops(commands, step->rule.cleanup_requires_success);
   for (uint16_t j = 0; j < stops.count; ++j) {
     uint16_t p = stops.points[j];
     uint8_t key =

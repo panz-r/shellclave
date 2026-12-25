@@ -15712,6 +15712,71 @@ static void test_input_open_cleanup(void) {
   st_policy_free(commands);
 }
 
+static void test_batch_cleanup_after_declared_creator_returns(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("create_fixture *");
+  add_command_pattern(commands, "cleanup_fixture *");
+  add_command_pattern(commands, "cleanup_fixture * *");
+  add_command_pattern(commands, ":");
+  st_policy_t *creator = command_policy("create_fixture *");
+  st_policy_t *cleaner = command_policy("cleanup_fixture *");
+  add_command_pattern(cleaner, "cleanup_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t create = {
+      .shape_policy = creator,
+      .command = OPERAND_TEXT("create_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t clean = {
+      .shape_policy = cleaner,
+      .command = OPERAND_TEXT("cleanup_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60188,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = creator,
+                .operand_model = &create},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = cleaner,
+                 .operand_model = &clean},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create_fixture a; create_fixture b; cleanup_fixture b ./a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "create_fixture a; create_fixture b; cleanup_fixture a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60188);
+  check(gate, "create_fixture a && cleanup_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60188);
+  check(gate, "create_fixture a; cleanup_fixture odd/../a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60188);
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create_fixture a && cleanup_fixture a b", SG_EFFECT_NO_MATCH, 0,
+        0);
+  rule.cleanup_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create_fixture a && cleanup_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60188);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create_fixture a && { cleanup_fixture b a || false; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  create = clean;
+  rule.first.owner_policy = cleaner;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cleanup_fixture a", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60188);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(creator);
+  st_policy_free(cleaner);
+}
+
 static void test_batch_cleanup_of_captured_paths(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24879,6 +24944,7 @@ int main(void) {
   test_declared_path_tail_route_budgets();
   test_pathname_budget_uses_each_occurrence_workspace();
   test_combined_pathname_open_budget();
+  test_batch_cleanup_after_declared_creator_returns();
   test_batch_cleanup_of_captured_paths();
   test_fresh_input_open();
   test_fresh_input_opens_from_batch_producer();
