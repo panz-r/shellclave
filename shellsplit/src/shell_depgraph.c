@@ -13521,6 +13521,10 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
     dep_ulimit_selector_t *selector) {
   unsigned i = 0;
   while (i < count && selector->resource == SHELL_FLOW_SOFT_LIMIT_COUNT) {
+    /* With no explicit resource, -- ends the mode scan and leaves
+     * the remaining operand to Bash's default file-size resource. */
+    if (dep_token_static_equals(words[i], "--"))
+      return i + 1u;
     dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
     if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
                                             dep_ulimit_selector_byte, &word) ||
@@ -13590,10 +13594,11 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return (shell_dep_soft_limit_transfer_t){0};
   bool soft = selector.modes == DEP_ULIMIT_SOFT;
   bool hard = selector.modes == DEP_ULIMIT_HARD;
-  if (selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT || count != next + 1u ||
-      (soft_only && !soft))
+  if (count != next + 1u || (soft_only && !soft))
     return opaque;
-  unsigned resource = selector.resource;
+  unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
+                          ? SHELL_FLOW_SOFT_LIMIT_FSIZE
+                          : selector.resource;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
   dep_ulimit_numeric_t amount = {0};
   const dep_token_t *value = words[next];

@@ -9454,6 +9454,7 @@ static void check_inherited_size_limit(sg_effect_kind_t kind, uint32_t bound,
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit *");
   add_command_pattern(commands, "ulimit * *");
   add_command_pattern(commands, "command ulimit * * *");
   add_command_pattern(commands, "worker");
@@ -9501,6 +9502,20 @@ static void check_inherited_size_limit(sg_effect_kind_t kind, uint32_t bound,
       flag, bound, flag, bound + 1u);
   CHECK(length > 0 && (size_t)length < sizeof script);
   check(gate, script, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, id);
+  if (kind == SG_EFFECT_COMMAND_FSIZE_SOFT_LIMIT) {
+    check(gate, "ulimit 4 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+    check(gate, "ulimit -S 4 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+    check(gate, "ulimit -- 4 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+    check(gate, "( ulimit -S -- 4 && worker )", SG_EFFECT_NO_MATCH, 0, 0);
+    check(gate, "ulimit -S -f 4 && { ulimit -S --; worker; }",
+          SG_EFFECT_NO_MATCH, 0, 0);
+    check(gate, "ulimit 1000000 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+          id);
+    check(gate, "ulimit -S -f 4 && { ulimit -- 1000000 || worker; }",
+          SG_EFFECT_NO_MATCH, 0, 0);
+    check(gate, "ulimit -S -f 4 && { ulimit 4 -t 7; worker; }",
+          SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, id);
+  }
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
