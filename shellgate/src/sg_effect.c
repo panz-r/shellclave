@@ -11184,7 +11184,7 @@ typedef struct {
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test;
   uint8_t outcomes;
-  bool comparison;
+  bool index_ready;
 } prior_file_test_memo_t;
 
 /* A lexical test is a fact on a modeled outcome edge. Cutting the point
@@ -11202,13 +11202,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
       same_required_path(memo->path, path) &&
       (!comparison || same_required_path(memo->test, test)))
     return;
-  if (!memo->test || memo->comparison != comparison) {
-    if (comparison)
-      shell_flow_file_test_comparison_index_build(
-          graph, flow, reached, &memo->index, &memo->operands);
-    else
-      shell_flow_file_test_index_build(graph, flow, reached, &memo->index);
-    memo->comparison = comparison;
+  if (!memo->index_ready) {
+    shell_flow_file_metadata_index_build(graph, flow, reached, &memo->index,
+                                         &memo->operands);
+    memo->index_ready = true;
   }
   shell_flow_edge_cuts_t cuts = {0};
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -11216,6 +11213,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
     if (at == SHELL_FLOW_NO_POINT)
       continue;
     const shell_dep_edge_t *edge = &graph->edges[memo->index.edge[owner]];
+    if (edge->type !=
+        (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST))
+      continue;
     uint32_t left = edge->to;
     effect_file_key_t scratch;
     if (comparison) {

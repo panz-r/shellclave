@@ -31707,6 +31707,25 @@ static void test_file_observation_before_path_list(void) {
         60704);
   check(gate, "fixture_batch artifact artifact", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60704);
+  sg_effect_rule_t mixed[2] = {rule, rule};
+  mixed[1].id = 60708;
+  mixed[1].first.path = "/project/other";
+  mixed[1].first.path_length = sizeof("/project/other") - 1u;
+  mixed[1].second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_COMPARISON_RESULT,
+      .file_predicate_flag = SHELL_FILE_COMPARE_NEWER,
+      .path = "/project/baseline",
+      .path_length = sizeof("/project/baseline") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, mixed, 2) == SG_OK);
+  check(gate,
+        "[[ -f artifact ]] && [[ other -nt baseline ]] && "
+        "fixture_batch artifact other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ -f artifact ]] && [[ baseline -nt other ]] && "
+        "fixture_batch artifact other",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60708);
   rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.file_path_match = SG_EFFECT_PATH_EXACT;
