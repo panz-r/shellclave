@@ -339,6 +339,24 @@ void shell_flow_file_predicate_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Index both passive unary [[ ]] and bounded standalone test/[ unary
+ * file observations. The latter use reached INVOKE points whose outgoing
+ * ports are raw returns. All rows reference retained FILE_TEST edges.
+ * The arguments and complexity are as for the passive-only index. */
+void shell_flow_file_test_index_build(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *flow,
+                                      const shell_flow_point_set_t *reached,
+                                      shell_flow_file_predicate_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
+/* Interpret a valid outgoing edge of a point in the combined unary index.
+ * The original file test's truth is before any argv or shell negation.
+ * Setup failure is not an edge of the indexed body or invocation. */
+uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
+                                         const shell_flow_graph_t *flow,
+                                         uint16_t at, uint8_t edge)
+    SHELL_NONNULL(1, 2);
+
 /* Original FILE document owners indexed by [side][comparison node].
  * Side zero is left, one is right. NO_OWNER means no literal operand. */
 typedef struct {

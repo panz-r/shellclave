@@ -8469,45 +8469,63 @@ static void indexed_file_predicate_paths_and_polarity(void) {
 }
 
 static void predicate_success_edge_cuts(void) {
-  static const char *const scripts[] = {
-      "[[ -f artifact ]] <input && deploy", "[[ ! -f artifact ]] || deploy",
-      "! [[ -e artifact ]] || deploy",      "[[ -e artifact ]] || deploy",
-      "[[ -e artifact ]]; deploy",
+  static const struct {
+    const char *source;
+    bool bypass, builtin;
+  } scripts[] = {
+      {"[[ -f artifact ]] <input && deploy", false, false},
+      {"[[ ! -f artifact ]] || deploy", false, false},
+      {"! [[ -e artifact ]] || deploy", false, false},
+      {"[[ -e artifact ]] || deploy", true, false},
+      {"[[ -e artifact ]]; deploy", true, false},
+      {"test -f artifact <input && deploy", false, true},
+      {"test ! -f artifact || deploy", false, true},
+      {"! test -f artifact && deploy", true, true},
+      {"! builtin [ ! -f artifact ] && deploy", false, true},
+      {"command -- test -e artifact; deploy", true, true},
+      {"test -e artifact <input || deploy", true, true},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
-    CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
-                                          "/project", NULL,
-                                          &dep) == SHELL_DEP_OK);
+    CHECK(shellsplit_test_dep_graph_parse(scripts[i].source,
+                                          strlen(scripts[i].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
     shell_flow_graph_t flow;
     CHECK(shell_flow_graph_build(&dep, &flow));
     shell_flow_point_set_t reached, roots = {0};
     shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
     shell_flow_file_predicate_index_t predicate;
-    shell_flow_file_predicate_index_build(&dep, &flow, &reached, &predicate);
+    shell_flow_file_test_index_build(&dep, &flow, &reached, &predicate);
     shell_flow_edge_cuts_t cuts = {0};
     uint16_t test = SHELL_FLOW_NO_POINT, launch = SHELL_FLOW_NO_POINT;
     for (uint16_t at = 0; at < flow.point_count; ++at) {
       const shell_flow_point_t *point = &flow.points[at];
       if (!shell_flow_point_contains(&reached, at))
         continue;
-      if (point->kind == SHELL_FLOW_INVOKE)
-        launch = at;
-      if (point->kind != SHELL_FLOW_PREDICATE ||
+      if (point->kind == SHELL_FLOW_INVOKE &&
           predicate.point[point->owner] != at)
+        launch = at;
+      if (point->kind != SHELL_FLOW_PREDICATE &&
+          point->kind != SHELL_FLOW_INVOKE)
         continue;
+      if (predicate.point[point->owner] != at)
+        continue;
+      CHECK((point->kind == SHELL_FLOW_INVOKE) == scripts[i].builtin);
+      CHECK(dep.edges[predicate.edge[point->owner]].type ==
+            SHELL_EDGE_FILE_TEST);
       test = at;
       for (uint8_t e = 0; e < point->successor_count; ++e)
-        if (shell_flow_file_predicate_edge_status(
-                &dep.nodes[point->owner].cmd, point, e) == SHELL_STATUS_SUCCESS)
+        if (shell_flow_file_test_edge_status(&dep.nodes[point->owner].cmd,
+                                             &flow, at,
+                                             e) == SHELL_STATUS_SUCCESS)
           shell_flow_point_insert(&cuts.edge[e], at);
     }
     CHECK(test != SHELL_FLOW_NO_POINT && launch != SHELL_FLOW_NO_POINT);
     shell_flow_point_set_t unproved;
     shell_flow_forward_edge_cut_index(&flow, &roots, &cuts, &unproved);
     CHECK(shell_flow_point_contains(&unproved, test));
-    CHECK(shell_flow_point_contains(&unproved, launch) == (i >= 3));
+    CHECK(shell_flow_point_contains(&unproved, launch) == scripts[i].bypass);
     /* Explicit roots survive even when their incoming edges are cut. */
     shell_flow_point_insert(&roots, launch);
     shell_flow_forward_edge_cut_index(&flow, &roots, &cuts, &unproved);

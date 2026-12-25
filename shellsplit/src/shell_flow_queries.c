@@ -248,10 +248,10 @@ static SHELL_NONNULL(1, 2) void flow_literal_comparison_operands(
   }
 }
 
-static inline SHELL_NONNULL(1, 2, 3, 5) void flow_file_observation_index_build(
+static inline SHELL_NONNULL(1, 2, 3, 6) void flow_file_observation_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,
-    shell_flow_file_comparison_operands_t *operands,
+    shell_flow_file_comparison_operands_t *operands, bool include_builtin,
     shell_flow_file_predicate_index_t *out) {
   bool comparison = operands != NULL;
   if (operands)
@@ -261,12 +261,17 @@ static inline SHELL_NONNULL(1, 2, 3, 5) void flow_file_observation_index_build(
   bool any = false;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
-    if (point->kind != SHELL_FLOW_PREDICATE ||
+    if ((point->kind != SHELL_FLOW_PREDICATE &&
+         !(include_builtin && point->kind == SHELL_FLOW_INVOKE)) ||
         !shell_flow_point_contains(reached, at))
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
-    if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-        (comparison ? cmd->conditional_operand_count != 2 ||
+    if (point->kind == SHELL_FLOW_INVOKE) {
+      if (!cmd->status_file_test_polarity)
+        continue;
+    } else if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+               (comparison
+                    ? cmd->conditional_operand_count != 2 ||
                           !shell_dep_conditional_file_comparison(
                               cmd->conditional_predicate)
                     : cmd->conditional_operand_count != 1 ||
@@ -288,8 +293,10 @@ static inline SHELL_NONNULL(1, 2, 3, 5) void flow_file_observation_index_build(
     if (comparison ? operands->doc[0][test->to] != SHELL_FLOW_NO_OWNER &&
                          operands->doc[1][test->to] != SHELL_FLOW_NO_OWNER &&
                          !node->file_comparison.empty_operands
-                   : !(node->doc.flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-                                          SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)))
+        : flow->points[out->point[test->from]].kind == SHELL_FLOW_INVOKE
+            ? shell_flow_literal_test_document(node)
+            : !(node->doc.flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                   SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)))
       out->edge[test->from] = e;
   }
   for (uint32_t owner = 0; owner < dep->node_count; ++owner)
@@ -301,7 +308,14 @@ void shell_flow_file_predicate_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out) {
-  flow_file_observation_index_build(dep, flow, reached, NULL, out);
+  flow_file_observation_index_build(dep, flow, reached, NULL, false, out);
+}
+
+void shell_flow_file_test_index_build(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *flow,
+                                      const shell_flow_point_set_t *reached,
+                                      shell_flow_file_predicate_index_t *out) {
+  flow_file_observation_index_build(dep, flow, reached, NULL, true, out);
 }
 
 void shell_flow_file_comparison_index_build(
@@ -309,7 +323,7 @@ void shell_flow_file_comparison_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out,
     shell_flow_file_comparison_operands_t *operands) {
-  flow_file_observation_index_build(dep, flow, reached, operands, out);
+  flow_file_observation_index_build(dep, flow, reached, operands, false, out);
 }
 
 uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
@@ -319,6 +333,21 @@ uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
   return cmd->pipeline_negated != cmd->conditional_negated
              ? shell_status_invert(status)
              : status;
+}
+
+uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
+                                         const shell_flow_graph_t *flow,
+                                         uint16_t at, uint8_t edge) {
+  const shell_flow_point_t *point = &flow->points[at];
+  if (point->kind == SHELL_FLOW_PREDICATE)
+    return shell_flow_file_predicate_edge_status(cmd, point, edge);
+  bool raw_success =
+      flow->points[point->successor[edge]].kind == SHELL_FLOW_RETURN_SUCCESS;
+  /* These ports precede leading !. Only the test argv's internal ! has
+   * already changed what the raw return says about its metadata check. */
+  return raw_success == (cmd->status_file_test_polarity > 0)
+             ? SHELL_STATUS_SUCCESS
+             : SHELL_STATUS_FAILURE;
 }
 
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
