@@ -12280,8 +12280,10 @@ static SHELL_NONNULL(1) void dep_umask_finish_action(
     mode->copies[i] &= keep;
   if (mode->copy) {
     unsigned i = mode->copy - SHELL_UMASK_FROM_OTHER;
-    /* Copying a class to itself restores that portion of the input. */
-    mode->copies[i] |= mode->who & ~(7u << (i * SHELL_UMASK_PERMISSION_BITS));
+    /* A literal suffix grants its selected permissions unconditionally;
+     * copying the other bits from their own class restores the input. */
+    mode->copies[i] |=
+        (mode->who & ~selected) & ~(7u << (i * SHELL_UMASK_PERMISSION_BITS));
   }
 }
 
@@ -12340,7 +12342,6 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case 'r':
   case 'w':
   case 'x':
-    mode->opaque |= mode->copy != 0;
     mode->perm |= byte == 'r' ? 0444 : byte == 'w' ? 0222 : 0111;
     return;
   case 'X':
@@ -12353,8 +12354,11 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case 'o':
   case 'g':
   case 'u':
-    /* Only a sole class on the right of = is represented precisely. */
-    mode->opaque |= mode->op != '=' || mode->copy || mode->perm;
+    /* Every copy replaces the action's accumulated permissions with
+     * those from the original mask. Later literal letters OR into it.
+     * Combining copied bits with the current mask for +/- is still opaque. */
+    mode->opaque |= mode->op != '=';
+    mode->perm = 0;
     mode->copy = byte == 'o'   ? SHELL_UMASK_FROM_OTHER
                  : byte == 'g' ? SHELL_UMASK_FROM_GROUP
                                : SHELL_UMASK_FROM_USER;
