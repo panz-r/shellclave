@@ -28,6 +28,15 @@ function(check_return expected diagnostic_required source)
   endif()
 endfunction()
 
+file(MAKE_DIRECTORY "${fixture}/search/workspace")
+file(MAKE_DIRECTORY "${fixture}/search/.hidden")
+# Privileged mode suppresses CDPATH. Check both raw outcomes and exercise
+# a non-privileged lookup separately with the same clean test environment.
+check_return(1 TRUE [==[CDPATH=search cd workspace]==])
+check_return(0 FALSE [==[set +p; CDPATH=search cd workspace && [[ "$PWD" == */search/workspace ]]]==])
+check_return(0 FALSE [==[set +p; CDPATH=search builtin cd .hidden && [[ "$PWD" == */search/.hidden ]]]==])
+check_return(1 TRUE [==[CDPATH=search cd absent-directory]==])
+
 check_return(1 FALSE [==[test ready '<' ready]==])
 check_return(1 FALSE [==[[ 'work tree' '>' 'work tree' ]]==])
 check_return(0 FALSE [==[test B '<' a]==])

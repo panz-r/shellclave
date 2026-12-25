@@ -3683,19 +3683,9 @@ static SHELL_NONNULL(1) bool dep_cd_absolute_root_literal(
   return cwd_root_dot_path(spelling, false);
 }
 
-static SHELL_NONNULL(3) bool dep_cd_prefix_byte(unsigned char byte,
-                                                size_t position,
-                                                void *context) {
-  char *prefix = context;
-  if (position < 3)
-    prefix[position] = (char)byte;
-  return true;
-}
-
-/* The dependency model owns CDPATH interpretation and logical pathname
- * fallback. It needs no copy of the complete argument to certify these
- * return phases: the first component decides CDPATH eligibility, while
- * the complete static-word visitor rules out expansion. */
+/* A literal logical cd returns through the ordinary success/failure
+ * phases even when CDPATH makes the destination and reporting effects
+ * unknown. The CWD transfer independently retains that uncertainty. */
 static uint8_t dep_cd_path_return(dep_cd_target_t kind, const dep_token_t *path,
                                   bool physical) {
   if (kind != DEP_CD_OPERAND)
@@ -3703,12 +3693,10 @@ static uint8_t dep_cd_path_return(dep_cd_target_t kind, const dep_token_t *path,
   if (physical)
     return dep_cd_absolute_root_literal(path) ? SHELL_DEP_RETURN_EITHER
                                               : SHELL_DEP_RETURN_UNPROVED;
-  char prefix[4] = {0};
   size_t decoded_length;
-  return shell_word_visit_static_value(path->start, path->len,
-                                       dep_cd_prefix_byte, prefix,
+  return shell_word_visit_static_value(path->start, path->len, NULL, NULL,
                                        &decoded_length) &&
-                 decoded_length && !cwd_operand_uses_cdpath(prefix)
+                 decoded_length
              ? SHELL_DEP_RETURN_EITHER
              : SHELL_DEP_RETURN_UNPROVED;
 }
