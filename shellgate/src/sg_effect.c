@@ -2176,8 +2176,24 @@ static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
 static bool origin_data_position_rule(const sg_effect_rule_t *rule) {
   return (rule->action == SG_EFFECT_REQUIRE ||
           rule->action == SG_EFFECT_DENY_IF) &&
-         rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
-         rule->second.kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
+         ((rule->first.kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER &&
+           rule->second.kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL) ||
+          (rule->first.kind ==
+               SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER &&
+           rule->second.kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL));
+}
+
+/* The permission proof and source proof must address one admitted helper.
+ * Ignore only the independent helper-local window used to grade placement. */
+static SHELL_NONNULL(1, 2) bool same_outer_helper_window(
+    const sg_effect_operand_model_t *a, const sg_effect_operand_model_t *b) {
+  return a->argument == b->argument && a->from_end == b->from_end &&
+         equal_operand_bytes(a->helper_window_marker,
+                             b->helper_window_marker) &&
+         equal_operand_bytes(a->window_value_options,
+                             b->window_value_options) &&
+         equal_operand_bytes(a->operand_prefix, b->operand_prefix) &&
+         equal_operand_bytes(a->no_file, b->no_file);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
@@ -2676,13 +2692,20 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (origin_data_position_rule(r)) {
     const sg_effect_operand_model_t *origin = r->first.operand_model;
     const sg_effect_operand_model_t *window = r->second.operand_model;
-    return r->join == SG_EFFECT_JOIN_OWNER &&
-           r->first.owner_policy == r->second.owner_policy &&
-           valid_clause(&r->second) && !origin->from_end &&
-           !origin->data_window_marker.length &&
-           origin->argument == r->second.marked_field_argument &&
-           origin->shape_policy == window->shape_policy &&
-           equal_operand_bytes(origin->command, window->command);
+    if (r->join != SG_EFFECT_JOIN_OWNER ||
+        r->first.owner_policy != r->second.owner_policy ||
+        !valid_clause(&r->second) ||
+        origin->shape_policy != window->shape_policy ||
+        !equal_operand_bytes(origin->command, window->command))
+      return false;
+    if (r->second.kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
+      return r->first.peer_policy == r->second.peer_policy &&
+             r->first.helper_value_argument ==
+                 r->second.helper_marked_field_argument &&
+             !origin->helper_data_marker.length &&
+             same_outer_helper_window(origin, window);
+    return !origin->from_end && !origin->data_window_marker.length &&
+           origin->argument == r->second.marked_field_argument;
   }
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       (stdin_requirement_kind(r->second.kind) &&
@@ -8341,8 +8364,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (origin_data_position) {
       /* A failed authored placement is the scope witness. This also warms
        * admitted argv membership before the source-word projection. */
-      scope = framed_argv_requirement(node, &step->rule.second, &storage,
-                                      &error, subjects, false, 0);
+      scope = framed_argv_requirement(
+          node, &step->rule.second, &storage, &error, subjects,
+          step->rule.second.kind ==
+                  SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
+              step->rule.action == SG_EFFECT_DENY_IF,
+          0);
       if (error != SG_OK)
         return error;
       if (scope == FACT_NO)

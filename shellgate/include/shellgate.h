@@ -1336,6 +1336,10 @@ typedef enum {
    * A marker consumed by an option value does not select data. DENY_IF
    * requires an admitted helper and a located data boundary proving that
    * the selected field is outside the data suffix. */
+  /* JOIN_OWNER additionally supports HELPER_NO_PROTECTED_PARAMETER
+   * on that same fixed helper-relative field. The owner, outer helper
+   * selector, helper policy and wrapper shape must agree. In the combined
+   * rule, proved data placement clears the provenance restriction. */
   SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL,
   /* Inherited raw scheduling-priority limit selected by Bash ulimit -e.
    * This compares a resource-limit value, not actual niceness, CPU time,
