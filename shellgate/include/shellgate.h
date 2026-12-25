@@ -1721,6 +1721,13 @@ typedef enum {
    * guarantee of atomic replacement, file identity, or actual effects. */
   SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS,
 
+  /* With JOIN_FILE, select original captured writes and reads through
+   * independent COMMAND or BACKGROUND_OPEN_IN_SCOPE clauses. Distinct
+   * selected writers may not overlap, and no selected reader may overlap
+   * another owner's write. Retained graphs need both open captures.
+   * Neither the overlap nor its absence proves concurrent execution. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

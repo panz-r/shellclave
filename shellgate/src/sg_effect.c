@@ -1260,11 +1260,13 @@ static bool background_output_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS ||
-         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES ||
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS;
 }
 
 static uint8_t background_open_captures(sg_effect_action_t action) {
-  if (action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
+  if (action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS ||
+      action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS)
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)
     return SG_CAPTURE_INPUT_OPENS;
@@ -1497,6 +1499,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
            r->join == SG_EFFECT_JOIN_FILE && !r->second.path &&
+           valid_clause(&r->second);
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS)
+    return (r->first.kind == SG_EFFECT_COMMAND ||
+            r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+           r->first.owner_policy &&
+           (r->second.kind == SG_EFFECT_COMMAND ||
+            r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+           r->second.owner_policy && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
@@ -9662,7 +9672,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
-  bool project_captured_writes = reader && captures == SG_CAPTURE_OUTPUT_OPENS;
+  bool project_captured_writes = reader && (captures & SG_CAPTURE_OUTPUT_OPENS);
   background_writers_t projected = {UINT32_MAX, UINT32_MAX, UINT32_MAX,
                                     UINT32_MAX};
   bool capture_only = selector->kind == SG_EFFECT_COMMAND ||
@@ -9731,6 +9741,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
                                projected.first == projected.unknown
                                    ? projected.second
                                    : projected.first);
+    if (captures & SG_CAPTURE_INPUT_OPENS)
+      return background_captured_reads(graph, reader, subjects, visits, &paths,
+                                       memo, &projected);
     return background_declared_reads(graph, reader, subjects, visits, &paths,
                                      memo, projected.first, projected.second,
                                      projected.unknown, projected.next_unknown);
