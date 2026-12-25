@@ -5036,6 +5036,7 @@ typedef struct {
   bool effects_active;
   bool capture_launch_fds, capture_launch_stdin, capture_output_opens;
   bool capture_launch_output_relation, capture_input_opens;
+  bool capture_launch_output_files;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -17982,6 +17983,13 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
             file != SHELL_DEP_LAUNCH_FILE_NONE)
           current->cmd.launch_files[i] = (uint16_t)(remap[file - 1] + 1);
       }
+      for (unsigned j = 0; j < 2; ++j) {
+        uint16_t file = current->cmd.launch_output_files[j];
+        if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
+            file != SHELL_DEP_LAUNCH_FILE_NONE)
+          current->cmd.launch_output_files[j] =
+              (uint16_t)(remap[file - 1u] + 1u);
+      }
       if (current->cmd.launch_stdin_file)
         current->cmd.launch_stdin_file =
             (uint16_t)(remap[current->cmd.launch_stdin_file - 1u] + 1u);
@@ -20389,12 +20397,18 @@ static SHELL_NONNULL(1, 2) uint8_t
 static SHELL_NONNULL(1, 2, 4) uint8_t
     dep_launch_output_at_root(const shell_dep_graph_t *graph,
                               const shell_dep_edge_t *edges, uint32_t count,
-                              const dep_route_journal_t *journal,
-                              uint32_t root) {
+                              const dep_route_journal_t *journal, uint32_t root,
+                              bool compare, uint16_t *files) {
   dep_route_set_t data = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(1),
                                               DEP_FD_ACCESS_WRITE);
   dep_route_set_t diagnostics = dep_fd_raw_root_fact(
       root, journal, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE);
+  if (files) {
+    files[0] = dep_launch_file_direction(graph, edges, count, &data);
+    files[1] = dep_launch_file_direction(graph, edges, count, &diagnostics);
+  }
+  if (!compare)
+    return 0;
   uint8_t mask = data.truncated || diagnostics.truncated || !data.count ||
                          !diagnostics.count
                      ? SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN
@@ -20414,12 +20428,12 @@ static void dep_publish_launch_bindings(
     shell_dep_graph_t *graph, uint32_t owner, const shell_dep_edge_t *edges,
     uint32_t edge_count, const dep_route_journal_t *journal,
     const dep_route_state_t *state, bool files, bool stdin_routes,
-    bool output_relation, uint8_t *documents) {
+    bool output_relation, bool output_files, uint8_t *documents) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (state->truncated || cmd->backgrounded)
     return;
   if (!cmd->status_search_return && !dep_direct_external(cmd)) {
-    if (!output_relation || !dep_builtin_output_command(cmd))
+    if (!(output_relation || output_files) || !dep_builtin_output_command(cmd))
       return;
     files = stdin_routes = false;
   }
@@ -20439,7 +20453,7 @@ static void dep_publish_launch_bindings(
 
   /* Auxiliary files, stdin classes and output separation all borrow this
    * single post-setup traversal. No second descriptor table is built. */
-  bool first_stdin = true;
+  bool first_stdin = true, first_output = true;
   for (;;) {
     if (stdin_routes) {
       uint16_t file;
@@ -20452,13 +20466,26 @@ static void dep_publish_launch_bindings(
       first_stdin = false;
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
-    if (output_relation) {
-      cmd->launch_output_relation |=
-          dep_launch_output_at_root(graph, edges, edge_count, journal, root);
-      output_relation =
-          cmd->launch_output_relation != SHELL_DEP_LAUNCH_OUTPUT_ALL;
+    if (output_relation || output_files) {
+      uint16_t current[2];
+      cmd->launch_output_relation |= dep_launch_output_at_root(
+          graph, edges, edge_count, journal, root, output_relation,
+          output_files ? current : NULL);
+      output_relation = output_relation && cmd->launch_output_relation !=
+                                               SHELL_DEP_LAUNCH_OUTPUT_ALL;
+      if (output_files) {
+        for (unsigned i = 0; i < 2; ++i) {
+          if (first_output)
+            cmd->launch_output_files[i] = current[i];
+          else if (cmd->launch_output_files[i] != current[i])
+            cmd->launch_output_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+        }
+        output_files =
+            cmd->launch_output_files[0] || cmd->launch_output_files[1];
+        first_output = false;
+      }
     }
-    if ((!stdin_routes && !comparable && !output_relation) ||
+    if ((!stdin_routes && !comparable && !output_relation && !output_files) ||
         !dep_route_next(&it, journal, &root))
       break;
     for (uint32_t todo = comparable; todo; todo &= todo - 1u) {
@@ -20750,7 +20777,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       reached_op_count++;
     dep_route_state_t local_route_state = frame->event_executed[source_event];
     if ((context->capture_launch_fds || context->capture_launch_stdin ||
-         context->capture_launch_output_relation) &&
+         context->capture_launch_output_relation ||
+         context->capture_launch_output_files) &&
         graph->nodes[owner].type == SHELL_NODE_CMD &&
         context->owner_setup_stop[owner] == UINT32_MAX) {
       uint32_t range = node_range[owner];
@@ -20776,15 +20804,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       }
       bool input = context->capture_launch_stdin && untimed &&
                    (in_shell || child_launch);
-      bool output =
-          context->capture_launch_output_relation && untimed &&
+      bool output_eligible =
+          untimed &&
           (in_shell || child_launch ||
            (scope == DEP_LAUNCH_SCOPE_CHILD && command->status_builtin_return));
-      if (files || input || output)
+      bool output = context->capture_launch_output_relation && output_eligible;
+      bool output_files =
+          context->capture_launch_output_files && output_eligible;
+      if (files || input || output || output_files)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,
                                     &local_route_state, files, input, output,
-                                    launch_stdin_documents);
+                                    output_files, launch_stdin_documents);
     }
     dep_mark_dynamic_process_edges(
         process_routes, owner, stdin_source, context->owner_setup_stop[owner],
@@ -22246,6 +22277,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
       node->cmd.launch_stdin_routes = 0;
       node->cmd.launch_stdin_file = 0;
+      node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
       node->cmd.launch_output_relation = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
@@ -35172,6 +35204,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .capture_launch_stdin = depth == 0 && limits->capture_launch_stdin,
       .capture_launch_output_relation =
           depth == 0 && limits->capture_launch_output_relation,
+      .capture_launch_output_files =
+          depth == 0 && limits->capture_launch_output_files,
       .capture_output_opens = limits->capture_output_opens,
       .capture_input_opens = limits->capture_input_opens,
       .semantic_barrier = &locals->semantic_barrier,
@@ -36218,6 +36252,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
     node->cmd.launch_stdin_routes = 0;
     node->cmd.launch_stdin_file = 0;
+    node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
     node->cmd.launch_output_relation = 0;
     node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
     node->cmd.arithmetic_expression = NULL;
@@ -38026,7 +38061,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     dep_group_status_lists(out, &parse_context);
     if (parse_context.capture_launch_fds ||
         parse_context.capture_launch_stdin ||
-        parse_context.capture_launch_output_relation)
+        parse_context.capture_launch_output_relation ||
+        parse_context.capture_launch_output_files)
       dep_launch_list_scopes(out, &parse_context, group_exec);
   }
 
@@ -38514,6 +38550,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         memset(node->cmd.launch_files, 0, sizeof node->cmd.launch_files);
         node->cmd.launch_stdin_routes = 0;
         node->cmd.launch_stdin_file = 0;
+        node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
         node->cmd.launch_output_relation = 0;
       }
       if (node->cmd.status_pipeline)
@@ -54029,8 +54066,17 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                      (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                       SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))))
         dep_validation_error(&r, "CMD node %u: inconsistent stdin file", i);
+      for (unsigned slot = 0; slot < 2; ++slot) {
+        uint16_t file = n->cmd.launch_output_files[slot];
+        if (file && file != SHELL_DEP_LAUNCH_FILE_NONE &&
+            (file > g->node_count ||
+             g->nodes[file - 1u].type != SHELL_NODE_DOC ||
+             g->nodes[file - 1u].doc.kind != SHELL_DOC_FILE))
+          dep_validation_error(&r, "CMD node %u: inconsistent output file", i);
+      }
       if ((n->cmd.launch_output_relation & ~SHELL_DEP_LAUNCH_OUTPUT_ALL) ||
-          (n->cmd.launch_output_relation &&
+          ((n->cmd.launch_output_relation || n->cmd.launch_output_files[0] ||
+            n->cmd.launch_output_files[1]) &&
            (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
             !n->cmd.token_count || !n->cmd.effective_command_known ||
             n->cmd.backgrounded ||

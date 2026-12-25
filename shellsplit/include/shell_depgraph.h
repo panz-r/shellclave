@@ -456,6 +456,8 @@ typedef struct {
   /* Retain input pathname opens even if their byte route is replaced.
    * Includes the input half of read-write opens, not here-documents. */
   bool capture_input_opens;
+  /* Retain common post-setup write documents for descriptors 1 and 2. */
+  bool capture_launch_output_files;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -465,6 +467,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0, /* cwd_buf_size: use default 16384 */
     NULL,
     0,
+    false,
     false,
     false,
     false,
@@ -931,6 +934,11 @@ typedef struct {
    * distinct documents, non-file bindings and unavailable capture.
    * Published with capture_launch_stdin, not a byte use or identity claim. */
   uint16_t launch_stdin_file;
+  /* Two slots for fd 1 and fd 2, respectively. Values use the same
+   * one-based document, NONE, and UNKNOWN encoding as launch_files.
+   * For capture_launch_output_files, covers modeled external launches
+   * and certified builtin emitters; no claim about output bytes. */
+  uint16_t launch_output_files[2];
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
