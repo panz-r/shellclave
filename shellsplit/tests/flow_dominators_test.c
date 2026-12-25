@@ -12373,25 +12373,32 @@ static void pipeline_passive_body_phase_status(void) {
   }
 }
 
-static void pipeline_passive_tail_completion_cuts(void) {
+static void pipeline_passive_tail_continuations(void) {
   static const struct {
     const char *source;
     uint8_t raw;
-    bool matched, uncovered;
+    bool matched, uncovered, possible, conditional;
   } scripts[] = {
-      {"(( 1 )) | [[ -e probe ]] && deploy", SHELL_STATUS_SUCCESS, true, false},
-      {"! (( 1 )) | [[ -e probe ]] || deploy", SHELL_STATUS_SUCCESS, true,
-       false},
-      {"(( 1 )) | [[ -e probe ]] <input || deploy", SHELL_STATUS_FAILURE, true,
-       true},
-      {"! (( 1 )) | [[ -e probe ]] <input && deploy", SHELL_STATUS_FAILURE,
+      {"(( 1 )) | [[ -e probe ]] && deploy", SHELL_STATUS_SUCCESS, true, false,
        true, true},
+      {"! (( 1 )) | [[ -e probe ]] || deploy", SHELL_STATUS_SUCCESS, true,
+       false, true, true},
+      {"(( 1 )) | [[ -e probe ]] <input || deploy", SHELL_STATUS_FAILURE, true,
+       true, true, true},
+      {"! (( 1 )) | [[ -e probe ]] <input && deploy", SHELL_STATUS_FAILURE,
+       true, true, true, true},
       {"worker <input | [[ a == a ]] && deploy", SHELL_STATUS_SUCCESS, true,
-       false},
-      {"[[ a == a ]] | worker && deploy", SHELL_STATUS_SUCCESS, false, true},
+       false, true, true},
+      {"[[ a == a ]] | worker && deploy", SHELL_STATUS_SUCCESS, false, true,
+       false, false},
       {"[[ -e probe ]] | [[ a == a ]] && deploy", SHELL_STATUS_FAILURE, false,
-       true},
-      {"(( 1 )) | [[ -e probe ]]; deploy", SHELL_STATUS_SUCCESS, false, true},
+       true, false, false},
+      {"(( 1 )) | [[ -e probe ]]; deploy", SHELL_STATUS_SUCCESS, false, true,
+       true, true},
+      {"(( 1 )) | [[ a == a ]] <input || deploy", SHELL_STATUS_FAILURE, false,
+       true, false, false},
+      {"(( 1 )) | [[ -e probe ]] && deploy", SHELL_STATUS_FAILURE, true, true,
+       true, false},
   };
   static shell_dep_graph_t dep;
   for (unsigned j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
@@ -12414,16 +12421,28 @@ static void pipeline_passive_tail_completion_cuts(void) {
                                                 &owners, scripts[j].raw,
                                                 &cuts) == scripts[j].matched);
     shell_flow_forward_edge_cut_index(&graph, &entry, &cuts, &uncovered);
+    shell_flow_point_set_t possible = {0}, conditional;
+    CHECK(shell_flow_pipeline_passive_tail_roots(
+              &dep, &graph, &reached, &index, &owners, scripts[j].raw,
+              &possible) == scripts[j].possible);
+    shell_flow_point_set_t no_cuts = {0};
+    shell_flow_forward_cut_index(&graph, &possible, &no_cuts, &conditional);
+    bool found = false;
     for (uint16_t at = 0; at < graph.point_count; ++at) {
       const shell_flow_point_t *point = &graph.points[at];
       if (point->kind != SHELL_FLOW_INVOKE)
         continue;
       const shell_dep_cmd_t *command = &dep.nodes[point->owner].cmd;
       if (command->token_lens[0] == 6 &&
-          !memcmp(command->tokens[0], "deploy", 6))
+          !memcmp(command->tokens[0], "deploy", 6)) {
+        found = true;
         CHECK(shell_flow_point_contains(&uncovered, at) ==
               scripts[j].uncovered);
+        CHECK(shell_flow_point_contains(&conditional, at) ==
+              scripts[j].conditional);
+      }
     }
+    CHECK(found);
   }
 }
 
@@ -13493,7 +13512,7 @@ int main(void) {
   skipped_numeric_conditions_keep_pipeline_coverage();
   pipeline_status_continuation_roots();
   pipeline_status_continuation_cuts();
-  pipeline_passive_tail_completion_cuts();
+  pipeline_passive_tail_continuations();
   pipeline_passive_body_phase_status();
   pipeline_phase_continuation_roots();
   pipeline_phase_continuation_cuts();

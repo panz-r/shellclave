@@ -891,12 +891,12 @@ bool shell_flow_pipeline_continuation_cuts(
                                             return_mask, NULL, out);
 }
 
-bool shell_flow_pipeline_passive_tail_cuts(
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool flow_pipeline_select_passive_tail(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_point_set_t *reached,
     const shell_flow_pipeline_status_index_t *index,
     const shell_flow_owner_set_t *owners, uint8_t body_status,
-    shell_flow_edge_cuts_t *out) {
+    shell_flow_point_set_t *roots, shell_flow_edge_cuts_t *cuts) {
   bool any = false;
   for (uint8_t owner = shell_flow_owner_next(owners, 0);
        owner != SHELL_FLOW_NO_OWNER;
@@ -916,8 +916,12 @@ bool shell_flow_pipeline_passive_tail_cuts(
       const shell_flow_point_t *point = &graph->points[at];
       if (point->kind != SHELL_FLOW_PIPELINE_STATUS || point->owner != head)
         break;
-      if (shell_flow_point_contains(reached, at))
-        any |= flow_pipeline_add_completion_cuts(point, at, effective, out);
+      if (shell_flow_point_contains(reached, at)) {
+        if (roots)
+          any |= flow_pipeline_add_continuation(point, effective, roots);
+        else
+          any |= flow_pipeline_add_completion_cuts(point, at, effective, cuts);
+      }
       /* A passive tail's own fallible setup has exactly one body port:
        * the first one. The second completes without evaluating its body.
        * Setup on a sibling does not suppress this tail's local result. */
@@ -926,6 +930,26 @@ bool shell_flow_pipeline_passive_tail_cuts(
     }
   }
   return any;
+}
+
+bool shell_flow_pipeline_passive_tail_cuts(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *owners, uint8_t body_status,
+    shell_flow_edge_cuts_t *out) {
+  return flow_pipeline_select_passive_tail(dep, graph, reached, index, owners,
+                                           body_status, NULL, out);
+}
+
+bool shell_flow_pipeline_passive_tail_roots(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *owners, uint8_t body_status,
+    shell_flow_point_set_t *out) {
+  return flow_pipeline_select_passive_tail(dep, graph, reached, index, owners,
+                                           body_status, out, NULL);
 }
 
 static inline SHELL_NONNULL(1, 2, 5) void flow_forward_filtered_index(

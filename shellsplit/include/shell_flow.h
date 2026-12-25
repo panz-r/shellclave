@@ -1135,6 +1135,18 @@ bool shell_flow_pipeline_passive_tail_cuts(
     const shell_flow_owner_set_t *owners, uint8_t body_status,
     shell_flow_edge_cuts_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
+/* Add possible normal continuation roots conditional on a selected passive
+ * tail actually returning body_status. A shared success/failure edge
+ * contributes its destination but does not prove that result. Other
+ * inputs have the passive-tail cuts contract. out is an initialized
+ * disjoint point set and is augmented, not replaced. */
+bool shell_flow_pipeline_passive_tail_roots(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *owners, uint8_t body_status,
+    shell_flow_point_set_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
