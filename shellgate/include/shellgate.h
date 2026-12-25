@@ -2602,6 +2602,12 @@ typedef struct {
    * compared status is still its enclosing pipeline's normal result.
    * Zero places no phase condition. */
   uint8_t pipeline_completion_phase; /* sg_effect_pipeline_completion_phase_t */
+  /* For metadata prerequisites of declared file operands/tails: also
+   * invalidate either observed pathname on represented shell output
+   * opens or file routes. Opens count before completion, even if a later
+   * setup action fails. Requires output-open capture on retained graphs.
+   * This is lexical and does not infer actual writes or runtime identity. */
+  bool metadata_reset_on_output;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

@@ -32378,6 +32378,31 @@ static void test_declared_mutation_expires_prior_metadata(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "[[ -f a ]] && { replace_fixture a; consume_fixture a; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.metadata_reset_on_output = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t explicit_limits = SHELL_DEP_LIMITS_DEFAULT;
+  const char guarded[] = "[[ -f a ]] && consume_fixture a";
+  CHECK(shell_dep_graph_parse(guarded, sizeof(guarded) - 1u, "/project",
+                              &explicit_limits, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t unmodeled;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &unmodeled) ==
+        SG_OK);
+  CHECK(unmodeled.status == SG_EFFECT_UNKNOWN && unmodeled.rule_id == 60313);
+  explicit_limits.capture_output_opens = true;
+  check_with_limits(gate, "[[ -f a ]] && { true >a; consume_fixture a; }",
+                    &explicit_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    60313);
+  check_with_limits(
+      gate, "[[ -f a ]] && { true >a <missing; consume_fixture a; }",
+      &explicit_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check_with_limits(gate, "[[ -f a ]] && { true >b; consume_fixture a; }",
+                    &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "true >a; [[ -f a ]] && consume_fixture a",
+                    &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "[[ -f a ]] && { true >a; [[ -f a ]] && consume_fixture a; }",
+      &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, guarded, &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(readers);

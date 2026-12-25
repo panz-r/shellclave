@@ -2395,6 +2395,11 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->metadata_reset_on_output &&
+      (!file_observation_kind(r->second.kind) ||
+       (r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
+        r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL)))
+    return false;
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
        !passive_pipeline_open_rule(r) && !combined_open_budget(r) &&
        !prior_return_action(r->action) &&
@@ -3622,7 +3627,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     plan->launch_captures |= open_budget_captures(&step->rule.first) |
                              background_open_captures(step->rule.action);
-    if (plan->setup_umask ||
+    if (plan->setup_umask || step->rule.metadata_reset_on_output ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
@@ -11342,7 +11347,7 @@ typedef struct {
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test, *invalidator;
   uint8_t outcomes;
-  bool index_ready;
+  bool index_ready, reset_captured;
   uint32_t scope_document; /* UINT32_MAX for a rule-authored absolute path. */
   /* Projected operand storage is local to the observation. Retain one
    * canonical key beside its cut, not borrowed pointers into that storage. */
@@ -11449,11 +11454,87 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
                           const shell_dep_doc_t **document, sg_error_t *error,
                           command_subject_index_t *subjects);
 
+/* A captured pathname open needs its actual setup phase. A write route
+ * by itself instead needs a general command anchor. Distinguish an
+ * omitted phase from one proven unreachable. */
+static SHELL_NONNULL(1, 2) uint8_t
+    freshness_output_phase(const shell_flow_command_index_t *commands,
+                           const shell_dep_edge_t *edge, bool captured) {
+  uint8_t owner = (uint8_t)edge->from;
+  if (captured && edge->type == SHELL_EDGE_FD_OPEN)
+    return commands->setup_status[owner];
+  return shell_flow_command_has_anchor(commands, owner)
+             ? SHELL_FLOW_SETUP_REACHED
+             : SHELL_FLOW_SETUP_UNMODELED;
+}
+
 typedef struct {
   const sg_effect_clause_t *selector; /* Optional path-free invalidator. */
+  setup_open_index_t *outputs; /* Non-NULL requests captured output resets. */
   const shell_flow_command_index_t *phases;
   command_subject_index_t *subjects;
 } metadata_reset_query_t;
+
+/* Share the original-file census and lexical document keys with the
+ * artifact freshness rules. Only certified phases can place a reset;
+ * an otherwise possible write with missing coverage prevents proof. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9, 10) sg_error_t
+    metadata_reset_outputs(const shell_dep_graph_t *graph,
+                           const shell_flow_graph_t *flow,
+                           const sg_effect_clause_t *path,
+                           const sg_effect_clause_t *baseline,
+                           const metadata_reset_query_t *query,
+                           shell_flow_point_set_t *roots, uint32_t *visits,
+                           bool *unanchored,
+                           const shell_flow_pipeline_status_index_t *pipeline,
+                           shell_flow_owner_set_t *concurrent) {
+  setup_open_index_t *outputs = query->outputs;
+  if (!graph->output_opens_captured) {
+    *unanchored = true;
+    return SG_OK;
+  }
+  if (!outputs->ready) {
+    if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->edge_count;
+    index_setup_opens(graph, query->phases, outputs);
+  }
+  uint16_t count = (uint16_t)(outputs->count + outputs->other_count);
+  unsigned charge =
+      count + query->phases->setup_count + query->phases->invocation_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_owner_set_t writers = {0};
+  for (uint16_t j = 0; j < count; ++j) {
+    const shell_dep_edge_t *edge =
+        &graph->edges[indexed_file_output(outputs, j)];
+    uint8_t phase = freshness_output_phase(query->phases, edge, true);
+    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+      continue;
+    effect_file_key_t scratch;
+    document_key_view_t key =
+        retained_document_key(graph, edge->to, outputs->keys, &scratch);
+    if (test_file_identity(key.path, key.length, key.parent, path) == FACT_NO &&
+        (!baseline || test_file_identity(key.path, key.length, key.parent,
+                                         baseline) == FACT_NO))
+      continue;
+    if (phase == SHELL_FLOW_SETUP_UNMODELED) {
+      *unanchored = true;
+      return SG_OK;
+    }
+    uint8_t owner = (uint8_t)edge->from;
+    shell_flow_owner_insert(&writers, owner);
+    uint8_t head = pipeline->head[owner];
+    if (head != SHELL_FLOW_NO_OWNER)
+      shell_flow_owner_insert(concurrent, head);
+  }
+  shell_flow_project_owners(flow, query->phases->setup,
+                            query->phases->setup_count, &writers, roots);
+  shell_flow_project_owners(flow, query->phases->invocation,
+                            query->phases->invocation_count, &writers, roots);
+  return SG_OK;
+}
 
 /* A possibly mutating call starts a fresh uncovered route, even when it
  * subsequently fails. Unknown writes cannot be substituted for an exact
@@ -11469,6 +11550,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
                          const shell_flow_pipeline_status_index_t *pipeline,
                          shell_flow_owner_set_t *concurrent) {
   *unanchored = false;
+  if (query->outputs) {
+    sg_error_t error =
+        metadata_reset_outputs(graph, flow, path, baseline, query, roots,
+                               visits, unanchored, pipeline, concurrent);
+    if (error != SG_OK || *unanchored)
+      return error;
+  }
   if (!query->selector)
     return SG_OK;
   unsigned charge = graph->node_count + query->phases->invocation_count;
@@ -11545,6 +11633,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
       memo->scope_document == scope_document &&
       memo->invalidator == reset->selector &&
+      memo->reset_captured == (reset->outputs != NULL) &&
       (projected ? memo->operand_key_length == scratch.length &&
                        !memcmp(memo->operand_key, scratch.bytes, scratch.length)
                  : memo->operand_key_length == 0 &&
@@ -11672,6 +11761,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->path = path;
   memo->invalidator = reset->selector;
+  memo->reset_captured = reset->outputs != NULL;
   memo->scope_document = scope_document;
   memo->operand_key_length = projected ? scratch.length : 0;
   if (projected)
@@ -11835,21 +11925,20 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11, 12, 13) sg_error_t prior_operand_tail(
  * Otherwise derive an exact lexical key from each admitted operand.
  * Both require a modeled invocation, not the command's setup. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 12) sg_error_t
-    eval_prior_operand_test(const sg_effect_step_t *step,
-                            const shell_dep_graph_t *graph,
-                            const shell_flow_graph_t *flow,
-                            const shell_flow_command_index_t *phases,
-                            command_subject_index_t *subjects,
-                            prior_file_test_memo_t *memo,
-                            sg_effect_result_t *best, int *rank,
-                            const shell_flow_point_set_t *reached,
-                            uint32_t *visits,
-                            const shell_flow_pipeline_status_index_t *pipeline,
-                            flow_schedule_cache_t *schedule) {
+    eval_prior_operand_test(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *phases,
+        command_subject_index_t *subjects, prior_file_test_memo_t *memo,
+        sg_effect_result_t *best, int *rank,
+        const shell_flow_point_set_t *reached, uint32_t *visits,
+        const shell_flow_pipeline_status_index_t *pipeline,
+        flow_schedule_cache_t *schedule, setup_open_index_t *opens) {
   const sg_effect_clause_t *target = &step->rule.first;
   uint16_t count = flow ? phases->invocation_count : graph->node_count;
-  const metadata_reset_query_t reset = {step->rule.invalidator, phases,
-                                        subjects};
+  const metadata_reset_query_t reset = {
+      step->rule.invalidator,
+      step->rule.metadata_reset_on_output ? opens : NULL, phases, subjects};
   bool cut_ready = false;
   operand_storage_t storage;
   for (uint16_t i = 0; i < count; ++i) {
@@ -11925,7 +12014,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
     *visits += charge;
     return eval_prior_operand_test(step, graph, flow, phases, subjects, memo,
                                    best, rank, reached, visits, pipeline,
-                                   schedule);
+                                   schedule, opens);
   }
   bool input = target->kind == SG_EFFECT_INPUT_OPEN;
   if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
@@ -11940,7 +12029,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
   *visits += charge;
   bool by_occurrence = target->setup_path_at_open_cwd ||
                        scope_path_match(target) != SG_EFFECT_PATH_EXACT;
-  const metadata_reset_query_t reset = {step->rule.invalidator, phases,
+  const metadata_reset_query_t reset = {step->rule.invalidator, NULL, phases,
                                         subjects};
   setup_open_span_t span = setup_open_target_span(graph, target, phases, opens);
   uint16_t setup_point[SHELL_DEP_MAX_NODES];
@@ -12739,20 +12828,6 @@ typedef struct {
   shell_flow_owner_set_t proved_owners;
   bool cuts_ready, has_success;
 } file_flow_role_t;
-
-/* A captured pathname open needs its actual setup phase. A write route
- * by itself instead needs a general command anchor. Distinguish an
- * omitted phase from one proven unreachable. */
-static SHELL_NONNULL(1, 2) uint8_t
-    freshness_output_phase(const shell_flow_command_index_t *commands,
-                           const shell_dep_edge_t *edge, bool captured) {
-  uint8_t owner = (uint8_t)edge->from;
-  if (captured && edge->type == SHELL_EDGE_FD_OPEN)
-    return commands->setup_status[owner];
-  return shell_flow_command_has_anchor(commands, owner)
-             ? SHELL_FLOW_SETUP_REACHED
-             : SHELL_FLOW_SETUP_UNMODELED;
-}
 
 typedef struct {
   const char *path; /* Borrowed installed path; NULL until populated. */
