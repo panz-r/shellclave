@@ -27168,6 +27168,7 @@ static void test_declared_last_verification_marker(void) {
   st_policy_t *owner = command_policy("marker_fixture peer");
   add_command_pattern(owner, "marker_fixture peer *");
   add_command_pattern(owner, "marker_fixture peer * *");
+  add_command_pattern(owner, "marker_fixture peer * * *");
   st_policy_t *shape = command_policy("marker_fixture peer");
   const char *selected[] = {
       "marker_fixture peer --verify",
@@ -27177,6 +27178,10 @@ static void test_declared_last_verification_marker(void) {
   };
   for (size_t j = 0; j < sizeof selected / sizeof *selected; ++j)
     add_command_pattern(shape, selected[j]);
+  add_command_pattern(shape, "marker_fixture peer --verify item --no-verify");
+  add_command_pattern(shape, "marker_fixture peer --no-verify item --verify");
+  add_command_pattern(shape, "marker_fixture peer --label --verify");
+  add_command_pattern(shape, "marker_fixture peer --label item --no-verify");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
@@ -27224,6 +27229,22 @@ static void test_declared_last_verification_marker(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4916);
   check_with_limits(gate, "VERIFY_SESSION=off marker_fixture peer --verify",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_stop_at_operand = true;
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "marker_fixture peer --verify item --no-verify",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "marker_fixture peer --no-verify item --verify",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4916);
+  check_with_limits(gate,
+                    "VERIFY_SESSION=off marker_fixture peer --label --verify",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4916);
+  check_with_limits(
+      gate, "VERIFY_SESSION=on marker_fixture peer --label item --no-verify",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4916);
+  model.rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("item");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -27797,6 +27818,19 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --note",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  verification.setting_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "VERIFY=off launcher_fixture -- inspect_fixture --verify item --insecure",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "VERIFY=on launcher_fixture -- inspect_fixture --insecure item --verify",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "VERIFY=on launcher_fixture -- inspect_fixture --note item --insecure",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --insecure",

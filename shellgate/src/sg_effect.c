@@ -1542,19 +1542,31 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+                              c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   if (model->setting_stop_at_operand && !named_setting_window &&
+      !direct_marker_window &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
     return false;
-  if (named_setting_window) {
+  if (named_setting_window || direct_marker_window) {
     sg_effect_operand_bytes_t values = model->window_value_options;
     if (!valid_window_value_options(values, model->setting_option) ||
         !valid_window_value_options(values, model->setting_short_alias) ||
         !valid_window_value_options(values, model->setting_stop_marker))
       return false;
+    if (direct_marker_window && model->setting_stop_at_operand &&
+        (!setting_option_shaped(model->accepting_marker.data,
+                                model->accepting_marker.length) ||
+         (model->rejecting_marker.length &&
+          !setting_option_shaped(model->rejecting_marker.data,
+                                 model->rejecting_marker.length))))
+      return false;
   }
   if (model->window_value_options.length &&
-      !(named_setting_window || marked_data_kind(c->kind) ||
+      !(named_setting_window || direct_marker_window ||
+        marked_data_kind(c->kind) ||
         (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
          c->argument_marker_length) ||
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -1639,14 +1651,18 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_operand_bytes_t values = model->helper_data_value_options;
       sg_effect_operand_bytes_t fallback = {c->setting_value,
                                             c->setting_value_length};
-      valid_constraint = accept.length && reject.length &&
-                         valid_operand_bytes(fallback) &&
-                         !equal_operand_bytes(accept, reject) &&
-                         !equal_operand_bytes(stop, accept) &&
-                         !equal_operand_bytes(stop, reject) &&
-                         valid_window_value_options(values, accept) &&
-                         valid_window_value_options(values, reject) &&
-                         valid_window_value_options(values, stop);
+      valid_constraint =
+          accept.length && reject.length &&
+          (!model->setting_stop_at_operand ||
+           (setting_option_shaped(accept.data, accept.length) &&
+            setting_option_shaped(reject.data, reject.length))) &&
+          valid_operand_bytes(fallback) &&
+          !equal_operand_bytes(accept, reject) &&
+          !equal_operand_bytes(stop, accept) &&
+          !equal_operand_bytes(stop, reject) &&
+          valid_window_value_options(values, accept) &&
+          valid_window_value_options(values, reject) &&
+          valid_window_value_options(values, stop);
     }
     bool last_decimal =
         c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
