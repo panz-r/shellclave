@@ -8526,6 +8526,15 @@ static void read_only_job_and_history_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
   literal_builtin_route("jobs", "[[ x == x ]] | jobs -rl",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("jobs", "( jobs -p '%%' || fallback )",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("jobs",
+                        "( builtin jobs '-l' -- '%2' '%prefix' >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("jobs", "jobs -p '%1' | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  unproved_builtin_report("jobs -p \"$job\"");
+  unproved_builtin_report("jobs -x printf '%1'");
   literal_builtin_route("history", "( history )", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   literal_builtin_route("history", "( command -- history -- 3 >report )",

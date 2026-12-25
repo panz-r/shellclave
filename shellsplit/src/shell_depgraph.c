@@ -12684,6 +12684,43 @@ static SHELL_NONNULL(1) bool dep_jobs_option_conflict(
   return state.conflict;
 }
 
+/* A literal jobspec is data after the option boundary. Only listing flags
+ * participate before it; in particular -x can execute rather than report. */
+static SHELL_NONNULL(2) bool dep_jobspec_byte(unsigned char byte,
+                                              void *context) {
+  bool *seen = context;
+  if (!*seen && byte != '%')
+    return false;
+  *seen = true;
+  return true;
+}
+
+static SHELL_NONNULL(1) uint8_t
+    dep_jobs_report_return(const dep_token_list_t *tokens, uint32_t command) {
+  bool options = true, named = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
+    if (options && dep_static_short_flags(word, "lpnrs"))
+      continue;
+    options = false;
+    bool jobspec = false;
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_jobspec_byte, &jobspec) ||
+        !jobspec)
+      return SHELL_DEP_RETURN_UNPROVED;
+    named = true;
+  }
+  /* The list-all/running/stopped branch returns success even if stdout
+   * cannot receive the listing. An individual jobspec can fail lookup. */
+  return named ? SHELL_DEP_RETURN_EITHER : SHELL_DEP_RETURN_SUCCESS;
+}
+
 /* Shared literal option/name boundary for type and help. Type without
  * names succeeds without a lookup; help may still print or fail. Neither
  * report certifies the lookup result or any output bytes. */
@@ -13959,9 +13996,8 @@ static SHELL_NONNULL(1, 2) uint8_t
     return dep_registry_report(tokens, command, registry)
                ? SHELL_DEP_RETURN_EITHER
                : SHELL_DEP_RETURN_UNPROVED;
-  if (dep_token_static_equals(target, "jobs") &&
-      dep_builtin_flags_without_operands(tokens, command, "lpnrs", 0))
-    return SHELL_DEP_RETURN_SUCCESS;
+  if (dep_token_static_equals(target, "jobs"))
+    return dep_jobs_report_return(tokens, command);
   if (dep_token_static_equals(target, "history") &&
       dep_history_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
