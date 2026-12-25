@@ -15634,6 +15634,104 @@ static void test_fresh_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_attempt_budget_filters_modeled_completions(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit 1");
+  st_policy_t *owner = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t limits[] = {
+      {.id = 60189,
+       .action = SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
+       .outcome = SG_VERDICT_DENY,
+       .max_attempts = 1,
+       .attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = owner}},
+      {.id = 60190,
+       .action = SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
+       .outcome = SG_VERDICT_DENY,
+       .max_attempts = 1,
+       .attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = owner}},
+  };
+  const char source[] =
+      "if probe; then publish_fixture a; publish_fixture b; false; "
+      "else publish_fixture c; true; fi";
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture a; publish_fixture b; true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60189);
+  check(gate, "publish_fixture a; publish_fixture b; exit 1",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60190);
+  limits[1].attempt_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "publish_fixture a; publish_fixture b; exit 1", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60190);
+  limits[1].attempt_exits = 0;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60190);
+  limits[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
+static void test_completion_budget_ignores_irrelevant_unproved_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  st_policy_t *owner = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t batch = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rules[2] = {{
+      .id = 60185,
+      .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+      .attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+      .max_attempts = 1,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = owner,
+                .operand_model = &batch},
+  }};
+  const char source[] = "if probe; then publish_fixture $unknown; false; "
+                        "else publish_fixture known; true; fi";
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture $unknown; true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60185);
+  rules[1] = rules[0];
+  rules[1].id = 60186;
+  rules[1].attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60186);
+  rules[1].attempt_exits = 0;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60186);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_common_attempt_budget_across_command_roles(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23967,6 +24065,8 @@ int main(void) {
   test_keyed_input_open_prior_success();
   test_original_open_modes_select_route_budget();
   test_input_open_route_budgets();
+  test_attempt_budget_filters_modeled_completions();
+  test_completion_budget_ignores_irrelevant_unproved_tail();
   test_common_attempt_budget_across_command_roles();
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();

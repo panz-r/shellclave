@@ -1654,7 +1654,13 @@ typedef struct {
   /* Optional subset of sg_effect_cleanup_exit_t. Zero selects all
    * modeled completions. A normal-status-only rule intentionally does
    * not cover explicit termination; include TERMINATED to cover it. */
-  uint8_t cleanup_exits;
+  union {
+    uint8_t cleanup_exits;
+    /* Optional completion classes for TOTAL_PATH_ATTEMPTS or
+     * TOTAL_COMMAND_ATTEMPTS, using sg_effect_cleanup_exit_t bits. Zero
+     * still bounds every prefix, including paths that cannot complete. */
+    uint8_t attempt_exits;
+  };
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.
    * Values cannot repeat across or within classes. Both explicitly
