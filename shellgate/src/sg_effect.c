@@ -1678,8 +1678,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
                r->second.kind == SG_EFFECT_COMMAND_KEY &&
                c->kind == SG_EFFECT_COMMAND_KEY;
+    bool auxiliary_writer =
+        auxiliary_route_binding_kind(c->kind) && c->auxiliary_open_modes &&
+        !(c->auxiliary_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR));
     bool output =
-        prior_return_action(r->action) && launch_output_binding_kind(c->kind) &&
+        prior_return_action(r->action) &&
+        (launch_output_binding_kind(c->kind) || auxiliary_writer) &&
         (batch_invocation_verification(r) || output_open_kind(r->first.kind) ||
          r->first.kind == SG_EFFECT_INPUT_OPEN ||
          lexical_route_role(&r->first)) &&
@@ -2630,6 +2634,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind) ||
+        (step->rule.invalidator &&
+         auxiliary_route_binding_kind(step->rule.invalidator->kind)) ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||

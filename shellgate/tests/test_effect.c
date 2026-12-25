@@ -12780,6 +12780,23 @@ static void test_scoped_open_verification(void) {
   check_with_limits(
       gate, "verify_token a || { emit data 2>a; verify_token a || : >a; }",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t auxiliary_reset = output_reset;
+  auxiliary_reset.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+  auxiliary_reset.auxiliary_descriptor = 3;
+  auxiliary_reset.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  alternate.invalidator = &auxiliary_reset;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &alternate, 1) == SG_OK);
+  check_with_limits(gate, "verify_token a || { emit data 3>>a && : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  check_with_limits(gate, "verify_token a || { emit data 3<a && : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_token a || { emit data 3>>b && : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_token a || { emit data 3>>a 3>&- && : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  auxiliary_reset.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &alternate, 1) == SG_ERR_INVALID);
   alternate.invalidator = NULL;
   alternate.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
   st_policy_free(rewrite);

@@ -2039,7 +2039,9 @@ typedef struct {
    * output descriptor and lexical scope for the writer, including when
    * the prerequisite is a failure or either raw return. It resets proof
    * on possible invocation, not merely on opening a replaced binding.
-   * Enable capture_launch_output_files on retained graphs for this role.
+   * An auxiliary binding can be an invalidator with explicit writable open
+   * modes. On retained graphs use capture_launch_output_files or
+   * capture_launch_fds, respectively.
    * For REQUIRE_FRESH_KEY or keyed PRIOR_SUCCESS, PRIOR_FAILURE, or
    * PRIOR_RETURN, use invalidator
    * with a COMMAND_KEY clause. Exact keys reset only their matching
