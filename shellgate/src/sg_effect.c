@@ -1518,6 +1518,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
+    return c->owner_policy && !c->peer_policy && !c->operand_model &&
+           !c->path && !c->path_length && !c->required_umask;
   if (c->kind == SG_EFFECT_FILE_PREDICATE_RESULT) {
     const uint32_t known =
         ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ << 1u) -
@@ -2027,6 +2030,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (passive_pipeline_open_rule(r))
     return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
+  if (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
+    return prior_return_action(r->action) && !r->invalidator && !r->join &&
+           (r->first.kind == SG_EFFECT_COMMAND ||
+            r->first.kind == SG_EFFECT_INPUT_OPEN ||
+            r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
+            r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
+           valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
+    return false;
   if (r->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
     return prior_return_action(r->action) && !r->invalidator &&
            r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
@@ -2642,7 +2654,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
-  if (rule->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
+  if (rule->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT ||
+      rule->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return SG_FLOW_PRIOR;
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
@@ -10161,14 +10174,75 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
   return SG_OK;
 }
 
+typedef struct {
+  const st_policy_t *selector;
+  shell_flow_point_set_t uncovered;
+  uint8_t outcomes;
+} prior_pipeline_memo_t;
+
+/* A pipeline is a verifier only on its own selected completion edge.
+ * Raw member returns, other members' continuations, and a later
+ * successful recovery never supply the required evidence. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8) sg_error_t
+    prepare_prior_pipeline_cut(const shell_dep_graph_t *graph,
+                               const shell_flow_graph_t *flow,
+                               const shell_flow_point_set_t *reached,
+                               const shell_flow_pipeline_status_index_t *status,
+                               command_subject_index_t *subjects,
+                               const st_policy_t *selector, uint8_t outcomes,
+                               prior_pipeline_memo_t *memo) {
+  if (memo->selector == selector && memo->outcomes == outcomes)
+    return SG_OK;
+  shell_flow_owner_set_t selected = {0};
+  sg_error_t error = SG_OK;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    uint8_t head = status->head[i];
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (head == SHELL_FLOW_NO_OWNER ||
+        !(status->normal_return[head] & outcomes) ||
+        shell_flow_owner_contains(&selected, head) ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    if (memoized_command_test(subjects, node, selector, &error) == FACT_YES)
+      shell_flow_owner_insert(&selected, head);
+    if (error != SG_OK)
+      return error;
+  }
+  shell_flow_edge_cuts_t cuts = {0};
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_PIPELINE_STATUS ||
+        !shell_flow_point_contains(reached, at) ||
+        !shell_flow_owner_contains(&selected, point->owner))
+      continue;
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint8_t cmpl = shell_flow_returning_edge_status(point, e);
+      if (cmpl && !(cmpl & ~outcomes))
+        shell_flow_point_insert(&cuts.edge[e], at);
+    }
+  }
+  shell_flow_point_set_t roots = {0};
+  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
+  memo->selector = selector;
+  memo->outcomes = outcomes;
+  return SG_OK;
+}
+
 /* flow and phases are NULL when Shellsplit could not certify the shape.
  * Phases are needed only for a setup-target query. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
-    const sg_effect_step_t *step, const shell_dep_graph_t *g,
-    const shell_flow_graph_t *flow, uint32_t *visits, sg_effect_result_t *best,
-    int *rank, prior_success_traces_t *traces, prior_success_results_t *results,
-    command_subject_index_t *subjects, const shell_flow_command_index_t *phases,
-    setup_open_index_t *opens) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
+    eval_prior_success(const sg_effect_step_t *step, const shell_dep_graph_t *g,
+                       const shell_flow_graph_t *flow, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank,
+                       prior_success_traces_t *traces,
+                       prior_success_results_t *results,
+                       command_subject_index_t *subjects,
+                       const shell_flow_command_index_t *phases,
+                       setup_open_index_t *opens,
+                       const shell_flow_point_set_t *reached,
+                       const shell_flow_pipeline_status_index_t *pipeline,
+                       prior_pipeline_memo_t *pipeline_memo) {
   const sg_effect_clause_t *target = &step->rule.first;
   const st_policy_t *verifier = step->rule.second.owner_policy;
   bool input_open = target->kind == SG_EFFECT_INPUT_OPEN;
@@ -10181,9 +10255,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
              UINT32_MAX);
     return SG_OK;
   }
+  bool pipeline_guard =
+      step->rule.second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
   uint8_t return_mask = prior_return_mask(step->rule.action);
+  enum { PRIOR_PIPELINE_COMPLETION = 1u << 2 };
+  uint8_t memo_mask =
+      return_mask | (pipeline_guard ? PRIOR_PIPELINE_COMPLETION : 0u);
   prior_success_result_t *memo =
-      prior_result_for(results, target, verifier, return_mask);
+      prior_result_for(results, target, verifier, memo_mask);
   uint8_t witness;
   uint16_t edge;
   if (memo->target) {
@@ -10221,15 +10300,40 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
     q.visit_base = *visits;
     if (flow && (!open_target || q.open_edges) &&
         q.witness == SHELL_FLOW_NO_OWNER) {
-      prior_success_trace_t *trace =
-          prior_trace_for(traces, verifier, flow, return_mask);
-      sg_error_t error = prior_success_replay(&q, trace);
-      if (error != SG_OK)
-        return error;
-      if (q.witness == SHELL_FLOW_NO_OWNER && !trace->complete) {
-        error = prior_success_extend(&q, trace);
+      if (pipeline_guard) {
+        unsigned charge = g->node_count + 4u * flow->point_count;
+        if (charge > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += charge;
+        uint8_t outcomes =
+            (return_mask & PRIOR_RAW_SUCCESS ? SHELL_STATUS_SUCCESS : 0u) |
+            (return_mask & PRIOR_RAW_FAILURE ? SHELL_STATUS_FAILURE : 0u);
+        sg_error_t error =
+            prepare_prior_pipeline_cut(g, flow, reached, pipeline, subjects,
+                                       verifier, outcomes, pipeline_memo);
         if (error != SG_OK)
           return error;
+        const uint16_t *points =
+            open_target ? phases->setup : phases->invocation;
+        uint16_t count =
+            open_target ? phases->setup_count : phases->invocation_count;
+        for (uint16_t j = 0; j < count; ++j) {
+          uint16_t at = points[j];
+          if (shell_flow_point_contains(&pipeline_memo->uncovered, at) &&
+              (prior_success_at(&q, &flow->points[at]) || q.error != SG_OK))
+            break;
+        }
+      } else {
+        prior_success_trace_t *trace =
+            prior_trace_for(traces, verifier, flow, return_mask);
+        sg_error_t error = prior_success_replay(&q, trace);
+        if (error != SG_OK)
+          return error;
+        if (q.witness == SHELL_FLOW_NO_OWNER && !trace->complete) {
+          error = prior_success_extend(&q, trace);
+          if (error != SG_OK)
+            return error;
+        }
       }
     } else if (!open_target) {
       for (uint32_t i = 0; i < g->node_count; ++i) {
@@ -10249,7 +10353,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
     edge = q.edge;
     *memo =
         (prior_success_result_t){target, verifier, (uint16_t)(*visits - before),
-                                 edge,   witness,  return_mask};
+                                 edge,   witness,  memo_mask};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN,
@@ -15313,6 +15417,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
+  prior_pipeline_memo_t prior_pipeline_memo = {0};
   shell_flow_pipeline_status_index_t pipeline_status;
   bool pipeline_status_ready = false;
   shell_flow_pipeline_phase_status_t pipeline_phase_status[4];
@@ -15422,8 +15527,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
      * targets additionally bind to the shared reached-setup census. */
     bool predicate_guard =
         step->rule.second.kind == SG_EFFECT_FILE_PREDICATE_RESULT;
-    if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard) && modeled &&
-        !commands_indexed) {
+    bool pipeline_guard =
+        step->rule.second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
+    if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard ||
+         pipeline_guard) &&
+        modeled && !commands_indexed) {
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
@@ -15438,10 +15546,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_PRIOR) {
-      error =
-          eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
-                             &best, &rank, &traces, &results, &subjects,
-                             commands_indexed ? &commands : NULL, &setup_opens);
+      if (pipeline_guard && modeled && !pipeline_status_ready) {
+        unsigned charge = graph->node_count + flow.point_count;
+        if (charge > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += charge;
+        shell_flow_pipeline_status_index_build(graph, &flow, &reached,
+                                               &pipeline_status);
+        pipeline_status_ready = true;
+      }
+      error = eval_prior_success(
+          step, graph, modeled ? &flow : NULL, &visits, &best, &rank, &traces,
+          &results, &subjects, commands_indexed ? &commands : NULL,
+          &setup_opens, modeled ? &reached : NULL,
+          pipeline_guard && modeled ? &pipeline_status : NULL,
+          &prior_pipeline_memo);
       if (error != SG_OK)
         return error;
       continue;

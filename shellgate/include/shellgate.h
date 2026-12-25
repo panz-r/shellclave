@@ -1204,6 +1204,11 @@ typedef enum {
    * selected. peer_policy independently admits the exact helper argv;
    * neither policy matching nor a literal origin certifies code safety. */
   SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
+  /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
+   * REQUIRE_PRIOR_RETURN, with no join. The borrowed owner policy selects
+   * a command form in the verifier pipeline. Use that pipeline's effective
+   * normal result, not a member's raw return or later command recovery. */
+  SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
 } sg_effect_kind_t;
 
 typedef struct {

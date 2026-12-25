@@ -28999,6 +28999,50 @@ static sg_effect_rule_t pipeline_setup_failure_rule(const st_policy_t *selector,
   return rule;
 }
 
+static void test_require_prior_pipeline_completion(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *worker = command_policy("worker");
+  st_policy_t *proceed = command_policy("proceed");
+  sg_effect_rule_t rule =
+      pipeline_failure_rule(proceed, SG_VERDICT_DENY, 60303);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_PIPELINE_COMPLETION, .owner_policy = worker};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ a == a ]]; proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ a != a ]] || true; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60303);
+  check(gate, "worker && proceed", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  check(gate, "worker | [[ -e probe ]] && proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ -e probe ]]; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60303);
+  check(gate, "! worker | [[ a != a ]] && proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | proceed", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ -e probe ]] || proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ -e probe ]]; proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
+                           .path = "/project/artifact",
+                           .path_length = sizeof("/project/artifact") - 1u};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker | [[ a == a ]]; proceed <artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker | [[ a != a ]]; proceed <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+  st_policy_free(proceed);
+}
+
 static void test_pipeline_normal_completion_policy(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -29809,6 +29853,7 @@ int main(void) {
   test_passive_pipeline_body_policy();
   test_file_predicate_before_exact_open();
   test_pipeline_normal_completion_policy();
+  test_require_prior_pipeline_completion();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();
