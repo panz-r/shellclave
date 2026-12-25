@@ -991,11 +991,15 @@ static bool operand_root_relation(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
 }
 
+static bool key_operand_relation(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS ||
+         action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+}
+
 static bool operand_pair_requirement(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
          action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS ||
-         operand_root_relation(action) ||
-         action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
+         operand_root_relation(action) || key_operand_relation(action);
 }
 
 static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
@@ -1197,7 +1201,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (operand_pair_requirement(r->action)) {
-    sg_effect_kind_t kind = r->action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS
+    sg_effect_kind_t kind = key_operand_relation(r->action)
                                 ? SG_EFFECT_COMMAND_KEY
                                 : SG_EFFECT_COMMAND_FILE_OPERAND;
     return r->join == SG_EFFECT_JOIN_OPERANDS && r->first.kind == kind &&
@@ -6610,7 +6614,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   if (selected_command_key(node, &rule->second, second, &b, error, subjects,
                            &right) != FACT_YES)
     return FACT_UNKNOWN;
-  return left != right && equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
+  if (left == right)
+    return rule->action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER ? FACT_UNKNOWN
+                                                                 : FACT_YES;
+  return equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
 }
 
 /* Both operand projections are owned by the current invocation. Check
@@ -6625,8 +6632,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   sg_error_t error = SG_OK;
   bool require = operand_pair_requirement(step->rule.action);
   bool proof_only =
-      step->rule.action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
-  bool keys = step->rule.action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
+      step->rule.action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT ||
+      step->rule.action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  bool keys = key_operand_relation(step->rule.action);
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =

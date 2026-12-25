@@ -18593,6 +18593,17 @@ static void test_declared_lock_update_key(void) {
   invalid = rows[0];
   invalid.second.owner_policy = updater;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t proof = rows[0];
+  proof.action = SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4860);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha update_fixture \"$target\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
   update.argument = 2;
   update.operand_prefix = lock.operand_prefix;
   CHECK(sg_gate_set_effect_rules(gate, rows, 1) == SG_OK);

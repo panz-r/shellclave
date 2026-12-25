@@ -1398,6 +1398,12 @@ typedef enum {
    * Unproved paths, roles or reachability do not establish an escape. */
   SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT,
 
+  /* Proof-only counterpart to REQUIRE_EQUAL_COMMAND_KEYS. Two separate
+   * selected fields on a modeled reachable invocation must resolve to
+   * different declared bytes. Unknown keys, fields or reachability do not
+   * prove a mismatch. Neither action attests to actual lock ownership. */
+  SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
