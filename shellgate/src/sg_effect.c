@@ -7757,6 +7757,18 @@ static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
   }
 }
 
+/* Shared uncut completion closure for both route budgets and cleanup. */
+static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_uncut(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
+  ensure_cleanup_reverse(flow, index);
+  if (!index->uncut_ready) {
+    shell_flow_reverse_index(flow, &index->reverse, index->roots,
+                             index->root_count, &index->uncut);
+    index->uncut_ready = true;
+  }
+  return &index->uncut;
+}
+
 static SHELL_NONNULL(1, 2) void ensure_cleanup_completion(
     const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
   if (!index->completion_ready) {
@@ -7797,12 +7809,7 @@ static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
     }
     return &index->last_bypass;
   }
-  if (!index->uncut_ready) {
-    shell_flow_reverse_index(flow, &index->reverse, index->roots,
-                             index->root_count, &index->uncut);
-    index->uncut_ready = true;
-  }
-  return &index->uncut;
+  return cleanup_uncut(flow, index);
 }
 
 /* An uncut/query-specific bitmap and a completion tree give the same
