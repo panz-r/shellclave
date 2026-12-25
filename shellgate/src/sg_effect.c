@@ -262,8 +262,15 @@ static bool output_open_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
 }
 
+static bool open_budget_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+         action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
+         action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+}
+
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_INPUT_OPEN ||
+         kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
          kind == SG_EFFECT_FILE_OUTPUT ||
          kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND ||
          kind == SG_EFFECT_STDERR_FILE_ROUTE || output_open_kind(kind);
@@ -749,6 +756,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       file_requirement_kind(r->second.kind) ||
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
+      r->second.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
       ((destination_kind(r->first.kind) ||
@@ -782,6 +790,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
               r->second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
+  if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET) {
+    if (!open_budget_action(r->action))
+      return false;
+    if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+      return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+             valid_clause(&r->second);
+    return unary_effect_rule(r);
+  }
   if (r->first.kind == SG_EFFECT_INPUT_OPEN ||
       output_open_kind(r->first.kind)) {
     if ((r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
@@ -1038,12 +1054,12 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
+  if (rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET)
+    return SG_FLOW_OPEN_BUDGET;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       return SG_FLOW_OPEN_KEY_PRIOR;
-    if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-        rule->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
-        rule->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
+    if (open_budget_action(rule->action))
       return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
@@ -1313,11 +1329,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->setup_fsize = true;
     if (plan->setup_umask || plan->setup_fsize ||
         output_open_kind(step->rule.first.kind) ||
+        step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
         step->rule.action ==
             SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
-    if (step->rule.first.kind == SG_EFFECT_INPUT_OPEN)
+    if (step->rule.first.kind == SG_EFFECT_INPUT_OPEN ||
+        step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET)
       plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
@@ -6835,6 +6853,15 @@ typedef struct {
   route_keys_t keys;
 } open_route_stream_t;
 
+/* Setup streams contain only the original pathname edge, with the
+ * document on the source side for an input binding. */
+static inline SHELL_NONNULL(1, 2) uint32_t
+    setup_edge_owner(const shell_dep_graph_t *graph,
+                     const shell_dep_edge_t *edge) {
+  return graph->nodes[edge->from].type == SHELL_NODE_DOC ? edge->to
+                                                         : edge->from;
+}
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
@@ -6846,7 +6873,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
-  if (input)
+  bool both = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  if (input || both)
     index_input_opens(graph, phases, opens);
   else
     index_setup_opens(graph, phases, opens);
@@ -6859,21 +6887,22 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
   sg_error_t error = SG_OK;
-  uint16_t candidates = input ? opens->input_count : opens->count;
-  for (uint16_t j = 0; j < candidates; ++j) {
-    uint16_t slot = input ? opens->count + j : j;
+  uint16_t begin = input ? opens->count : 0;
+  uint16_t end = opens->count + (input || both ? opens->input_count : 0u);
+  for (uint16_t slot = begin; slot < end; ++slot) {
+    bool read = slot >= opens->count;
     uint16_t i = opens->edges[slot];
     const shell_dep_edge_t *edge = &graph->edges[i];
-    uint32_t document = input ? edge->from : edge->to;
-    uint32_t owner_id = input ? edge->to : edge->from;
+    uint32_t document = read ? edge->from : edge->to;
+    uint32_t owner_id = read ? edge->to : edge->from;
     if (seen[document])
       continue;
     seen[document] = 1;
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
     fact_truth_t path =
-        input ? cached_open_document(graph, opens, clause, document, &key)
-              : setup_open_matches(graph, opens, clause, slot, &key);
+        read ? cached_open_document(graph, opens, clause, document, &key)
+             : setup_open_matches(graph, opens, clause, slot, &key);
     if (path == FACT_NO)
       continue;
     fact_truth_t owner = memoized_command_test(
@@ -6996,7 +7025,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   stream->offsets[flow->point_count] = next;
   for (uint16_t j = 0; j < open_count; ++j) {
     uint16_t i = source_edges[j];
-    uint16_t slot = cursor[input ? graph->edges[i].to : graph->edges[i].from]++;
+    uint16_t slot = cursor[setup_edge_owner(graph, &graph->edges[i])]++;
     stream->edges[slot] = i;
     stream->labels[slot] = source_labels[j];
   }
@@ -7075,7 +7104,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
   bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
-  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
+  bool both = step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  if (((input || both) && !graph->input_opens_captured) ||
+      (!input && !graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -7131,8 +7162,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (edge != UINT16_MAX) {
     bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
     uint32_t owner = invoked ? edge & ~OPEN_STREAM_INVOKE
-                     : input ? graph->edges[edge].to
-                             : graph->edges[edge].from;
+                             : setup_edge_owner(graph, &graph->edges[edge]);
     consider(best, rank, step, FACT_UNKNOWN, invoked ? UINT32_MAX : edge,
              UINT32_MAX, owner, UINT32_MAX);
   }

@@ -13258,6 +13258,52 @@ static void test_fresh_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_combined_pathname_open_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60129,
+      .action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "worker_fixture <private/a >private/./a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "worker_fixture <private/a >private/b", &limits,
+                        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60129);
+  const shell_dep_edge_t *edge = &graph.edges[hit.first_edge];
+  CHECK((edge->from == hit.first_owner) != (edge->to == hit.first_owner));
+  check_with_limits(gate,
+                    "if probe; then worker_fixture <private/a; else "
+                    "worker_fixture >private/b; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture <>private/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture <private/a >private/./a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60129);
+  check_with_limits(gate, "worker_fixture <private/a >private/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_input_open_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19852,6 +19898,7 @@ int main(void) {
   test_input_open_prior_success();
   test_keyed_input_open_prior_success();
   test_input_open_route_budgets();
+  test_combined_pathname_open_budget();
   test_fresh_input_open();
   test_input_open_cleanup();
   test_interleaved_open_directions();
