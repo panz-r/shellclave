@@ -1219,6 +1219,7 @@ static bool key_operand_relation(sg_effect_action_t action) {
 static bool operand_pair_requirement(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISTINCT_FILE_OPERANDS ||
          action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS ||
+         action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS ||
          operand_root_relation(action) || key_operand_relation(action);
 }
 
@@ -1515,8 +1516,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     sg_effect_kind_t kind = key_operand_relation(r->action)
                                 ? SG_EFFECT_COMMAND_KEY
                                 : SG_EFFECT_COMMAND_FILE_OPERAND;
+    bool relative =
+        r->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS;
+    bool paths = relative
+                     ? r->first.path && r->second.path &&
+                           valid_path_components(r->first.path,
+                                                 r->first.path_length, true) &&
+                           valid_path_components(r->second.path,
+                                                 r->second.path_length, true)
+                     : !r->first.path && !r->second.path;
     return r->join == SG_EFFECT_JOIN_OPERANDS && r->first.kind == kind &&
-           r->second.kind == kind && !r->first.path && !r->second.path &&
+           r->second.kind == kind && paths &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second) &&
            equal_operand_bytes(r->first.operand_model->command,
@@ -7122,6 +7132,20 @@ static SHELL_NONNULL(1) size_t
   return end;
 }
 
+/* Both paths are resolved lexical identities. Each root is borrowed
+ * from the installed rule. A strict descendant has a nonempty subpath;
+ * the root itself and similarly prefixed sibling trees do not count. */
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    file_operand_subpath(const effect_file_key_t *file,
+                         const sg_effect_clause_t *root) {
+  size_t n = root->path_length;
+  if (file->length <= n ||
+      !path_in_lexical_tree(file->bytes, file->length, root->path, n))
+    return (sg_effect_operand_bytes_t){0};
+  size_t skip = n + (n != 1u);
+  return (sg_effect_operand_bytes_t){file->bytes + skip, file->length - skip};
+}
+
 /* A positive requirement must not confuse an unknown field with a
  * proved different one. Both models have one command subject, but their
  * independently declared shapes still have to supply the two fields. */
@@ -7146,13 +7170,21 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
       resolve_file_key(graph, second->document, &b);
       if (a.length != FILE_KEY_UNKNOWN && b.length != FILE_KEY_UNKNOWN &&
           !a.has_parent_component && !b.has_parent_component) {
-        bool acceptable =
-            operand_root_relation(rule->action)
-                ? a.length > b.length &&
-                      path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length)
-                : !equal_operand_bytes(
-                      (sg_effect_operand_bytes_t){a.bytes, a.length},
-                      (sg_effect_operand_bytes_t){b.bytes, b.length});
+        bool acceptable;
+        if (rule->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
+          sg_effect_operand_bytes_t left =
+              file_operand_subpath(&a, &rule->first);
+          sg_effect_operand_bytes_t right =
+              file_operand_subpath(&b, &rule->second);
+          acceptable = left.length && equal_operand_bytes(left, right);
+        } else if (operand_root_relation(rule->action))
+          acceptable =
+              a.length > b.length &&
+              path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length);
+        else
+          acceptable = !equal_operand_bytes(
+              (sg_effect_operand_bytes_t){a.bytes, a.length},
+              (sg_effect_operand_bytes_t){b.bytes, b.length});
         if (acceptable &&
             rule->action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS) {
           size_t parent = lexical_parent_span(&a);

@@ -20240,6 +20240,68 @@ static void test_declared_helper_output_scope(void) {
   st_policy_free(owner);
 }
 
+static void test_matching_relative_staging_and_publish_operands(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("publish_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t stage = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t target = stage;
+  target.argument = 2;
+  sg_effect_rule_t rule = {
+      .id = 60184,
+      .action = SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OPERANDS,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = owner,
+                .operand_model = &stage,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = owner,
+                 .operand_model = &target,
+                 .path = "/project/release",
+                 .path_length = sizeof("/project/release") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "publish_fixture ./stage/nested//manifest release/nested/manifest",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture stage/other/manifest release/nested/manifest",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60184);
+  check(gate,
+        "publish_fixture stage/nested/manifest release-old/nested/manifest",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60184);
+  check(gate, "publish_fixture stage release", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60184);
+  check(gate, "publish_fixture stage/nested/../manifest release/manifest",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  check(gate, "publish_fixture \"$operand\" release/manifest",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  check(gate, "false && publish_fixture stage/a release/b", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.first.path = "/";
+  rule.first.path_length = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_fixture /nested/manifest release/nested/manifest",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  target.argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_fixture /nested/manifest release/nested/manifest",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60184);
+  rule.first.path = "/project/../stage";
+  rule.first.path_length = sizeof("/project/../stage") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_lock_update_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24616,6 +24678,7 @@ int main(void) {
   test_declared_verification_setting_fallback();
   test_declared_helper_argv_tail();
   test_declared_helper_output_scope();
+  test_matching_relative_staging_and_publish_operands();
   test_declared_lock_update_key();
   test_declared_setting_environment_fallback();
   test_declared_last_verification_setting();

@@ -1622,6 +1622,15 @@ typedef enum {
    * owners. A possible unresolved overlap cannot prove independence. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES,
 
+  /* Two COMMAND_FILE_OPERAND declarations on the same invocation, with
+   * JOIN_OPERANDS. Each path declares its role's own canonical absolute
+   * root. The operands must be distinct logical fields naming strict
+   * descendants with the same nonempty lexical subpath. Unproved operand
+   * paths do not discharge the requirement.
+   * Useful for a staging and publication tree mirror. This is not a
+   * guarantee of atomic replacement, file identity, or actual effects. */
+  SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
