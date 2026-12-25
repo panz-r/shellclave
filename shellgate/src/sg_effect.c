@@ -750,6 +750,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
       return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
              valid_clause(&r->second);
+    if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+        r->first.kind == SG_EFFECT_INPUT_OPEN)
+      return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+             valid_clause(&r->second);
     if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -993,6 +998,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (input_open || output_open_kind(rule->first.kind)) {
+    if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
+      return SG_FLOW_OPEN_KEY_PRIOR;
     if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         rule->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
         rule->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -6761,7 +6768,7 @@ typedef struct {
   open_route_stream_t stream;
   uint8_t tightest_proved, known, distinct_known;
   uint16_t cleanup_witness, verifier_witness;
-  bool cleanup_requires_success;
+  bool cleanup_requires_success, verifier_fresh;
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
 } open_route_index_t;
 
@@ -7106,6 +7113,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
+    const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
+    setup_open_index_t *census, route_keys_t *keys,
+    uint64_t (*writes)[SHELL_DEP_MAX_NODES]);
+
 /* Entry carries "not yet verified" for each selected lexical path.
  * Only raw successful returns of the same key clear its lane. An owning
  * command cannot verify its own setup or invalidate that earlier open.
@@ -7118,7 +7130,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const shell_flow_point_set_t *reached,
         const sg_effect_clause_t *verifier, flow_schedule_cache_t *schedule,
         open_route_stream_t *stream, command_subject_index_t *subjects,
-        uint16_t *edge_out, const sg_effect_clause_t *invalidator) {
+        uint16_t *edge_out, const sg_effect_clause_t *invalidator,
+        setup_open_index_t *freshness_outputs) {
   uint8_t barrier[SHELL_FLOW_MAX_POINTS];
   sg_error_t error = project_open_key_phases(
       graph, flow, commands->success, commands->success_count, verifier,
@@ -7150,18 +7163,46 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (error != SG_OK)
       return error;
   }
+  uint64_t writes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+  uint8_t attempts[SHELL_FLOW_MAX_POINTS];
+  if (freshness_outputs) {
+    memset(writes, 0, sizeof writes);
+    if (!keyed_fresh_outputs(graph, commands, freshness_outputs, &stream->keys,
+                             writes)) {
+      *edge_out = stream->edges[0];
+      return SG_OK;
+    }
+    error = project_open_key_phases(graph, flow, commands->invocation,
+                                    commands->invocation_count, verifier,
+                                    &stream->keys, subjects, attempts, true);
+    if (error != SG_OK)
+      return error;
+  }
   ensure_flow_schedule(flow, reached, schedule);
   uint64_t seeds[SHELL_FLOW_MAX_POINTS];
   memset(seeds, 0, flow->point_count * sizeof(*seeds));
   for (unsigned base = 1; base <= stream->keys.count; base += 64u) {
     uint64_t all = shell_flow_label_plane(base, stream->keys.count);
+    if (base != 1 && (invalidator || freshness_outputs))
+      memset(seeds, 0, flow->point_count * sizeof(*seeds));
     if (invalidator) {
-      if (base != 1)
-        memset(seeds, 0, flow->point_count * sizeof(*seeds));
       for (uint16_t k = 0; k < commands->invocation_count; ++k) {
         uint16_t at = commands->invocation[k];
         route_seed_after(flow, at, seeds,
                          route_invalidated_bits(reset[at], base, all));
+      }
+    }
+    if (freshness_outputs) {
+      unsigned lane = (base - 1u) / 64u;
+      for (uint16_t k = 0; k < commands->setup_count; ++k) {
+        uint16_t at = commands->setup[k];
+        seeds[at] |= writes[lane][flow->points[at].owner] & all;
+      }
+      for (uint16_t k = 0; k < commands->invocation_count; ++k) {
+        uint16_t at = commands->invocation[k];
+        seeds[at] |= writes[lane][flow->points[at].owner] & all;
+        route_seed_after(flow, at, seeds,
+                         route_invalidated_bits(attempts[at], base, all));
       }
     }
     seeds[SHELL_FLOW_ENTRY_ID] |= all;
@@ -7187,7 +7228,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         uint32_t *visits, sg_effect_result_t *best, int *rank,
         command_subject_index_t *subjects) {
   bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
-  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
+  bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  if (!(input ? graph->input_opens_captured : graph->output_opens_captured) ||
+      (fresh && !graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -7206,17 +7249,22 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     uint32_t charge = flow->point_count;
     if (invalidator)
       charge += commands->invocation_count;
+    if (fresh)
+      charge += graph->edge_count + commands->invocation_count +
+                commands->setup_count;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
-    if (!memo->verifier || !equal_route_selector(memo->verifier, verifier) ||
+    if (!memo->verifier || fresh != memo->verifier_fresh ||
+        !equal_route_selector(memo->verifier, verifier) ||
         !equal_optional_route_selector(memo->invalidator, invalidator)) {
       error = scoped_open_verifier_witness(
           graph, flow, commands, reached, verifier, schedule, &memo->stream,
-          subjects, &memo->verifier_witness, invalidator);
+          subjects, &memo->verifier_witness, invalidator, fresh ? opens : NULL);
       if (error != SG_OK)
         return error;
       memo->verifier = verifier;
+      memo->verifier_fresh = fresh;
       memo->invalidator = invalidator;
     }
     edge = memo->verifier_witness;

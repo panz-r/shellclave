@@ -550,7 +550,8 @@ typedef enum {
    * or unresolved winner does not prove a mismatch. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a target of
-   * REQUIRE_PRIOR_SUCCESS or a file target/attempt budget. An input-capable
+   * REQUIRE_PRIOR_SUCCESS, FRESH_FILE_CAPTURED or a file target/attempt
+   * budget. An input-capable
    * pathname open
    * at a reached setup phase, including an open whose binding is later
    * replaced; not a claim that data was read. Optional path and
@@ -981,7 +982,12 @@ typedef enum {
    * must have capture_output_opens. A byte route alone can omit opens whose
    * descriptor was replaced or closed. A possible captured open on the
    * same lexical path may invalidate freshness at setup even when a later
-   * redirect fails. No selected consumer needs no proof. This does not
+   * redirect fails. An INPUT_OPEN first clause instead consumes at setup;
+   * scope it by path if needed and use a path-free COMMAND_FILE_OPERAND
+   * as producer, joined by JOIN_FILE. Request both input and output capture.
+   * Output setup at the same modeled phase is conservatively a possible
+   * clobber. A failed producer attempt may also invalidate the key.
+   * No selected consumer needs no proof. This does not
    * establish actual file contents, open success or filesystem identity. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 

@@ -12793,6 +12793,68 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_fresh_input_open(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "produce_path *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *produce = command_policy("produce_path *");
+  const sg_effect_operand_model_t producer = {.shape_policy = produce,
+                                              .command =
+                                                  OPERAND_TEXT("produce_path"),
+                                              .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 60119,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/artifacts",
+                .path_length = sizeof("/project/artifacts") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = produce,
+                 .operand_model = &producer},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate,
+                    "produce_path artifacts/a && inspect_fixture <artifacts/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && : >artifacts/b >public; "
+                    "inspect_fixture <artifacts/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && { : >artifacts/b >public; "
+                    "inspect_fixture <artifacts/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && { : >artifacts/a >public; "
+                    "inspect_fixture <artifacts/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && { produce_path artifacts/a; "
+                    "inspect_fixture <artifacts/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  both[0].id = 60120;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && { : >artifacts/a >public; "
+                    "inspect_fixture <artifacts/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  sg_gate_free(gate);
+  st_policy_free(produce);
+  st_policy_free(commands);
+}
+
 static void test_input_open_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19387,6 +19449,7 @@ int main(void) {
   test_input_open_prior_success();
   test_keyed_input_open_prior_success();
   test_input_open_route_budgets();
+  test_fresh_input_open();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
