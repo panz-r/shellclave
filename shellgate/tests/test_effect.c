@@ -15343,6 +15343,52 @@ static void test_stdio_within_declared_operand_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_direct_open_scope_uses_original_workdir(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60741,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND,
+                .path = "log",
+                .path_length = sizeof("log") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE,
+                .setup_path_at_open_cwd = true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./tenant && emit_fixture >log/a >other", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60741);
+  check_with_limits(gate, "cd ./tenant && emit_fixture >>log/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tenant && emit_fixture >/project/log/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tenant && emit_fixture >logging/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./tenant && emit_fixture <log/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60741);
+  check_with_limits(gate, "cd ./tenant && emit_fixture </project/log/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./tenant; emit_fixture </project/log/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60741);
+  rule.first.path = "../log";
+  rule.first.path_length = sizeof("../log") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_scoped_append_or_local_output_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31654,6 +31700,7 @@ int main(void) {
   test_output_binding_outside_environment_roots();
   test_scoped_file_or_explicit_stdin_routes();
   test_scoped_append_or_local_output_routes();
+  test_direct_open_scope_uses_original_workdir();
   test_stdio_within_declared_operand_workspace();
   test_auxiliary_selected_slots_pairwise_distinct();
   test_invocation_relative_auxiliary_binding();

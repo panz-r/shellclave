@@ -598,6 +598,10 @@ static bool output_open_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
 }
 
+static bool direct_open_scope_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_INPUT_OPEN || output_open_kind(kind);
+}
+
 static bool file_observation_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_PREDICATE_RESULT ||
          kind == SG_EFFECT_FILE_COMPARISON_RESULT;
@@ -1249,6 +1253,8 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   sg_effect_path_match_t match = scope_path_match(c);
   if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
     return false;
+  if (c->setup_path_at_open_cwd && direct_open_scope_kind(c->kind))
+    return valid_relative_setup_path(c->path, c->path_length);
   bool tree = match != SG_EFFECT_PATH_EXACT;
   return c->path ? valid_path_components(c->path, c->path_length, tree)
                  : !tree && !c->path_length;
@@ -1674,6 +1680,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
            !c->path && !c->path_length && !c->required_umask;
   if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind) &&
+      !direct_open_scope_kind(c->kind) &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
       !auxiliary_route_binding_kind(c->kind))
@@ -2188,6 +2195,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   default:
     return false;
   }
+  /* Direct relative open selectors are implemented by the reached
+   * setup census, not by application-level verifier or budget roles. */
+  if (r->first.setup_path_at_open_cwd &&
+      direct_open_scope_kind(r->first.kind) && r->action != SG_EFFECT_DENY_IF &&
+      r->action != SG_EFFECT_RESTRICT_ON_MATCH)
+    return false;
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       file_requirement_kind(r->second.kind) ||
       output_open_kind(r->second.kind) ||

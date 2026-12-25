@@ -322,7 +322,10 @@ typedef enum {
    * append opens. Source evaluation requests output-open capture; retained
    * callers must request capture_output_opens. A byte-only candidate or
    * uncertified setup is unknown, never a proved finding. An optional
-   * path and file_path_match select a lexical scope. */
+   * path and file_path_match select a lexical scope. DENY_IF and
+   * RESTRICT_ON_MATCH may set setup_path_at_open_cwd to select a
+   * canonical relative scope at the original open, without rebasing it
+   * at a later launch. INPUT_OPEN and OUTPUT_OPEN_TRUNCATE share this. */
   SG_EFFECT_OUTPUT_OPEN,
   SG_EFFECT_OUTPUT_OPEN_NONAPPEND,
   /* A captured pathname setup requesting truncation (> / >| / &>).
