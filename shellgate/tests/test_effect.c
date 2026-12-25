@@ -13525,6 +13525,64 @@ static void test_fresh_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_path_tail_route_budgets(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("discard_many -- *");
+  add_command_pattern(owner, "discard_many -- * *");
+  add_command_pattern(owner, "discard_many -- * * *");
+  add_command_pattern(owner, "discard_many -- * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {.shape_policy = owner,
+                                           .command =
+                                               OPERAND_TEXT("discard_many"),
+                                           .argument = 2};
+  sg_effect_clause_t tail = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                             .owner_policy = owner,
+                             .operand_model = &model};
+  sg_effect_rule_t rule = {
+      .id = 60136,
+      .action = SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS,
+      .outcome = SG_VERDICT_DENY,
+      .first = tail,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "discard_many -- a b c ./c", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a b; discard_many -- c d", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60136);
+  check(gate, "discard_many -- a b c d", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60136);
+  check(gate, "discard_many -- a \"$file\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60136);
+  rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  rule.max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "discard_many -- a ./a b", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a ./a /project/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60136);
+
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET,
+                           .path = "/project/private",
+                           .path_length = sizeof("/project/private") - 1u,
+                           .file_path_match = SG_EFFECT_PATH_IN_TREE};
+  rule.second = tail;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "discard_many -- private/a public/a <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, "discard_many -- private/a private/./a public/a <private/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60136);
+  CHECK(hit.first_edge == UINT32_MAX);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_combined_pathname_open_budget(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -20181,6 +20239,7 @@ int main(void) {
   test_input_open_prior_success();
   test_keyed_input_open_prior_success();
   test_input_open_route_budgets();
+  test_declared_path_tail_route_budgets();
   test_combined_pathname_open_budget();
   test_fresh_input_open();
   test_input_open_cleanup();

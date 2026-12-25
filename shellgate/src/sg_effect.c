@@ -812,10 +812,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
-  if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+  if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+      !(open_budget_action(r->action) &&
+        (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+         r->first.kind == SG_EFFECT_INPUT_OPEN ||
+         r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
+         r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND)))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
-    if (background_output_action(r->action))
+    if (background_output_action(r->action) || open_budget_action(r->action))
       return unary_effect_rule(r);
     if (r->action != SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT ||
         r->join != SG_EFFECT_JOIN_OPERANDS ||
@@ -841,7 +846,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET) {
     if (!open_budget_action(r->action))
       return false;
-    if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+    if (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+        r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
       return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
              valid_clause(&r->second);
     return unary_effect_rule(r);
@@ -849,7 +855,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_INPUT_OPEN ||
       output_open_kind(r->first.kind)) {
     if (open_budget_action(r->action) &&
-        r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+        (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+         r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))
       return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
              valid_clause(&r->second);
     if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
@@ -1098,7 +1105,9 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
-  if (rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET)
+  if (rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+      (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+       open_budget_action(rule->action)))
     return SG_FLOW_OPEN_BUDGET;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
@@ -6753,12 +6762,12 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
 /* YES initializes a nonempty tail borrowing argv. NO excludes the owner;
  * UNKNOWN keeps it as a possible owner with an unproved output set. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
-    background_select_tail(const shell_dep_node_t *node,
-                           const sg_effect_clause_t *selector,
-                           operand_storage_t *storage,
-                           command_subject_index_t *subjects,
-                           unsigned char argv[EFFECT_ARGV_CAPACITY],
-                           path_tail_t *tail, sg_error_t *error) {
+    select_file_tail(const shell_dep_node_t *node,
+                     const sg_effect_clause_t *selector,
+                     operand_storage_t *storage,
+                     command_subject_index_t *subjects,
+                     unsigned char argv[EFFECT_ARGV_CAPACITY],
+                     path_tail_t *tail, sg_error_t *error) {
   const sg_effect_operand_model_t *model = selector->operand_model;
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
@@ -6876,8 +6885,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
     if (multiple) {
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       path_tail_t tail;
-      selection = background_select_tail(node, selector, &storage, subjects,
-                                         argv, &tail, &error);
+      selection = select_file_tail(node, selector, &storage, subjects, argv,
+                                   &tail, &error);
       if (error != SG_OK)
         return error;
       unresolved = selection == FACT_UNKNOWN;
@@ -7081,8 +7090,9 @@ static inline SHELL_NONNULL(1, 2) uint32_t
                                                          : edge->from;
 }
 
-/* Selected operands consume the same scope and label interner as setup opens. A
- * NULL document means an unresolved operand, not a proved outside path. */
+/* A selected invocation may offer one operand or a complete suffix. All
+ * consume the same scope and label interner as setup opens. A NULL
+ * document means an unresolved operand, not a proved outside path. */
 static SHELL_NONNULL(1, 2, 4, 5) uint8_t
     open_operand_label(const shell_dep_graph_t *graph,
                        const sg_effect_clause_t *scope,
@@ -7123,9 +7133,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   stream->unproved = UINT16_MAX;
   bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
   bool both = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  bool only_operands = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   if (input || both)
     index_input_opens(graph, phases, opens);
-  else
+  else if (!only_operands)
     index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
@@ -7137,7 +7148,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
   sg_error_t error = SG_OK;
   uint16_t begin = input ? opens->count : 0;
-  uint16_t end = opens->count + (input || both ? opens->input_count : 0u);
+  uint16_t end = only_operands
+                     ? 0u
+                     : opens->count + (input || both ? opens->input_count : 0u);
   for (uint16_t slot = begin; slot < end; ++slot) {
     bool read = slot >= opens->count;
     uint16_t i = opens->edges[slot];
@@ -7193,7 +7206,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint8_t invocation_count[SHELL_DEP_MAX_NODES] = {0};
   uint8_t invocation_start[SHELL_DEP_MAX_NODES];
   if (operand) {
+    bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     operand_storage_t storage;
+    uint16_t fields = 0;
     uint16_t total = flow ? phases->invocation_count : graph->node_count;
     for (uint16_t j = 0; j < total; ++j) {
       uint8_t owner =
@@ -7202,33 +7217,57 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
+      path_tail_t tail;
+      unsigned char argv[EFFECT_ARGV_CAPACITY];
       const shell_dep_doc_t *doc;
-      fact_truth_t match = selected_file_operand(
-          graph, owner, operand, &storage, &doc, &error, subjects);
+      fact_truth_t match =
+          multiple ? select_file_tail(node, operand, &storage, subjects, argv,
+                                      &tail, &error)
+                   : selected_file_operand(graph, owner, operand, &storage,
+                                           &doc, &error, subjects);
       if (error != SG_OK)
         return error;
       if (match == FACT_NO)
         continue;
-      uint8_t label =
-          open_operand_label(graph, clause, match == FACT_YES ? doc : NULL,
-                             &stream->keys, &fixed_label, exact, flow != NULL);
-      if (!label)
-        continue;
-      if (label == ROUTE_KEY_UNRESOLVED ||
-          stream->count == SHELL_DEP_MAX_NODES) {
-        stream->unproved = OPEN_STREAM_INVOKE | owner;
-        return SG_OK;
-      }
       invocation_start[owner] = (uint8_t)stream->count;
-      source_labels[stream->count++] = label;
-      ++invocation_count[owner];
+      if (multiple && match != FACT_YES) {
+        stream->unproved = OPEN_STREAM_INVOKE | owner;
+        return SG_OK; /* An unresolved suffix can contain several attempts. */
+      }
+      for (;;) {
+        shell_dep_doc_t field;
+        if (multiple) {
+          match = path_tail_next(&tail, &node->cmd, &field);
+          if (match == FACT_NO)
+            break;
+          if (++fields > SHELL_DEP_MAX_NODES) {
+            stream->unproved = OPEN_STREAM_INVOKE | owner;
+            return SG_OK;
+          }
+          doc = &field;
+        }
+        uint8_t label = open_operand_label(
+            graph, clause, match == FACT_YES ? doc : NULL, &stream->keys,
+            &fixed_label, exact, flow != NULL);
+        if (label) {
+          if (label == ROUTE_KEY_UNRESOLVED ||
+              stream->count == SHELL_DEP_MAX_NODES) {
+            stream->unproved = OPEN_STREAM_INVOKE | owner;
+            return SG_OK;
+          }
+          source_labels[stream->count++] = label;
+          ++invocation_count[owner];
+        }
+        if (!multiple)
+          break;
+      }
     }
   }
   if (!flow || !stream->count)
     return SG_OK;
   /* Setup and invocation censuses are already in point order. Preserve
    * every concrete setup and argument attempt in its original phase.
-   * Invocation labels share storage with setup labels. */
+   * Suffix observations share the graph's bounded policy work space. */
   uint16_t next = 0, setup = 0, invoke = 0;
   stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -7341,19 +7380,23 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      command_subject_index_t *subjects) {
   bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
   bool both = step->rule.first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  bool only_operands = step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL;
   if (((input || both) && !graph->input_opens_captured) ||
-      (!input && !graph->output_opens_captured)) {
+      (!input && !only_operands && !graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
   }
-  const sg_effect_clause_t *operand =
-      step->rule.second.kind == SG_EFFECT_COMMAND_FILE_OPERAND
-          ? &step->rule.second
-          : NULL;
+  const sg_effect_clause_t *operand = only_operands ? &step->rule.first
+                                      : step->rule.second.kind == SG_EFFECT_NONE
+                                          ? NULL
+                                          : &step->rule.second;
   unsigned charge = graph->edge_count + (flow ? flow->point_count : 0u);
-  if (operand)
+  if (operand) {
     charge += flow ? commands->invocation_count : graph->node_count;
+    if (operand->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+      charge += SHELL_DEP_MAX_NODES; /* Max framed suffix fields examined. */
+  }
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;

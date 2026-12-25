@@ -407,7 +407,12 @@ typedef enum {
   /* With either disjoint background output action or as the first clause of
    * REQUIRE_FILE_OPERAND_BELOW_ROOT. The admitted direct shape declares
    * all fields from a fixed logical argument index to the end as file
-   * operands. No prefixes, sentinels, or from_end selection. */
+   * operands. No prefixes, sentinels, or from_end selection.
+   * Route budgets may use this selector alone or as the declared role
+   * of a combined pathname-open budget. Every supplied path is a
+   * separate attempt, but equal lexical identities spend only one
+   * distinct-target slot. More than the graph's bounded observation
+   * capacity or an unresolved tail cannot prove a passing budget. */
   SG_EFFECT_COMMAND_FILE_TAIL,
   /* Unary REQUIRE. Prove an inherited soft process-limit value no higher
    * than maximum_processes. This is a configured numeric bound, not a count
