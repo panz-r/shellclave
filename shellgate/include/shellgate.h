@@ -619,7 +619,11 @@ typedef enum {
    * counting a read-write redirect once. Configure an exact path, tree,
    * outside-tree scope or no path. Optional declared file operands
    * join by JOIN_FILE, as for the directional budgets. Retained graphs
-   * need both input and output capture. */
+   * need both input and output capture.
+   * A final stdin/output file-in-tree role may also join by JOIN_FILE.
+   * Each matching launch binding counts at invocation as a separate
+   * attempt, regardless of which open supplied it. Mode filters still
+   * apply only to the pathname-open phase. */
   SG_EFFECT_PATHNAME_OPEN_BUDGET,
   /* Unary REQUIRE or DENY_IF. One declared file operand is the workspace
    * root: require the invocation's lexical CWD to be in that tree, including
