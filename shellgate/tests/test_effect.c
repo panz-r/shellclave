@@ -12793,6 +12793,47 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_launch_output_file_in_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "echo *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60127,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                .owner_policy = commands,
+                .output_descriptor = 2,
+                .path = "/project/logs",
+                .path_length = sizeof("/project/logs") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate, "emit_fixture >logs/out 2>&1", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_fixture 2>&1 >logs/out", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60127);
+  check_with_limits(gate, "emit_fixture 2>logs/err 2>other", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60127);
+  check_with_limits(gate, "emit_fixture 2>logs/../other", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60127);
+  rule.first.output_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "echo row >logs/out", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(gate, "emit_fixture 2>logs/err", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60127);
+  rule.first.output_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_auxiliary_file_tree_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19768,6 +19809,7 @@ int main(void) {
   test_truncation_of_effective_stdin();
   test_output_setup_file_size_bound();
   test_auxiliary_file_tree_handoff();
+  test_launch_output_file_in_tree();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();

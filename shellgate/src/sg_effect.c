@@ -236,8 +236,9 @@ static bool executable_path_kind(sg_effect_kind_t kind) {
 
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE || soft_limit_kind(kind) ||
-         executable_path_kind(kind) || cwd_kind(kind);
+         kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+         soft_limit_kind(kind) || executable_path_kind(kind) || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -273,7 +274,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
-      launch_file_tree_kind(clause->kind))
+      launch_file_tree_kind(clause->kind) ||
+      clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
   return graph_file_kind(clause->kind)
              ? (sg_effect_path_match_t)clause->file_path_match
@@ -625,6 +627,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path &&
            c->minimum_soft_limit <= c->maximum_soft_limit &&
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX;
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
+    return c->owner_policy &&
+           (c->output_descriptor == 1 || c->output_descriptor == 2) &&
+           c->path && valid_path_components(c->path, c->path_length, true);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
@@ -737,6 +743,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
+      r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) &&
@@ -865,6 +872,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+      r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -1313,6 +1321,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
     bool layered =
         step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
     bool exact_env = layered || exact_env_kind(step->rule.first.kind);
@@ -2274,6 +2284,12 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                     : (uint8_t)c->allowed_stdin_routes);
   if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) {
+    uint16_t file = cmd->launch_output_files[c->output_descriptor - 1u];
+    if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+      return FACT_NO;
+    return file ? path_test(g, &g->nodes[file - 1u].doc, c) : FACT_UNKNOWN;
+  }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;
     if (relation == SHELL_DEP_LAUNCH_OUTPUT_SEPARATE)

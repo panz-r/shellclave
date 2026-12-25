@@ -586,6 +586,12 @@ typedef enum {
    * use LACKS with REQUIRE; unresolved slots cannot establish absence. */
   SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE,
   SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE,
+  /* Unary REQUIRE. For output_descriptor 1 or 2, the selected invocation
+   * must have a common represented post-setup write document in path's
+   * canonical lexical tree. A setup open alone is not a write binding.
+   * Request capture_launch_output_files on a retained graph. No output,
+   * runtime file identity, or containment through symlinks is established. */
+  SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -678,6 +684,8 @@ typedef struct {
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
+    /* fd 1 or 2 for COMMAND_OUTPUT_FILE_IN_TREE. */
+    uint16_t output_descriptor;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
      * Tree modes require a canonical absolute root without parent
      * components. Unknown identities and retained parent components
