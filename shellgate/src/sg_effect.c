@@ -1468,13 +1468,19 @@ static bool fresh_file_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
 }
 
+static bool prior_return_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+         action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
+         action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
+}
+
 /* Both batch relations use sparse invocation observations. Freshness
  * gives producer attempts and captured output setup a separate stale lane;
- * prior success considers only policy-declared invalidating effects. */
+ * a prior return considers only policy-declared invalidating effects. */
 static SHELL_NONNULL(1) bool batch_invocation_verification(
     const sg_effect_rule_t *r) {
   bool fresh = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
-  if (!fresh && r->action != SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
+  if (!fresh && !prior_return_action(r->action))
     return false;
   bool tail_reset =
       r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
@@ -1664,7 +1670,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         ((alternate_return && r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
           r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND) ||
          fresh_file_action(r->action) || batch_invocation_verification(r) ||
-         (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+         (prior_return_action(r->action) &&
           (output_open_kind(r->first.kind) ||
            r->first.kind == SG_EFFECT_INPUT_OPEN ||
            r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -1688,7 +1694,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         (lexical_route_role(&r->second) ||
          r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL);
     bool tail = c->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
-                ((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+                ((prior_return_action(r->action) &&
                   (r->first.kind == SG_EFFECT_INPUT_OPEN ||
                    output_open_kind(r->first.kind)) &&
                   open_verifier_role(&r->second)) ||
@@ -1719,8 +1725,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
           r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
-          r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-          creator_cleanup_action(r->action) || combined_open_budget(r)) &&
+          prior_return_action(r->action) || creator_cleanup_action(r->action) ||
+          combined_open_budget(r)) &&
          launch_output_binding_kind(r->second.kind)) &&
        !(env_absence_kind(r->first.kind) &&
          (r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
@@ -1814,7 +1820,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             launch_output_binding_kind(r->second.kind) ||
             auxiliary_route_binding_kind(r->second.kind) ||
-            (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+            (prior_return_action(r->action) &&
              launch_input_binding_kind(r->second.kind))) &&
            valid_clause(&r->second);
   if ((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
@@ -1903,9 +1909,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
     }
-    if (r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN ||
-        r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
-        r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
+    if (prior_return_action(r->action)) {
       if (open_verifier_role(&r->second))
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -2333,17 +2337,10 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
-    if ((rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-         rule->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
-         rule->action == SG_EFFECT_REQUIRE_PRIOR_RETURN) &&
-        open_verifier_role(&rule->second))
+    if (prior_return_action(rule->action) && open_verifier_role(&rule->second))
       return SG_FLOW_OPEN_KEY_PRIOR;
     uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
-    return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-                   rule->action == SG_EFFECT_REQUIRE_PRIOR_RETURN ||
-                   rule->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE
-               ? query | SG_FLOW_PRIOR
-               : query;
+    return prior_return_action(rule->action) ? query | SG_FLOW_PRIOR : query;
   }
   if (umask_kind(rule->first.kind))
     return SG_FLOW_UMASK;

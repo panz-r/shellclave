@@ -12554,6 +12554,27 @@ static void test_prior_success_for_declared_batch_invocations(void) {
         "verify_fixture a b && revise_fixture c b && verify_fixture b && "
         "publish_fixture a b",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_fixture a b || publish_fixture ./b a", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "verify_fixture a || publish_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60194);
+  check(gate, "verify_fixture a b <config || publish_fixture a b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  check(gate,
+        "verify_fixture a b || { revise_fixture a c; publish_fixture b; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_fixture a b || { revise_fixture a c; publish_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_fixture a b; publish_fixture a b", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "verify_fixture a b <config; publish_fixture a b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "verify_fixture a && verify_fixture b && publish_fixture b a",
