@@ -14028,6 +14028,11 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
+static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
+    const dep_token_list_t *tokens, uint32_t command);
+static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
+    const dep_token_list_t *tokens, uint32_t command);
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2, 4) uint8_t
@@ -14058,6 +14063,12 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_FAILURE;
     if (dep_ulimit_query(tokens, command))
       return SHELL_DEP_RETURN_EITHER;
+    /* These single-resource/default forms fail during amount validation,
+     * before applying a resource update. Report mode takes precedence. */
+    if (dep_ulimit_bad_default_value(tokens, command) ||
+        dep_ulimit_bad_numeric_amount(tokens, command) ||
+        dep_ulimit_bad_attached_amount(tokens, command))
+      return SHELL_DEP_RETURN_FAILURE;
   }
   if (dep_token_static_equals(target, "shopt"))
     return dep_shopt_query_return(tokens, command);
@@ -38440,8 +38451,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
-          command_resume->builtin_return != SHELL_DEP_RETURN_EITHER && !depth &&
-          !cwd_isolated && !in_pipeline &&
+          command_resume->builtin_return == SHELL_DEP_RETURN_UNPROVED &&
+          !depth && !cwd_isolated && !in_pipeline &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           exec_analysis.kind == DEP_EXEC_NONE) {
         bool child_limit = dep_scoped_builtin_source(
@@ -38558,19 +38569,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_printf_bad_count_name(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "ulimit") &&
-          dep_ulimit_bad_default_value(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
           dep_builtin_command_without_subject(tokens, command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "ulimit") &&
-          (dep_ulimit_bad_numeric_amount(tokens, effective_command) ||
-           dep_ulimit_bad_attached_amount(tokens, effective_command)))
-        outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_printf_empty_format(tokens, effective_command))

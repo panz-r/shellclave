@@ -9110,6 +9110,15 @@ static void read_only_registry_routes(void) {
                                           &graph) == SHELL_DEP_EPARSE);
 }
 
+static void invalid_limit_amount_has_no_transfer(void) {
+  literal_builtin_route("ulimit", "builtin ulimit -St3bad && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "( ulimit -S -t '3bad' >report )",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
+  literal_builtin_route("ulimit", "ulimit nonsense && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+}
+
 static void read_only_limit_routes(void) {
   literal_builtin_route("ulimit", "( ulimit )", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
@@ -9951,6 +9960,9 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -St7 && { ulimit -St3bad || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+
   expect_scoped_limit("ulimit -Se0 && { ulimit -He >report; worker; }",
                       SHELL_FLOW_SOFT_LIMIT_NICE, 1, 1);
   expect_scoped_limit("ulimit -Se1 && { ulimit -Sr0; worker; }",
@@ -13490,6 +13502,7 @@ int main(void) {
   read_only_directory_terminator_routes();
   read_only_named_declaration_routes();
   read_only_registry_routes();
+  invalid_limit_amount_has_no_transfer();
   read_only_limit_routes();
   umask_queries_preserve_child_state();
   literal_return_preserves_file_observation();
