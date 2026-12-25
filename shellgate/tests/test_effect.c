@@ -13188,6 +13188,10 @@ static void test_output_file_matches_declared_operand(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("emit_fixture *");
   add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   add_command_pattern(commands, "cd *");
   st_policy_t *owner = command_policy("emit_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -13219,6 +13223,16 @@ static void test_output_file_matches_declared_operand(void) {
   check_with_limits(
       gate, "exec 3>logs/run && cd ./logs && emit_fixture --output=run 2>&3",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>data/a || exit 1; "
+      "else exec 2>data/b || exit 1; fi; emit_fixture --output=data/c",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>data/a || exit 1; "
+      "else exec 2>data/b || exit 1; fi; emit_fixture --output=data/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60132);
   rule.first.output_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
@@ -13528,6 +13542,10 @@ static void test_stdin_file_matches_declared_operand(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("inspect_fixture *");
   add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   add_command_pattern(commands, "cd *");
   st_policy_t *owner = command_policy("inspect_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -13562,6 +13580,16 @@ static void test_stdin_file_matches_declared_operand(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60123);
   check_with_limits(gate, "inspect_fixture --input=incoming/a </dev/stdin",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60123);
+  check_with_limits(
+      gate,
+      "if probe; then exec <data/a || exit 1; "
+      "else exec <data/b || exit 1; fi; inspect_fixture --input=data/c",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60123);
+  check_with_limits(
+      gate,
+      "if probe; then exec <data/a || exit 1; "
+      "else exec <data/b || exit 1; fi; inspect_fixture --input=data/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60123);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

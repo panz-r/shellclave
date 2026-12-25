@@ -2601,6 +2601,14 @@ static SHELL_NONNULL(1) uint16_t
              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
+/* Normalize a launch summary into a bounded document set. Zero excludes
+ * file bindings; UINT16_MAX means no complete set is available. */
+static uint16_t launch_binding_documents(uint16_t common, uint16_t pair) {
+  if (common == SHELL_DEP_LAUNCH_FILE_NONE)
+    return 0;
+  return common ? common : pair ? pair : UINT16_MAX;
+}
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     lexical_launch_pair_distinct(const shell_dep_graph_t *graph, uint8_t input,
                                  uint8_t output, document_key_context_t *keys) {
@@ -2627,20 +2635,17 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                   const sg_effect_clause_t *clause,
                                   document_key_context_t *keys) {
   unsigned fd = clause->output_descriptor - 1u;
-  uint16_t input = common_launch_input_document(cmd);
-  uint16_t output = cmd->launch_output_files[fd];
-  if (input == SHELL_DEP_LAUNCH_FILE_NONE ||
-      output == SHELL_DEP_LAUNCH_FILE_NONE)
+  uint16_t input = launch_binding_documents(common_launch_input_document(cmd),
+                                            cmd->launch_stdin_alternatives);
+  uint16_t output = launch_binding_documents(
+      cmd->launch_output_files[fd], cmd->launch_output_alternatives[fd]);
+  if (!input || !output)
     return FACT_YES;
-  if (input && output)
+  if (input == UINT16_MAX || output == UINT16_MAX)
+    return FACT_UNKNOWN;
+  if (input <= UINT8_MAX && output <= UINT8_MAX)
     return lexical_launch_pair_distinct(graph, (uint8_t)input, (uint8_t)output,
                                         keys);
-  if (!input)
-    input = cmd->launch_stdin_alternatives;
-  if (!output)
-    output = cmd->launch_output_alternatives[fd];
-  if (!input || input == UINT16_MAX || !output || output == UINT16_MAX)
-    return FACT_UNKNOWN;
   for (; input; input >>= 8)
     for (uint16_t out = output; out; out >>= 8)
       if (lexical_launch_pair_distinct(graph, (uint8_t)input, (uint8_t)out,
@@ -3038,25 +3043,33 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
  * particular, an earlier redirected descriptor does not move when a
  * later invocation changes working directory. */
 static SHELL_NONNULL(1, 3, 4) fact_truth_t
-    launch_file_matches_operand(const shell_dep_graph_t *graph, uint16_t file,
+    launch_file_matches_operand(const shell_dep_graph_t *graph, uint16_t files,
                                 const file_projection_t *operand,
                                 document_key_context_t *keys) {
-  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+  if (!files)
     return FACT_NO;
-  if (!file)
+  if (files == UINT16_MAX || operand->length == FILE_KEY_UNKNOWN ||
+      operand->parent)
     return FACT_UNKNOWN;
-  if (operand->length == FILE_KEY_UNKNOWN || operand->parent)
-    return FACT_UNKNOWN;
-  effect_file_key_t scratch;
-  document_key_view_t binding =
-      retained_document_key(graph, file - 1u, keys, &scratch);
-  if (binding.length == FILE_KEY_UNKNOWN || binding.parent)
-    return FACT_UNKNOWN;
-  return equal_operand_bytes(
-             (sg_effect_operand_bytes_t){binding.path, binding.length},
-             (sg_effect_operand_bytes_t){operand->path, operand->length})
-             ? FACT_YES
-             : FACT_NO;
+  unsigned grades = 0;
+  do {
+    effect_file_key_t scratch;
+    document_key_view_t binding =
+        retained_document_key(graph, (uint8_t)files - 1u, keys, &scratch);
+    if (binding.length == FILE_KEY_UNKNOWN || binding.parent)
+      return FACT_UNKNOWN;
+    fact_truth_t truth =
+        equal_operand_bytes(
+            (sg_effect_operand_bytes_t){binding.path, binding.length},
+            (sg_effect_operand_bytes_t){operand->path, operand->length})
+            ? FACT_YES
+            : FACT_NO;
+    grades |= 1u << truth;
+    files >>= 8;
+  } while (files);
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
 }
 
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
@@ -3088,13 +3101,18 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                       projected.path, projected.length, false)
                : FACT_UNKNOWN;
   } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
-    path =
-        launch_file_matches_operand(g, common_launch_input_document(&node->cmd),
-                                    &projected, subjects->document_keys);
+    uint16_t docs =
+        launch_binding_documents(common_launch_input_document(&node->cmd),
+                                 node->cmd.launch_stdin_alternatives);
+    path = launch_file_matches_operand(g, docs, &projected,
+                                       subjects->document_keys);
   } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
-    path = launch_file_matches_operand(
-        g, node->cmd.launch_output_files[c->output_descriptor - 1u], &projected,
-        subjects->document_keys);
+    unsigned fd = c->output_descriptor - 1u;
+    uint16_t docs =
+        launch_binding_documents(node->cmd.launch_output_files[fd],
+                                 node->cmd.launch_output_alternatives[fd]);
+    path = launch_file_matches_operand(g, docs, &projected,
+                                       subjects->document_keys);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);

@@ -578,7 +578,7 @@ typedef enum {
    * at invocation, per concrete lexical key inside the configured tree.
    * This is separate from budgeting pathname open attempts. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-  /* Unary REQUIRE. Compare the common fd-0 file binding with one
+  /* Unary REQUIRE. Compare the retained fd-0 file bindings with one
    * policy-declared file operand. The shape identifies that operand;
    * both identities use their own represented CWD. Omit path, and
    * request capture_launch_stdin on retained graphs. An unknown binding,
@@ -632,9 +632,10 @@ typedef enum {
    * This neither resolves filesystem identity nor constrains a utility's
    * later working directory. */
   SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE,
-  /* Unary REQUIRE. Compare stdout or stderr's common final write document
+  /* Unary REQUIRE. Compare stdout or stderr's retained final write documents
    * with a policy-declared file operand. Select fd 1 or 2, omit path, and
-   * request capture_launch_output_files on a retained graph. A setup open,
+   * request capture_launch_output_files on a retained graph. All retained
+   * alternatives must agree to prove equality or inequality. A setup open,
    * an uncertain binding or lexical identity, and a non-file sink cannot
    * discharge this requirement. This does not claim that bytes are written. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
