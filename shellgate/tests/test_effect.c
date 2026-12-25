@@ -9558,6 +9558,11 @@ static void test_umask_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 7077 && create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 7022 && create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077; umask 1000 && create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077; umask 10000 || create", SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_result_t bad =
       check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
   CHECK(graph.nodes[bad.first_owner].cmd.tokens[0] != NULL);

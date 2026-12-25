@@ -12484,17 +12484,18 @@ static SHELL_NONNULL(1) dep_umask_mode_t
       return (dep_umask_mode_t){.bad_operand = true};
     if (!operand.numeric)
       dep_umask_action_boundary(&operand.symbolic);
-    if (operand.value > SHELL_DEP_UMASK_BITS || operand.symbolic.opaque)
+    if (operand.symbolic.opaque)
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
     /* The first mask ends option parsing. Bash ignores later argv
      * fields, but a dynamic expansion is not an inert suffix. */
     if (!dep_static_argv_tail(tokens, i))
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    /* Bash accepts up to four octal digits of value. The kernel applies
+     * only the permission bits to the creation mask. */
+    unsigned mask = operand.value & SHELL_DEP_UMASK_BITS;
     uint32_t transfer =
-        operand.numeric
-            ? dep_umask_transfer(operand.value,
-                                 SHELL_DEP_UMASK_BITS ^ operand.value)
-            : dep_umask_symbolic_transfer(&operand.symbolic);
+        operand.numeric ? dep_umask_transfer(mask, SHELL_DEP_UMASK_BITS ^ mask)
+                        : dep_umask_symbolic_transfer(&operand.symbolic);
     return (dep_umask_mode_t){
         .transition = transfer | (presentation ? SHELL_DEP_UMASK_REPORT : 0u)};
   }
