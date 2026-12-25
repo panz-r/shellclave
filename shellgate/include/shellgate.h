@@ -1199,8 +1199,11 @@ typedef struct {
   /* Separate delimiter and value-taking option list inside the admitted
    * helper argv for HELPER_FILE_IN_TREE and HELPER_FILE_TAIL_IN_TREE.
    * Start scanning at helper_path_argument. The field after the real
-   * delimiter begins the pathname selection. Does not alter the wrapper's
-   * helper_window_marker or classify the helper's other fields as paths. */
+   * delimiter begins the pathname selection. For
+   * HELPER_TARGET[_TAIL]_BELOW_ROOT the root stays at its fixed position and
+   * scanning starts later at helper_second_path_argument. Does not alter the
+   * wrapper's helper_window_marker or classify the helper's other fields as
+   * paths. */
   sg_effect_operand_bytes_t helper_data_marker;
   sg_effect_operand_bytes_t helper_data_value_options;
 } sg_effect_operand_model_t;

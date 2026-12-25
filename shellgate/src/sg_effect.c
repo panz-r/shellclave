@@ -1095,10 +1095,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_model_t inner = {
         .window_value_options = model->helper_data_value_options,
     };
-    if ((c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
+    bool target = helper_root_target_kind(c->kind);
+    if ((!target && c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||
-        c->helper_path_argument >= SHELL_DEP_MAX_TOKENS ||
+        (target ? (c->helper_second_path_argument <= c->helper_path_argument ||
+                   c->helper_second_path_argument >= SHELL_DEP_MAX_TOKENS)
+                : c->helper_path_argument >= SHELL_DEP_MAX_TOKENS) ||
         !valid_tail_marker_option(&inner, model->helper_data_marker))
       return false;
   }
@@ -6373,23 +6376,28 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (!framed_operand_view((const char *)head->record, tail_length,
                            clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
-  if (clause->operand_model->helper_data_marker.length) {
-    const sg_effect_operand_model_t *model = clause->operand_model;
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  bool pair = helper_path_pair_kind(clause->kind);
+  shell_netstring_view_t other;
+  if (pair &&
+      !framed_operand_view((const char *)head->record, tail_length,
+                           clause->helper_second_path_argument, &other, NULL))
+    return FACT_UNKNOWN;
+  if (model->helper_data_marker.length) {
     sg_effect_operand_model_t inner = {
         .window_value_options = model->helper_data_value_options,
     };
-    fact_truth_t window = scan_option_window(
-        &inner, field.record,
-        tail_length - (size_t)(field.record - head->record),
-        clause->helper_path_argument, &field, model->helper_data_marker, NULL);
+    shell_netstring_view_t *start = pair ? &other : &field;
+    fact_truth_t window =
+        scan_option_window(&inner, start->record,
+                           tail_length - (size_t)(start->record - head->record),
+                           pair ? clause->helper_second_path_argument
+                                : clause->helper_path_argument,
+                           start, model->helper_data_marker, NULL);
     if (window != FACT_YES)
       return window;
   }
-  if (helper_path_pair_kind(clause->kind)) {
-    shell_netstring_view_t other;
-    if (!framed_operand_view((const char *)head->record, tail_length,
-                             clause->helper_second_path_argument, &other, NULL))
-      return FACT_UNKNOWN;
+  if (pair) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_path_prefix;
     sg_effect_operand_bytes_t second =

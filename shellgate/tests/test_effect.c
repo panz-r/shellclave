@@ -22830,6 +22830,10 @@ static void test_helper_declared_staged_replacement(void) {
   st_policy_t *helper = command_policy("publish_fixture * *");
   add_command_pattern(owner, "delegate_fixture * * * * *");
   add_command_pattern(helper, "publish_fixture * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * *");
+  add_command_pattern(helper, "publish_fixture * --label * * *");
+  add_command_pattern(helper, "publish_fixture * --label * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -22953,6 +22957,32 @@ static void test_helper_declared_staged_replacement(void) {
   rule.first.helper_path_argument = 2;
   rule.first.helper_second_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.helper_path_argument = 1;
+  rule.first.helper_second_path_argument = 2;
+  prefixed.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--emit");
+  prefixed.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --target=/project/stage/a --target=/project/stage/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
