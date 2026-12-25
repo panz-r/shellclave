@@ -1796,8 +1796,8 @@ typedef struct {
    * not cover explicit termination; include TERMINATED to cover it. */
   union {
     uint8_t cleanup_exits;
-    /* Optional completion classes for TOTAL_PATH_ATTEMPTS or
-     * TOTAL_COMMAND_ATTEMPTS, using sg_effect_cleanup_exit_t bits. Zero
+    /* Optional completion classes for BOUNDED_ATTEMPTS, TOTAL_PATH_ATTEMPTS
+     * or TOTAL_COMMAND_ATTEMPTS, using sg_effect_cleanup_exit_t bits. Zero
      * still bounds every prefix, including paths that cannot complete. */
     uint8_t attempt_exits;
   };

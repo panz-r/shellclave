@@ -16528,6 +16528,7 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("publish_fixture *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, ":");
   add_command_pattern(commands, "true");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "exit 1");
@@ -16566,7 +16567,40 @@ static void test_attempt_budget_filters_modeled_completions(void) {
   CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
   check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60190);
   limits[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
-  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
+  limits[1] = limits[0];
+  limits[1].id = 60190;
+  limits[1].attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  const sg_effect_operand_model_t file = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  limits[0].first.kind = limits[1].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  limits[0].first.operand_model = limits[1].first.operand_model = &file;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then publish_fixture a; publish_fixture ./a; false; "
+        "else publish_fixture b; true; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60190);
+  check(gate, "publish_fixture a; publish_fixture ./a; true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60189);
+  check(gate, "publish_fixture a; publish_fixture ./a; exit 1",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then publish_fixture $dynamic; false; "
+        "else publish_fixture b; true; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60190);
+  limits[0].first = (sg_effect_clause_t){.kind = SG_EFFECT_OUTPUT_OPEN};
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  shell_dep_limits_t capture = SHELL_DEP_LIMITS_DEFAULT;
+  capture.capture_output_opens = true;
+  check_with_limits(gate, ": >a; : >b; true", &capture, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, ": >a; : >./a; true", &capture, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ": >a; : >./a; false", &capture, SG_EFFECT_NO_MATCH,
+                    0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

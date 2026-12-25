@@ -1356,7 +1356,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   }
   if (r->cleanup_exits && ((!creator_cleanup_action(r->action) &&
-                            !total_budget_action(r->action)) ||
+                            !attempt_budget_action(r->action)) ||
                            (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
@@ -9533,7 +9533,7 @@ static SHELL_NONNULL(1) const shell_flow_order_t *cached_flow_order(
 typedef struct {
   route_label_memo_t memo;
   const sg_effect_clause_t *selector;
-  uint8_t selected_labels, unresolved_owner, ambiguous_owner;
+  uint8_t selected_labels, unresolved_owner, ambiguous_owner, completion_mask;
   uint16_t only_occurrence; /* NO_POINT unless exactly one is selected. */
 } route_label_index_t;
 
@@ -10105,7 +10105,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
   }
   ensure_flow_schedule(flow, reached, schedule);
   uint16_t observation =
-      completion_live
+      completion_live && (total || stream->keys.count == 1)
           ? shell_flow_sparse_total_attempt_limit_to_completion(
                 flow, &schedule->value, stream->offsets, limit, completion_live)
       : total || stream->keys.count == 1
@@ -10199,8 +10199,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     } else {
       unsigned slot = limit - 1u, bit = 1u << slot;
       if (!(attempts->known & bit)) {
-        attempts->conflicts[slot] = scoped_open_attempt_edge(
-            flow, reached, schedule, &memo->stream, limit, false, NULL);
+        attempts->conflicts[slot] =
+            scoped_open_attempt_edge(flow, reached, schedule, &memo->stream,
+                                     limit, false, completion_live);
         attempts->known |= (uint8_t)bit;
       }
       edge = attempts->conflicts[slot];
@@ -10907,7 +10908,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
                          const shell_flow_command_index_t *commands,
                          const sg_effect_clause_t *selector,
                          route_label_index_t *index,
-                         command_subject_index_t *subjects, uint8_t *labels) {
+                         command_subject_index_t *subjects, uint8_t *labels,
+                         const shell_flow_point_set_t *completion_live) {
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   route_keys_t keys;
@@ -10926,6 +10928,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   unsigned candidates = flow ? commands->invocation_count : size;
   for (uint16_t j = 0; j < candidates; ++j) {
     uint16_t i = flow ? commands->invocation[j] : j;
+    /* Off-completion points cannot feed a live point: this is a reverse
+     * closure. Filter observations, not the shared DAG/SCC topology. */
+    if (completion_live && !shell_flow_point_contains(completion_live, i))
+      continue;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     uint8_t key;
     bool possible_alternatives = false;
@@ -10979,19 +10985,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
                            route_label_index_t *index,
                            flow_schedule_cache_t *schedule, uint32_t *visits,
                            sg_effect_result_t *best, int *rank,
-                           command_subject_index_t *subjects) {
+                           command_subject_index_t *subjects,
+                           const shell_flow_point_set_t *completion_live) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   /* Memo hits still consume the established logical census charge. */
   *visits += size;
   const sg_effect_clause_t *selector = &step->rule.first;
-  if (!index->selector || !equal_route_selector(selector, index->selector)) {
+  uint8_t completion_mask = completion_live ? step->rule.attempt_exits : 0u;
+  if (!index->selector || index->completion_mask != completion_mask ||
+      !equal_route_selector(selector, index->selector)) {
     uint8_t labels[SHELL_FLOW_MAX_POINTS];
-    sg_error_t error = collect_route_labels(graph, flow, commands, selector,
-                                            index, subjects, labels);
+    sg_error_t error =
+        collect_route_labels(graph, flow, commands, selector, index, subjects,
+                             labels, completion_live);
     if (error != SG_OK)
       return error;
+    index->completion_mask = completion_mask;
   }
   uint8_t witness = index->unresolved_owner;
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
@@ -12641,20 +12652,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         return error;
       continue;
     }
-    if (queries & SG_FLOW_OPEN_BUDGET) {
-      const shell_flow_point_set_t *completion_live = NULL;
-      if (modeled && step->rule.attempt_exits) {
-        if (select_cleanup_exits(&cleanup_index, step->rule.attempt_exits)) {
-          cleanup_memo.create = NULL;
-          open_attempts.cleanup = NULL;
-        }
-        ensure_cleanup_exits(&flow, &cleanup_index);
-        if (!cleanup_index.root_count)
-          continue;
-        completion_live = cleanup_uncut(&flow, &cleanup_index);
-        if (!shell_flow_point_contains(completion_live, SHELL_FLOW_ENTRY_ID))
-          continue;
+    const shell_flow_point_set_t *completion_live = NULL;
+    if ((queries & (SG_FLOW_OPEN_BUDGET | SG_FLOW_ROUTE)) && modeled &&
+        step->rule.attempt_exits) {
+      if (select_cleanup_exits(&cleanup_index, step->rule.attempt_exits)) {
+        cleanup_memo.create = NULL;
+        open_attempts.cleanup = NULL;
       }
+      ensure_cleanup_exits(&flow, &cleanup_index);
+      if (!cleanup_index.root_count)
+        continue;
+      completion_live = cleanup_uncut(&flow, &cleanup_index);
+      if (!shell_flow_point_contains(completion_live, SHELL_FLOW_ENTRY_ID))
+        continue;
+    }
+    if (queries & SG_FLOW_OPEN_BUDGET) {
       error = eval_open_budget(step, graph, modeled ? &flow : NULL,
                                modeled ? &commands : NULL, &reached,
                                &setup_opens, &open_attempts, &schedule, &visits,
@@ -12767,9 +12779,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_ROUTE) {
-      error = eval_route_requirement(
-          step, graph, modeled ? &flow : NULL, &commands, &reached,
-          &route_labels, &schedule, &visits, &best, &rank, &subjects);
+      error =
+          eval_route_requirement(step, graph, modeled ? &flow : NULL, &commands,
+                                 &reached, &route_labels, &schedule, &visits,
+                                 &best, &rank, &subjects, completion_live);
       if (error != SG_OK)
         return error;
       continue;
