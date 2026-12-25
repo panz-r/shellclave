@@ -568,11 +568,14 @@ static bool auxiliary_disjoint_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT;
 }
 
+static bool stdio_file_disjoint_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
+         kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT;
+}
+
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-         kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
-         kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT ||
-         auxiliary_disjoint_kind(kind);
+         stdio_file_disjoint_kind(kind) || auxiliary_disjoint_kind(kind);
 }
 
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
@@ -773,6 +776,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
       launch_file_tree_kind(clause->kind) ||
       clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
       launch_output_mode_tree_kind(clause->kind) ||
+      stdio_file_disjoint_kind(clause->kind) ||
       auxiliary_route_binding_kind(clause->kind))
     return SG_EFFECT_PATH_IN_TREE;
   return (graph_file_kind(clause->kind) ||
@@ -1887,7 +1891,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       !direct_open_scope_kind(c->kind) &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
-      !auxiliary_route_binding_kind(c->kind))
+      !auxiliary_route_binding_kind(c->kind) &&
+      !stdio_file_disjoint_kind(c->kind))
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
@@ -1989,9 +1994,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path &&
            c->minimum_soft_limit <= c->maximum_soft_limit &&
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX;
-  if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
-    return c->owner_policy && !c->path && !c->path_length &&
-           (c->output_descriptor == 1 || c->output_descriptor == 2);
+  if (stdio_file_disjoint_kind(c->kind))
+    return c->owner_policy &&
+           (c->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT
+                ? !c->output_descriptor
+                : c->output_descriptor == 1 || c->output_descriptor == 2) &&
+           (c->scope_path_at_command_cwd
+                ? valid_relative_setup_path(c->path, c->path_length)
+            : c->path ? valid_path_components(c->path, c->path_length, true)
+                      : !c->path_length);
   if (c->kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT)
     return c->owner_policy && !c->path && !c->path_length &&
            !c->auxiliary_descriptor && !c->auxiliary_peer_descriptor &&
@@ -2007,9 +2018,6 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path && !c->path_length && valid_peer &&
            valid_auxiliary_selector(c);
   }
-  if (c->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
-    return c->owner_policy && !c->path && !c->path_length &&
-           !c->output_descriptor;
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES)
     return c->owner_policy && !c->path && !c->path_length &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -4675,21 +4683,42 @@ static uint16_t launch_binding_documents(uint16_t common, uint16_t pair) {
   return common ? common : pair ? pair : UINT16_MAX;
 }
 
+typedef struct {
+  const shell_dep_cmd_t *command;
+  const sg_effect_clause_t *selector;
+} launch_pair_scope_t;
+
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    launch_path_selector_test(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd,
+                              const sg_effect_clause_t *selector,
+                              document_key_view_t view);
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     lexical_launch_pair_distinct(const shell_dep_graph_t *graph, uint8_t input,
-                                 uint8_t output, document_key_context_t *keys) {
-  if (input == output)
+                                 uint8_t output, document_key_context_t *keys,
+                                 const launch_pair_scope_t *scope) {
+  if (input == output && !scope)
     return FACT_NO;
   effect_file_key_t a_scratch, b_scratch;
   document_key_view_t a =
       retained_document_key(graph, input - 1u, keys, &a_scratch);
   document_key_view_t b =
-      retained_document_key(graph, output - 1u, keys, &b_scratch);
+      input == output
+          ? a
+          : retained_document_key(graph, output - 1u, keys, &b_scratch);
   if (a.length == FILE_KEY_UNKNOWN || b.length == FILE_KEY_UNKNOWN ||
       a.parent || b.parent)
     return FACT_UNKNOWN;
-  return a.length != b.length || memcmp(a.path, b.path, a.length) ? FACT_YES
-                                                                  : FACT_NO;
+  if (a.length != b.length || memcmp(a.path, b.path, a.length))
+    return FACT_YES;
+  if (!scope)
+    return FACT_NO;
+  fact_truth_t match =
+      launch_path_selector_test(graph, scope->command, scope->selector, a);
+  return match == FACT_YES  ? FACT_NO
+         : match == FACT_NO ? FACT_YES
+                            : FACT_UNKNOWN;
 }
 
 /* Known selected identities contribute once to both bounds. A possible
@@ -4725,7 +4754,7 @@ static SHELL_NONNULL(1, 2, 3, 4) launch_file_slot_span_t
     uint8_t at = 0;
     while (at < used &&
            lexical_launch_pair_distinct(graph, documents[at], (uint8_t)file,
-                                        keys) != FACT_NO)
+                                        keys, NULL) != FACT_NO)
       ++at;
     if (at == used) {
       documents[used++] = (uint8_t)file;
@@ -4744,21 +4773,22 @@ static SHELL_NONNULL(1, 2, 3, 4) launch_file_slot_span_t
  * Cartesian pair to agree on the result; one equal pair is not proof
  * that equal bindings occurred together. */
 static SHELL_NONNULL(1, 4) fact_truth_t
-    lexical_binding_sets_distinct(const shell_dep_graph_t *graph,
-                                  uint16_t input, uint16_t output,
-                                  document_key_context_t *keys) {
+    lexical_binding_sets_distinct_scoped(const shell_dep_graph_t *graph,
+                                         uint16_t input, uint16_t output,
+                                         document_key_context_t *keys,
+                                         const launch_pair_scope_t *scope) {
   if (!input || !output)
     return FACT_YES;
   if (input == UINT16_MAX || output == UINT16_MAX)
     return FACT_UNKNOWN;
   if (input <= UINT8_MAX && output <= UINT8_MAX)
     return lexical_launch_pair_distinct(graph, (uint8_t)input, (uint8_t)output,
-                                        keys);
+                                        keys, scope);
   unsigned grades = 0;
   for (; input; input >>= 8)
     for (uint16_t out = output; out; out >>= 8) {
-      fact_truth_t grade = lexical_launch_pair_distinct(graph, (uint8_t)input,
-                                                        (uint8_t)out, keys);
+      fact_truth_t grade = lexical_launch_pair_distinct(
+          graph, (uint8_t)input, (uint8_t)out, keys, scope);
       if (grade == FACT_UNKNOWN)
         return FACT_UNKNOWN;
       grades |= 1u << grade;
@@ -4766,6 +4796,13 @@ static SHELL_NONNULL(1, 4) fact_truth_t
         return FACT_UNKNOWN;
     }
   return grades == (1u << FACT_YES) ? FACT_YES : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 4) fact_truth_t
+    lexical_binding_sets_distinct(const shell_dep_graph_t *graph,
+                                  uint16_t input, uint16_t output,
+                                  document_key_context_t *keys) {
+  return lexical_binding_sets_distinct_scoped(graph, input, output, keys, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
@@ -4784,7 +4821,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   uint16_t output =
       launch_binding_documents(cmd->launch_output_files[right_fd],
                                cmd->launch_output_alternatives[right_fd]);
-  return lexical_binding_sets_distinct(graph, input, output, keys);
+  launch_pair_scope_t scope = {cmd, clause};
+  return lexical_binding_sets_distinct_scoped(graph, input, output, keys,
+                                              clause->path ? &scope : NULL);
 }
 
 /* Both sides use the same selected mode and lexical document cache.
@@ -4967,10 +5006,10 @@ static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
 /* Original document normalization and invocation-relative scope have
  * different anchors. Neither operation performs filesystem resolution. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    auxiliary_binding_scope(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
-                            const sg_effect_clause_t *selector,
-                            document_key_view_t view) {
+    launch_path_selector_test(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd,
+                              const sg_effect_clause_t *selector,
+                              document_key_view_t view) {
   sg_effect_clause_t lexical;
   char root[SG_EFFECT_MAX_PATH + 1u];
   if (selector->scope_path_at_command_cwd) {
@@ -4997,7 +5036,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   if (selected == FACT_NO || file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
     return selected;
   *view = retained_document_key(graph, file - 1u, keys, scratch);
-  fact_truth_t scope = auxiliary_binding_scope(graph, cmd, clause, *view);
+  fact_truth_t scope = launch_path_selector_test(graph, cmd, clause, *view);
   return selected < scope ? selected : scope;
 }
 
@@ -5107,8 +5146,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                     : (uint8_t)c->allowed_stdin_routes);
   if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
-  if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
-      c->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
+  if (stdio_file_disjoint_kind(c->kind))
     return lexical_launch_files_distinct(g, cmd, c, keys);
   if (c->kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT)
     return auxiliary_pairwise_distinct(g, cmd, c, keys);
@@ -11672,7 +11710,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
           graph, (uint8_t)files - 1u, subjects->document_keys, &scratch);
       fact_truth_t match =
           auxiliary
-              ? auxiliary_binding_scope(graph, &node->cmd, input, file)
+              ? launch_path_selector_test(graph, &node->cmd, input, file)
               : test_file_identity(file.path, file.length, file.parent, input);
       if (match != FACT_NO) {
         resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);

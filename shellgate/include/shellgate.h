@@ -736,7 +736,9 @@ typedef enum {
   SG_EFFECT_COMMAND_OUTPUT_APPEND,
   /* Unary REQUIRE or DENY_IF. For a selected launch, forbid the same
    * represented lexical file on fd 0 and output_descriptor (1 or 2),
-   * including append and read-write output. Omit path. Request both
+   * including append and read-write output. An optional path limits
+   * same-file conflicts to that lexical tree, absolute by default or
+   * relative to the invocation with scope_path_at_command_cwd. Request both
    * launch stdin and launch output files on retained graphs. A known
    * absence of a script-established file on either side suffices; finite
    * alternatives must be disjoint across both sets. Unresolved pairs do
@@ -938,7 +940,9 @@ typedef enum {
    * path alternatives must agree on every possible pair to produce a
    * definite verdict. Request capture_launch_output_files for retained
    * graphs. This is separate from shell descriptor sharing and does not
-   * establish filesystem identity or what either descriptor will emit. */
+   * establish filesystem identity or what either descriptor will emit. An
+   * optional path scopes conflicts as for COMMAND_STDIN_OUTPUT_FILES_DISTINCT.
+   */
   SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT,
   /* Like ENV_PATH_LIST_IN_CWD_TREE, also accept explicitly spelled CWD
    * (.) or canonical relative entries anchored at that known launch CWD.
@@ -1618,7 +1622,7 @@ typedef struct {
   /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
   union {
     bool setup_path_at_open_cwd;
-    bool scope_path_at_command_cwd; /* Declared tail or auxiliary binding. */
+    bool scope_path_at_command_cwd; /* Declared tail or retained file scope. */
   };
   /* For an environment workspace rule, use environment_precedence
    * instead of environment_name. The first present
