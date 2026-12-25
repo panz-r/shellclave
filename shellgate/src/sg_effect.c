@@ -11193,7 +11193,39 @@ static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
   return mode < scope ? mode : scope;
 }
 
-/* Legacy unkeyed phase queries need only one representative edge per
+typedef struct {
+  uint16_t first, end;
+} setup_open_span_t;
+
+static SHELL_NONNULL(1, 2, 4) setup_open_span_t
+    setup_open_target_span(const shell_dep_graph_t *graph,
+                           const sg_effect_clause_t *clause,
+                           const shell_flow_command_index_t *phases,
+                           setup_open_index_t *opens) {
+  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
+  if (input)
+    index_input_opens(graph, phases, opens);
+  else
+    index_setup_opens(graph, phases, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  return input
+             ? (setup_open_span_t){opens->count, (uint16_t)(opens->count +
+                                                            opens->input_count)}
+             : (setup_open_span_t){0, opens->count};
+}
+
+static SHELL_NONNULL(1, 2, 3) bool setup_open_target_selected(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    setup_open_index_t *opens, uint16_t slot, bool input, uint32_t document) {
+  return original_open_mode_grade(graph->nodes[document].doc.path_open_mode,
+                                  clause->path_open_modes) != FACT_NO &&
+         (input ? cached_open_document(graph, opens, clause, document, NULL)
+                : setup_open_matches(graph, opens, clause, slot, NULL)) !=
+             FACT_NO;
+}
+
+/* Unkeyed phase queries need only one representative edge per
  * reached owner. The route stream owns occurrence counting. */
 static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
@@ -11202,48 +11234,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
   memset(targets->by_owner, 0xff, graph->node_count * sizeof(uint16_t));
   targets->unmodeled = UINT16_MAX;
   targets->any = false;
-  if (clause->kind == SG_EFFECT_INPUT_OPEN) {
-    index_input_opens(graph, phases, opens);
-    if (clause->path)
-      prepare_open_scope(opens, clause);
-    for (uint16_t j = 0; j < opens->input_count; ++j) {
-      uint16_t slot = opens->count + j;
-      uint16_t i = opens->edges[slot];
-      const shell_dep_edge_t *edge = &graph->edges[i];
-      uint32_t owner = edge->to;
-      if (targets->by_owner[owner] != UINT16_MAX ||
-          original_open_mode_grade(graph->nodes[edge->from].doc.path_open_mode,
-                                   clause->path_open_modes) == FACT_NO ||
-          cached_open_document(graph, opens, clause, edge->from, NULL) ==
-              FACT_NO)
-        continue;
-      sg_error_t error = SG_OK;
-      fact_truth_t subject = memoized_command_test(
-          subjects, &graph->nodes[owner], clause->owner_policy, &error);
-      if (error != SG_OK)
-        return error;
-      if (subject == FACT_NO)
-        continue;
-      if (opens->phase_truth[slot] != FACT_YES) {
-        targets->unmodeled = i;
-        break;
-      }
-      targets->by_owner[owner] = i;
-      targets->any = true;
-    }
-    return SG_OK;
-  }
-  index_setup_opens(graph, phases, opens);
-  if (clause->path)
-    prepare_open_scope(opens, clause);
-  for (uint16_t j = 0; j < opens->count; ++j) {
-    uint16_t i = opens->edges[j];
+  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
+  setup_open_span_t span = setup_open_target_span(graph, clause, phases, opens);
+  for (uint16_t slot = span.first; slot < span.end; ++slot) {
+    uint16_t i = opens->edges[slot];
     const shell_dep_edge_t *edge = &graph->edges[i];
-    uint8_t owner = (uint8_t)edge->from;
+    uint32_t owner = input ? edge->to : edge->from;
+    uint32_t document = input ? edge->from : edge->to;
     if (targets->by_owner[owner] != UINT16_MAX ||
-        original_open_mode_grade(graph->nodes[edge->to].doc.path_open_mode,
-                                 clause->path_open_modes) == FACT_NO ||
-        setup_open_matches(graph, opens, clause, j, NULL) == FACT_NO)
+        !setup_open_target_selected(graph, clause, opens, slot, input,
+                                    document))
       continue;
     if (clause->owner_policy) {
       sg_error_t error = SG_OK;
@@ -11254,7 +11254,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
       if (subject == FACT_NO)
         continue;
     }
-    if (opens->phase_truth[j] != FACT_YES) {
+    if (opens->phase_truth[slot] != FACT_YES) {
       targets->unmodeled = i;
       break;
     }
