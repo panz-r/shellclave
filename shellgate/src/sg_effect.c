@@ -255,7 +255,8 @@ static bool executable_path_kind(sg_effect_kind_t kind) {
 
 static bool launch_output_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND;
+         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
 
 static bool route_binding_kind(sg_effect_kind_t kind) {
@@ -805,6 +806,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
     return c->owner_policy && !c->path && !c->path_length &&
            (c->output_descriptor == 1 || c->output_descriptor == 2);
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES)
+    return c->owner_policy && !c->path && !c->path_length &&
+           (c->output_descriptor == 1 || c->output_descriptor == 2) &&
+           c->allowed_output_routes &&
+           !(c->allowed_output_routes & ~SHELL_DEP_LAUNCH_WRITE_EXPLICIT);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -2539,12 +2545,17 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
 
 /* Mixed route classes need not coexist. The modeled union only proves
  * compliance when every possible binding is accepted. */
-static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
-  if (!routes || (routes & SHELL_DEP_LAUNCH_STDIN_UNKNOWN))
+static fact_truth_t launch_routes_allowed(uint8_t routes, uint8_t allowed,
+                                          uint8_t unknown) {
+  if (!routes || (routes & unknown))
     return FACT_UNKNOWN;
   if (!(routes & allowed))
     return FACT_NO;
   return routes & ~allowed ? FACT_UNKNOWN : FACT_YES;
+}
+
+static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
+  return launch_routes_allowed(routes, allowed, SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
 }
 
 /* Use the same recorded fd-0 class/common-document evidence for
@@ -2663,6 +2674,10 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
     return lexical_launch_files_distinct(g, cmd, c, keys);
   if (launch_output_file_kind(c->kind)) {
     unsigned fd = c->output_descriptor - 1u;
+    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES)
+      return launch_routes_allowed(cmd->launch_output_modes[fd],
+                                   (uint8_t)c->allowed_output_routes,
+                                   SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
     if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND) {
       uint8_t modes = cmd->launch_output_modes[fd];
       if (!modes || (modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN))

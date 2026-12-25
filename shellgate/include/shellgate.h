@@ -673,6 +673,13 @@ typedef enum {
    * graphs, request capture_launch_env. The comparison is lexical; it
    * does not resolve traversal or other utility behavior. */
   SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
+  /* Unary REQUIRE. For fd 1 or 2, every observed post-setup route must
+   * belong to allowed_output_routes, a nonzero subset of
+   * SHELL_DEP_LAUNCH_WRITE_EXPLICIT. This can exclude inherited output
+   * while admitting a local pipe, selected write-open modes or closure.
+   * Request capture_launch_output_files on retained graphs. A pipe
+   * classification is not proof of a consumer, or of any bytes sent. */
+  SG_EFFECT_COMMAND_OUTPUT_ROUTES,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -848,6 +855,9 @@ typedef struct {
      * TRUNCATE,READ_WRITE}. Declared argv roles are separate attempts
      * and are not filtered by shell redirect modes. */
     uint16_t path_open_modes;
+    /* Nonempty subset of SHELL_DEP_LAUNCH_WRITE_EXPLICIT, for
+     * COMMAND_OUTPUT_ROUTES only. */
+    uint16_t allowed_output_routes;
   };
 } sg_effect_clause_t;
 
