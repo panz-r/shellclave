@@ -20299,19 +20299,23 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
   return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-/* A certified data emitter has a modeled post-setup output view.
- * The resolved builtin target is already an in-range retained argv word.
- * Do not turn that view into file or stdin evidence for external launch. */
+/* A certified emitter can supply an output binding even if its actual
+ * report fails or prints nothing. Its EITHER certificate already excluded
+ * mutations, except for cd; do not treat cd or quiet shopt as emitters.
+ * Never reparse the operands or extend this view to external semantics. */
 static SHELL_NONNULL(1) bool dep_builtin_output_command(
     const shell_dep_cmd_t *cmd) {
   if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER)
     return false;
   uint32_t target = cmd->effective_command_token;
-  const char *word = cmd->tokens[target];
-  uint32_t length = cmd->token_lens[target];
-  return shell_source_static_builtin_kind(word, length) ==
-             SHELL_SOURCE_BUILTIN_PRINTF ||
-         shell_source_word_static_equals(word, length, "echo");
+  dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
+  static const char *const emitters[] = {"echo",  "printf", "pwd",  "times",
+                                         "umask", "ulimit", "set",  "type",
+                                         "help",  "caller", "dirs", "hash"};
+  for (size_t j = 0; j < sizeof emitters / sizeof emitters[0]; ++j)
+    if (dep_token_static_equals(&word, emitters[j]))
+      return true;
+  return false;
 }
 
 static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
