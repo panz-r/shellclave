@@ -1933,6 +1933,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (helper_root_target_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
@@ -2167,6 +2170,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
       launch_file_requirement_kind(rule->first.kind) ||
+      helper_root_target_kind(rule->first.kind) ||
       (launch_cwd_file_kind(rule->first.kind) &&
        (rule->action == SG_EFFECT_REQUIRE ||
         rule->action == SG_EFFECT_DENY_IF)) ||
@@ -6537,6 +6541,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           file_projection_cache_t *file_cache,
                           const shell_flow_soft_limit_index_t *limits) {
   const sg_effect_clause_t *clause = &step->rule.first;
+  if (!reachable && step->rule.action == SG_EFFECT_DENY_IF &&
+      helper_root_target_kind(clause->kind))
+    return SG_OK;
   bool destination = destination_kind(clause->kind);
   bool origin_output = origin_output_rule(&step->rule);
   bool argv_property = argv_property_kind(clause->kind);

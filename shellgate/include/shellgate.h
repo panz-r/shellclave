@@ -1022,11 +1022,13 @@ typedef enum {
    * Binding identity uses the original open CWD, and the operand uses
    * the invocation CWD. Retained graphs need capture_launch_fds. */
   SG_EFFECT_AUX_FD_FILE_IS_OPERAND,
-  /* Unary REQUIRE: check every exact declared target from
+  /* Unary REQUIRE or DENY_IF: check every exact declared target from
    * helper_second_path_argument to the end of the admitted helper argv.
    * The target suffix must start after helper_path_argument. Every target
    * must be strictly below that one canonical lexical root. An unresolved
-   * target cannot discharge the requirement. No traversal is simulated. */
+   * target cannot discharge REQUIRE. For either helper root/target form
+   * DENY_IF reports only a proved conflict with the selected helper or its
+   * path constraint at a modeled invocation. No traversal is simulated. */
   SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT,
 } sg_effect_kind_t;
 

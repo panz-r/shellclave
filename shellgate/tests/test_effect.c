@@ -21948,6 +21948,27 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture --root=/project/stage "
         "--target=/project/stage/a --target=relative",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=relative",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage-old/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "false && delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage-old/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
   rule.first.helper_path_argument = 2;
   rule.first.helper_second_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
