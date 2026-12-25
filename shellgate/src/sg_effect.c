@@ -1257,8 +1257,10 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
   bool fresh = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if (!fresh && r->action != SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
     return false;
+  bool tail_reset =
+      r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-         (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+         ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL || tail_reset) &&
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
