@@ -935,6 +935,10 @@ typedef struct {
    * and unavailable capture. Published with capture_launch_stdin;
    * neither a common open occurrence nor an assertion about bytes. */
   uint16_t launch_stdin_file;
+  /* Up to two read-binding FILE indices, packed like
+   * launch_output_alternatives. Neither a pipe nor an inherited input
+   * can be represented as a candidate pathname. */
+  uint16_t launch_stdin_alternatives;
   /* Two slots for fd 1 and fd 2, respectively. Values use the same
    * one-based document, NONE, and UNKNOWN encoding as launch_files.
    * For capture_launch_output_files, covers modeled external launches
