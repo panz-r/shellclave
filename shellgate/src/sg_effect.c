@@ -547,6 +547,11 @@ static bool passive_pipeline_body_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PIPE_ARITHMETIC_BODY;
 }
 
+static bool pipeline_completion_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS ||
+         action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+}
+
 static bool pipeline_setup_masking_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
          action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
@@ -2356,7 +2361,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
             r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED) &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
+  if (pipeline_completion_action(r->action) ||
+      r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
       r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
       r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
       r->action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED)
@@ -2652,6 +2658,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
   case SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS:
     return SG_FLOW_ROUTE;
+  case SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS:
+  case SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE:
   case SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS:
   case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
   case SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED:
@@ -2678,6 +2686,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
 enum {
   SG_PIPE_SETUP = 1u,
   SG_PIPE_PROVED = 2u,
+  SG_PIPE_COMPLETION = 4u,
   SG_PIPE_QUERY_COUNT = (SG_PIPE_SETUP | SG_PIPE_PROVED) + 1u,
 };
 _Static_assert(SHELL_FLOW_PIPELINE_RAW_FAILURE == 0 &&
@@ -2686,6 +2695,10 @@ _Static_assert(SHELL_FLOW_PIPELINE_RAW_FAILURE == 0 &&
 
 static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
   switch (action) {
+  case SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS:
+    return SG_PIPE_COMPLETION;
+  case SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE:
+    return SG_PIPE_COMPLETION | SG_PIPE_PROVED;
   case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
     return SG_PIPE_SETUP;
   case SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED:
@@ -2705,6 +2718,7 @@ static SHELL_NONNULL(1,
   return (next->flow_queries & SG_FLOW_PIPE_FAILURE) &&
          next->rank == head->rank && next->rule.outcome == head->rule.outcome &&
          next->pipeline_query == head->pipeline_query &&
+         !(head->pipeline_query & SG_PIPE_COMPLETION) &&
          head->rule.first.kind == SG_EFFECT_COMMAND &&
          next->rule.first.kind == SG_EFFECT_COMMAND &&
          next->rule.first.owner_policy == head->rule.first.owner_policy;
@@ -2944,6 +2958,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_query = compiled_pipeline_query(step->rule.action);
       if ((step->pipeline_query & SG_PIPE_PROVED) &&
+          !(step->pipeline_query & SG_PIPE_COMPLETION) &&
           step->rule.first.kind == SG_EFFECT_COMMAND)
         plan->pipeline_proof_phases |=
             1u << (step->pipeline_query & SG_PIPE_SETUP);
@@ -14849,6 +14864,51 @@ static SHELL_NONNULL(1, 4) void build_passive_body_witnesses(
   }
 }
 
+/* Observe aggregate normal completion of the selected stage's pipeline.
+ * Neither the stage's own status nor subsequent list recovery decides this.
+ * A missing status index or unrepresented pipeline cannot prove failure. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+    eval_pipeline_normal(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         const shell_flow_pipeline_status_index_t *status,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank) {
+  bool proof_only =
+      step->rule.action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.status_redirect_only ||
+        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
+      continue;
+    uint8_t head = status ? status->head[i] : SHELL_FLOW_NO_OWNER;
+    uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
+                                                  : status->normal_return[head];
+    if (proof_only ? outcome != SHELL_STATUS_FAILURE
+                   : !(outcome & SHELL_STATUS_FAILURE))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO || (proof_only && subject != FACT_YES))
+      continue;
+    fact_truth_t violation =
+        subject == FACT_YES && outcome == SHELL_STATUS_FAILURE ? FACT_YES
+                                                               : FACT_UNKNOWN;
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
+             head == SHELL_FLOW_NO_OWNER ? UINT32_MAX : head);
+    /* Keep a possible violation, but prefer a proved one for this rule. */
+    if (violation == FACT_YES)
+      break;
+  }
+  return SG_OK;
+}
+
 /* Without a successful CFG, do not treat a missing raw failure as a
  * proof. Membership is retained by dependency lowering even for a run
  * whose status is not certified. A null command has no policy subject. */
@@ -14992,6 +15052,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
+  shell_flow_pipeline_status_index_t pipeline_status;
+  bool pipeline_status_ready = false;
   passive_body_witness_t passive_pipe_body;
   bool passive_pipe_body_ready = false;
   shell_flow_pipeline_masking_t passive_pipe_open;
@@ -15135,6 +15197,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       bool proved = query & SG_PIPE_PROVED;
       if (!modeled && proved)
         continue;
+      if (query & SG_PIPE_COMPLETION) {
+        if (modeled && !pipeline_status_ready) {
+          unsigned charge = graph->node_count + flow.point_count;
+          if (charge > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += charge;
+          shell_flow_pipeline_status_index_build(graph, &flow, &reached,
+                                                 &pipeline_status);
+          pipeline_status_ready = true;
+        }
+        error =
+            eval_pipeline_normal(step, graph, modeled ? &pipeline_status : NULL,
+                                 &subjects, &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       if (passive_pipeline_body_kind(step->rule.first.kind)) {
         if (!passive_pipe_body_ready) {
           if (graph->node_count > SG_EFFECT_MAX_VISITS - visits)

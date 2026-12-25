@@ -2086,6 +2086,16 @@ typedef enum {
    * before invocation has no obligation from that creator. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE,
 
+  /* Unary COMMAND with owner policy: require every modeled normal
+   * completion of the selected stage's pipeline to report success.
+   * Includes the pipeline's own inversion and setup failure. Later list
+   * recovery is irrelevant. Unmodeled completion remains unknown, and a
+   * represented but unreachable run contributes nothing. */
+  SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS,
+  /* The same clause, but restrict only an admitted stage with a proved
+   * failure-only aggregate result. No runtime outcome is predicted. */
+  SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

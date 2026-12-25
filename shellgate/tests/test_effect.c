@@ -28479,6 +28479,33 @@ static sg_effect_rule_t pipeline_setup_failure_rule(const st_policy_t *selector,
   return rule;
 }
 
+static void test_pipeline_normal_completion_policy(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = pipeline_failure_rule(worker, SG_VERDICT_DENY, 60301);
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ a != a ]] || true", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60301);
+  check(gate, "! worker | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ -e probe ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60301);
+  check(gate, "worker | [[ -e probe ]]; worker | [[ a != a ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60301);
+  check(gate, "worker; false", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! worker | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60301);
+  check(gate, "true | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_passive_pipeline_body_policy(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -29173,6 +29200,7 @@ int main(void) {
   test_pipe_setup_failure_preservation();
   test_pipe_passive_setup_path_scope();
   test_passive_pipeline_body_policy();
+  test_pipeline_normal_completion_policy();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();
