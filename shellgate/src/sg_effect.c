@@ -995,6 +995,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+          r->first.kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT ||
           creator_cleanup_action(r->action) || combined_open_budget(r)) &&
          r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
@@ -1230,6 +1231,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->first.environment_assignment_length);
   if (unary_env_kind(r->second.kind))
     return false;
+  if (r->first.kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT &&
+      r->second.kind != SG_EFFECT_NONE)
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           r->join == SG_EFFECT_JOIN_OWNER &&
+           r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE &&
+           r->second.output_descriptor == 1 &&
+           r->second.owner_policy == r->first.owner_policy &&
+           valid_clause(&r->second);
   if (unary_env_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -5565,6 +5574,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
         (report && node->cmd.status_env != SHELL_DEP_ENV_EXPORT_REPORT))
       continue;
+    fact_truth_t scope = FACT_YES;
+    if (report && step->rule.second.kind != SG_EFFECT_NONE) {
+      scope =
+          property_test(graph, &step->rule.second, i, subjects->document_keys);
+      if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
+        continue;
+    }
     if (c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE) {
       fact_truth_t violation = workspace_tail_violation(
           ctx, index, c, subjects, (uint8_t)i, visits, &error);
@@ -5677,7 +5693,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         continue;
     }
     fact_truth_t violation =
-        subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+        subject == FACT_YES && predicate == FACT_NO && scope == FACT_YES
+            ? FACT_YES
+            : FACT_UNKNOWN;
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
              UINT32_MAX);
     if (violation == FACT_YES) {

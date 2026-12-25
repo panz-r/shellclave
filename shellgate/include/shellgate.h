@@ -719,8 +719,11 @@ typedef enum {
    * listing selected by owner_policy. Require that environment_name be
    * absent from the inherited export state. A temporary prefix is not
    * itself an inherited export. REQUIRE restricts an unresolved state;
-   * DENY_IF needs proved presence. No assertion about emitted bytes,
-   * output destinations or other forms of environment reporting. */
+   * DENY_IF needs proved presence. With JOIN_OWNER, an optional
+   * COMMAND_OUTPUT_FILE_IN_TREE second clause on fd 1 and the same owner
+   * policy selects the listing's surviving output destination. Replaced
+   * setup opens do not qualify. No assertion about emitted bytes,
+   * filesystem aliases, or other forms of environment reporting. */
   SG_EFFECT_EXPORT_REPORT_ENV_ABSENT,
 } sg_effect_kind_t;
 
