@@ -7467,13 +7467,17 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   return affected;
 }
 
+typedef struct {
+  uint32_t read, write;
+} dep_setup_open_counts_t;
+
 /* Reduce one ordinary redirect in lexical order. The cursor consumes the
  * operand only when the redirect is certified (or decoded as a local op). */
 static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
     dep_status_ordered_binding(const char *cmd, const dep_token_list_t *tokens,
                                dep_redirect_t kind, uint32_t *index, bool local,
                                dep_setup_file_access_t *files,
-                               uint32_t *output_opens) {
+                               dep_setup_open_counts_t *open_counts) {
   dep_setup_bindings_t bindings =
       *index + 1 < tokens->count
           ? dep_status_file_bindings(&tokens->tokens[*index], kind,
@@ -7487,8 +7491,12 @@ static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
   if (local)
     dep_status_record_file_bindings(files, kind, bindings);
   /* Only actual pathname opens contribute. A transfer returns above. */
-  if (output_opens && kind != DEP_REDIRECT_IN)
-    *output_opens += shell_popcount64(bindings);
+  if (open_counts) {
+    if (kind == DEP_REDIRECT_IN || kind == DEP_REDIRECT_READ_WRITE)
+      ++open_counts->read;
+    if (kind != DEP_REDIRECT_IN)
+      open_counts->write += shell_popcount64(bindings);
+  }
   ++*index;
   return bindings;
 }
@@ -7496,21 +7504,37 @@ static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
 /* Advance a mixed setup's ordinary cursor as far as the next document.
  * The operands and limit borrow the same immutable source. A NULL limit
  * means the remaining suffix. Each step uses the ordinary setup transfer.
- * output_opens is NULL unless accumulating a captured background census. */
+ * open_counts is NULL unless accumulating a captured background census. */
 static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
     const char *cmd, const dep_token_list_t *tokens, uint32_t *next,
-    const char *limit, dep_setup_file_access_t *files, uint32_t *output_opens) {
+    const char *limit, dep_setup_file_access_t *files,
+    dep_setup_open_counts_t *open_counts) {
   while (*next < tokens->count &&
          (!limit || tokens->tokens[*next].start < limit)) {
     dep_redirect_t kind = classify_redirect(&tokens->tokens[*next]);
     if (kind != DEP_REDIRECT_NONE) {
       if (!dep_status_ordered_binding(cmd, tokens, kind, next, true, files,
-                                      output_opens))
+                                      open_counts))
         return false;
     }
     ++*next;
   }
   return true;
+}
+
+/* Publish either requested census without making one direction depend on
+ * capture of the other. Uncertified or incomplete setup supplies neither. */
+static SHELL_NONNULL(1, 2) void dep_publish_background_opens(
+    shell_dep_cmd_t *cmd, const shell_dep_limits_t *limits,
+    dep_setup_open_counts_t counts, bool complete) {
+  cmd->status_background_path_opens =
+      complete && limits->capture_output_opens && counts.write < UINT16_MAX
+          ? (uint16_t)(counts.write + 1u)
+          : 0;
+  cmd->status_background_path_reads =
+      complete && limits->capture_input_opens && counts.read < UINT8_MAX
+          ? (uint8_t)(counts.read + 1u)
+          : 0;
 }
 
 /* A literal document installs a fresh read-only binding, like a pathname
@@ -22482,6 +22506,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
       node->cmd.status_background_path_opens = 0;
+      node->cmd.status_background_path_reads = 0;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
@@ -36507,17 +36532,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       ++first_inline;
     const bool has_inline_input =
         first_inline < fast->count && execution->owner[first_inline] == si;
-    bool setup_background = limits->capture_output_opens && !depth &&
-                            range_backgrounded &&
-                            range->kind == SHELL_COMMAND_SIMPLE &&
-                            !setup_in_pipeline && !range->group_depth;
+    bool setup_background =
+        (limits->capture_input_opens || limits->capture_output_opens) &&
+        !depth && range_backgrounded && range->kind == SHELL_COMMAND_SIMPLE &&
+        !setup_in_pipeline && !range->group_depth;
     bool file_redirections =
         (setup_foreground || setup_background) && !has_inline_input;
     const bool local_file_bindings =
         file_redirections &&
         (setup_background ||
          (setup_foreground && (setup_in_pipeline || local_setup_owner)));
-    uint32_t background_output_bindings = 0;
+    dep_setup_open_counts_t background_open_counts = {0};
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -36529,18 +36554,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (file_redirections) {
         dep_setup_bindings_t affected = dep_status_ordered_binding(
             cmd, tokens, kind, &t, local_file_bindings, &files,
-            setup_background ? &background_output_bindings : NULL);
+            setup_background ? &background_open_counts : NULL);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
       }
     }
     node->cmd.status_file_redirections =
         setup_foreground && node->cmd.has_redirections && file_redirections;
-    node->cmd.status_background_path_opens =
-        setup_background && node->cmd.has_redirections && file_redirections &&
-                background_output_bindings < UINT16_MAX
-            ? (uint16_t)(background_output_bindings + 1u)
-            : 0;
+    dep_publish_background_opens(
+        &node->cmd, limits, background_open_counts,
+        setup_background && node->cmd.has_redirections && file_redirections);
     /* In the pinned Bash a commandless pipeline member that redirects fd 0
      * can fork again after entering the pipeline child. The stage can return
      * success before that separate setup completes. Keep its effects but
@@ -36628,8 +36651,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         (setup_background ||
          (setup_foreground && (compound_command || command == 0) &&
           argv_presence == DEP_ARGV_PRESENT && local_setup_owner));
-    uint32_t *inline_output_count =
-        setup_background ? &background_output_bindings : NULL;
+    dep_setup_open_counts_t *inline_open_counts =
+        setup_background ? &background_open_counts : NULL;
     for (uint32_t fragment = first_inline;
          has_inline_input && fragment < fast->count &&
          execution->owner[fragment] == si;
@@ -36640,13 +36663,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       bool input_candidate =
           input_setup && dep_status_binding_prefix(cmd, tokens, &setup_token,
                                                    cmd + document_range->start,
-                                                   &files, inline_output_count);
+                                                   &files, inline_open_counts);
       /* Malformed, missing or rejected input must not let a later
        * literal document revive the setup certificate. */
       input_setup = false;
       node->cmd.has_redirections = true;
       node->cmd.status_file_redirections = false;
       node->cmd.status_background_path_opens = 0;
+      node->cmd.status_background_path_reads = 0;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
       const char *value = NULL, *name = NULL;
@@ -36709,13 +36733,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     }
     if (has_inline_input && input_setup)
       input_setup = dep_status_binding_prefix(cmd, tokens, &setup_token, NULL,
-                                              &files, inline_output_count);
+                                              &files, inline_open_counts);
     if (has_inline_input) {
       node->cmd.status_file_redirections = setup_foreground && input_setup;
-      if (setup_background && input_setup &&
-          background_output_bindings < UINT16_MAX)
-        node->cmd.status_background_path_opens =
-            (uint16_t)(background_output_bindings + 1u);
+      dep_publish_background_opens(&node->cmd, limits, background_open_counts,
+                                   setup_background && input_setup);
     }
     if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
                                           readonly_stop, argv_presence)) {
@@ -38794,6 +38816,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_search_return = false;
       node->cmd.status_background_path_opens = 0;
+      node->cmd.status_background_path_reads = 0;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -54349,11 +54372,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               !dep_builtin_output_command(&n->cmd))))))
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
-      if (n->cmd.status_background_path_opens &&
-          (!g->output_opens_captured || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
-           !n->cmd.backgrounded || !n->cmd.has_redirections ||
-           n->cmd.status_file_redirections || n->cmd.group_depth ||
-           n->execution_ordinal))
+      if ((n->cmd.status_background_path_opens && !g->output_opens_captured) ||
+          (n->cmd.status_background_path_reads && !g->input_opens_captured) ||
+          ((n->cmd.status_background_path_opens ||
+            n->cmd.status_background_path_reads) &&
+           (n->cmd.kind != SHELL_COMMAND_SIMPLE || !n->cmd.backgrounded ||
+            !n->cmd.has_redirections || n->cmd.status_file_redirections ||
+            n->cmd.group_depth || n->execution_ordinal)))
         dep_validation_error(&r, "CMD node %u: inconsistent background setup",
                              i);
       if (n->cmd.status_redirect_only &&

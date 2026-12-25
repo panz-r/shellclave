@@ -2861,10 +2861,57 @@ static void check_sair_control_boundaries(void) {
         shell_dep_graph_validate(&graph).valid);
 }
 
+static void check_background_input_open_census(void) {
+  static shell_dep_graph_t graph;
+  static const char source[] = "worker_fixture <in/a <in/b 3<>in/c >out &";
+  for (unsigned i = 0; i < 4; ++i) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.capture_input_opens = (i & 1u) != 0;
+    limits.capture_output_opens = (i & 2u) != 0;
+    CHECK(shell_dep_graph_parse(source, sizeof source - 1, "/tmp", &limits,
+                                &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned owners = 0, reads = 0;
+    for (unsigned j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *node = &graph.nodes[j];
+      if (node->type == SHELL_NODE_CMD && node->cmd.backgrounded) {
+        ++owners;
+        CHECK(node->cmd.status_background_path_reads ==
+              (limits.capture_input_opens ? 4u : 0u));
+        CHECK(node->cmd.status_background_path_opens ==
+              (limits.capture_output_opens ? 3u : 0u));
+      }
+    }
+    for (unsigned j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      if (edge->type == SHELL_EDGE_FD_OPEN &&
+          graph.nodes[edge->from].type == SHELL_NODE_DOC)
+        ++reads;
+    }
+    CHECK(owners == 1);
+    if (limits.capture_input_opens)
+      CHECK(reads == 3);
+  }
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  static const char inline_input[] = "worker_fixture <in/a <<<nothing &";
+  CHECK(shell_dep_graph_parse(inline_input, sizeof inline_input - 1, "/tmp",
+                              &limits, &graph) == SHELL_DEP_OK);
+  unsigned owners = 0;
+  for (unsigned j = 0; j < graph.node_count; ++j)
+    if (graph.nodes[j].type == SHELL_NODE_CMD &&
+        graph.nodes[j].cmd.backgrounded) {
+      ++owners;
+      CHECK(graph.nodes[j].cmd.status_background_path_reads == 2);
+    }
+  CHECK(owners == 1 && shell_dep_graph_validate(&graph).valid);
+}
+
 #undef CHECK
 
 int main(int argc, char **argv) {
   int status = 0;
+  check_background_input_open_census();
   check_for_plan_values();
   check_for_plan_admission();
   check_for_event_order();

@@ -828,10 +828,14 @@ typedef struct {
    * command with bounded literal pathname setup: output opens plus one
    * (combined output counts twice); zero means unproved. Certifiable local
    * descriptor copies, moves, closes and literal inline input do not
-   * increment the count. Compare this
-   * this to the retained open census before proving completeness. This is not a
-   * foreground phase or a fact about inherited or group descriptors. */
+   * increment the count. Compare it to the retained open census before
+   * proving completeness. This is not a foreground phase or a fact about
+   * inherited or group descriptors. */
   uint16_t status_background_path_opens;
+  /* Independent input-open capture on the same supported setup: the
+   * number of FILE input opens plus one, including read-write, excluding
+   * inline input. Zero means no complete pathname-input certificate. */
+  uint8_t status_background_path_reads;
   /* Raw outcomes of a certified direct exit or exec replacement, after
    * invocation. MAY retains ordinary failure; MUST has no ordinary return.
    * CHILD_* ends the nearest synchronous isolated shell, not the current
