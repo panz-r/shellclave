@@ -83,7 +83,8 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE;
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE;
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -1418,6 +1419,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (stdin_requirement_kind(step->rule.first.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
@@ -5113,14 +5115,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
         path = (document_key_view_t){cwd.data, cwd.length, false};
     }
-    bool no_output_file = false;
-    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE) {
-      uint16_t file = node->cmd.launch_output_files[c->output_descriptor - 1u];
-      no_output_file = file == SHELL_DEP_LAUNCH_FILE_NONE;
-      if (file && !no_output_file)
+    bool no_file_binding = false;
+    bool input_workspace = c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE;
+    if (input_workspace ||
+        c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE) {
+      uint16_t file =
+          input_workspace
+              ? common_launch_input_document(&node->cmd)
+              : node->cmd.launch_output_files[c->output_descriptor - 1u];
+      no_file_binding = file == SHELL_DEP_LAUNCH_FILE_NONE;
+      if (file && !no_file_binding)
         path = retained_document_key(graph, file - 1u, subjects->document_keys,
                                      &scratch);
-      if (no_output_file)
+      if (no_file_binding)
         need_row = false;
     }
     if (!has_operand && (profile || need_row)) {
@@ -5137,7 +5144,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
-    if (no_output_file) {
+    if (no_file_binding) {
       predicate = FACT_NO;
     } else if (profile) {
       predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,

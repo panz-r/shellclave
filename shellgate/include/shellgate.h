@@ -662,6 +662,11 @@ typedef enum {
    * or 2 rather than an argv operand. Also request capture_launch_output_files
    * on retained graphs. This does not observe bytes or other setup opens. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE,
+  /* Same effective workspace contract for the represented fd-0 read
+   * binding. Request launch environment and stdin capture on a retained
+   * graph. Different opens of the same ordinary lexical path can supply
+   * a common target, but ambiguous inputs do not prove containment. */
+  SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
