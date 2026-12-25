@@ -306,6 +306,7 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
   memset(out->point, 0xff, dep->node_count * sizeof out->point[0]);
   memset(out->edge, 0xff, dep->node_count * sizeof out->edge[0]);
   bool any = false;
+  shell_flow_owner_set_t explicit_lanes = {0};
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if ((point->kind != SHELL_FLOW_PREDICATE &&
@@ -314,7 +315,10 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
     if (!(flow_file_metadata_kind(cmd, include_certified) & kinds) &&
-        !flow_file_metadata_group(cmd, kinds))
+        !flow_file_metadata_group(cmd, kinds) &&
+        !((kinds & FLOW_FILE_METADATA_GROUP) &&
+          point->kind == SHELL_FLOW_PREDICATE &&
+          cmd->conditional_status_covered))
       continue;
     out->point[point->owner] = at;
     any = true;
@@ -325,9 +329,13 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
   for (uint16_t e = 0; e < dep->edge_count; ++e) {
     const shell_dep_edge_t *test = &dep->edges[e];
     unsigned kind = flow_file_metadata_edge_kind(test->type);
-    if (!(kind & kinds) || out->point[test->from] == SHELL_FLOW_NO_POINT ||
-        kind != flow_file_metadata_kind(&dep->nodes[test->from].cmd,
-                                        include_certified))
+    if (!(kind & kinds) || out->point[test->from] == SHELL_FLOW_NO_POINT)
+      continue;
+    if ((kinds & FLOW_FILE_METADATA_GROUP) &&
+        (test->flags & SHELL_DEP_EDGE_FLAG_METADATA_LANES))
+      shell_flow_owner_insert(&explicit_lanes, (uint8_t)test->from);
+    if (kind !=
+        flow_file_metadata_kind(&dep->nodes[test->from].cmd, include_certified))
       continue;
     if (flow_literal_metadata_edge(dep, test, operands,
                                    flow->points[out->point[test->from]].kind ==
@@ -337,7 +345,8 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
   for (uint32_t owner = 0; owner < dep->node_count; ++owner)
     if (out->edge[owner] == UINT16_MAX &&
         (out->point[owner] == SHELL_FLOW_NO_POINT ||
-         !flow_file_metadata_group(&dep->nodes[owner].cmd, kinds)))
+         (!flow_file_metadata_group(&dep->nodes[owner].cmd, kinds) &&
+          !shell_flow_owner_contains(&explicit_lanes, (uint8_t)owner))))
       out->point[owner] = SHELL_FLOW_NO_POINT;
 }
 
@@ -463,6 +472,26 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
   return raw_success == (cmd->status_file_test_polarity > 0)
              ? SHELL_STATUS_SUCCESS
              : SHELL_STATUS_FAILURE;
+}
+
+uint8_t shell_flow_file_observation_edge_status(
+    const shell_dep_cmd_t *cmd, const shell_dep_edge_t *observation,
+    const shell_flow_graph_t *flow, uint16_t at, uint8_t edge) {
+  uint32_t lanes = observation->flags & SHELL_DEP_EDGE_FLAG_METADATA_LANES;
+  if (!lanes)
+    return shell_flow_file_test_edge_status(cmd, flow, at, edge);
+  uint8_t body = shell_flow_predicate_edge_status(&flow->points[at], edge);
+  if (cmd->pipeline_negated)
+    body = shell_status_invert(body);
+  /* A shared status edge can certify a primary only when both possible
+   * body outcomes imply the same truth for that occurrence. */
+  unsigned success = (lanes >> 26u) & 3u;
+  unsigned failure = (lanes >> 28u) & 3u;
+  if (body == SHELL_STATUS_SUCCESS)
+    return (uint8_t)success;
+  if (body == SHELL_STATUS_FAILURE)
+    return (uint8_t)failure;
+  return body == SHELL_STATUS_EITHER ? (uint8_t)(success & failure) : 0;
 }
 
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
@@ -916,6 +945,10 @@ void shell_flow_metadata_group_index_build(
     unsigned kind = flow_file_metadata_edge_kind(edge->type);
     if (!kind || !shell_flow_owner_contains(&owners, (uint8_t)edge->from) ||
         !flow_literal_metadata_edge(dep, edge, operands, true))
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[edge->from].cmd;
+    if (!flow_file_metadata_group_truth(cmd) &&
+        !(edge->flags & SHELL_DEP_EDGE_FLAG_METADATA_LANES))
       continue;
     if (kind == SHELL_DEP_TEST_FILE_UNARY)
       out->edge[out->unary_count++] = i;

@@ -360,6 +360,16 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
                                          uint16_t at, uint8_t edge)
     SHELL_NONNULL(1, 2);
 
+/* Like file_test_edge_status, but for one retained metadata observation.
+ * A compound condition can prove different predicates on the same body
+ * result. observation is a compatible certified FILE_TEST or FILE_COMPARE
+ * of cmd from the unchanged dependency graph. Its extra lanes never
+ * qualify setup failure. */
+uint8_t shell_flow_file_observation_edge_status(
+    const shell_dep_cmd_t *cmd, const shell_dep_edge_t *observation,
+    const shell_flow_graph_t *flow, uint16_t at, uint8_t edge)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Original FILE document owners indexed by [side][comparison node].
  * Side zero is left, one is right. NO_OWNER means no literal operand. */
 typedef struct {
