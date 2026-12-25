@@ -3669,18 +3669,19 @@ static SHELL_NONNULL(3) bool dep_cd_root_byte(unsigned char byte,
   return true;
 }
 
-/* This certificate does not resolve a symlink. The same dot-only root
- * classifier already owns that exceptional physical CWD transfer. */
-static SHELL_NONNULL(1) bool dep_cd_absolute_root_literal(
+/* Only certify the return for a dot-only physical operand. The
+ * separate transfer will apply the same classifier with its actual
+ * entry state; a relative operand outside root does not prove a CWD. */
+static SHELL_NONNULL(1) bool dep_cd_root_or_dot_literal(
     const dep_token_t *path) {
   char spelling[CD_ROOT_LITERAL_MAX + 1u];
   size_t length;
   if (!shell_word_visit_static_value(path->start, path->len, dep_cd_root_byte,
                                      spelling, &length) ||
-      !length || spelling[0] != '/')
+      !length)
     return false;
   spelling[length] = '\0';
-  return cwd_root_dot_path(spelling, false);
+  return cwd_root_dot_path(spelling, true);
 }
 
 /* A literal logical cd returns through the ordinary success/failure
@@ -3691,8 +3692,8 @@ static uint8_t dep_cd_path_return(dep_cd_target_t kind, const dep_token_t *path,
   if (kind != DEP_CD_OPERAND)
     return SHELL_DEP_RETURN_UNPROVED;
   if (physical)
-    return dep_cd_absolute_root_literal(path) ? SHELL_DEP_RETURN_EITHER
-                                              : SHELL_DEP_RETURN_UNPROVED;
+    return dep_cd_root_or_dot_literal(path) ? SHELL_DEP_RETURN_EITHER
+                                            : SHELL_DEP_RETURN_UNPROVED;
   size_t decoded_length;
   return shell_word_visit_static_value(path->start, path->len, NULL, NULL,
                                        &decoded_length) &&

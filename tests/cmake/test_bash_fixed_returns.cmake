@@ -40,6 +40,9 @@ file(MAKE_DIRECTORY "${fixture}/workspace")
 check_return(0 FALSE [==[set +p; export CDPATH=search; CDPATH= cd workspace && [[ "$PWD" == "$OLDPWD/workspace" ]]]==])
 check_return(0 FALSE [==[set +p; export CDPATH=search; CDPATH=search CDPATH='' command -- cd workspace && [[ "$PWD" == "$OLDPWD/workspace" ]]]==])
 
+check_return(0 FALSE [==[cd / && builtin cd -Pe ./../. && [[ "$PWD" == / ]]]==])
+check_return(0 FALSE [==[cd -P . && [[ -d "$PWD" ]]]==])
+
 check_return(1 FALSE [==[test ready '<' ready]==])
 check_return(1 FALSE [==[[ 'work tree' '>' 'work tree' ]]==])
 check_return(0 FALSE [==[test B '<' a]==])
