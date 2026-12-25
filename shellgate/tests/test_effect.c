@@ -18935,6 +18935,71 @@ static void test_cwd_within_launch_environment_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_inherited_environment_value_alternatives(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("worker");
+  st_policy_t *commands = command_policy("worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset * *");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60138,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
+                .environment_assignment = "TOOL_PATH=/approved",
+                .environment_assignment_length =
+                    sizeof("TOOL_PATH=/approved") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char *allowed =
+      "if probe; then export TOOL_PATH=/approved/a || exit 1; "
+      "else export TOOL_PATH=/approved/b || exit 1; fi; worker";
+  check_with_limits(gate, allowed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_PATH=/approved/a || exit 1; "
+                    "else export TOOL_PATH=/outside || exit 1; fi; worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_PATH=/wrong/a || exit 1; "
+                    "else export TOOL_PATH=/outside || exit 1; fi; worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_PATH=/approved/a || exit 1; "
+                    "else unset -v TOOL_PATH || exit 1; fi; worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60138);
+  const char *over_capacity =
+      "if probe; then export TOOL_PATH=/approved/a || exit 1; "
+      "elif probe; then export TOOL_PATH=/approved/b || exit 1; "
+      "elif probe; then export TOOL_PATH=/approved/c || exit 1; "
+      "elif probe; then export TOOL_PATH=/approved/d || exit 1; "
+      "else export TOOL_PATH=/approved/e || exit 1; fi; worker";
+  check_with_limits(gate, over_capacity, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60138);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].id = 60139;
+  both[0].outcome = SG_VERDICT_REVIEW;
+  both[1].first.kind = SG_EFFECT_COMMAND_ENV_ABSENT;
+  both[1].first.environment_name = "TOOL_PATH";
+  both[1].first.environment_name_length = sizeof("TOOL_PATH") - 1u;
+  both[1].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, over_capacity, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60138);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_launch_path_environment_tree(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -20199,6 +20264,7 @@ int main(void) {
   test_explicit_relative_executable_request();
   test_exact_executable_request();
   test_cwd_within_launch_environment_workspace();
+  test_inherited_environment_value_alternatives();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();

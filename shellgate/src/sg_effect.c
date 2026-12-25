@@ -4849,6 +4849,30 @@ static SHELL_NONNULL(4, 5) launch_value_state_t
              : LAUNCH_VALUE_UNKNOWN;
 }
 
+/* A temporary local assignment replaces the whole inherited set, not just
+ * one candidate. A nonliteral local value is present but opaque. */
+static SHELL_NONNULL(4) shell_flow_env_alternatives_t
+    launch_env_alternatives(const shell_dep_doc_t *local,
+                            const env_inherited_entry_t *inherited,
+                            uint8_t owner,
+                            char storage[SG_EFFECT_MAX_OPERAND_TEXT]) {
+  if (!local)
+    return inherited
+               ? shell_flow_env_value_alternatives(&inherited->values, owner)
+               : (shell_flow_env_alternatives_t){.may_be_absent = true,
+                                                 .opaque_value = true};
+  shell_flow_env_alternatives_t out = {0};
+  size_t length;
+  if (shell_dep_doc_write_literal_prefix(local, storage,
+                                         SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
+    out.literals[0] = (shell_flow_env_literal_t){storage, length};
+    out.count = 1;
+  } else {
+    out.opaque_value = true;
+  }
+  return out;
+}
+
 /* Inspect only the rows that could win. A known nonempty value is a
  * final choice even if a lower-precedence lookup would be unknown. */
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
@@ -4941,6 +4965,36 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                               root.length, false);
 }
 
+/* Universal proof and a known mismatch are dual here. If a join retains
+ * both passing and failing values, report uncertainty, not either verdict. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    launch_environment_predicate(const shell_dep_graph_t *graph,
+                                 const shell_dep_cmd_t *cmd,
+                                 const sg_effect_clause_t *clause,
+                                 const shell_flow_env_alternatives_t *actual,
+                                 const char *wanted, size_t wanted_length) {
+  unsigned grades = (actual->may_be_absent ? 1u << FACT_NO : 0u) |
+                    (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
+  for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
+       ++j) {
+    shell_flow_env_literal_t value = actual->literals[j];
+    sg_effect_operand_bytes_t bytes = {value.data, value.length};
+    fact_truth_t predicate =
+        clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE
+            ? launch_cwd_in_env_tree(graph, cmd, bytes)
+        : clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE
+            ? env_path_list_test(bytes, wanted, wanted_length)
+        : equal_operand_bytes(
+              bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
+            ? FACT_YES
+            : FACT_NO;
+    grades |= 1u << predicate;
+  }
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -4952,7 +5006,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   const shell_flow_command_index_t *reachable = ctx->reachable;
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
-  bool path_list = c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
   bool cwd_workspace = c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool profile = effective_env_profile_kind(c->kind);
@@ -5031,18 +5084,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                                     : FACT_UNKNOWN;
     } else {
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-      sg_effect_operand_bytes_t actual;
-      launch_value_state_t state = launch_env_literal(
-          index->latest[0][i], inherited, (uint8_t)i, storage, &actual);
-      predicate =
-          state == LAUNCH_VALUE_UNKNOWN  ? FACT_UNKNOWN
-          : state == LAUNCH_VALUE_ABSENT ? FACT_NO
-          : path_list     ? env_path_list_test(actual, value, value_length)
-          : cwd_workspace ? launch_cwd_in_env_tree(graph, &node->cmd, actual)
-          : equal_operand_bytes(
-                actual, (sg_effect_operand_bytes_t){value, value_length})
-              ? FACT_YES
-              : FACT_NO;
+      shell_flow_env_alternatives_t actual = launch_env_alternatives(
+          index->latest[0][i], inherited, (uint8_t)i, storage);
+      predicate = launch_environment_predicate(graph, &node->cmd, c, &actual,
+                                               value, value_length);
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
