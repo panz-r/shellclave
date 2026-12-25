@@ -1096,7 +1096,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         .window_value_options = model->helper_data_value_options,
     };
     bool target = helper_root_target_kind(c->kind);
-    if ((!target && !helper_origin_kind(c->kind) &&
+    bool key = c->kind == SG_EFFECT_COMMAND_HELPER_KEY;
+    if ((!target && !key && !helper_origin_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||
@@ -9035,11 +9036,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   size_t left = operand_slot_for_width(lock_model, cursor.fields);
   shell_netstring_view_t lock, requested;
   if (!left ||
-      !framed_operand_view((const char *)argv, cursor.used, left, &lock,
-                           NULL) ||
-      !framed_operand_view((const char *)head.record, tail,
-                           helper->helper_key_argument, &requested, NULL))
+      !framed_operand_view((const char *)argv, cursor.used, left, &lock, NULL))
     return FACT_UNKNOWN;
+  fact_truth_t key_field = locate_helper_field(
+      helper_model, &head, tail, helper->helper_key_argument, &requested, NULL);
+  if (key_field != FACT_YES)
+    return key_field == FACT_NO ? invalid_role : FACT_UNKNOWN;
   if (lock.record >= head.record)
     return invalid_role;
   sg_effect_operand_bytes_t lock_key;

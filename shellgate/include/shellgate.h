@@ -1237,7 +1237,8 @@ typedef struct {
     uint32_t maximum_open_descriptors;      /* Inclusive count for NOFILE. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
-    /* COMMAND_HELPER_KEY only: nonzero index within the helper argv. */
+    /* COMMAND_HELPER_KEY only: nonzero index within the helper argv,
+     * or start of its option scan when helper_data_marker is set. */
     uint32_t helper_key_argument;
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
     uint32_t helper_value_argument;

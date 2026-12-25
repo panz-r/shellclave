@@ -23373,10 +23373,14 @@ static void test_declared_lock_update_key(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("guard_fixture * * *");
   add_command_pattern(commands, "false");
+  add_command_pattern(commands, "guard_fixture * * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *owner = command_policy("guard_fixture * * *");
   st_policy_t *shape = command_policy("guard_fixture * * *");
   st_policy_t *updater = command_policy("update_fixture *");
+  add_command_pattern(owner, "guard_fixture * * * * * *");
+  add_command_pattern(shape, "guard_fixture * * * * * *");
+  add_command_pattern(updater, "update_fixture --label * * *");
   sg_effect_operand_model_t lock = {
       .shape_policy = shape,
       .command = OPERAND_TEXT("guard_fixture"),
@@ -23513,6 +23517,30 @@ static void test_declared_lock_update_key(void) {
   check(gate, "guard_fixture --lock=alpha update_fixture --key=beta.json",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
 
+  helper_key.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--key-data");
+  helper_key.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  bound.action = SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --label --key-data "
+        "--key-data --key=alpha.json",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --label --key-data "
+        "--key-data --key=beta.json",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --label --key-data "
+        "ordinary --key=alpha.json",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+  bound.action = SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --label --key-data "
+        "ordinary --key=beta.json",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t invalid = rows[0];
   invalid.join |= SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
