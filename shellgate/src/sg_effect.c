@@ -2508,8 +2508,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       return false;
     const sg_effect_operand_model_t *target = r->first.operand_model;
     const sg_effect_operand_model_t *root = r->second.operand_model;
-    return !target->path_window_marker.length && plain_file_model(root) &&
-           root->argument + 1u == target->argument &&
+    return (!target->path_window_marker.length ||
+            valid_tail_marker_option(target, target->path_window_marker)) &&
+           plain_file_model(root) && root->argument + 1u == target->argument &&
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
@@ -7797,8 +7798,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     shell_netstring_view_t field, root;
     bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     bool data_tail = clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA;
-    if (framed_modeled_tail(model, argv, &cursor, &field,
-                            workspace || data_tail ? &root : NULL)) {
+    bool have_tail;
+    if (workspace && model->path_window_marker.length) {
+      /* The root's declared position precedes the option window, not
+       * the delimiter. A marker-shaped option value is not a boundary. */
+      have_tail =
+          framed_operand_view((const char *)argv, cursor.used,
+                              model->argument - 1u, &root, NULL) &&
+          option_window_tail(model, argv, &cursor, &field,
+                             model->path_window_marker, NULL) == FACT_YES;
+    } else {
+      have_tail = framed_modeled_tail(model, argv, &cursor, &field,
+                                      workspace || data_tail ? &root : NULL);
+    }
+    if (have_tail) {
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (workspace)
         proof = workspace_tail_test(subjects->graph, &node->cmd, &root, &field,

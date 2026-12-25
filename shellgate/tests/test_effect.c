@@ -28970,6 +28970,61 @@ static void test_declared_verification_setting_fallback(void) {
   st_policy_free(plain);
 }
 
+static void test_declared_root_before_movable_target_delimiter(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("clean_fixture *");
+  add_command_pattern(owner, "clean_fixture * *");
+  add_command_pattern(owner, "clean_fixture * * *");
+  add_command_pattern(owner, "clean_fixture * * * *");
+  add_command_pattern(owner, "clean_fixture * * * * *");
+  add_command_pattern(owner, "clean_fixture * * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t root = {.shape_policy = owner,
+                                    .command = OPERAND_TEXT("clean_fixture"),
+                                    .argument = 1};
+  sg_effect_operand_model_t targets = root;
+  targets.argument = 2;
+  targets.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  targets.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  sg_effect_rule_t rule = {
+      .id = 60742,
+      .action = SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OPERANDS,
+      .maximum_operand_depth = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = owner,
+                .operand_model = &targets},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = owner,
+                 .operand_model = &root},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture job -- job/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean_fixture job --label -- -- job/a /project/job/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean_fixture job --label -- -- job/a outside", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label -- -- job/a/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label -- outside", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label -- --", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60742);
+  rule.action = SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture job --label -- outside", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean_fixture job --label -- -- outside", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60742);
+  root.argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_workspace_output_set(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -32065,6 +32120,7 @@ int main(void) {
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();
+  test_declared_root_before_movable_target_delimiter();
   test_declared_verification_setting_fallback();
   test_declared_helper_argv_tail();
   test_declared_helper_after_option_window();

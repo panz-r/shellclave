@@ -2081,9 +2081,11 @@ typedef enum {
    * establish containment. The command policy must independently restrict
    * admissible roots. For a first clause of kind COMMAND_FILE_TAIL, require
    * a nonempty target suffix, all strictly below the same invocation's
-   * root. The root must immediately precede the suffix at a fixed logical
-   * index, without prefixes or sentinels, and share the same shape policy.
-   * No filesystem or child-scope guarantee. */
+   * root. The root has a fixed logical index, without prefixes or
+   * sentinels, and shares the same shape policy. It must precede the suffix
+   * directly, or precede a declared option window whose path_window_marker
+   * determines where the suffix begins. No filesystem or child-scope
+   * guarantee. */
   SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT,
 
   /* JOIN_OPERANDS only. Two COMMAND_KEY roles name the same command and
