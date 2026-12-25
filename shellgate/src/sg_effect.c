@@ -1969,10 +1969,8 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
 
 static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
-         (rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
-          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
-          rule->second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
-          auxiliary_route_binding_kind(rule->second.kind));
+         (route_binding_kind(rule->second.kind) ||
+          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {

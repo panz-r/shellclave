@@ -24625,6 +24625,69 @@ static void test_origin_scope_on_selected_auxiliary_binding(void) {
   st_policy_free(owner);
 }
 
+static void test_origin_scope_on_binding_in_invocation_cwd(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("compile_fixture --program *");
+  st_policy_t *cd = command_policy("cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, cd, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("compile_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61123,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
+                 .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "cd ./child && compile_fixture --program \"$program\" <policy/input",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 61123);
+  check_source_fields(
+      gate,
+      "{ cd ./child && compile_fixture --program \"$program\"; } <policy/input",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "{ cd ./child && compile_fixture --program \"$program\"; } "
+      "<child/policy/input",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 61123);
+  rule.second.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
+  rule.second.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "cd ./child && compile_fixture --program \"$program\" 2>policy/output",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 61123);
+  check_source_fields(gate,
+                      "{ cd ./child && compile_fixture --program \"$program\"; "
+                      "} 2>policy/output",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "{ cd ./child && compile_fixture --program \"$program\"; } "
+      "2>child/policy/output",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 61123);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(cd);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -30751,6 +30814,7 @@ int main(void) {
   test_helper_literal_code_tail();
   test_helper_no_option_prefix_in_selected_data();
   test_origin_scope_on_selected_auxiliary_binding();
+  test_origin_scope_on_binding_in_invocation_cwd();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();

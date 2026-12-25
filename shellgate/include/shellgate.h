@@ -364,9 +364,11 @@ typedef enum {
    * suffix requirement to an observed pipe or stderr sink. A
    * COMMAND_STDIN_PIPE_FROM second clause selects the same invocation
    * and a producer policy; the pipe does not establish argv provenance.
-   * COMMAND_STDIN_FILE_IN_TREE, COMMAND_OUTPUT_FILE_IN_TREE, or
-   * COMMAND_OUTPUT_ROUTES on the same owner also scopes the requirement
-   * to a selected surviving binding. Request launch stdin or launch output
+   * COMMAND_STDIN_FILE_IN_TREE, COMMAND_OUTPUT_FILE_IN_TREE, their
+   * CWD-relative forms, or COMMAND_OUTPUT_ROUTES scope the requirement to
+   * a selected surviving binding of the same owner. CWD scopes anchor the
+   * root at invocation; the binding retains its original open location.
+   * Request launch stdin or launch output
    * capture for retained graphs. No command reads or emission are inferred. */
   SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
   /* Unary REQUIRE or DENY_IF with a declared invocation owner. Check the
