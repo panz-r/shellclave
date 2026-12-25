@@ -11396,6 +11396,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+typedef struct {
+  shell_flow_edge_cuts_t cuts;
+  shell_flow_point_set_t roots;
+} metadata_cut_projection_t;
+
 /* Each cut proves that the original operation returned its selected
  * result. A tail body may yield the same normal continuation as failed
  * setup, but only Shellsplit's body-qualified edge supplies that proof. */
@@ -11407,19 +11412,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
         const sg_effect_clause_t *test, uint8_t outcomes,
         const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits,
         uint32_t scope_document, const shell_dep_doc_t *projected,
-        const metadata_reset_query_t *reset) {
+        const metadata_reset_query_t *reset,
+        metadata_cut_projection_t *projection) {
   bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
   uint32_t flag = test->file_predicate_flag;
   effect_file_key_t scratch = {.length = FILE_KEY_UNREAD};
   if (projected) {
     resolve_file_key(graph, projected, &scratch);
     if (scratch.length == FILE_KEY_UNKNOWN || scratch.has_parent_component) {
-      memo->uncovered = *reached;
-      memo->test = NULL;
-      return SG_OK;
+      goto unresolved;
     }
   }
-  if (memo->test && memo->test->kind == test->kind &&
+  if (!projection && memo->test && memo->test->kind == test->kind &&
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
       memo->scope_document == scope_document &&
       memo->invalidator == reset->selector &&
@@ -11448,11 +11452,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     if (((path->setup_path_at_open_cwd || test->setup_path_at_open_cwd) &&
          (!doc->cwd_known || !doc->cwd_absolute)) ||
         file.parent || file.length == FILE_KEY_UNKNOWN) {
-      memo->uncovered = *reached;
-      memo->test = NULL;
-      return SG_OK;
+      goto unresolved;
     }
-    unsigned charge = graph->node_count + 3u * flow->point_count;
+    unsigned charge =
+        graph->node_count + (projection ? 0u : 3u * flow->point_count);
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -11467,9 +11470,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
       sg_effect_operand_bytes_t base = {cwd, strlen(cwd)};
       if (!relative_open_selector(base, test, observation_path,
                                   &absolute_observation)) {
-        memo->uncovered = *reached;
-        memo->test = NULL;
-        return SG_OK;
+        goto unresolved;
       }
       observation = &absolute_observation;
     }
@@ -11498,11 +11499,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
       visits, &unanchored, pipeline, &concurrent);
   if (reset_error != SG_OK)
     return reset_error;
-  if (unanchored) {
-    memo->uncovered = *reached;
-    memo->test = NULL;
-    return SG_OK;
-  }
+  if (unanchored)
+    goto unresolved;
   shell_flow_edge_cuts_t cuts = {0};
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -11575,6 +11573,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
                                           &raw_failure, SHELL_STATUS_FAILURE,
                                           &cuts);
+  if (projection) {
+    projection->roots = roots;
+    projection->cuts = cuts;
+    return SG_OK;
+  }
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->path = path;
   memo->invalidator = reset->selector;
@@ -11584,6 +11587,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     memcpy(memo->operand_key, scratch.bytes, scratch.length);
   memo->test = test;
   memo->outcomes = outcomes;
+  return SG_OK;
+
+unresolved:
+  if (projection) {
+    *projection = (metadata_cut_projection_t){0};
+    shell_flow_point_insert(&projection->roots, SHELL_FLOW_ENTRY_ID);
+  } else {
+    memo->uncovered = *reached;
+    memo->test = NULL;
+  }
   return SG_OK;
 }
 
@@ -11625,10 +11638,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
     ++*visits;
     if (field != FACT_YES)
       return SG_OK;
-    error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
-                                memo, target, &step->rule.second,
-                                prior_observation_outcomes(step->rule.action),
-                                pipeline, visits, UINT32_MAX, &doc, reset);
+    error = prior_file_test_cut(
+        graph, flow, reached, subjects->document_keys, memo, target,
+        &step->rule.second, prior_observation_outcomes(step->rule.action),
+        pipeline, visits, UINT32_MAX, &doc, reset, NULL);
     if (error != SG_OK || shell_flow_point_contains(&memo->uncovered, at))
       return error;
   }
@@ -11692,7 +11705,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
       error = prior_file_test_cut(
           graph, flow, reached, subjects->document_keys, memo, target,
           &step->rule.second, prior_observation_outcomes(step->rule.action),
-          pipeline, visits, UINT32_MAX, can_project ? doc : NULL, &reset);
+          pipeline, visits, UINT32_MAX, can_project ? doc : NULL, &reset, NULL);
       if (error != SG_OK)
         return error;
       cut_ready = target->path != NULL;
@@ -11770,7 +11783,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
       sg_error_t error = prior_file_test_cut(
           graph, flow, reached, subjects->document_keys, memo, target,
           &step->rule.second, prior_observation_outcomes(step->rule.action),
-          pipeline, visits, by_occurrence ? doc : UINT32_MAX, NULL, &reset);
+          pipeline, visits, by_occurrence ? doc : UINT32_MAX, NULL, &reset,
+          NULL);
       if (error != SG_OK)
         return error;
       if (!shell_flow_point_contains(&memo->uncovered, setup_point[owner]))
