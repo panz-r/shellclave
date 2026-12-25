@@ -1800,6 +1800,9 @@ typedef struct {
      * or TOTAL_COMMAND_ATTEMPTS, using sg_effect_cleanup_exit_t bits. Zero
      * still bounds every prefix, including paths that cannot complete. */
     uint8_t attempt_exits;
+    /* Same completion scope for distinct-target caps. Different branches
+     * only spend the same budget when one modeled route contains both. */
+    uint8_t budget_exits;
   };
   /* TOTAL_PATH_ATTEMPTS with a declared COMMAND_FILE_TAIL, alone or with
    * pathname opens. Within each invocation count each proved lexical key

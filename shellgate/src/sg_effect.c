@@ -1355,9 +1355,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   } else if (classes.data) {
     return false;
   }
-  if (r->cleanup_exits && ((!creator_cleanup_action(r->action) &&
-                            !attempt_budget_action(r->action)) ||
-                           (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
+  if (r->cleanup_exits &&
+      ((!creator_cleanup_action(r->action) && !open_budget_action(r->action)) ||
+       (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
     unsigned cap = total_budget_action(r->action) ? SG_EFFECT_MAX_TOTAL_ATTEMPTS
@@ -10162,7 +10162,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand, total,
       step->rule.distinct_invocation_paths, completion_live,
-      completion_live ? step->rule.attempt_exits : 0u);
+      completion_live ? step->rule.budget_exits : 0u);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -10993,7 +10993,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   /* Memo hits still consume the established logical census charge. */
   *visits += size;
   const sg_effect_clause_t *selector = &step->rule.first;
-  uint8_t completion_mask = completion_live ? step->rule.attempt_exits : 0u;
+  uint8_t completion_mask = completion_live ? step->rule.budget_exits : 0u;
   if (!index->selector || index->completion_mask != completion_mask ||
       !equal_route_selector(selector, index->selector)) {
     uint8_t labels[SHELL_FLOW_MAX_POINTS];
@@ -12654,8 +12654,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     const shell_flow_point_set_t *completion_live = NULL;
     if ((queries & (SG_FLOW_OPEN_BUDGET | SG_FLOW_ROUTE)) && modeled &&
-        step->rule.attempt_exits) {
-      if (select_cleanup_exits(&cleanup_index, step->rule.attempt_exits)) {
+        step->rule.budget_exits) {
+      if (select_cleanup_exits(&cleanup_index, step->rule.budget_exits)) {
         cleanup_memo.create = NULL;
         open_attempts.cleanup = NULL;
       }

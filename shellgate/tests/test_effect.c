@@ -16606,6 +16606,78 @@ static void test_attempt_budget_filters_modeled_completions(void) {
   st_policy_free(owner);
 }
 
+static void test_distinct_path_targets_on_selected_completions(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("discard_many -- *");
+  add_command_pattern(commands, "discard_many -- * *");
+  add_command_pattern(commands, "discard_one *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t batch = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("discard_many"),
+      .argument = 2,
+  };
+  const sg_effect_operand_model_t single = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("discard_one"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 60239,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
+       .budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = commands,
+                 .operand_model = &batch}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  const char source[] =
+      "if probe; then discard_many -- a b; discard_many -- c; false; "
+      "else discard_many -- a ./a; discard_many -- d; true; fi";
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a b; discard_many -- c; true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60239);
+  rules[0].budget_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60239);
+  check(gate, "discard_many -- a b; discard_many -- c; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  rules[0].action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  rules[0].budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  rules[0].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rules[0].first.operand_model = &single;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate,
+        "if probe; then discard_one a; discard_one b; false; "
+        "else discard_one c; true; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then discard_one a; else discard_one b; fi; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_one a; discard_one b; true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60239);
+  rules[0].first = (sg_effect_clause_t){.kind = SG_EFFECT_OUTPUT_OPEN};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  shell_dep_limits_t capture = SHELL_DEP_LIMITS_DEFAULT;
+  capture.capture_output_opens = true;
+  check_with_limits(gate, ": >a >./a; true", &capture, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, ": >a >b; true", &capture, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60239);
+  check_with_limits(gate, ": >a >b; false", &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_completion_budget_ignores_irrelevant_unproved_tail(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -25790,6 +25862,7 @@ int main(void) {
   test_original_open_modes_select_route_budget();
   test_input_open_route_budgets();
   test_attempt_budget_filters_modeled_completions();
+  test_distinct_path_targets_on_selected_completions();
   test_completion_budget_ignores_irrelevant_unproved_tail();
   test_common_attempt_budget_across_command_roles();
   test_single_operand_counts_against_common_path_budget();
