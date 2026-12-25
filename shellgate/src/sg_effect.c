@@ -1212,8 +1212,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (layered_setting_rule(r))
     return declared_setting_kind(r->first.kind) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
-           r->first.kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
-           r->first.setting_value_length &&
+           (r->first.kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
+            r->first.setting_value_length) &&
            setting_env_fallback_kind(r->second.kind) &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);

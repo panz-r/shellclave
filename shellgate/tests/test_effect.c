@@ -18555,6 +18555,8 @@ static void test_declared_deadline_operand(void) {
   add_command_pattern(owner, "deadline_fixture * * *");
   st_policy_t *shape = command_policy("deadline_fixture --seconds * build");
   add_command_pattern(shape, "deadline_fixture * build");
+  add_command_pattern(owner, "deadline_fixture build");
+  add_command_pattern(shape, "deadline_fixture build");
   st_policy_t *commands = command_policy("other_fixture *");
   add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
@@ -18688,6 +18690,37 @@ static void test_declared_deadline_operand(void) {
   check(gate, "deadline_fixture --seconds= build", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "deadline_fixture --seconds=90 build", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4892);
+  rules[0].action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  rules[0].second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = owner,
+      .environment_precedence = "TIMEOUT:MAX_WAIT",
+      .environment_precedence_length = sizeof("TIMEOUT:MAX_WAIT") - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT=4 deadline_fixture build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=99 deadline_fixture build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=99ms MAX_WAIT=5 deadline_fixture build",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT='' MAX_WAIT=5 deadline_fixture build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=99 deadline_fixture --seconds=5 build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=5 deadline_fixture --seconds= build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+  rules[1] = rules[0];
+  rules[1].id = 4893;
+  rules[1].first.maximum_decimal = 29;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "TIMEOUT=30 deadline_fixture build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+  rules[0].second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT;
+  rules[0].second.environment_precedence = "TIMEOUT:MAX_WAIT=9";
+  rules[0].second.environment_precedence_length =
+      sizeof("TIMEOUT:MAX_WAIT=9") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT='' MAX_WAIT='' deadline_fixture build",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);

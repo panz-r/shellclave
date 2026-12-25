@@ -782,7 +782,9 @@ typedef enum {
   /* Unary REQUIRE or DENY_IF for the last declared option in an admitted
    * direct invocation. Both --option VALUE and --option=VALUE are allowed.
    * Check exact decimal bytes against the inclusive bounds, not a guessed
-   * tool default, and do not treat a consumed value as another option. */
+   * tool default, and do not treat a consumed value as another option.
+   * May select a declared environment/default fallback when no explicit
+   * option is present. The same interval grades that value. */
   SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE,
 } sg_effect_kind_t;
 
