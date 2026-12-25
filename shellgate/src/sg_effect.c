@@ -1670,7 +1670,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
          model->helper_window_marker.length)))
     return false;
   if (model->helper_data_positional &&
-      (c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
+      ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
+        !helper_path_kind(c->kind)) ||
        !model->helper_data_stop_at_operand))
     return false;
   if ((model->helper_data_stop_at_operand ||

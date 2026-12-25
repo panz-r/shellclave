@@ -26371,6 +26371,8 @@ static void test_helper_declared_staged_replacement(void) {
   st_policy_t *helper = command_policy("publish_fixture * *");
   add_command_pattern(owner, "delegate_fixture * * * * *");
   add_command_pattern(helper, "publish_fixture * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * *");
+  add_command_pattern(helper, "publish_fixture * --label * *");
   add_command_pattern(owner, "delegate_fixture * * * * * * *");
   add_command_pattern(owner, "delegate_fixture * * * * * * * *");
   add_command_pattern(helper, "publish_fixture * --label * * *");
@@ -26541,6 +26543,35 @@ static void test_helper_declared_staged_replacement(void) {
       "delegate_fixture -- publish_fixture --root=/project/stage/.new --label "
       "--emit --emit --target=/project/stage/.new",
       SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  prefixed.helper_second_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("target=");
+  prefixed.helper_data_stop_at_operand = true;
+  prefixed.helper_data_positional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "delegate_fixture -- publish_fixture --root=/project/stage/.new --label "
+      "target=/outside target=/project/stage/live",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "delegate_fixture -- publish_fixture --root=/project/stage/.new --label "
+      "--emit target=/project/stage/sub/live",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit target=/project/stage/a target=/project/stage/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit target=/project/stage/a target=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit target=relative target=/project/stage/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
