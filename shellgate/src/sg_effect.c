@@ -11606,17 +11606,104 @@ static uint8_t prior_observation_outcomes(sg_effect_action_t action) {
          ((mask & PRIOR_RAW_FAILURE) ? SHELL_STATUS_FAILURE : 0u);
 }
 
+/* Accumulate only occupied bytes of the existing exact cut and root
+ * sets. A tail plane stores at most one label word per edge/point, not
+ * one closure or array of path bytes per operand. */
+static SHELL_NONNULL(1, 3, 4) void metadata_project_plane_bit(
+    const metadata_cut_projection_t *projection, uint64_t bit, uint64_t *seeds,
+    shell_flow_edge_mask_t *edges, uint16_t points) {
+  unsigned bytes = (points + 7u) / 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned roots = projection->roots.bits[byte];
+    unsigned first = projection->cuts.edge[0].bits[byte];
+    unsigned second = projection->cuts.edge[1].bits[byte];
+    for (unsigned any = roots | first | second; any; any &= any - 1u) {
+      unsigned offset = (unsigned)__builtin_ctz(any);
+      unsigned mask = 1u << offset;
+      unsigned point = byte * 8u + offset;
+      if (roots & mask)
+        seeds[point] |= bit;
+      if (first & mask)
+        edges[point].successor[0] |= bit;
+      if (second & mask)
+        edges[point].successor[1] |= bit;
+    }
+  }
+}
+
+/* Visit every admitted field and solve its edge-specific obligations in
+ * planes. Preserve per-key invalidating invocations as independent roots.
+ * Never collapse the proof of neighboring fields into one shared cut. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14) sg_error_t
+    prior_operand_tail_planes(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        command_subject_index_t *subjects, prior_file_test_memo_t *memo,
+        uint16_t at, const shell_flow_pipeline_status_index_t *pipeline,
+        uint32_t *visits, const shell_dep_cmd_t *command, path_tail_t *tail,
+        bool *uncovered, const metadata_reset_query_t *reset,
+        flow_schedule_cache_t *schedule) {
+  shell_flow_edge_mask_t edges[SHELL_FLOW_MAX_POINTS];
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS];
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint8_t labels[64];
+  unsigned count = 0;
+  bool end = false;
+  do {
+    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += flow->point_count;
+    memset(edges, 0, flow->point_count * sizeof(*edges));
+    memset(seeds, 0, flow->point_count * sizeof(*seeds));
+    count = 0;
+    for (; count < 64u; ++count) {
+      shell_dep_doc_t doc;
+      fact_truth_t field = path_tail_next(tail, command, &doc);
+      if (field == FACT_NO) {
+        end = true;
+        break;
+      }
+      if (*visits == SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      if (field != FACT_YES)
+        return SG_OK;
+      metadata_cut_projection_t projection;
+      sg_error_t error = prior_file_test_cut(
+          graph, flow, reached, subjects->document_keys, memo,
+          &step->rule.first, &step->rule.second,
+          prior_observation_outcomes(step->rule.action), pipeline, visits,
+          UINT32_MAX, &doc, reset, &projection);
+      if (error != SG_OK)
+        return error;
+      metadata_project_plane_bit(&projection, UINT64_C(1) << count, seeds,
+                                 edges, flow->point_count);
+      labels[count] = (uint8_t)(count + 1u);
+    }
+    if (!count)
+      break;
+    for (uint16_t p = 0; p <= flow->point_count; ++p)
+      offsets[p] = p <= at ? 0 : (uint16_t)count;
+    ensure_flow_schedule(flow, reached, schedule);
+    if (shell_flow_mask_edge_barrier(flow, &schedule->value, seeds, offsets,
+                                     labels, edges, 1) != SHELL_FLOW_NO_POINT)
+      return SG_OK;
+  } while (!end);
+  *uncovered = false;
+  return SG_OK;
+}
+
 /* A complete declared suffix is a set of simultaneous use obligations,
  * not alternatives. A result for one path cannot discharge the rest.
  * When flow is NULL, reached and pipeline are also NULL and any
  * selected tail remains unproved. */
-static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
+static SHELL_NONNULL(1, 2, 5, 6, 9, 11, 12, 13) sg_error_t prior_operand_tail(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
     uint16_t at, const shell_flow_pipeline_status_index_t *pipeline,
     uint32_t *visits, uint8_t owner, bool *uncovered,
-    const metadata_reset_query_t *reset) {
+    const metadata_reset_query_t *reset, flow_schedule_cache_t *schedule) {
   const sg_effect_clause_t *target = &step->rule.first;
   const shell_dep_node_t *node = &graph->nodes[owner];
   unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -11630,6 +11717,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
   *uncovered = subject != FACT_NO;
   if (subject != FACT_YES || !flow)
     return SG_OK;
+  if (tail.remainder.offset < tail.remainder.length)
+    return prior_operand_tail_planes(step, graph, flow, reached, subjects, memo,
+                                     at, pipeline, visits, &node->cmd, &tail,
+                                     uncovered, reset, schedule);
   shell_dep_doc_t doc;
   fact_truth_t field;
   while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
@@ -11652,12 +11743,18 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
 /* A configured exact path makes the check conditional on that path.
  * Otherwise derive an exact lexical key from each admitted operand.
  * Both require a modeled invocation, not the command's setup. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
-    command_subject_index_t *subjects, prior_file_test_memo_t *memo,
-    sg_effect_result_t *best, int *rank, const shell_flow_point_set_t *reached,
-    uint32_t *visits, const shell_flow_pipeline_status_index_t *pipeline) {
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 12) sg_error_t
+    eval_prior_operand_test(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            const shell_flow_graph_t *flow,
+                            const shell_flow_command_index_t *phases,
+                            command_subject_index_t *subjects,
+                            prior_file_test_memo_t *memo,
+                            sg_effect_result_t *best, int *rank,
+                            const shell_flow_point_set_t *reached,
+                            uint32_t *visits,
+                            const shell_flow_pipeline_status_index_t *pipeline,
+                            flow_schedule_cache_t *schedule) {
   const sg_effect_clause_t *target = &step->rule.first;
   uint16_t count = flow ? phases->invocation_count : graph->node_count;
   const metadata_reset_query_t reset = {step->rule.invalidator, phases,
@@ -11677,9 +11774,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
       continue;
     if (!target->path && target->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
       bool uncovered;
-      sg_error_t error =
-          prior_operand_tail(step, graph, flow, reached, subjects, memo, at,
-                             pipeline, visits, owner, &uncovered, &reset);
+      sg_error_t error = prior_operand_tail(
+          step, graph, flow, reached, subjects, memo, at, pipeline, visits,
+          owner, &uncovered, &reset, schedule);
       if (error != SG_OK)
         return error;
       if (!uncovered)
@@ -11719,13 +11816,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
-    const shell_flow_command_index_t *phases, setup_open_index_t *opens,
-    command_subject_index_t *subjects, prior_file_test_memo_t *memo,
-    uint32_t *visits, sg_effect_result_t *best, int *rank,
-    const shell_flow_pipeline_status_index_t *pipeline) {
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
+    eval_prior_file_test(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        const shell_flow_command_index_t *phases, setup_open_index_t *opens,
+        command_subject_index_t *subjects, prior_file_test_memo_t *memo,
+        uint32_t *visits, sg_effect_result_t *best, int *rank,
+        const shell_flow_pipeline_status_index_t *pipeline,
+        flow_schedule_cache_t *schedule) {
   const sg_effect_clause_t *target = &step->rule.first;
   if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       target->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
@@ -11734,7 +11833,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
       return SG_ERR_TRUNC;
     *visits += charge;
     return eval_prior_operand_test(step, graph, flow, phases, subjects, memo,
-                                   best, rank, reached, visits, pipeline);
+                                   best, rank, reached, visits, pipeline,
+                                   schedule);
   }
   bool input = target->kind == SG_EFFECT_INPUT_OPEN;
   if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
@@ -17307,7 +17407,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       error = eval_prior_file_test(
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
-          &visits, &best, &rank, modeled ? &pipeline_status : NULL);
+          &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
       if (error != SG_OK)
         return error;
       continue;

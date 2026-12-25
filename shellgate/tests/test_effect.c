@@ -32175,6 +32175,7 @@ static void test_prior_metadata_checks_whole_declared_path_tail(void) {
   sg_gate_t *gate = pipeline_failure_gate(&commands);
   st_policy_t *reader = command_policy("consume_batch -- *");
   add_command_pattern(reader, "consume_batch -- * *");
+  add_command_pattern(reader, "consume_batch -- * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, reader, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t declared = {
       .shape_policy = reader,
@@ -32206,7 +32207,33 @@ static void test_prior_metadata_checks_whole_declared_path_tail(void) {
   check(gate, "[[ -f a ]] && consume_batch -- a ''", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60312);
   check(gate, "false && consume_batch -- a b", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && [[ -f b && -f c ]] && consume_batch -- a b c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && [[ -f b && -f c ]] && consume_batch -- a b d",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60312);
+  st_policy_t *writer = command_policy("rewrite_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, writer, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t write = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("rewrite_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = writer,
+      .operand_model = &write,
+  };
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "[[ -f a && -f b ]] && { rewrite_fixture a; consume_batch -- a b; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60312);
+  check(gate,
+        "[[ -f a && -f b ]] && { rewrite_fixture a; [[ -f a ]] && "
+        "consume_batch -- a b; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(writer);
   st_policy_free(commands);
   st_policy_free(reader);
 }
