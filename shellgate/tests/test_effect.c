@@ -5440,6 +5440,54 @@ static void test_pipe_environment_literal(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_environment_selected_descriptor_lane(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("sort_rows");
+  add_command_pattern(commands, "join_rows");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *sort = command_policy("sort_rows");
+  st_policy_t *join = command_policy("join_rows");
+  sg_effect_rule_t rule = {
+      .id = 60179,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                .environment_precedence = "JOB_ALL:JOB_COLLATE",
+                .environment_precedence_length =
+                    sizeof("JOB_ALL:JOB_COLLATE") - 1u,
+                .pipe_producer_descriptor = 2,
+                .owner_policy = sort},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = join},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char err_only[] =
+      "JOB_ALL=C sort_rows 2>&1 >out | JOB_ALL=POSIX join_rows";
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, err_only, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60179);
+  check(gate, "JOB_ALL=C sort_rows 2>&1 >out | JOB_ALL=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t stacked[] = {rule, rule};
+  stacked[0].id = 60179;
+  stacked[0].first.pipe_producer_descriptor = 1;
+  stacked[1].id = 60180;
+  CHECK(sg_gate_set_effect_rules(gate, stacked, 2) == SG_OK);
+  check(gate, err_only, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60180);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, err_only, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60179);
+  check(gate, "sort_rows 2>&1 >out | JOB_ALL=C join_rows", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.first.pipe_producer_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(sort);
+  st_policy_free(join);
+}
+
 static void test_pipe_environment_precedence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -23494,6 +23542,7 @@ int main(void) {
   test_proved_launch_environment_presence();
   test_proved_environment_literal_mismatch();
   test_pipe_environment_literal();
+  test_pipe_environment_selected_descriptor_lane();
   test_pipe_environment_precedence();
   test_child_environment_prefix();
   test_prior_command_key();

@@ -955,8 +955,9 @@ typedef struct {
   /* Output mode bits for FSIZE and umask setup requirements: APPEND,
    * TRUNCATE, READ_WRITE. Zero selects every original output mode. */
   uint8_t setup_path_open_modes;
-  /* Producer descriptor for STDIN_PIPE_FROM: 0 or 1 for stdout, 2 for
-   * stderr. Independent of the selected consumer's stdin requirement. */
+  /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
+   * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.
+   * The selected consumer endpoint is still stdin. */
   uint8_t pipe_producer_descriptor;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
@@ -1178,14 +1179,15 @@ typedef enum {
   SG_EFFECT_REQUIRE_FRESH_FILE,
   /* Both clauses are COMMAND_ENV_LITERAL with no join. Require each
    * selected endpoint's own declared NAME=value on each
-   * represented direct stdout-to-stdin pipe. The clauses' owner policies
+   * represented direct pipe from the selected producer descriptor to stdin.
+   * The clauses' owner policies
    * select producer and consumer, respectively. The rule does not require
    * a pipe to exist, infer an inherited value, or compare actual locale
    * semantics. Missing proof carries the configured UNKNOWN outcome. */
   SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL,
   /* Both clauses are COMMAND_ENV_PREFIX with the same name and no join.
-   * For selected stdout-to-stdin pairs, require equal nonempty literal
-   * prefix values, without prescribing a value. Empty, inherited or
+   * For selected producer-descriptor-to-stdin pairs, require equal nonempty
+   * literal prefix values, without prescribing a value. Empty, inherited or
    * unresolved values do not establish agreement. This compares bytes,
    * not runtime locale availability or collation behavior. */
   SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL,
@@ -1263,8 +1265,8 @@ typedef enum {
    * In the latter form the two lists have at most four names total,
    * counting repetitions across them. No join or invalidator. Require equal
    * nonempty selected values on each
-   * represented stdout-to-stdin pair. An explicit literal empty value
-   * advances to the next name; missing, appended or opaque values block
+   * represented producer-descriptor-to-stdin pair. An explicit literal empty
+   * value advances to the next name; missing, appended or opaque values block
    * proof at that endpoint. If every name is empty, the choice is unknown.
    * This compares declared explicit prefix values, not the inherited
    * environment or actual utility settings. It does not require a pipe. */

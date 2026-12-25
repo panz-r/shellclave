@@ -1447,6 +1447,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
            unary_effect_rule(r);
+  if ((pipe_env_precedence_rule(r) || pipe_env_literal_action(r->action) ||
+       r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
+       r->action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE) &&
+      (r->first.pipe_producer_descriptor > 2 ||
+       r->second.pipe_producer_descriptor))
+    return false;
   if (pipe_env_precedence_rule(r)) {
     if (r->first.kind != SG_EFFECT_COMMAND_ENV_PRECEDENCE || r->join ||
         !r->second.owner_policy || r->second.required_umask ||
@@ -6651,7 +6657,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       cache_role[1] = rows[1] || !equal_operand_bytes(literals[0], literals[1]);
     }
     error = index_env_profile(graph, names, count, index, visits);
-    if (index->pipe_orders[0] || index->pipe_orders[1]) {
+    if (error == SG_OK && (index->pipe_orders[0] || index->pipe_orders[1])) {
       index->pipe_orders[0] = index->pipe_orders[1] = 0;
       index->agreement_ready = false;
     }
@@ -6669,12 +6675,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
   pipe_endpoint_prepare(graph, pipes);
+  unsigned lane = step->rule.first.pipe_producer_descriptor == 2;
   uint32_t next = 0;
   uint16_t cursor = 0;
   while (next < graph->edge_count) {
-    uint32_t i = cursor < pipes->streams.count[0]
-                     ? shell_dep_pipe_stream_edge(&pipes->streams, 0, cursor++)
-                     : graph->edge_count;
+    uint32_t i =
+        cursor < pipes->streams.count[lane]
+            ? shell_dep_pipe_stream_edge(&pipes->streams, lane, cursor++)
+            : graph->edge_count;
     if (!pipe_visit(i, graph->edge_count, &next, visits))
       return SG_ERR_TRUNC;
     if (i == graph->edge_count)
