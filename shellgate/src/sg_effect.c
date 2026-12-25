@@ -239,7 +239,8 @@ static bool source_field_bounds(sg_effect_kind_t kind) {
 
 static bool helper_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES;
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
@@ -940,6 +941,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
+    if (c->kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES) {
+      if (!c->helper_second_path_argument ||
+          c->helper_path_argument == c->helper_second_path_argument)
+        return false;
+      valid_constraint =
+          c->path ? valid_path_components(c->path, c->path_length, true)
+                  : !c->path_length;
+    }
     if (!c->owner_policy || !c->peer_policy ||
         (executable || origin
              ? c->helper_path_argument || model->helper_path_prefix.length
@@ -5733,6 +5742,34 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return FACT_YES;
 }
 
+/* Known absolute identity, with normalized slash boundaries. Include
+ * the parent separator so a spelling in /work is not one in /worker. */
+static SHELL_NONNULL(1) size_t
+    lexical_parent_span(const char *path, size_t length) {
+  if (length <= 1u)
+    return 0;
+  size_t end = length;
+  while (end && path[end - 1u] != '/')
+    --end;
+  return end;
+}
+
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    helper_absolute_field(const shell_netstring_view_t *field,
+                          const sg_effect_operand_model_t *model) {
+  sg_effect_operand_bytes_t prefix = model->helper_path_prefix;
+  const char *path = (const char *)field->payload;
+  size_t length = field->payload_length;
+  if (length <= prefix.length ||
+      (prefix.length && !operand_prefix(path, length, prefix)))
+    return (sg_effect_operand_bytes_t){0};
+  path += prefix.length;
+  length -= prefix.length;
+  return valid_path_components(path, length, true)
+             ? (sg_effect_operand_bytes_t){path, length}
+             : (sg_effect_operand_bytes_t){0};
+}
+
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
@@ -5776,6 +5813,27 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (!framed_operand_view((const char *)head->record, tail_length,
                            clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES) {
+    shell_netstring_view_t other;
+    if (!framed_operand_view((const char *)head->record, tail_length,
+                             clause->helper_second_path_argument, &other, NULL))
+      return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t left =
+        helper_absolute_field(&field, clause->operand_model);
+    sg_effect_operand_bytes_t right =
+        helper_absolute_field(&other, clause->operand_model);
+    if (!left.data || !right.data)
+      return FACT_UNKNOWN;
+    size_t parent = lexical_parent_span(left.data, left.length);
+    return parent && parent == lexical_parent_span(right.data, right.length) &&
+                   !memcmp(left.data, right.data, parent) &&
+                   !equal_operand_bytes(left, right) &&
+                   (!clause->path ||
+                    path_in_lexical_tree(left.data, left.length, clause->path,
+                                         clause->path_length))
+               ? FACT_YES
+               : FACT_NO;
+  }
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_value_prefix;
@@ -5933,6 +5991,8 @@ static SHELL_NONNULL(1,
       a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
+           (a->kind != SG_EFFECT_COMMAND_HELPER_SIBLING_FILES ||
+            a->helper_second_path_argument == b->helper_second_path_argument) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
                (sg_effect_operand_bytes_t){b->path, b->path_length});
@@ -5991,6 +6051,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE:
     case SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER:
+    case SG_EFFECT_COMMAND_HELPER_SIBLING_FILES:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
@@ -8124,18 +8185,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
-/* Known absolute identity, with normalized slash boundaries. Include
- * the parent separator so a spelling in /work is not one in /worker. */
-static SHELL_NONNULL(1) size_t
-    lexical_parent_span(const effect_file_key_t *key) {
-  if (key->length <= 1u)
-    return 0;
-  size_t end = key->length;
-  while (end && key->bytes[end - 1u] != '/')
-    --end;
-  return end;
-}
-
 /* A positive requirement must not confuse an unknown field with a
  * proved different one. Both models have one command subject, but their
  * independently declared shapes still have to supply the two fields. */
@@ -8177,8 +8226,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
               (sg_effect_operand_bytes_t){b.bytes, b.length});
         if (acceptable &&
             rule->action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS) {
-          size_t parent = lexical_parent_span(&a);
-          acceptable = parent && parent == lexical_parent_span(&b) &&
+          size_t parent = lexical_parent_span(a.bytes, a.length);
+          acceptable = parent &&
+                       parent == lexical_parent_span(b.bytes, b.length) &&
                        !memcmp(a.bytes, b.bytes, parent);
         }
         proof = acceptable ? FACT_YES : FACT_NO;

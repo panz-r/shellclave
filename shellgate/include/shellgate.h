@@ -1000,6 +1000,11 @@ typedef enum {
    * logical argv. A wrapper-only option value is not part of this suffix.
    * No claim about runtime environment or helper output is implied. */
   SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
+  /* Unary REQUIRE: the independently admitted helper's two path roles
+   * must request different canonical absolute files in the same lexical
+   * parent. An optional path bounds that parent. This proves neither
+   * actual file type nor atomic replacement. */
+  SG_EFFECT_COMMAND_HELPER_SIBLING_FILES,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1139,7 +1144,8 @@ typedef struct {
    * Separate from the tagged numeric bounds above. Zero is exact. */
   union {
     uint8_t setup_file_path_match;
-    uint8_t minimum_auxiliary_files; /* Inclusive for AUX_FD_FILE_COUNT. */
+    uint8_t minimum_auxiliary_files;     /* Inclusive for AUX_FD_FILE_COUNT. */
+    uint8_t helper_second_path_argument; /* Positive helper-relative index. */
   };
   /* Output mode bits for FSIZE and umask setup requirements: APPEND,
    * TRUNCATE, READ_WRITE. Zero selects every original output mode. */

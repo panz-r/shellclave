@@ -21760,6 +21760,56 @@ static void test_helper_protected_origin(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_staged_replacement(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * *");
+  st_policy_t *helper = command_policy("publish_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60272,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_SIBLING_FILES,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_path_argument = 1,
+                .helper_second_path_argument = 2,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1u,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage/.new "
+        "/project/stage/live",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage/live "
+        "/project/stage/live",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage/.new "
+        "/project/stage/sub/live",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate, "delegate_fixture -- publish_fixture /outside/.new /outside/live",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate, "delegate_fixture -- publish_fixture /project/stage/.new live",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  rule.first.helper_second_path_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26869,6 +26919,7 @@ int main(void) {
   test_helper_declared_decimal_interval();
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
+  test_helper_declared_staged_replacement();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
   test_declared_octal_mode_mask_scoped_to_permission_target();
