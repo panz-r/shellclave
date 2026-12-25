@@ -2193,13 +2193,16 @@ typedef struct {
    * excludes them. Separate invocations and opens still count
    * separately, even for the same key. No runtime file identity is implied. */
   bool distinct_invocation_paths;
-  /* Optional occurrence phase for total command budgets, proof-only per-key
-   * command budgets and the command side of attempt or distinct-target
-   * budgets on declared file operands/suffixes. Captured opens in a mixed
-   * budget are not filtered by the command's raw return; proof-only budgets
-   * witness those opens after successful setup. Zero counts invocation.
+  /* Optional occurrence phase for total or bounded budgets on COMMAND,
+   * per-key budgets on COMMAND_KEY, and the command side of attempt or
+   * distinct-target budgets on declared file operands/suffixes. Captured opens
+   * in a mixed budget are not filtered by the command's raw return; proof-only
+   * budgets witness those opens after successful setup. Zero counts invocation.
    * Other values count the chosen raw return, never an inverted or pipeline
-   * status or a failed setup. Completion filters still apply separately. */
+   * status or a failed setup. In a bounded COMMAND_KEY rule on raw returns,
+   * one unresolved key contributes to each key's possible count; it does
+   * not make an otherwise short route exceed the cap on its own.
+   * Completion filters still apply separately. */
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.

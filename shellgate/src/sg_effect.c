@@ -1859,11 +1859,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
          proved_path_budget_action(r->action) ||
          distinct_target_cap(r->action));
+    bool bounded_commands = r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+                            (r->first.kind == SG_EFFECT_COMMAND ||
+                             r->first.kind == SG_EFFECT_COMMAND_KEY);
     if ((r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS &&
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
           r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
-          declared_paths))
+          declared_paths || bounded_commands))
       return false;
   }
   if (r->distinct_invocation_paths &&
@@ -11554,6 +11557,7 @@ typedef struct {
   uint16_t edges[SHELL_DEP_MAX_NODES];
   uint8_t labels[SHELL_DEP_MAX_NODES];
   uint16_t count, unproved, only_setup;
+  bool any_attempt_key;
   route_keys_t keys;
 } open_route_stream_t;
 
@@ -11653,6 +11657,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       mode == OPEN_STREAM_TOTAL || mode == OPEN_STREAM_PROVED_TOTAL;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
+  stream->any_attempt_key = false;
   uint8_t captures = open_budget_captures(clause);
   bool input = (captures & SG_CAPTURE_INPUT_OPENS) != 0;
   bool output = (captures & SG_CAPTURE_OUTPUT_OPENS) != 0;
@@ -11788,8 +11793,14 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                          &error, subjects, true);
           if (error != SG_OK)
             return error;
-          if (!label || label == ROUTE_KEY_UNRESOLVED)
+          if (!label)
             continue;
+          if (label == ROUTE_KEY_UNRESOLVED) {
+            if (proof_only)
+              continue;
+            label = SHELL_FLOW_ANY_ATTEMPT_KEY;
+            stream->any_attempt_key = true;
+          }
         } else {
           fact_truth_t subject =
               direct_operand_owner(&node->cmd)
@@ -12080,6 +12091,12 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     flow_schedule_cache_t *schedule, const open_route_stream_t *stream,
     uint8_t limit, bool total, const shell_flow_point_set_t *completion_live) {
+  if (stream->any_attempt_key) {
+    ensure_flow_schedule(flow, reached, schedule);
+    uint16_t witness = shell_flow_sparse_key_attempt_limit(
+        flow, &schedule->value, stream->offsets, stream->labels, limit);
+    return witness == SHELL_FLOW_NO_POINT ? UINT16_MAX : stream->edges[witness];
+  }
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
     if (completion_live &&
         !shell_flow_point_contains(completion_live, stream->only_setup))

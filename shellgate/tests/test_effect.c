@@ -17884,6 +17884,44 @@ static void test_command_budget_raw_return_phase(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   marked.from_end = true;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) != SG_OK);
+  rules[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  rules[0].first.owner_policy = owner;
+  rules[0].first.operand_model = &key;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "! publish_fixture a && ! publish_fixture a && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60275);
+  check(gate, "! publish_fixture a && ! publish_fixture b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! publish_fixture $dynamic && true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! publish_fixture $dynamic && ! publish_fixture a && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60275);
+  check(gate, "publish_fixture a && publish_fixture a && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_operand_model_t prefixed = key;
+  prefixed.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("job=");
+  rules[0].first.operand_model = &prefixed;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "! publish_fixture opaque && true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! publish_fixture opaque && ! publish_fixture job=a && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60275);
+  rules[0].max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate,
+        "! publish_fixture opaque && ! publish_fixture job=a && "
+        "! publish_fixture job=b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "! publish_fixture job=a && ! publish_fixture opaque && "
+        "! publish_fixture job=a && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60275);
+  rules[0].max_attempts = 1;
+  rules[0].first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = owner};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "! publish_fixture a && ! publish_fixture b && true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60275);
+  check(gate, "! publish_fixture a && ! publish_fixture a && false",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rules[0].action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
   rules[0].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
   rules[0].first.owner_policy = owner;
