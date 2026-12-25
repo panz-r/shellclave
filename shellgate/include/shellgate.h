@@ -812,8 +812,9 @@ typedef enum {
    * filesystem aliases, or other forms of environment reporting. */
   SG_EFFECT_EXPORT_REPORT_ENV_ABSENT,
   /* Second clause of a layered declared setting only. The profile is
-   * NAME:NAME=literal-default. The authored nonempty default participates
-   * only when every higher setting on that alternative is proved absent
+   * NAME:NAME=literal-default. A terminal '=' declares an empty default.
+   * The authored default participates only when every higher setting on
+   * that alternative is proved absent
    * or empty. No executable config or runtime defaults are inferred. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT,
   /* As ENV_PATH_LIST_IN_TREE, but NAME= is followed by one to eight
@@ -1226,7 +1227,7 @@ typedef enum {
   /* A setting fallback profile with a policy-authored default that applies
    * only when every named variable is proved absent. An empty present value
    * is tested as a value and never selects a lower-priority alternative.
-   * Encode the profile as NAME[:NEXT...]=nonempty-default, as in
+   * Encode the profile as NAME[:NEXT...]=literal-default, as in
    * COMMAND_ENV_PRECEDENCE_DEFAULT. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT,
   /* REQUIRE source-literal provenance for the declared helper argument,

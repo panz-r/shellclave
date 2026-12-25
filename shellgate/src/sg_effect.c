@@ -1032,7 +1032,7 @@ static SHELL_NONNULL(2) uint8_t
 }
 
 static bool valid_effective_env_profile(const char *text, size_t length,
-                                        bool is_set) {
+                                        bool is_set, bool allow_empty) {
   size_t max_value =
       is_set ? EFFECT_SETTING_SET_LIMIT * (SG_EFFECT_MAX_OPERAND_TEXT + 5u)
              : SG_EFFECT_MAX_OPERAND_TEXT;
@@ -1045,8 +1045,9 @@ static bool valid_effective_env_profile(const char *text, size_t length,
   size_t profile = (size_t)(separator - text);
   sg_effect_operand_bytes_t value = {separator + 1u, length - profile - 1u};
   return valid_env_profile(text, profile) &&
-         (is_set ? valid_setting_set(value)
-                 : value.length && valid_operand_bytes(value));
+         (is_set         ? valid_setting_set(value)
+          : value.length ? valid_operand_bytes(value)
+                         : allow_empty);
 }
 
 static bool valid_short_setting_option(sg_effect_operand_bytes_t option) {
@@ -1792,7 +1793,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_effective_env_profile(
                c->environment_precedence, c->environment_precedence_length,
-               c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
+               c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
+               setting_env_default_kind(c->kind));
   if (cwd_env_path_list_kind(c->kind))
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
