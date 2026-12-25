@@ -25505,6 +25505,23 @@ static void test_declared_setting_environment_fallback(void) {
   CHECK(sg_gate_set_effect_rules(gate, defaults, 2) == SG_OK);
   check_with_limits(gate, "unset PRIMARY FALLBACK && verify_layered peer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60121);
+  sg_effect_rule_t retained_default = rule;
+  retained_default.id = 60123;
+  retained_default.second.kind =
+      SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT;
+  CHECK(sg_gate_set_effect_rules(gate, &retained_default, 1) == SG_OK);
+  check_with_limits(gate, "unset PRIMARY FALLBACK && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY='' FALLBACK=on verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60123);
+  check_with_limits(gate, "PRIMARY=off verify_layered peer --verify=on",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_layered peer", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60123);
+  sg_effect_rule_t both_defaults[] = {rule, retained_default};
+  CHECK(sg_gate_set_effect_rules(gate, both_defaults, 2) == SG_OK);
+  check_with_limits(gate, "PRIMARY='' FALLBACK='' verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60123);
   rule.second.environment_precedence_length = sizeof("PRIMARY:FALLBACK=") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;

@@ -1173,6 +1173,12 @@ typedef enum {
    * first role. Select one passive unary metadata predicate by
    * file_predicate_flag. The pathname comes from the first role. */
   SG_EFFECT_FILE_PREDICATE_RESULT,
+  /* A setting fallback profile with a policy-authored default that applies
+   * only when every named variable is proved absent. An empty present value
+   * is tested as a value and never selects a lower-priority alternative.
+   * Encode the profile as NAME[:NEXT...]=nonempty-default, as in
+   * COMMAND_ENV_PRECEDENCE_DEFAULT. */
+  SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1879,24 +1885,23 @@ typedef enum {
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
   /* First is a guarded LAST_SETTING or LAST_MARKER predicate; second
-   * is COMMAND_ENV_PRECEDENCE, COMMAND_ENV_PRECEDENCE_DEFAULT, or
-   * COMMAND_ENV_PRECEDENCE_KEEP_EMPTY with the same owner_policy, no join or
-   * invalidator. Only exact argv
-   * in the declared direct invocation shape can prove the explicit option
-   * is absent and consult the environment. The helper setting forms may
-   * be the first clause if the policy declares that the admitted wrapper
-   * passes the named environment settings to that exact helper form. An
-   * unadmitted helper cannot consult the wrapper's environment.
-   * Nonempty explicit assignments
-   * take priority; empty or unresolved assignments never fall through.
-   * Check the selected environment value against the same required bytes
-   * or finite set. Skip proved absent or empty higher-priority names unless
-   * the policy distinguishes a present empty value with KEEP_EMPTY.
-   * DENY_IF with this same clause pair restricts only a proved mismatch
-   * after the same precedence scan. It does not restrict missing or opaque
-   * settings or a helper outside the declared grammar. Retained graphs need
-   * capture_launch_env for inherited proof. No utility configuration, runtime
-   * defaults or actual behavior is inferred.
+   * is COMMAND_ENV_PRECEDENCE, COMMAND_ENV_PRECEDENCE_DEFAULT,
+   * COMMAND_ENV_PRECEDENCE_KEEP_EMPTY, or
+   * COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT with the same owner_policy, no
+   * join or invalidator. Only exact argv in the declared direct invocation
+   * shape can prove the explicit option is absent and consult the environment.
+   * The helper setting forms may be the first clause if the policy declares
+   * that the admitted wrapper passes the named environment settings to that
+   * exact helper form. An unadmitted helper cannot consult the wrapper's
+   * environment. Nonempty explicit assignments take priority; empty or
+   * unresolved assignments never fall through. Check the selected environment
+   * value against the same required bytes or finite set. Skip proved absent or
+   * empty higher-priority names unless the policy distinguishes a present empty
+   * value with KEEP_EMPTY. DENY_IF with this same clause pair restricts only a
+   * proved mismatch after the same precedence scan. It does not restrict
+   * missing or opaque settings or a helper outside the declared grammar.
+   * Retained graphs need capture_launch_env for inherited proof. No utility
+   * configuration, runtime defaults or actual behavior is inferred.
    */
   SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
 

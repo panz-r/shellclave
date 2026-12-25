@@ -240,10 +240,19 @@ static bool mixed_named_option_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
 }
 
+static bool setting_env_default_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT ||
+         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT;
+}
+
+static bool setting_env_keeps_empty(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY ||
+         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT;
+}
+
 static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
-         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT ||
-         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+         setting_env_default_kind(kind) || setting_env_keeps_empty(kind);
 }
 
 /* A helper grammar can project the same setting as a direct invocation
@@ -1527,8 +1536,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->required_umask &&
            valid_env_profile(c->environment_precedence,
                              c->environment_precedence_length);
-  if (effective_env_profile_kind(c->kind) ||
-      c->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT)
+  if (effective_env_profile_kind(c->kind) || setting_env_default_kind(c->kind))
     return c->owner_policy && !c->required_umask &&
            valid_effective_env_profile(
                c->environment_precedence, c->environment_precedence_length,
@@ -2274,10 +2282,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            equal_operand_bytes(r->first.operand_model->command,
                                r->second.operand_model->command);
   }
-  if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT ||
-      r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY ||
-      ((r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT ||
-        r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY) &&
+  if (setting_env_default_kind(r->first.kind) ||
+      setting_env_keeps_empty(r->first.kind) ||
+      ((setting_env_default_kind(r->second.kind) ||
+        setting_env_keeps_empty(r->second.kind)) &&
        !layered_setting_rule(r)))
     return false;
   if (layered_setting_rule(r))
@@ -3011,7 +3019,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       const char *profile = clause->environment_precedence;
       size_t length = clause->environment_precedence_length;
       if (effective_env_profile_kind(clause->kind) ||
-          clause->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT)
+          setting_env_default_kind(clause->kind))
         length = (size_t)((const char *)memchr(profile, '=', length) - profile);
       size_t n = split_env_profile(profile, length, names);
       step->env_profile_count = (uint8_t)n;
@@ -8848,7 +8856,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             compiled_env_profile(step, profile->environment_precedence, names);
         setting_test_t expected = explicit_setting_test(clause);
         fact_truth_t fallback = FACT_UNKNOWN;
-        if (profile->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT) {
+        if (setting_env_default_kind(profile->kind)) {
           size_t prefix = (size_t)(end + 1u - profile->environment_precedence);
           sg_effect_operand_bytes_t value = {
               end + 1u, profile->environment_precedence_length - prefix};
@@ -8856,7 +8864,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         }
         error = prepare_effective_profile(
             step, graph, names, env, expected, visits, fallback,
-            profile->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY);
+            setting_env_keeps_empty(profile->kind));
         if (error != SG_OK)
           return error;
         profile_ready = true;
