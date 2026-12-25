@@ -420,6 +420,16 @@ typedef enum {
   SHELL_DEP_EDGE_FLAG_FILE_TEST_OWNED_BY_USER = UINT32_C(1) << 19,
   SHELL_DEP_EDGE_FLAG_FILE_TEST_OWNED_BY_GROUP = UINT32_C(1) << 20,
   SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ = UINT32_C(1) << 21,
+  /* A covered compound [[ ]] body proves this particular FILE_TEST or
+   * FILE_COMPARE returned the indicated truth on a raw body outcome.
+   * Neither field is evidence on failed setup or an unevaluated body.
+   * These bits do not change the predicate kind or describe file state
+   * outside the observed operation. */
+  SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS = UINT32_C(1) << 26,
+  SHELL_DEP_EDGE_FLAG_METADATA_FALSE_ON_SUCCESS = UINT32_C(1) << 27,
+  SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_FAILURE = UINT32_C(1) << 28,
+  SHELL_DEP_EDGE_FLAG_METADATA_FALSE_ON_FAILURE = UINT32_C(1) << 29,
+  SHELL_DEP_EDGE_FLAG_METADATA_LANES = UINT32_C(15) << 26,
 } shell_dep_edge_flags_t;
 
 /**

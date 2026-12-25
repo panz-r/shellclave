@@ -277,11 +277,17 @@ static bool shellsplit_test_depgraph_invariants(
 
   for (uint32_t i = 0; i < graph->edge_count; i++) {
     const shell_dep_edge_t *edge = &graph->edges[i];
+    uint32_t flags = edge->flags;
+    if (edge->type == SHELL_EDGE_FILE_TEST ||
+        edge->type == SHELL_EDGE_FILE_COMPARE)
+      flags &= ~SHELL_DEP_EDGE_FLAG_METADATA_LANES;
+    if (edge->type == SHELL_EDGE_FILE_COMPARE && flags != 0)
+      return false;
     if (edge->from >= graph->node_count || edge->to >= graph->node_count ||
         edge->type > SHELL_EDGE_FILE_RIGHT || edge->dir > SHELL_DIR_UNDIR ||
         (edge->type == SHELL_EDGE_FILE_TEST
-             ? (edge->flags == 0 ||
-                (edge->flags &
+             ? (flags == 0 ||
+                (flags &
                  ~(SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS |
                    SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR |
                    SHELL_DEP_EDGE_FLAG_FILE_TEST_DIRECTORY |
@@ -300,28 +306,27 @@ static bool shellsplit_test_depgraph_invariants(
                    SHELL_DEP_EDGE_FLAG_FILE_TEST_OWNED_BY_USER |
                    SHELL_DEP_EDGE_FLAG_FILE_TEST_OWNED_BY_GROUP |
                    SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ)) != 0)
-             : ((edge->flags & ~(SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                                 SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME |
-                                 SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND |
-                                 SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
-                                 SHELL_DEP_EDGE_FLAG_ENV_READ |
-                                 SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
-                ((edge->flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0 &&
+             : ((flags & ~(SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                           SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME |
+                           SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND |
+                           SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
+                           SHELL_DEP_EDGE_FLAG_ENV_READ |
+                           SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
+                ((flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0 &&
                  ((edge->type != SHELL_EDGE_READ &&
                    edge->type != SHELL_EDGE_WRITE &&
                    edge->type != SHELL_EDGE_APPEND &&
                    edge->type != SHELL_EDGE_FD_OPEN) ||
                   (graph->nodes[edge->from].type != SHELL_NODE_DOC &&
                    graph->nodes[edge->to].type != SHELL_NODE_DOC))) ||
-                ((edge->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0 &&
-                 (edge->flags & SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME) != 0) ||
-                ((edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                                 SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) !=
-                     0 &&
+                ((flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0 &&
+                 (flags & SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME) != 0) ||
+                ((flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                           SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
                  edge->type != SHELL_EDGE_SUBST) ||
-                ((edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND) != 0 &&
+                ((flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND) != 0 &&
                  edge->type != SHELL_EDGE_FD_OPEN) ||
-                ((edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP) != 0 &&
+                ((flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP) != 0 &&
                  edge->type != SHELL_EDGE_FD_OPEN))) ||
         !shellsplit_test_span_in_input(input, length, edge->source_fd_name,
                                        edge->source_fd_name_len) ||

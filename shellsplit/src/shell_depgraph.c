@@ -56007,15 +56007,31 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       continue;
     }
 
+    uint32_t metadata_lanes = e->flags & SHELL_DEP_EDGE_FLAG_METADATA_LANES;
+    uint32_t flags = e->flags & ~SHELL_DEP_EDGE_FLAG_METADATA_LANES;
+    bool metadata_edge =
+        e->type == SHELL_EDGE_FILE_TEST || e->type == SHELL_EDGE_FILE_COMPARE;
+    if (metadata_lanes &&
+        (!metadata_edge || g->nodes[e->from].type != SHELL_NODE_CMD ||
+         g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+         g->nodes[e->from].cmd.conditional_operand_count ||
+         !g->nodes[e->from].cmd.conditional_status_covered ||
+         g->nodes[e->from].cmd.status_file_test_polarity ||
+         (metadata_lanes & (metadata_lanes >> 1u) &
+          (SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS |
+           SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_FAILURE)))) {
+      dep_validation_edge_error(&r, i, "invalid metadata body lanes");
+      continue;
+    }
     if (e->type == SHELL_EDGE_FILE_TEST
-            ? (e->flags == 0 || (e->flags & ~DEP_FILE_TEST_FLAGS) != 0)
-            : ((e->flags & ~(SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                             SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME |
-                             SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND |
-                             SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
-                             SHELL_DEP_EDGE_FLAG_ENV_READ |
-                             SHELL_DEP_EDGE_FLAG_ENV_PREFIX |
-                             SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
+            ? (flags == 0 || (flags & ~DEP_FILE_TEST_FLAGS) != 0)
+            : ((flags & ~(SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                          SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME |
+                          SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND |
+                          SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
+                          SHELL_DEP_EDGE_FLAG_ENV_READ |
+                          SHELL_DEP_EDGE_FLAG_ENV_PREFIX |
+                          SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
                ((e->flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0 &&
                 ((e->type != SHELL_EDGE_READ && e->type != SHELL_EDGE_WRITE &&
                   e->type != SHELL_EDGE_APPEND &&
@@ -56545,15 +56561,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
            dep_file_observer_cached(g, observer_cache, e->from) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
-            (e->flags & (e->flags - 1u)) == 0) &&
+            (flags & (flags - 1u)) == 0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             g->nodes[e->from].cmd.conditional_operand_count == 0 ||
             (shell_conditional_file(
                  g->nodes[e->from].cmd.conditional_predicate) &&
              g->nodes[e->from].cmd.conditional_truth ==
                  SHELL_CONDITIONAL_UNKNOWN &&
-             e->flags == shell_dep_conditional_file_test(
-                             g->nodes[e->from].cmd.conditional_predicate))) &&
+             flags == shell_dep_conditional_file_test(
+                          g->nodes[e->from].cmd.conditional_predicate))) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
            (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL
                 ? dep_conditional_file_name_valid(&g->nodes[e->to].doc)
@@ -56582,7 +56598,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           !g->nodes[e->from].cmd.conditional_operand_count)
         ok = dep_compound_file_observation_valid(
-            &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
+            &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, flags,
             used_conditional_observations[e->from], &compound_inventory);
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE) {
         uint32_t token;
@@ -56590,8 +56606,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                  &g->nodes[e->from].cmd, &g->nodes[e->to].doc,
                  &physical_test_file_operands[e->from], &token) &&
              dep_static_test_observation_valid(
-                 g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL,
-                 e->flags, token, &used_test_file_operands[e->from], NULL,
+                 g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, flags,
+                 token, &used_test_file_operands[e->from], NULL,
                  &test_inventory);
       }
       if (ok) {
@@ -56632,7 +56648,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              g->nodes[e->to].file_comparison.predicates ==
                  shell_dep_conditional_file_comparison(
                      g->nodes[e->from].cmd.conditional_predicate))) &&
-           e->flags == 0 && e->source_fd == SHELL_DEP_FD_NONE &&
+           flags == 0 && e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           g->nodes[e->from].cmd.conditional_operand_count) {

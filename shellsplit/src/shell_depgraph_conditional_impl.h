@@ -149,6 +149,7 @@ dep_condition_metadata_join(dep_condition_metadata_t left,
  * release precedes later operands without rescanning or reordering events. */
 typedef struct {
   uint32_t end;
+  uint16_t file_edge; /* Graph edge ID plus one, or zero. */
   uint8_t status;
   bool covered, intrinsic;
   dep_condition_metadata_t metadata;
@@ -302,7 +303,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       dep_condition_qualified(ctx, operation->active, primary->end);
   if (operation->active && !qualified)
     shell_test_forget_condition_presence(ctx->program);
+  result->file_edge = 0;
   if (qualified) {
+    uint32_t first_edge = ctx->graph->edge_count;
     uint8_t comparison =
         shell_dep_conditional_file_comparison(primary->predicate);
     if (comparison) {
@@ -326,6 +329,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           ctx->graph, ctx->context, ctx->max_nodes, ctx->max_edges, ctx->owner,
           &operation->operands[0].source, operation->operands[0].value,
           primary->predicate);
+    if (ctx->graph->edge_count > first_edge)
+      result->file_edge = (uint16_t)(first_edge + 1u);
   }
   /* A wholly skipped condition can have an intrinsic literal result.
    * Keep it without resolving words or registering dependency observations.
@@ -357,6 +362,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                     dep_condition_flow_primary(primary->predicate, known);
   result->metadata =
       dep_condition_metadata_primary(primary, result->covered, known);
+  /* Known comparisons with empty operands can retain structural edges
+   * even when a later lowering pass removes their execution certificate. */
+  if (known || !result->covered)
+    result->file_edge = 0;
   shell_test_set_condition_result(ctx->program, operation->index, known, truth);
   if (shell_source_scratch_exhausted())
     return SHELL_DEP_ETRUNC;
@@ -387,6 +396,7 @@ typedef struct dep_condition_frame {
   shell_source_stack_mark_t mark;
   const dep_process_guard_t *guard;
   const shell_condition_node_t *node;
+  uint16_t index;
   dep_condition_step_t step;
   bool active, left_covered, left_intrinsic;
   uint8_t left_status;
@@ -401,6 +411,8 @@ typedef struct {
   shell_source_stack_mark_t base;
   const dep_process_guard_t *guard;
   uint16_t first_primary[SHELL_CONDITIONAL_MAX_NODES];
+  uint16_t file_edge[SHELL_CONDITIONAL_MAX_NODES];
+  uint8_t status[SHELL_CONDITIONAL_MAX_NODES];
   uint16_t index;
   bool active, keep_literal;
 } dep_condition_operation_t;
@@ -449,6 +461,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                          .mark = mark,
                                          .guard = operation->guard,
                                          .node = node,
+                                         .index = operation->index,
                                          .step = DEP_CONDITION_LEFT,
                                          .active = operation->active};
         operation->top = frame;
@@ -464,6 +477,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if (error != SHELL_DEP_OK || *yielded)
       return error;
     operation->primary.initialized = false;
+    operation->status[operation->index] = operation->result.status;
+    operation->file_edge[operation->index] = operation->result.file_edge;
 
     bool descend = false;
     while (operation->top) {
@@ -526,6 +541,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
             return error;
         }
       }
+      operation->status[top->index] = operation->result.status;
       shell_source_stack_mark_t mark = top->mark;
       operation->top = top->parent;
       shell_source_stack_rewind(mark);
@@ -537,6 +553,41 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   *result = operation->result;
   return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) void dep_condition_publish_observations(
+    const dep_condition_operation_t *op) {
+  const shell_conditional_t *condition = op->context.condition;
+  const uint8_t status[2] = {DEP_STATUS_MAY_SUCCEED, DEP_STATUS_MAY_FAIL};
+  uint8_t lanes[2][SHELL_CONDITIONAL_MAX_NODES] = {{0}};
+  for (unsigned lane = 0; lane < 2; ++lane)
+    lanes[lane][condition->root] = op->result.status & status[lane];
+  /* Postorder node IDs put parents before children in this reverse pass.
+   * Each occurrence has one parent, so no worklist or persistent AST. */
+  for (uint16_t i = condition->count; i-- > 0;) {
+    const shell_condition_node_t *node = &condition->nodes[i];
+    for (unsigned lane = 0; lane < 2; ++lane) {
+      uint8_t allowed = lanes[lane][i];
+      if (node->operation == SHELL_CONDITION_NOT) {
+        lanes[lane][node->left] =
+            shell_status_invert(allowed & DEP_STATUS_EITHER) |
+            (allowed & SHELL_METADATA_ABSENT);
+      } else if (node->operation != SHELL_CONDITION_PRIMARY) {
+        uint8_t enter = node->operation == SHELL_CONDITION_AND
+                            ? DEP_STATUS_MAY_SUCCEED
+                            : DEP_STATUS_MAY_FAIL;
+        shell_metadata_child_lanes(
+            allowed, enter, op->status[node->left], op->status[node->right],
+            false, &lanes[lane][node->left], &lanes[lane][node->right]);
+      } else if (op->file_edge[i] &&
+                 (allowed == status[0] || allowed == status[1])) {
+        bool truth = (allowed == status[0]) != node->primary.negated;
+        uint32_t bit = SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS;
+        bit <<= 2u * lane + !truth;
+        op->context.graph->edges[op->file_edge[i] - 1u].flags |= bit;
+      }
+    }
+  }
 }
 
 /* The source walker already accounted for short-circuit and coverage.
@@ -555,9 +606,15 @@ static SHELL_NONNULL(1) void dep_condition_publish_flow(
   cmd->conditional_status_covered =
       !ctx->depth && !cmd->conditional_operand_count && !cmd->backgrounded &&
       operation->result.covered;
-  if (cmd->conditional_status_covered)
+  if (cmd->conditional_status_covered) {
     cmd->status_file_test_polarity =
         dep_condition_metadata_certificate(operation->result.metadata);
+    /* A whole-owner certificate already represents these outcomes in the
+     * simpler domain. Publish per-occurrence facts only where that domain
+     * has no witness. */
+    if (!cmd->status_file_test_polarity && operation->result.metadata.observed)
+      dep_condition_publish_observations(operation);
+  }
 }
 
 static SHELL_NONNULL(1) void dep_condition_operation_end(

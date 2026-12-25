@@ -16704,8 +16704,25 @@ TEST(validation_rejects_wrong_compound_file_predicate) {
   graph.nodes[graph.edges[obs].to].file_comparison.predicates =
       SHELL_FILE_COMPARE_OLDER;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
-  ASSERT(parse("[[ -e a && -f b || c -ot d ]]", &graph) == SHELL_DEP_OK);
-  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  const char comparison[] = "[[ -e a && -f b || c -ot d ]]";
+  ASSERT(parse(comparison, &graph) == SHELL_DEP_OK);
+  ASSERT(shellsplit_test_depgraph_invariants(comparison, sizeof(comparison) - 1,
+                                             SHELL_DEP_OK, &graph, &limits));
+  const char unary[] = "[[ -e a && ! -f b ]]";
+  ASSERT(parse(unary, &graph) == SHELL_DEP_OK);
+  ASSERT(shellsplit_test_depgraph_invariants(unary, sizeof(unary) - 1,
+                                             SHELL_DEP_OK, &graph, &limits));
+  obs = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(graph.edges[obs].flags ==
+         (SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS |
+          SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS));
+  graph.edges[obs].flags |= SHELL_DEP_EDGE_FLAG_METADATA_FALSE_ON_SUCCESS;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a ]]", &graph) == SHELL_DEP_OK);
+  obs = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  graph.edges[obs].flags |= SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 

@@ -3,6 +3,7 @@
 
 #include "shell_conditional_internal.h"
 #include "shell_depgraph.h"
+#include "shell_status_internal.h"
 
 #include <string.h>
 
@@ -37,6 +38,28 @@ static inline uint8_t shell_dep_metadata_joint_lane(bool left_observed,
                  (!right_observed || (right & lane))
              ? lane
              : 0;
+}
+
+enum { SHELL_METADATA_ABSENT = 4u };
+
+/* Project the child outcomes compatible with a parent lane. When the left
+ * result already determines the parent, Bash [[ ]] skips the right body,
+ * whereas the admitted test/[ Boolean grammar evaluates that right primary.
+ * Callers supply the statuses already obtained from their semantic pass. */
+static inline SHELL_NONNULL(6, 7) void shell_metadata_child_lanes(
+    uint8_t allowed, uint8_t enter, uint8_t left_status, uint8_t right_status,
+    bool eager, uint8_t *left, uint8_t *right) {
+  uint8_t skip = shell_status_invert(enter);
+  *left = *right = allowed & SHELL_METADATA_ABSENT;
+  if ((allowed & skip) && (left_status & skip)) {
+    *left |= skip;
+    *right |= eager ? right_status : SHELL_METADATA_ABSENT;
+  }
+  uint8_t following = allowed & right_status & SHELL_STATUS_EITHER;
+  if ((left_status & enter) && following) {
+    *left |= enter;
+    *right |= following;
+  }
 }
 
 /* Project the value-domain category without losing the separate exclusion. */
