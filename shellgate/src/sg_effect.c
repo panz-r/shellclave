@@ -2468,7 +2468,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
         (fresh_file_action(r->action) || batch_invocation_verification(r) ||
          (prior_return_action(r->action) &&
-          ((setup_path_selector_kind(r->first.kind) &&
+          (file_observation_kind(r->second.kind) ||
+           (setup_path_selector_kind(r->first.kind) &&
             open_verifier_role(&r->second)) ||
            (lexical_route_role(&r->first) && lexical_route_role(&r->second)))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
@@ -2561,7 +2562,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return false;
   if (file_observation_kind(r->second.kind))
-    return prior_return_action(r->action) && !r->invalidator &&
+    return prior_return_action(r->action) &&
            (!r->second.setup_path_at_open_cwd ||
             (direct_open_scope_kind(r->first.kind) &&
              r->first.setup_path_at_open_cwd)) &&
@@ -11282,7 +11283,7 @@ typedef struct {
   uint16_t pipeline_edges[SHELL_DEP_MAX_NODES];
   shell_flow_point_set_t uncovered;
   const sg_effect_clause_t *path;
-  const sg_effect_clause_t *test;
+  const sg_effect_clause_t *test, *invalidator;
   uint8_t outcomes;
   bool index_ready;
   uint32_t scope_document; /* UINT32_MAX for a rule-authored absolute path. */
@@ -11323,16 +11324,90 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
          FACT_YES;
 }
 
+static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
+    selected_file_operand(const shell_dep_graph_t *graph, uint8_t owner,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage,
+                          const shell_dep_doc_t **document, sg_error_t *error,
+                          command_subject_index_t *subjects);
+
+typedef struct {
+  const sg_effect_clause_t *selector; /* Optional path-free invalidator. */
+  const shell_flow_command_index_t *phases;
+  command_subject_index_t *subjects;
+} metadata_reset_query_t;
+
+/* A possibly mutating call starts a fresh uncovered route, even when it
+ * subsequently fails. Unknown writes cannot be substituted for an exact
+ * path. A retained match without an invocation phase prevents any proof. */
+static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
+    metadata_reset_roots(const shell_dep_graph_t *graph,
+                         const shell_flow_graph_t *flow,
+                         const sg_effect_clause_t *path,
+                         const metadata_reset_query_t *query,
+                         const sg_effect_clause_t *baseline,
+                         shell_flow_point_set_t *roots, uint32_t *visits,
+                         bool *unanchored,
+                         const shell_flow_pipeline_status_index_t *pipeline,
+                         shell_flow_owner_set_t *concurrent) {
+  *unanchored = false;
+  if (!query->selector)
+    return SG_OK;
+  unsigned charge = graph->node_count + query->phases->invocation_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_owner_set_t writers = {0};
+  operand_storage_t storage;
+  uint8_t limit = (uint8_t)graph->node_count;
+  uint8_t owner = shell_flow_command_next_possible(query->phases, 0, limit);
+  for (; owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_command_next_possible(query->phases,
+                                                (uint8_t)(owner + 1u), limit)) {
+    const shell_dep_doc_t *doc = NULL;
+    sg_error_t error = SG_OK;
+    fact_truth_t match = selected_file_operand(
+        graph, owner, query->selector, &storage, &doc, &error, query->subjects);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_NO)
+      continue;
+    if (doc) {
+      effect_file_key_t key = {.length = FILE_KEY_UNREAD};
+      resolve_file_key(graph, doc, &key);
+      if (test_file_identity(key.bytes, key.length, key.has_parent_component,
+                             path) == FACT_NO &&
+          (!baseline ||
+           test_file_identity(key.bytes, key.length, key.has_parent_component,
+                              baseline) == FACT_NO))
+        continue;
+    }
+    if (!shell_flow_command_is_invoked(query->phases, owner)) {
+      *unanchored = true;
+      return SG_OK;
+    }
+    shell_flow_owner_insert(&writers, owner);
+    uint8_t head = pipeline->head[owner];
+    if (head != SHELL_FLOW_NO_OWNER)
+      shell_flow_owner_insert(concurrent, head);
+  }
+  shell_flow_project_owners(flow, query->phases->invocation,
+                            query->phases->invocation_count, &writers, roots);
+  return SG_OK;
+}
+
 /* Each cut proves that the original operation returned its selected
  * result. A tail body may yield the same normal continuation as failed
  * setup, but only Shellsplit's body-qualified edge supplies that proof. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
-    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-    const shell_flow_point_set_t *reached, document_key_context_t *keys,
-    prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
-    const sg_effect_clause_t *test, uint8_t outcomes,
-    const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits,
-    uint32_t scope_document, const shell_dep_doc_t *projected) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
+    prior_file_test_cut(
+        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+        const shell_flow_point_set_t *reached, document_key_context_t *keys,
+        prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
+        const sg_effect_clause_t *test, uint8_t outcomes,
+        const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits,
+        uint32_t scope_document, const shell_dep_doc_t *projected,
+        const metadata_reset_query_t *reset) {
   bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
   uint32_t flag = test->file_predicate_flag;
   effect_file_key_t scratch = {.length = FILE_KEY_UNREAD};
@@ -11347,6 +11422,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
   if (memo->test && memo->test->kind == test->kind &&
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
       memo->scope_document == scope_document &&
+      memo->invalidator == reset->selector &&
       (projected ? memo->operand_key_length == scratch.length &&
                        !memcmp(memo->operand_key, scratch.bytes, scratch.length)
                  : memo->operand_key_length == 0 &&
@@ -11413,6 +11489,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
                                           &memo->operands, &memo->groups);
     memo->index_ready = true;
   }
+  shell_flow_point_set_t roots = {0};
+  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  bool unanchored;
+  shell_flow_owner_set_t concurrent = {0};
+  sg_error_t reset_error = metadata_reset_roots(
+      graph, flow, selected, reset, comparison ? observation : NULL, &roots,
+      visits, &unanchored, pipeline, &concurrent);
+  if (reset_error != SG_OK)
+    return reset_error;
+  if (unanchored) {
+    memo->uncovered = *reached;
+    memo->test = NULL;
+    return SG_OK;
+  }
   shell_flow_edge_cuts_t cuts = {0};
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -11431,6 +11521,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     }
     uint16_t tail_edge = memo->pipeline_edges[owner];
     if (tail_edge != UINT16_MAX &&
+        !shell_flow_owner_contains(&concurrent, pipeline->head[owner]) &&
         prior_file_test_matches(graph, keys, &memo->operands,
                                 &graph->edges[tail_edge], selected, observation,
                                 comparison)) {
@@ -11458,6 +11549,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     uint8_t owner = (uint8_t)edge->from;
     uint8_t tail = shell_flow_pipeline_file_metadata_group_body_results(
         graph, pipeline, owner, outcomes);
+    /* A co-running stage cannot order itself after the mutation. */
+    if (tail && shell_flow_owner_contains(&concurrent, pipeline->head[owner]))
+      tail = 0;
     if (tail & SHELL_STATUS_SUCCESS)
       shell_flow_owner_insert(&raw_success, owner);
     if (tail & SHELL_STATUS_FAILURE)
@@ -11481,10 +11575,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
                                           &raw_failure, SHELL_STATUS_FAILURE,
                                           &cuts);
-  shell_flow_point_set_t roots = {0};
-  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->path = path;
+  memo->invalidator = reset->selector;
   memo->scope_document = scope_document;
   memo->operand_key_length = projected ? scratch.length : 0;
   if (projected)
@@ -11493,13 +11586,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
   memo->outcomes = outcomes;
   return SG_OK;
 }
-
-static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
-    selected_file_operand(const shell_dep_graph_t *graph, uint8_t owner,
-                          const sg_effect_clause_t *clause,
-                          operand_storage_t *storage,
-                          const shell_dep_doc_t **document, sg_error_t *error,
-                          command_subject_index_t *subjects);
 
 static uint8_t prior_observation_outcomes(sg_effect_action_t action) {
   uint8_t mask = prior_return_mask(action);
@@ -11516,7 +11602,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
     uint16_t at, const shell_flow_pipeline_status_index_t *pipeline,
-    uint32_t *visits, uint8_t owner, bool *uncovered) {
+    uint32_t *visits, uint8_t owner, bool *uncovered,
+    const metadata_reset_query_t *reset) {
   const sg_effect_clause_t *target = &step->rule.first;
   const shell_dep_node_t *node = &graph->nodes[owner];
   unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -11541,7 +11628,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11) sg_error_t prior_operand_tail(
     error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
                                 memo, target, &step->rule.second,
                                 prior_observation_outcomes(step->rule.action),
-                                pipeline, visits, UINT32_MAX, &doc);
+                                pipeline, visits, UINT32_MAX, &doc, reset);
     if (error != SG_OK || shell_flow_point_contains(&memo->uncovered, at))
       return error;
   }
@@ -11560,6 +11647,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     uint32_t *visits, const shell_flow_pipeline_status_index_t *pipeline) {
   const sg_effect_clause_t *target = &step->rule.first;
   uint16_t count = flow ? phases->invocation_count : graph->node_count;
+  const metadata_reset_query_t reset = {step->rule.invalidator, phases,
+                                        subjects};
   bool cut_ready = false;
   operand_storage_t storage;
   for (uint16_t i = 0; i < count; ++i) {
@@ -11577,7 +11666,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
       bool uncovered;
       sg_error_t error =
           prior_operand_tail(step, graph, flow, reached, subjects, memo, at,
-                             pipeline, visits, owner, &uncovered);
+                             pipeline, visits, owner, &uncovered, &reset);
       if (error != SG_OK)
         return error;
       if (!uncovered)
@@ -11603,7 +11692,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
       error = prior_file_test_cut(
           graph, flow, reached, subjects->document_keys, memo, target,
           &step->rule.second, prior_observation_outcomes(step->rule.action),
-          pipeline, visits, UINT32_MAX, can_project ? doc : NULL);
+          pipeline, visits, UINT32_MAX, can_project ? doc : NULL, &reset);
       if (error != SG_OK)
         return error;
       cut_ready = target->path != NULL;
@@ -11647,6 +11736,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
   *visits += charge;
   bool by_occurrence = target->setup_path_at_open_cwd ||
                        scope_path_match(target) != SG_EFFECT_PATH_EXACT;
+  const metadata_reset_query_t reset = {step->rule.invalidator, phases,
+                                        subjects};
   setup_open_span_t span = setup_open_target_span(graph, target, phases, opens);
   uint16_t setup_point[SHELL_DEP_MAX_NODES];
   if (flow) {
@@ -11679,7 +11770,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
       sg_error_t error = prior_file_test_cut(
           graph, flow, reached, subjects->document_keys, memo, target,
           &step->rule.second, prior_observation_outcomes(step->rule.action),
-          pipeline, visits, by_occurrence ? doc : UINT32_MAX, NULL);
+          pipeline, visits, by_occurrence ? doc : UINT32_MAX, NULL, &reset);
       if (error != SG_OK)
         return error;
       if (!shell_flow_point_contains(&memo->uncovered, setup_point[owner]))

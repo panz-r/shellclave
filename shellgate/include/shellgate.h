@@ -2507,7 +2507,12 @@ typedef struct {
    * invocation resets proof before its successor phases, even if it fails;
    * setup failure does not. A later raw verifier success can establish proof
    * again. Installation copies the clause and model/text; policies remain
-   * borrowed. NULL leaves the rule without an additional invalidator. */
+   * borrowed. For a FILE_PREDICATE_RESULT or FILE_COMPARISON_RESULT
+   * prerequisite, a path-free COMMAND_FILE_OPERAND invalidator similarly
+   * requires a new observation after each possible mutation of the checked
+   * pathname (either operand of a comparison). It does not guard
+   * unmodeled filesystem effects.
+   * NULL leaves the rule without an additional invalidator. */
   union {
     const sg_effect_clause_t *invalidating_write;
     const sg_effect_clause_t *invalidator;

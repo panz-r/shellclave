@@ -32211,6 +32211,88 @@ static void test_prior_metadata_checks_whole_declared_path_tail(void) {
   st_policy_free(reader);
 }
 
+static void test_declared_mutation_expires_prior_metadata(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *readers = command_policy("consume_fixture *");
+  st_policy_t *writers = command_policy("replace_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, readers, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, writers, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t read = {
+      .shape_policy = readers,
+      .command = OPERAND_TEXT("consume_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t write = {
+      .shape_policy = writers,
+      .command = OPERAND_TEXT("replace_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_clause_t mutator = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = writers,
+      .operand_model = &write,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60313,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = readers,
+                .operand_model = &read},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+      .invalidator = &mutator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -f a ]] && { replace_fixture a; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check(gate, "[[ -f a ]] && { replace_fixture a || consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check(gate, "[[ -f a ]] && { replace_fixture b; consume_fixture a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "replace_fixture a; [[ -f a ]] && consume_fixture a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "[[ -f a ]] && { replace_fixture a; [[ -f ./a ]] && consume_fixture a; }",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ -f a ]] && { false && replace_fixture a; consume_fixture a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && { replace_fixture \"$p\"; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check(gate, "replace_fixture a | [[ -f a ]] && consume_fixture a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check(gate, "replace_fixture b | [[ -f a ]] && consume_fixture a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "replace_fixture a | [[ -f a ]]; [[ -f a ]] && consume_fixture a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const sg_effect_clause_t unary = rule.second;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_COMPARISON_RESULT,
+      .path = "/project/base",
+      .path_length = sizeof("/project/base") - 1u,
+      .file_predicate_flag = SHELL_FILE_COMPARE_NEWER,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "[[ a -nt base ]] && { replace_fixture base; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check(gate, "[[ a -nt base ]] && { replace_fixture b; consume_fixture a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = unary;
+  rule.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -f a ]] && { replace_fixture a; consume_fixture a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(readers);
+  st_policy_free(writers);
+}
+
 static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -33125,6 +33207,7 @@ int main(void) {
   test_prior_metadata_applies_to_each_open_in_tree();
   test_prior_metadata_uses_declared_invocation_operand();
   test_prior_metadata_checks_whole_declared_path_tail();
+  test_declared_mutation_expires_prior_metadata();
   test_pipeline_metadata_group_keeps_body_and_setup_distinct();
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();
