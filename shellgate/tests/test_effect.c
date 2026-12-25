@@ -15334,6 +15334,27 @@ static void test_declared_path_tail_route_budgets(void) {
         60137);
   check(gate, "discard_many -- a \"$unknown\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60137);
+  combined[1].max_attempts = 9;
+  CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_OK);
+  check(gate,
+        "discard_many -- a b c d; discard_many -- e f g h; "
+        "discard_many -- i",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "discard_many -- a b c d; discard_many -- e f g h; "
+        "discard_many -- i j",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  combined[1].max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_OK);
+  check(gate,
+        "discard_many -- a b c d; discard_many -- e f g h; "
+        "discard_many -- i j",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  combined[1].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
+  combined[1].action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  combined[1].max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS + 1u;
+  CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
   combined[1].max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

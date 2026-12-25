@@ -1199,10 +1199,11 @@ uint16_t shell_flow_sparse_label_attempt_limit(
 
 /* Single-budget sparse layout: each entry in offsets' ranges contributes
  * one attempt to a common cap. Return a crossing witness on a modeled walk,
- * or SHELL_FLOW_NO_POINT. Schedule/offsets follow sparse_label_attempt_limit.
- * Use a reached cycle for an unbounded witness; otherwise a max-count sweep
- * over the DAG or its SCC condensation uses O(points + edges) time and one
- * byte per point of scratch, independent of the requested limit. */
+ * or SHELL_FLOW_NO_POINT. Schedule/offsets follow sparse_label_attempt_limit;
+ * the common cap may be any nonzero uint8_t. Use a reached cycle for an
+ * unbounded witness; otherwise a max-count sweep over the DAG or its SCC
+ * condensation uses O(points + edges) time and one byte per point of scratch,
+ * independent of the requested limit. */
 uint16_t shell_flow_sparse_total_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, uint8_t limit) SHELL_NONNULL(1, 2, 3);

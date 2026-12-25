@@ -1476,12 +1476,12 @@ typedef enum {
    * most once per reached invocation, not once per candidate pathname.
    * Replaced setup opens do not add to a binding-only budget.
    * Repeated paths still count; mutually exclusive branches do not add.
-   * max_attempts and optional mixed command roles work as for
-   * BOUNDED_ATTEMPTS. A reached candidate with an unknown pathname may
-   * count against the common cap if its multiplicity is bounded, without
-   * claiming an identity or proven membership. Unsupported setup or an
-   * unresolved-length suffix cannot discharge the obligation. This does
-   * not measure runtime I/O. */
+   * max_attempts may use the wider SG_EFFECT_MAX_TOTAL_ATTEMPTS bound.
+   * Optional mixed command roles work as for BOUNDED_ATTEMPTS. A reached
+   * candidate with an unknown pathname may count against the common cap if its
+   * multiplicity is bounded, without claiming an identity or proven membership.
+   * Unsupported setup or an unresolved-length suffix cannot discharge the
+   * obligation. This does not measure runtime I/O. */
   SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
 
   /* Proof-only compatibility check for explicit pipe endpoint settings.
@@ -1560,8 +1560,9 @@ typedef struct {
     const sg_effect_clause_t *invalidating_write;
     const sg_effect_clause_t *invalidator;
   };
-  /* Required for BOUNDED_ATTEMPTS or TOTAL_PATH_ATTEMPTS: bound from 1 through
-   * SG_EFFECT_MAX_ATTEMPTS. Ignored for other actions. */
+  /* BOUNDED_ATTEMPTS accepts 1 through SG_EFFECT_MAX_ATTEMPTS;
+   * TOTAL_PATH_ATTEMPTS accepts 1 through SG_EFFECT_MAX_TOTAL_ATTEMPTS.
+   * Ignored for other actions. */
   unsigned max_attempts;
   /* Only the two cleanup actions use this switch. Instead of cutting a
    * route at a selected cleanup invocation, cut it at that invocation's
@@ -1583,6 +1584,7 @@ typedef struct {
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
+#define SG_EFFECT_MAX_TOTAL_ATTEMPTS UINT8_MAX
 #define SG_EFFECT_MAX_RULES 8192u
 #define SG_EFFECT_MAX_PATH 4096u
 

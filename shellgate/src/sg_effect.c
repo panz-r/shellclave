@@ -1125,9 +1125,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->cleanup_exits && (!creator_cleanup_action(r->action) ||
                            (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
-  if (attempt_budget_action(r->action) &&
-      (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
-    return false;
+  if (attempt_budget_action(r->action)) {
+    unsigned cap = r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS
+                       ? SG_EFFECT_MAX_TOTAL_ATTEMPTS
+                       : SG_EFFECT_MAX_ATTEMPTS;
+    if (!r->max_attempts || r->max_attempts > cap)
+      return false;
+  }
   if (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
       !combined_open_budget(r) &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
@@ -8842,7 +8846,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 }
 
 typedef struct {
-  uint8_t tightest_proved, known;
+  uint8_t tightest_proved;
+  union {
+    uint8_t known;
+    uint8_t total_limit;
+  };
   uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
 } open_attempt_memo_t;
 
@@ -8879,7 +8887,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
   memo->selector = clause;
   memo->operand = operand;
   memo->aggregate = aggregate;
-  memo->attempts.known = memo->attempts.tightest_proved = 0;
+  memo->attempts.tightest_proved = memo->attempts.total_limit = 0;
   memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
@@ -8977,13 +8985,23 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     uint8_t limit = step->rule.max_attempts;
     if (attempts->tightest_proved && limit >= attempts->tightest_proved)
       return SG_OK;
-    unsigned slot = limit - 1u, bit = 1u << slot;
-    if (!(attempts->known & bit)) {
-      attempts->conflicts[slot] = scoped_open_attempt_edge(
-          flow, reached, schedule, &memo->stream, limit, total);
-      attempts->known |= (uint8_t)bit;
+    if (total) {
+      /* Wide aggregate caps use one memo slot, not a row per numeric cap. */
+      if (attempts->total_limit != limit) {
+        attempts->conflicts[0] = scoped_open_attempt_edge(
+            flow, reached, schedule, &memo->stream, limit, true);
+        attempts->total_limit = limit;
+      }
+      edge = attempts->conflicts[0];
+    } else {
+      unsigned slot = limit - 1u, bit = 1u << slot;
+      if (!(attempts->known & bit)) {
+        attempts->conflicts[slot] = scoped_open_attempt_edge(
+            flow, reached, schedule, &memo->stream, limit, false);
+        attempts->known |= (uint8_t)bit;
+      }
+      edge = attempts->conflicts[slot];
     }
-    edge = attempts->conflicts[slot];
     if (edge == UINT16_MAX)
       attempts->tightest_proved = limit;
   }
