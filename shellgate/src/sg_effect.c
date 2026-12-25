@@ -1490,6 +1490,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->kind == SG_EFFECT_FILE_PREDICATE_RESULT) {
+    const uint32_t known =
+        ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ << 1u) -
+        SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS;
+    uint32_t flag = c->file_predicate_flag;
+    return flag && !(flag & (flag - 1u)) && !(flag & ~known) &&
+           !c->owner_policy && !c->peer_policy && !c->operand_model &&
+           !c->path && !c->path_length;
+  }
   if (passive_pipeline_body_kind(c->kind))
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
            !c->path && !c->path_length && !c->required_umask;
@@ -1985,6 +1994,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (passive_pipeline_open_rule(r))
     return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
+  if (r->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
+    return prior_return_action(r->action) && !r->invalidator &&
+           r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
+           (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+            r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
+            r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
+           valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
+    return false;
   if (proved_path_budget_action(r->action)) {
     if (r->invalidator)
       return false;
@@ -2583,6 +2601,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
+  if (rule->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
+    return SG_FLOW_PRIOR;
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
@@ -9966,6 +9986,110 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
   return SG_OK;
 }
 
+typedef struct {
+  shell_flow_file_predicate_index_t index;
+  shell_flow_point_set_t uncovered;
+  const sg_effect_clause_t *path;
+  uint32_t flag;
+  uint8_t outcomes;
+  bool ready;
+} prior_file_test_memo_t;
+
+/* A lexical test is a fact on a modeled outcome edge. Cutting the point
+ * would incorrectly credit the opposite edge, including paths that
+ * continue after a denied or inverted result. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void prior_file_test_cut(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached, document_key_context_t *keys,
+    prior_file_test_memo_t *memo, const sg_effect_clause_t *path, uint32_t flag,
+    uint8_t outcomes) {
+  if (!memo->ready) {
+    shell_flow_file_predicate_index_build(graph, flow, reached, &memo->index);
+    memo->ready = true;
+  }
+  if (memo->flag == flag && memo->outcomes == outcomes &&
+      same_required_path(memo->path, path))
+    return;
+  shell_flow_edge_cuts_t cuts = {0};
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    uint16_t at = memo->index.point[owner];
+    if (at == SHELL_FLOW_NO_POINT)
+      continue;
+    const shell_dep_edge_t *edge = &graph->edges[memo->index.edge[owner]];
+    if (edge->flags != flag)
+      continue;
+    effect_file_key_t scratch;
+    document_key_view_t file =
+        retained_document_key(graph, edge->to, keys, &scratch);
+    if (test_file_identity(file.path, file.length, file.parent, path) !=
+        FACT_YES)
+      continue;
+    const shell_flow_point_t *point = &flow->points[at];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint8_t status = shell_flow_file_predicate_edge_status(
+          &graph->nodes[owner].cmd, point, e);
+      if (status && !(status & ~outcomes))
+        shell_flow_point_insert(&cuts.edge[e], at);
+    }
+  }
+  shell_flow_point_set_t roots = {0};
+  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
+  memo->path = path;
+  memo->flag = flag;
+  memo->outcomes = outcomes;
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *phases, setup_open_index_t *opens,
+    command_subject_index_t *subjects, prior_file_test_memo_t *memo,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  const sg_effect_clause_t *target = &step->rule.first;
+  bool input = target->kind == SG_EFFECT_INPUT_OPEN;
+  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+             UINT32_MAX);
+    return SG_OK;
+  }
+  unsigned charge = graph->edge_count +
+                    (flow ? graph->node_count + 3u * flow->point_count : 0u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  setup_open_targets_t targets;
+  sg_error_t error = project_setup_open_targets(graph, target, phases, opens,
+                                                subjects, &targets);
+  if (error != SG_OK)
+    return error;
+  uint16_t edge = targets.unmodeled;
+  if (edge == UINT16_MAX && targets.any) {
+    uint8_t outcomes = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_FAILURE
+                           ? SHELL_STATUS_FAILURE
+                       : step->rule.action == SG_EFFECT_REQUIRE_PRIOR_RETURN
+                           ? SHELL_STATUS_EITHER
+                           : SHELL_STATUS_SUCCESS;
+    prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
+                        target, step->rule.second.file_predicate_flag,
+                        outcomes);
+    for (uint16_t j = 0; j < phases->setup_count; ++j) {
+      uint16_t at = phases->setup[j];
+      uint8_t owner = flow->points[at].owner;
+      if (targets.by_owner[owner] != UINT16_MAX &&
+          shell_flow_point_contains(&memo->uncovered, at)) {
+        edge = targets.by_owner[owner];
+        break;
+      }
+    }
+  }
+  if (edge != UINT16_MAX)
+    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
+             input ? graph->edges[edge].to : graph->edges[edge].from,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* flow and phases are NULL when Shellsplit could not certify the shape.
  * Phases are needed only for a setup-target query. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
@@ -15110,6 +15234,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   traces.entry[0].verifier = traces.entry[1].verifier = NULL;
   traces.replace = 0;
   prior_success_results_t results = {0};
+  prior_file_test_memo_t prior_file_test = {0};
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
   uint8_t pipe_failures_indexed = 0;
@@ -15224,10 +15349,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     /* Raw invocation prior-success needs only its cut trace. Setup
      * targets additionally bind to the shared reached-setup census. */
-    if (queries && queries != SG_FLOW_PRIOR && modeled && !commands_indexed) {
+    bool predicate_guard =
+        step->rule.second.kind == SG_EFFECT_FILE_PREDICATE_RESULT;
+    if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard) && modeled &&
+        !commands_indexed) {
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
+    }
+    if (predicate_guard) {
+      error = eval_prior_file_test(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
+          &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
     }
     if (queries & SG_FLOW_PRIOR) {
       error =

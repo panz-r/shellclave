@@ -28679,6 +28679,55 @@ static void test_passive_pipeline_body_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_file_predicate_before_exact_open(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 60302,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ -f ./artifact ]] && worker <artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ -f artifact ]] || worker <artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ -f artifact ]] && worker <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate, "[[ -f artifact ]]; worker <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate, "[[ -e artifact ]] && worker <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate, "[[ -f other ]] && worker <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate, "[[ -f artifact ]] | true; worker <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  check_with_limits(gate, "[[ -f artifact ]] <missing || worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ -f artifact ]] && worker <artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f artifact ]] && worker <artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60302);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ -f artifact ]]; worker <artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.file_predicate_flag |= SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipe_passive_setup_path_scope(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -29356,6 +29405,7 @@ int main(void) {
   test_pipe_setup_failure_preservation();
   test_pipe_passive_setup_path_scope();
   test_passive_pipeline_body_policy();
+  test_file_predicate_before_exact_open();
   test_pipeline_normal_completion_policy();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();

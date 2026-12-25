@@ -1167,6 +1167,11 @@ typedef enum {
    * declared precedence, and invocation-relative roots work as for
    * AUX_FD_FILES_IN_ENV_PATH_LIST. This does not resolve runtime links. */
   SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST,
+  /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
+   * REQUIRE_PRIOR_RETURN, with JOIN_FILE and an exact pathname open
+   * first role. Select one passive unary metadata predicate by
+   * file_predicate_flag. The pathname comes from the first role. */
+  SG_EFFECT_FILE_PREDICATE_RESULT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1325,6 +1330,8 @@ typedef struct {
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
     uint32_t helper_value_argument;
     uint32_t marked_field_argument; /* Positive final argv index. */
+    /* One SHELL_DEP_EDGE_FLAG_FILE_TEST_* bit for FILE_PREDICATE_RESULT. */
+    uint32_t file_predicate_flag;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
     /* fd 1 or 2 for output and stdin/output descriptor predicates. */
@@ -1546,6 +1553,13 @@ typedef enum {
    * exact lexical path instead of a declared member on either side.
    * A path-free declared batch invalidator resets all its possible
    * members, while ordinary captured shell writes do not. */
+  /* A FILE_PREDICATE_RESULT second role instead requires a modeled
+   * positive underlying metadata test of the same requested lexical
+   * pathname before exact INPUT_OPEN or OUTPUT_OPEN[_NONAPPEND] setup.
+   * For REQUIRE_PRIOR_FAILURE use the underlying false result; for
+   * REQUIRE_PRIOR_RETURN either result suffices. Negation changes its
+   * route, not the underlying result. This proves an observation on
+   * each modeled route, not continuing truth or runtime file identity. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   /* first describes creation, second cleanup. For COMMAND_FILE_OPERAND,
    * join must be JOIN_FILE. After a matched creator's successful return,
