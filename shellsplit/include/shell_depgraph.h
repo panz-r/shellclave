@@ -942,9 +942,9 @@ typedef struct {
    * ordinary opens with the same absolute lexical identity. It is not
    * evidence that they are one setup, have one mode, or transfer bytes. */
   uint16_t launch_output_files[2];
-  /* Per-descriptor union of original write-open requests in the same
-   * captured alternatives. Zero means unavailable capture. Separate
-   * from lexical equality: the same path can have different modes. */
+  /* Per-descriptor union of write-open requests and non-file route classes.
+   * Zero means unavailable capture. These grades are independent of
+   * lexical equality: the same path can have different modes. */
   uint8_t launch_output_modes[2];
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
@@ -1148,14 +1148,24 @@ typedef enum {
 
 enum {
   SHELL_DEP_LAUNCH_WRITE_UNKNOWN = 1u << SHELL_DEP_PATH_OPEN_NONE,
+  SHELL_DEP_LAUNCH_WRITE_CLOSED = 1u << SHELL_DEP_PATH_OPEN_READ,
   SHELL_DEP_LAUNCH_WRITE_TRUNCATE = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
   SHELL_DEP_LAUNCH_WRITE_APPEND = 1u << SHELL_DEP_PATH_OPEN_APPEND,
   SHELL_DEP_LAUNCH_WRITE_READ_WRITE = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE,
   SHELL_DEP_LAUNCH_WRITE_NONE = 1u << (SHELL_DEP_PATH_OPEN_READ_WRITE + 1u),
+  SHELL_DEP_LAUNCH_WRITE_PIPE = 1u << (SHELL_DEP_PATH_OPEN_READ_WRITE + 2u),
+  SHELL_DEP_LAUNCH_WRITE_INHERITED = 1u
+                                     << (SHELL_DEP_PATH_OPEN_READ_WRITE + 3u),
+  SHELL_DEP_LAUNCH_WRITE_FILE = SHELL_DEP_LAUNCH_WRITE_TRUNCATE |
+                                SHELL_DEP_LAUNCH_WRITE_APPEND |
+                                SHELL_DEP_LAUNCH_WRITE_READ_WRITE,
+  SHELL_DEP_LAUNCH_WRITE_EXPLICIT = SHELL_DEP_LAUNCH_WRITE_FILE |
+                                    SHELL_DEP_LAUNCH_WRITE_PIPE |
+                                    SHELL_DEP_LAUNCH_WRITE_CLOSED,
   SHELL_DEP_LAUNCH_WRITE_ALL =
-      SHELL_DEP_LAUNCH_WRITE_UNKNOWN | SHELL_DEP_LAUNCH_WRITE_TRUNCATE |
-      SHELL_DEP_LAUNCH_WRITE_APPEND | SHELL_DEP_LAUNCH_WRITE_READ_WRITE |
-      SHELL_DEP_LAUNCH_WRITE_NONE,
+      SHELL_DEP_LAUNCH_WRITE_EXPLICIT | SHELL_DEP_LAUNCH_WRITE_UNKNOWN |
+      SHELL_DEP_LAUNCH_WRITE_NONE | SHELL_DEP_LAUNCH_WRITE_INHERITED,
+
 };
 
 /**

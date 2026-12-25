@@ -20434,11 +20434,21 @@ typedef struct {
 } dep_launch_write_t;
 
 static SHELL_NONNULL(1) uint8_t
-    dep_launch_write_mode(const shell_dep_graph_t *graph, uint16_t file) {
+    dep_launch_write_mode(const shell_dep_graph_t *graph, uint16_t file,
+                          dep_fd_route_t route) {
   if (!file)
     return SHELL_DEP_LAUNCH_WRITE_UNKNOWN;
-  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE) {
+    if (dep_route_no_write(route.kind) || route.kind == DEP_ROUTE_PIPE_INPUT ||
+        route.kind == DEP_ROUTE_NULL_INPUT)
+      return SHELL_DEP_LAUNCH_WRITE_CLOSED;
+    if (route.kind == DEP_ROUTE_PIPE_OUTPUT)
+      return dep_route_foreign(route, 0) ? SHELL_DEP_LAUNCH_WRITE_UNKNOWN
+                                         : SHELL_DEP_LAUNCH_WRITE_PIPE;
+    if (route.kind == DEP_ROUTE_INHERITED)
+      return SHELL_DEP_LAUNCH_WRITE_INHERITED;
     return SHELL_DEP_LAUNCH_WRITE_NONE;
+  }
   switch (graph->nodes[file - 1u].doc.path_open_mode) {
   case SHELL_DEP_PATH_OPEN_TRUNCATE:
     return SHELL_DEP_LAUNCH_WRITE_TRUNCATE;
@@ -20466,7 +20476,7 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
     result.document =
         j ? dep_merge_lexical_file_documents(graph, result.document, file)
           : file;
-    result.modes |= dep_launch_write_mode(graph, file);
+    result.modes |= dep_launch_write_mode(graph, file, routes->routes[j]);
   }
   return result;
 }
@@ -54219,9 +54229,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       for (unsigned slot = 0; slot < 2; ++slot) {
         uint16_t file = n->cmd.launch_output_files[slot];
         uint8_t modes = n->cmd.launch_output_modes[slot];
-        if ((modes & ~SHELL_DEP_LAUNCH_WRITE_ALL) || (file && !modes) ||
-            (file == SHELL_DEP_LAUNCH_FILE_NONE &&
-             modes != SHELL_DEP_LAUNCH_WRITE_NONE))
+        if ((file && !modes) || (file == SHELL_DEP_LAUNCH_FILE_NONE &&
+                                 (modes & SHELL_DEP_LAUNCH_WRITE_FILE)))
           dep_validation_error(&r, "CMD node %u: inconsistent output mode", i);
         if (file && file != SHELL_DEP_LAUNCH_FILE_NONE &&
             (file > g->node_count ||
