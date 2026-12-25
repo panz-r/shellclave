@@ -21885,6 +21885,30 @@ static void test_helper_declared_staged_replacement(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
   rule.first.helper_second_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  char second_prefix[] = "--target=";
+  sg_effect_operand_model_t prefixed = model;
+  prefixed.helper_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--root=");
+  prefixed.helper_second_path_prefix =
+      (sg_effect_operand_bytes_t){second_prefix, sizeof second_prefix - 1u};
+  rule.first.helper_second_path_argument = 2;
+  rule.first.operand_model = &prefixed;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  second_prefix[2] = 'x'; /* Installation owns the spelling. */
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/sub/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage-old/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--root=/project/stage/sub/item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

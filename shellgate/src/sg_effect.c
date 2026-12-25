@@ -609,7 +609,8 @@ static SHELL_NONNULL(1) bool valid_operand_model(
          valid_operand_bytes(m->file_prefix) &&
          valid_operand_bytes(m->no_file) &&
          valid_operand_bytes(m->unresolved_prefix) &&
-         valid_operand_bytes(m->helper_window_marker);
+         valid_operand_bytes(m->helper_window_marker) &&
+         valid_operand_bytes(m->helper_second_path_prefix);
 }
 
 static bool env_name_byte(unsigned char c) {
@@ -928,6 +929,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (!valid_operand_model(model))
     return false;
   if (model->helper_window_marker.length && !helper_argument_kind(c->kind))
+    return false;
+  if (model->helper_second_path_prefix.length &&
+      !helper_path_pair_kind(c->kind))
     return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
@@ -2053,7 +2057,8 @@ _Static_assert(_Alignof(sg_effect_operand_model_t) >=
 
 static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
-         m->unresolved_prefix.length + m->helper_window_marker.length;
+         m->unresolved_prefix.length + m->helper_window_marker.length +
+         m->helper_second_path_prefix.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -2068,7 +2073,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->no_file, b->no_file) &&
           equal_operand_bytes(a->unresolved_prefix, b->unresolved_prefix) &&
           equal_operand_bytes(a->helper_window_marker,
-                              b->helper_window_marker));
+                              b->helper_window_marker) &&
+          equal_operand_bytes(a->helper_second_path_prefix,
+                              b->helper_second_path_prefix));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -2305,6 +2312,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->no_file, next_text);
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     copy_operand_bytes(&model->helper_window_marker, next_text);
+    copy_operand_bytes(&model->helper_second_path_prefix, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -5788,10 +5796,9 @@ static SHELL_NONNULL(1) size_t
   return end;
 }
 
-static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
     helper_absolute_field(const shell_netstring_view_t *field,
-                          const sg_effect_operand_model_t *model) {
-  sg_effect_operand_bytes_t prefix = model->helper_path_prefix;
+                          sg_effect_operand_bytes_t prefix) {
   const char *path = (const char *)field->payload;
   size_t length = field->payload_length;
   if (length <= prefix.length ||
@@ -5855,10 +5862,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     if (!framed_operand_view((const char *)head->record, tail_length,
                              clause->helper_second_path_argument, &other, NULL))
       return FACT_UNKNOWN;
-    sg_effect_operand_bytes_t left =
-        helper_absolute_field(&field, clause->operand_model);
+    sg_effect_operand_bytes_t prefix =
+        clause->operand_model->helper_path_prefix;
+    sg_effect_operand_bytes_t second =
+        clause->operand_model->helper_second_path_prefix;
+    sg_effect_operand_bytes_t left = helper_absolute_field(&field, prefix);
     sg_effect_operand_bytes_t right =
-        helper_absolute_field(&other, clause->operand_model);
+        helper_absolute_field(&other, second.length ? second : prefix);
     if (!left.data || !right.data)
       return FACT_UNKNOWN;
     if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT) {

@@ -1108,6 +1108,9 @@ typedef struct {
    * consulting fallback. A zero-length required literal or a 0:, set
    * member can admit it. A missing separate value stays unknown. */
   bool setting_empty_is_value;
+  /* Optional distinct prefix for helper_second_path_argument in a paired
+   * helper path clause. If absent, both fields use helper_path_prefix. */
+  sg_effect_operand_bytes_t helper_second_path_prefix;
 } sg_effect_operand_model_t;
 
 typedef enum {
