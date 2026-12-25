@@ -700,12 +700,14 @@ typedef enum {
    * Request capture_launch_output_files on retained graphs. A pipe
    * classification is not proof of a consumer, or of any bytes sent. */
   SG_EFFECT_COMMAND_OUTPUT_ROUTES,
-  /* Unary REQUIRE. Use the invocation's known canonical absolute lexical
+  /* Unary REQUIRE or DENY_IF. Use the invocation's canonical absolute lexical
    * working directory as the root for fd 0 or the selected output_descriptor
    * (1 or 2), with no literal path. Every retained alternative must name a
    * file inside that root. An inherited pathname retains its original
    * setup CWD, even after a later cd. Request the corresponding launch
-   * capture; this is not runtime filesystem containment. */
+   * capture; this is not runtime filesystem containment. DENY_IF only
+   * rejects proved outside-tree bindings and does not require a file.
+   * REQUIRE rejects both missing file evidence and unknown containment. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
   /* Select a background simple-command class via owner_policy and limit

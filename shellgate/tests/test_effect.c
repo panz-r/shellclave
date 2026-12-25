@@ -14307,6 +14307,19 @@ static void test_workspace_uses_invocation_cwd_for_file_bindings(void) {
   check_with_limits(gate,
                     "if probe; then cd ./work; fi; worker_fixture 2>audit",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60162);
+  check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60162);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  rules[1].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./work && worker_fixture <input 2>/project/audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60162);
+  check_with_limits(gate, "cd ./work && worker_fixture </project/input 2>audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60161);
+  check_with_limits(gate,
+                    "if probe; then cd ./work; fi; worker_fixture 2>audit",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rules[1].first.output_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
