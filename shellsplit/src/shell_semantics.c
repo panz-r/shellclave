@@ -491,35 +491,6 @@ static SHELL_NONNULL(1, 3) bool token_static_option_has_letter(
          scan.option && scan.found;
 }
 
-typedef struct {
-  bool option;
-  bool enables;
-  bool disables;
-  size_t position;
-} static_shopt_option_scan_t;
-
-static SHELL_NONNULL(2) bool static_shopt_option_emit(unsigned char byte,
-                                                      void *context) {
-  static_shopt_option_scan_t *scan = context;
-  if (scan->position == 0)
-    scan->option = byte == '-';
-  else if (scan->option && byte == 's')
-    scan->enables = true;
-  else if (scan->option && byte == 'u')
-    scan->disables = true;
-  scan->position++;
-  return true;
-}
-
-static SHELL_NONNULL(1, 3, 4) bool token_scan_shopt_option(
-    const char *input, size_t input_length, const shell_token_t *token,
-    static_shopt_option_scan_t *scan) {
-  *scan = (static_shopt_option_scan_t){0};
-  return token_visit_static_word(input, input_length, token,
-                                 static_shopt_option_emit, scan) &&
-         scan->position > 0;
-}
-
 typedef enum {
   DECLARATION_ARRAY_NAME,
   DECLARATION_ARRAY_SUBSCRIPT,
@@ -739,7 +710,8 @@ typedef struct {
   bool declaration;
   shell_builtin_declaration_t declaration_state;
   bool shopt;
-  bool shopt_mutates;
+  bool shopt_options_closed, shopt_usage;
+  unsigned shopt_flags;
   bool set_builtin;
   size_t set_selectors;
   bool set_invalid_after_selectors;
@@ -1929,27 +1901,37 @@ semantic_command_step(semantic_command_task_t *command,
       continue;
     }
     if (builtin.shopt) {
-      static_shopt_option_scan_t option;
-      if (token_scan_shopt_option(input, input_length, &token, &option) &&
-          option.option) {
-        builtin.shopt_mutates =
-            builtin.shopt_mutates || option.enables || option.disables;
-        continue;
-      }
-      size_t word_end = semantic_word_end;
-      bool dynamic = word_end <= token.position ||
-                     shell_source_argument_has_dynamic_syntax(
-                         input + token.position, word_end - token.position);
-      /* A dynamic selector could be `-s` or `-u`, so it may alter the
-       * lifetime contract even if the following source bytes look harmless. */
-      if (dynamic)
+      shell_shopt_word_t word = {0};
+      if (semantic_word_end <= token.position ||
+          !shell_source_visit_static_argument(
+              input + token.position, semantic_word_end - token.position,
+              shell_shopt_word_byte, &word))
         SEMANTIC_COMMAND_DONE(true);
-      /* All option state is part of the launch contract. Even options which
-       * do not currently affect graph construction can change the meaning of
-       * later syntax as support grows, so accept inspection-only shopt forms
-       * and reject every static mutation attempt uniformly. */
-      if (builtin.shopt_mutates)
-        return SEMANTIC_TASK_UNMODELED;
+      switch (shell_shopt_word_kind(&word, !builtin.shopt_options_closed)) {
+      case SHELL_SHOPT_END_OPTIONS:
+        builtin.shopt_options_closed = true;
+        break;
+      case SHELL_SHOPT_FLAGS:
+        builtin.shopt_flags |= word.flags;
+        break;
+      case SHELL_SHOPT_USAGE:
+        builtin.shopt_usage = true;
+        builtin.shopt_options_closed = true;
+        break;
+      case SHELL_SHOPT_OPERAND: {
+        builtin.shopt_options_closed = true;
+        unsigned mutation = builtin.shopt_flags & SHELL_SHOPT_MUTATE;
+        /* Bash rejects conflicting flags before it visits any names.
+         * A hyphenated operand cannot be an option name; never use the
+         * catalog's absence to admit a possible mutation. */
+        if (!builtin.shopt_usage && mutation &&
+            mutation != SHELL_SHOPT_MUTATE &&
+            (!word.length || word.name[0] != '-'))
+          return SEMANTIC_TASK_UNMODELED;
+        break;
+      }
+      }
+      continue;
     }
     if (builtin.declaration) {
       if (semantic_word_end <= token.position)

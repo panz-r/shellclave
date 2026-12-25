@@ -3131,6 +3131,7 @@ static void tokenizer_test_modern_bash_syntax_contract(void) {
    * spellings while retaining inspection-only forms. */
   static const char *const named_fd_scope_mutations[] = {
       "shopt -s varredir_close",
+      "shopt -s -- -u lastpipe",
       "shopt -u varredir_close",
       "shopt -s lastpipe",
       "shopt -u lastpipe",
@@ -3178,6 +3179,18 @@ static void tokenizer_test_modern_bash_syntax_contract(void) {
           shell_process_validate_supported_source("shopt -q extglob",
                                                   strlen("shopt -q extglob"),
                                                   NULL) == SHELL_PROCESS_OK;
+  const char *const nonmutating_shopt[] = {
+      "shopt -su lastpipe",
+      "command builtin shopt -s -u -- varredir_close",
+      "shopt -sZ lastpipe",
+      "shopt -- lastpipe -s varredir_close",
+  };
+  for (size_t i = 0; i < sizeof nonmutating_shopt / sizeof *nonmutating_shopt;
+       ++i) {
+    const char *input = nonmutating_shopt[i];
+    valid = valid && shell_process_validate_supported_source(
+                         input, strlen(input), NULL) == SHELL_PROCESS_OK;
+  }
   test("Named-FD scope option mutations are unsupported", valid);
 
   parsed = (shell_parse_result_t){0};
