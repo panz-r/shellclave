@@ -1789,7 +1789,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return r->action == SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS &&
+    return key_operand_relation(r->action) &&
            r->join == SG_EFFECT_JOIN_OPERANDS &&
            r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->first.owner_policy == r->second.owner_policy &&
@@ -8454,6 +8454,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                   operand_storage_t *storage, sg_error_t *error,
                                   command_subject_index_t *subjects) {
   const sg_effect_clause_t *helper = &rule->second;
+  fact_truth_t invalid_role =
+      rule->action == SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER ? FACT_UNKNOWN
+                                                            : FACT_YES;
   const sg_effect_operand_model_t *lock_model = rule->first.operand_model;
   const sg_effect_operand_model_t *helper_model = helper->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -8483,14 +8486,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           ? FACT_YES
           : FACT_UNKNOWN;
   if (located != FACT_YES)
-    return located == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+    return located == FACT_NO ? invalid_role : FACT_UNKNOWN;
   if (!head.payload_length)
-    return FACT_YES;
+    return invalid_role;
   size_t tail = cursor.used - (size_t)(head.record - argv);
   fact_truth_t allowed =
       match_effect_argv(helper->peer_policy, head.record, tail, error);
   if (allowed != FACT_YES)
-    return allowed == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+    return allowed == FACT_NO ? invalid_role : FACT_UNKNOWN;
 
   size_t left = operand_slot_for_width(lock_model, cursor.fields);
   shell_netstring_view_t lock, requested;
@@ -8501,7 +8504,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                            helper->helper_key_argument, &requested, NULL))
     return FACT_UNKNOWN;
   if (lock.record >= head.record)
-    return FACT_YES;
+    return invalid_role;
   sg_effect_operand_bytes_t lock_key;
   const sg_effect_operand_bytes_t prefix = helper_model->helper_key_prefix;
   if (!project_command_key_bytes(lock_model, (const char *)lock.payload,

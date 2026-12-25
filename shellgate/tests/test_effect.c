@@ -22437,6 +22437,25 @@ static void test_declared_lock_update_key(void) {
         SG_VERDICT_DENY, 60245);
   bound.second.helper_key_argument = 0;
   CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_ERR_INVALID);
+  bound.second.helper_key_argument = 1;
+  bound.first.operand_model = &lock;
+  bound.action = SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60245);
+  check(gate, "guard_fixture --lock=alpha update_fixture --key=alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=alpha inspect_fixture --key=beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "guard_fixture --lock=alpha update_fixture --key=", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "false && guard_fixture --lock=alpha update_fixture --key=beta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  bound.first.operand_model = &false_lock;
+  CHECK(sg_gate_set_effect_rules(gate, &bound, 1) == SG_OK);
+  check(gate, "guard_fixture skip update_fixture --key=alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
 
   sg_effect_rule_t invalid = rows[0];
   invalid.join |= SG_EFFECT_JOIN_FILE;

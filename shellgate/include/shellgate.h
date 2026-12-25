@@ -1744,8 +1744,9 @@ typedef enum {
 
   /* Proof-only counterpart to REQUIRE_EQUAL_COMMAND_KEYS. Two separate
    * selected fields on a modeled reachable invocation must resolve to
-   * different declared bytes. Unknown keys, fields or reachability do not
-   * prove a mismatch. Neither action attests to actual lock ownership. */
+   * different declared bytes. An admitted helper may supply the second
+   * field. Unknown keys, absent helper roles or unproved reachability do
+   * not prove a mismatch. Neither action attests to actual lock ownership. */
   SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER,
 
   /* Proof-only counterpart to REQUIRE_PIPE_ENV_LITERAL. On a represented
