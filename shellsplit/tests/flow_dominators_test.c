@@ -2249,7 +2249,10 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
         on_open);
   CHECK(!open->returning_status && !invoke->returning_status &&
         !graph.points[raw].returning_status);
-  CHECK(graph.point_count == (on_open != on_failure ? 8u : 7u));
+  bool tail = dep.nodes[invoke->owner].cmd.status_pipeline >=
+              SHELL_DEP_PIPE_STATUS_SUCCESS;
+  CHECK(graph.point_count == (tail ? 8u : 7u));
+  CHECK((graph.points[raw].successor[0] != failed_setup) == tail);
   shell_flow_forward_index(&graph, failed_setup, &reached);
   CHECK(!shell_flow_point_contains(&reached, invocation) &&
         !shell_flow_point_contains(&reached, raw));
@@ -12343,6 +12346,10 @@ static void pipeline_phase_continuation_cuts(void) {
       {"if ! (( 1 )) | worker <input; then only_yes; else only_no; fi",
        {SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS, SHELL_STATUS_EITHER,
         SHELL_STATUS_SUCCESS}},
+      {"[[ a == a ]] | false <input; later",
+       {0, SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE}},
+      {"! [[ a == a ]] | false <input; later",
+       {0, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS}},
       {"false | [[ a == a ]]; later", {0, SHELL_STATUS_SUCCESS, 0, 0}},
       {"(( 1 )) | [[ a == a ]] <input; later",
        {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE}},

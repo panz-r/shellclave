@@ -135,8 +135,11 @@ static uint8_t control_pipeline_first_status(control_stage_t recipe) {
   if (recipe.pipeline_kind == CONTROL_PIPE_PASSIVE ||
       !control_pipeline_status_split(recipe))
     return shell_flow_returning_mask(recipe.flags);
-  return control_pipeline_inverted_tail(recipe) ? SHELL_STATUS_FAILURE
-                                                : SHELL_STATUS_SUCCESS;
+  uint8_t raw = recipe.pipeline_kind == CONTROL_PIPE_FIXED_FAILURE
+                    ? SHELL_STATUS_FAILURE
+                    : SHELL_STATUS_SUCCESS;
+  return control_pipeline_inverted_tail(recipe) ? shell_status_invert(raw)
+                                                : raw;
 }
 
 /* Points in one synchronous recipe begin at its invocation if present,
@@ -249,9 +252,10 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
     raw = shell_flow_returning_mask(recipe.flags);
     break;
   case CONTROL_PIPELINE:
-    return control_pipeline_status_split(recipe)
-               ? SHELL_STATUS_EITHER
-               : control_pipeline_first_status(recipe);
+    return control_pipeline_first_status(recipe) |
+           (control_pipeline_status_split(recipe)
+                ? control_pipeline_failed_tail_status(recipe)
+                : 0u);
   case CONTROL_CASE:
     if (recipe.case_bodies)
       return SHELL_STATUS_EITHER;

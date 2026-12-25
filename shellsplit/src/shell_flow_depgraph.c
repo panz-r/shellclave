@@ -329,7 +329,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                             : CONTROL_PIPE_TAIL_RETURN;
         model->stages[head_id].pipeline_kind = kind;
         if (node->cmd.status_file_redirections &&
-            kind == CONTROL_PIPE_FIXED_SUCCESS &&
+            (kind == CONTROL_PIPE_FIXED_SUCCESS ||
+             kind == CONTROL_PIPE_FIXED_FAILURE) &&
             shell_dep_pipeline_tail(pipe)) {
           control_stage_t *head = &model->stages[head_id];
           head->flags |= CONTROL_PIPE_SPLIT_TAIL_SETUP;

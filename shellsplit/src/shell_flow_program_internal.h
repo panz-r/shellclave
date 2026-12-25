@@ -48,7 +48,7 @@ enum {
   CONTROL_SCALAR_READ = 1u << 6,
   CONTROL_AGGREGATE = 1u << 7,
   /* Separate fallible tail setup from normal body completion when their
-   * pipeline completion masks differ. */
+   * masks differ or an invoked tail retains distinct phase provenance. */
   CONTROL_PIPE_SPLIT_TAIL_SETUP = CONTROL_EMPTY_CASE,
   CONTROL_PIPE_INVERTED_TAIL_SETUP = CONTROL_TRAILING_EMPTY,
   /* Subshell recipe only: a transfer in its body needs restore ports. */
