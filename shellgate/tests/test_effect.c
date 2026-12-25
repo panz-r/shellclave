@@ -30518,6 +30518,53 @@ static void test_file_observation_before_declared_operand(void) {
   st_policy_free(owner);
 }
 
+static void test_file_observation_before_path_list(void) {
+  st_policy_t *owner = command_policy("fixture_batch * *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("fixture_batch"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60704,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "fixture_batch other other2", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test -f artifact && fixture_batch other ./artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test -f other && fixture_batch other ./artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60704);
+  check(gate, "fixture_batch '' other", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60704);
+  check(gate, "fixture_batch artifact artifact", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60704);
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.file_path_match = SG_EFFECT_PATH_EXACT;
+  rule.action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_ordered_file_comparison_before_open(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -31238,6 +31285,7 @@ int main(void) {
   test_passive_body_normal_completion();
   test_file_predicate_before_exact_open();
   test_file_observation_before_declared_operand();
+  test_file_observation_before_path_list();
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();
   test_pipeline_normal_completion_policy();

@@ -468,7 +468,10 @@ typedef enum {
    * of a combined pathname-open budget. Every supplied path is a
    * separate attempt, but equal lexical identities spend only one
    * distinct-target slot. More than the graph's bounded observation
-   * capacity or an unresolved tail cannot prove a passing budget. */
+   * capacity or an unresolved tail cannot prove a passing budget.
+   * Normally path-free in route budgets and joins. A unary or binary
+   * metadata prerequisite may instead select one exact lexical member;
+   * other suffix paths are outside that single prerequisite's scope. */
   SG_EFFECT_COMMAND_FILE_TAIL,
   /* Unary REQUIRE. Prove an inherited soft process-limit value no higher
    * than maximum_processes. This is a configured numeric bound, not a count

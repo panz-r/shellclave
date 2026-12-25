@@ -1479,6 +1479,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                                    SG_EFFECT_PATH_EXACT))
         : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
+        : c->kind == SG_EFFECT_COMMAND_FILE_TAIL && c->path
+            ? c->file_path_match == SG_EFFECT_PATH_EXACT &&
+                  valid_path_components(c->path, c->path_length, false)
             : !c->path && !c->path_length;
     return c->owner_policy && path_ok &&
            (model->path_window_marker.length
@@ -2055,6 +2058,12 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if ((r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL && r->first.path &&
+       !file_observation_kind(r->second.kind)) ||
+      (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL && r->second.path) ||
+      (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+       r->invalidator->path))
+    return false;
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
@@ -2213,6 +2222,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return prior_return_action(r->action) && !r->invalidator &&
            r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
             r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
             r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
@@ -7831,12 +7841,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
 
 /* Project exact argv once for the declared suffix and stop at the first
  * definite target. An earlier unproved member does not erase that proof. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
-    permission_target_tail_scope(const shell_dep_graph_t *graph,
-                                 const sg_effect_clause_t *selector,
-                                 uint32_t owner, operand_storage_t *storage,
-                                 sg_error_t *error,
-                                 command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
+    selected_file_tail_scope(const shell_dep_graph_t *graph,
+                             const sg_effect_clause_t *selector, uint32_t owner,
+                             operand_storage_t *storage, uint32_t *visits,
+                             sg_error_t *error,
+                             command_subject_index_t *subjects) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
@@ -7848,6 +7858,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   shell_dep_doc_t doc;
   fact_truth_t field;
   while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+    if (*visits == SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    ++*visits;
     fact_truth_t match =
         field == FACT_YES ? path_test(graph, &doc, selector) : FACT_UNKNOWN;
     if (match == FACT_YES)
@@ -7861,17 +7876,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
 /* A scope is only the selected requested path operand. A proven
  * out-of-scope target cannot trigger the rule. Sharing an argv slot
  * does not prove a separate permission request and target. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
     scoped_octal_mode_violation(const shell_dep_graph_t *graph,
                                 const sg_effect_rule_t *rule, uint32_t owner,
-                                operand_storage_t *storage, sg_error_t *error,
+                                operand_storage_t *storage, uint32_t *visits,
+                                sg_error_t *error,
                                 command_subject_index_t *subjects) {
   bool multiple = rule->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL;
   effect_fact_t target;
   fact_truth_t scope;
   if (multiple)
-    scope = permission_target_tail_scope(graph, &rule->second, owner, storage,
-                                         error, subjects);
+    scope = selected_file_tail_scope(graph, &rule->second, owner, storage,
+                                     visits, error, subjects);
   else {
     if (!project_clause(graph, owner, &rule->second, &target, storage, error,
                         subjects) ||
@@ -7942,7 +7958,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                 (step->rule.second.kind == SG_EFFECT_PERMISSION_TARGET ||
                  step->rule.second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL)
             ? scoped_octal_mode_violation(graph, &step->rule, owner, &storage,
-                                          &error, subjects)
+                                          visits, &error, subjects)
         : clause->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
             ? pipe_from_violation(graph, clause, owner, pipes, visits, &error,
                                   subjects, &edge)
@@ -10583,12 +10599,12 @@ static uint8_t prior_observation_outcomes(sg_effect_action_t action) {
 
 /* This requirement is conditional on the operand denoting the policy's
  * exact path. It needs a modeled invocation, not the command's setup. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_prior_operand_test(
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
-    sg_effect_result_t *best, int *rank,
-    const shell_flow_point_set_t *reached) {
+    sg_effect_result_t *best, int *rank, const shell_flow_point_set_t *reached,
+    uint32_t *visits) {
   const sg_effect_clause_t *target = &step->rule.first;
   uint16_t count = flow ? phases->invocation_count : graph->node_count;
   bool cut_ready = false;
@@ -10596,12 +10612,22 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_prior_operand_test(
   for (uint16_t i = 0; i < count; ++i) {
     uint16_t at = flow ? phases->invocation[i] : SHELL_FLOW_NO_POINT;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)i;
+    if (!flow) {
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        continue;
+    }
     if (cut_ready && !shell_flow_point_contains(&memo->uncovered, at))
       continue;
     const shell_dep_doc_t *doc;
     sg_error_t error = SG_OK;
-    fact_truth_t selected = selected_file_operand(
-        graph, owner, target, &storage, &doc, &error, subjects);
+    fact_truth_t selected =
+        target->kind == SG_EFFECT_COMMAND_FILE_TAIL
+            ? selected_file_tail_scope(graph, target, owner, &storage, visits,
+                                       &error, subjects)
+            : selected_file_operand(graph, owner, target, &storage, &doc,
+                                    &error, subjects);
     if (error != SG_OK)
       return error;
     if (selected == FACT_NO)
@@ -10628,13 +10654,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
     uint32_t *visits, sg_effect_result_t *best, int *rank) {
   const sg_effect_clause_t *target = &step->rule.first;
-  if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
+  if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      target->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     unsigned charge = graph->node_count + (flow ? 3u * flow->point_count : 0u);
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
     return eval_prior_operand_test(step, graph, flow, phases, subjects, memo,
-                                   best, rank, reached);
+                                   best, rank, reached, visits);
   }
   bool input = target->kind == SG_EFFECT_INPUT_OPEN;
   if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
