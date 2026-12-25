@@ -1682,7 +1682,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->helper_data_positional &&
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
-        !helper_path_kind(c->kind)) ||
+        !helper_path_kind(c->kind) && !helper_origin_kind(c->kind)) ||
        !model->helper_data_stop_at_operand))
     return false;
   if ((model->helper_data_stop_at_operand ||

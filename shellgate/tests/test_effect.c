@@ -25287,6 +25287,8 @@ static void test_helper_origin_offset_after_inner_marker(void) {
   add_command_pattern(owner, "delegate_fixture * * * * * * *");
   st_policy_t *helper = command_policy("interpret_fixture --data * *");
   add_command_pattern(helper, "interpret_fixture --note * --data * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * *");
+  add_command_pattern(helper, "interpret_fixture --note * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -25328,6 +25330,22 @@ static void test_helper_origin_offset_after_inner_marker(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "delegate_fixture -- interpret_fixture --data file literal",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60353);
+  model.helper_data_window_offset = 1u;
+  model.helper_data_stop_at_operand = true;
+  model.helper_data_positional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for item in one; do CODE=context; "
+                      "delegate_fixture -- interpret_fixture --note --data "
+                      "\"$CODE\" literal; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "delegate_fixture -- interpret_fixture --note --data "
+                      "context \"$CODE\"; done",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 60353);
+  check(gate, "delegate_fixture -- interpret_fixture --note --data -opt -rest",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60353);
   model.helper_data_marker = (sg_effect_operand_bytes_t){0};
   model.helper_data_value_options = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

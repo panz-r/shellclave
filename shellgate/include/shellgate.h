@@ -1561,10 +1561,10 @@ typedef struct {
    * an operand or provenance selector, never to the wrapper's window.
    * For last-setting helper clauses use setting_stop_at_operand instead. */
   bool helper_data_stop_at_operand;
-  /* HELPER_ARG_IN_MARKED_TAIL and helper pathname requirements: a
-   * declared nonpermuting helper may begin a data or target tail at its
-   * first unconsumed positional field. Requires helper_data_stop_at_operand.
-   * It never changes wrapper selection or a separately fixed helper root. */
+  /* Helper argument placement, pathname and source-origin requirements
+   * can begin their declared data window at the first unconsumed positional
+   * field. Requires helper_data_stop_at_operand. It never changes wrapper
+   * selection or a separately fixed helper root. */
   bool helper_data_positional;
   /* Stop at an independent "--" in the helper's data window only, without
    * changing wrapper marker selection. A helper_data_marker of "--" still
