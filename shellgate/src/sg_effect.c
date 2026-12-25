@@ -101,9 +101,15 @@ static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH;
 }
 
+static bool protected_workspace_path_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST;
+}
+
 static bool env_workspace_input_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH;
 }
 
@@ -8268,13 +8274,15 @@ static SHELL_NONNULL(1) fact_truth_t
                ? FACT_UNKNOWN
                : match;
   }
-  if (kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST) {
+  if (protected_workspace_path_kind(kind)) {
     launch_environment_root_list_t roots;
     if (project_environment_root_list(bytes, cwd,
                                       clause->relative_environment_root, true,
                                       &roots) != FACT_YES)
       return FACT_UNKNOWN;
     fact_truth_t membership = path_in_environment_root_list(path, &roots);
+    if (other && path_in_environment_root_list(*other, &roots) != membership)
+      return FACT_UNKNOWN;
     return membership == FACT_YES  ? FACT_NO
            : membership == FACT_NO ? FACT_YES
                                    : FACT_UNKNOWN;
@@ -8304,9 +8312,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                  const document_key_view_t *other,
                                  const char *wanted, size_t wanted_length) {
   fact_truth_t absence =
-      clause->kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST
-          ? FACT_UNKNOWN
-          : FACT_NO;
+      protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
   unsigned grades = (actual->may_be_absent ? 1u << absence : 0u) |
                     (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
   for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
@@ -8381,9 +8387,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9) fact_truth_t
   }
   return effective_env_winners_test(
       ctx, index, owner, visits, error, test_workspace_winner, &test, true,
-      clause->kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST
-          ? FACT_UNKNOWN
-          : FACT_NO,
+      protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO,
       NULL);
 }
 
@@ -8784,6 +8788,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
           input_workspace
               ? common_launch_input_document(&node->cmd)
               : node->cmd.launch_output_files[c->output_descriptor - 1u];
+      /* An inherited standard descriptor has no represented pathname,
+       * but may still designate a protected file. A closed descriptor,
+       * local pipe, or inline document is distinguishable from inheritance. */
+      if (file == SHELL_DEP_LAUNCH_FILE_NONE &&
+          c->kind == SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST) {
+        if (!(node->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_INHERITED))
+          continue;
+        file = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+      }
       path_disproved = file == SHELL_DEP_LAUNCH_FILE_NONE;
       if (file && !path_disproved)
         path = retained_document_key(graph, file - 1u, subjects->document_keys,

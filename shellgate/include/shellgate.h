@@ -1217,6 +1217,13 @@ typedef enum {
    * Incomplete target or root proofs stay unknown. Same grammar and
    * precedence as FILE_IN_ENV_PATH_LIST; no utility or link semantics. */
   SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST,
+  /* REQUIRE or DENY_IF: a surviving stdin pathname must be outside
+   * the effective protected roots. A proved non-file route passes;
+   * an opaque route is not thereby proved safe. Alternatives are
+   * checked against each complete effective root list separately.
+   * Retained graphs need stdin binding and environment capture.
+   * This checks the selected binding, not earlier opens or byte use. */
+  SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
