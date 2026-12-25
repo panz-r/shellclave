@@ -1237,6 +1237,13 @@ typedef enum {
    * Open capture covers the selected binding, not earlier overridden
    * opens that may already have produced filesystem effects. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_OUTSIDE_ENV_PATH_LIST,
+  /* REQUIRE or DENY_IF: all distinct selected auxiliary slots (3–9)
+   * must expose pairwise distinct lexical pathname capabilities. The
+   * same original open-mode filter applies to both sides, and no
+   * individual descriptor selector may be supplied. An unresolved
+   * capability cannot prove a conflict or separation from another
+   * possibly selected slot. Retained graphs need launch-fd capture. */
+  SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT,
   /* The same exact-path prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value

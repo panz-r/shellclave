@@ -550,7 +550,8 @@ static SHELL_NONNULL(1) bool open_verifier_role(
 
 static bool auxiliary_disjoint_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT ||
-         kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT;
+         kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT ||
+         kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT;
 }
 
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
@@ -1736,6 +1737,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
     return c->owner_policy && !c->path && !c->path_length &&
            (c->output_descriptor == 1 || c->output_descriptor == 2);
+  if (c->kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !c->auxiliary_descriptor && !c->auxiliary_peer_descriptor &&
+           valid_auxiliary_selector(c);
   if (auxiliary_disjoint_kind(c->kind)) {
     uint8_t fd = c->auxiliary_peer_descriptor;
     bool valid_peer =
@@ -3121,6 +3126,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT ||
+        step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT ||
         auxiliary_route_binding_kind(step->rule.first.kind) ||
         auxiliary_route_binding_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
@@ -4362,6 +4368,39 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return lexical_binding_sets_distinct(graph, input, output, keys);
 }
 
+/* Both sides use the same selected mode and lexical document cache.
+ * One opaque slot alone does not supply a pair; a definite duplicate
+ * dominates uncertainty elsewhere in the capability book. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    auxiliary_pairwise_distinct(const shell_dep_graph_t *graph,
+                                const shell_dep_cmd_t *cmd,
+                                const sg_effect_clause_t *clause,
+                                document_key_context_t *keys) {
+  uint16_t files[SHELL_DEP_LAUNCH_FD_COUNT];
+  fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
+  uint8_t count = 0;
+  fact_truth_t proof = FACT_YES;
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    uint16_t file = cmd->launch_files[slot];
+    fact_truth_t grade = select_auxiliary_file(graph, file, clause, slot);
+    if (grade == FACT_NO)
+      continue;
+    uint16_t docs = launch_binding_documents(file, 0);
+    for (uint8_t prior = 0; prior < count; ++prior) {
+      fact_truth_t distinct =
+          lexical_binding_sets_distinct(graph, files[prior], docs, keys);
+      if (distinct == FACT_NO && selected[prior] == FACT_YES &&
+          grade == FACT_YES)
+        return FACT_NO;
+      if (distinct != FACT_YES)
+        proof = FACT_UNKNOWN;
+    }
+    files[count] = docs;
+    selected[count++] = grade;
+  }
+  return proof;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     auxiliary_peer_distinct(const shell_dep_graph_t *graph,
                             const shell_dep_cmd_t *cmd,
@@ -4573,6 +4612,8 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       c->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
     return lexical_launch_files_distinct(g, cmd, c, keys);
+  if (c->kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT)
+    return auxiliary_pairwise_distinct(g, cmd, c, keys);
   if (auxiliary_disjoint_kind(c->kind))
     return auxiliary_peer_distinct(g, cmd, c, keys);
   if (launch_output_file_kind(c->kind)) {
