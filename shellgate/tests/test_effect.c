@@ -214,9 +214,6 @@ static void test_explicit_launch_stdin(void) {
   check_with_limits(gate, "( [[ -n yes ]] | worker --batch 3<private-data )",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
   sg_effect_rule_t invalid = rule;
-  invalid.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
-  invalid = rule;
   invalid.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
@@ -317,6 +314,17 @@ static void test_explicit_launch_stdin(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &missing) ==
         SG_OK);
   CHECK(missing.status == SG_EFFECT_UNKNOWN && missing.rule_id == 701);
+  sg_effect_rule_t proof = rule;
+  proof.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &proof, 1) == SG_OK);
+  check_with_limits(gate, "worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "worker --batch 0<&-", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 701);
+  check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "worker --batch <\"$path\"", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
@@ -567,8 +575,6 @@ static void test_declared_stdin_classes(void) {
   static const uint16_t masks[] = {
       0,
       SHELL_DEP_LAUNCH_STDIN_UNKNOWN,
-      SHELL_DEP_LAUNCH_STDIN_INHERITED,
-      SHELL_DEP_LAUNCH_STDIN_NO_READ,
       0x8000,
       SHELL_DEP_LAUNCH_STDIN_PIPE | SHELL_DEP_LAUNCH_STDIN_UNKNOWN,
   };
@@ -578,9 +584,6 @@ static void test_declared_stdin_classes(void) {
     CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   }
   sg_effect_rule_t invalid = rule;
-  invalid.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
-  invalid = rule;
   invalid.second = invalid.first;
   invalid.join = SG_EFFECT_JOIN_SCOPE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
@@ -662,6 +665,22 @@ static void test_declared_stdin_classes(void) {
                         forbidden ? SG_VERDICT_DENY : 0, forbidden ? 982 : 0);
     }
   }
+  rule.first.allowed_stdin_routes =
+      SHELL_DEP_LAUNCH_STDIN_INHERITED | SHELL_DEP_LAUNCH_STDIN_NO_READ;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker --batch", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker --batch 0<&-", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch <\"$path\"", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <left || exit 1; fi; worker --batch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.allowed_stdin_routes |= SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
@@ -13326,6 +13345,23 @@ static void test_output_route_policy_excludes_inheritance(void) {
                     0);
   rule.first.allowed_output_routes |= SHELL_DEP_LAUNCH_WRITE_UNKNOWN;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first.allowed_output_routes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "audit_fixture 2>>audit", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "audit_fixture 2>audit", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60150);
+  /* A dynamic pathname does not hide the requested truncation mode. */
+  check_with_limits(gate, "audit_fixture 2>\"$path\"", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60150);
+  const char uncaptured[] = "audit_fixture 2>audit";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof uncaptured - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_NO_MATCH);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

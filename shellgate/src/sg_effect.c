@@ -271,6 +271,12 @@ static bool launch_output_file_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
 
+static bool launch_route_class_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+         kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
+}
+
 static bool route_binding_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
@@ -858,7 +864,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_STDIN_ROUTES)
     return c->owner_policy && !c->path && !c->path_length &&
            c->allowed_stdin_routes &&
-           !(c->allowed_stdin_routes & ~SHELL_DEP_LAUNCH_STDIN_EXPLICIT);
+           !(c->allowed_stdin_routes & ~(SHELL_DEP_LAUNCH_STDIN_EXPLICIT |
+                                         SHELL_DEP_LAUNCH_STDIN_INHERITED |
+                                         SHELL_DEP_LAUNCH_STDIN_NO_READ));
   if (c->kind == SG_EFFECT_INHERITED_STDIN ||
       c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
       c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
@@ -1181,6 +1189,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       launch_cwd_file_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (launch_route_class_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
@@ -1395,7 +1406,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
-      launch_cwd_file_kind(rule->first.kind))
+      launch_cwd_file_kind(rule->first.kind) ||
+      launch_route_class_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;

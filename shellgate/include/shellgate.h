@@ -217,11 +217,13 @@ typedef enum {
    * action inspects inherited values. REQUIRE_PIPE_ENV_LITERAL uses a
    * pair of these clauses on connected endpoints. */
   SG_EFFECT_COMMAND_ENV_LITERAL,
-  /* REQUIRE only, with an owner policy. Prove that every modeled fd-0
+  /* Unary REQUIRE or DENY_IF with an owner policy. An accepted fd-0
    * binding at a selected launch is an explicit pathname, document, pipe,
    * or a modeled null source. Inheritance and no read access do not qualify;
    * missing evidence or mixed qualifying and nonqualifying alternatives is
-   * unknown. Known conventional aliases may still name inherited input.
+   * unknown. REQUIRE needs proof; DENY_IF restricts only when all
+   * represented routes are disallowed. Conventional aliases may still name
+   * inherited input.
    * For retained graphs, enable capture_launch_stdin. This does not resolve
    * filesystem aliases, establish terminal identity, or infer utility behavior.
    */
@@ -270,8 +272,9 @@ typedef enum {
    * the key. Keys are not filenames and imply no runtime contract. */
   SG_EFFECT_COMMAND_KEY,
   SG_EFFECT_COMMAND_RETRY_KEY = SG_EFFECT_COMMAND_KEY,
-  /* REQUIRE only, with an owner policy. Each modeled post-setup fd-0
-   * binding must be a class in allowed_stdin_routes. As for STDIN_EXPLICIT,
+  /* Unary REQUIRE or DENY_IF with an owner policy. Check represented
+   * post-setup fd-0 binding classes against allowed_stdin_routes. The
+   * inherited and no-read classes are opt-in. As for STDIN_EXPLICIT,
    * capture_launch_stdin is required on retained graphs. This checks
    * binding classes, not the file identity, pipe producer, successful
    * launch, or what bytes a utility actually reads. */
@@ -697,11 +700,12 @@ typedef enum {
    * graphs, request capture_launch_env. The comparison is lexical; it
    * does not resolve traversal or other utility behavior. */
   SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
-  /* Unary REQUIRE. For fd 1 or 2, every observed post-setup route must
-   * belong to allowed_output_routes, a nonzero subset of
+  /* Unary REQUIRE or DENY_IF. Grade the post-setup routes for fd 1 or
+   * 2 against allowed_output_routes, a nonzero subset of
    * SHELL_DEP_LAUNCH_WRITE_EXPLICIT | SHELL_DEP_LAUNCH_WRITE_INHERITED.
    * Inheritance is opt-in and does not establish a terminal, file, or other
-   * identity at the inherited boundary.
+   * identity at the inherited boundary. REQUIRE needs proof; DENY_IF
+   * restricts only when all represented routes are disallowed.
    * Request capture_launch_output_files on retained graphs. A pipe
    * classification is not proof of a consumer, or of any bytes sent. */
   SG_EFFECT_COMMAND_OUTPUT_ROUTES,
@@ -821,7 +825,7 @@ typedef struct {
     uint32_t maximum_file_size_kib;      /* Inclusive KiB for FSIZE. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
-    /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
+    /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
     /* fd 1 or 2 for output and stdin/output descriptor predicates. */
     uint16_t output_descriptor;
