@@ -151,7 +151,10 @@ typedef enum {
   SG_EFFECT_PIPE,
   /* Roles declared by policy, not observed network or filesystem effects.
    * Each requires an operand model. The same utility can have multiple
-   * supported forms; the library does not assign roles to any utility. */
+   * supported forms; the library does not assign roles to any utility.
+   * Optional path selects an exact lexical target, a protected tree or its
+   * outside via file_path_match. Parent components do not establish which
+   * side of a tree boundary the requested operand may name. */
   SG_EFFECT_REQUEST_BODY_FILE,
   SG_EFFECT_PERMISSION_TARGET,
   /* COMMAND is a represented simple invocation. ASYNC_COMMAND tests the

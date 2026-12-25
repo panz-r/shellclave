@@ -131,9 +131,13 @@ static bool file_requirement_kind(sg_effect_kind_t kind) {
          file_tree_requirement_kind(kind);
 }
 
-static bool file_operand_kind(sg_effect_kind_t kind) {
+static bool authored_path_effect_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_REQUEST_BODY_FILE ||
-         kind == SG_EFFECT_PERMISSION_TARGET ||
+         kind == SG_EFFECT_PERMISSION_TARGET;
+}
+
+static bool file_operand_kind(sg_effect_kind_t kind) {
+  return authored_path_effect_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_OPERAND || file_requirement_kind(kind);
 }
 
@@ -467,6 +471,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
       clause->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
   return (graph_file_kind(clause->kind) ||
+          authored_path_effect_kind(clause->kind) ||
           clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
              ? (sg_effect_path_match_t)clause->file_path_match
              : SG_EFFECT_PATH_EXACT;
