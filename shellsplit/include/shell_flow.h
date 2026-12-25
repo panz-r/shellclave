@@ -794,6 +794,15 @@ uint8_t shell_flow_pipeline_file_metadata_group_body_results(
     const shell_flow_pipeline_status_index_t *index, uint8_t owner,
     uint8_t wanted) SHELL_NONNULL(1, 2);
 
+/* Qualify an original per-observation certificate (or an owner-wide
+ * group certificate) in a passive tail. Returns raw body outcome bits;
+ * use shell_flow_pipeline_passive_tail_cuts to preserve setup-failure
+ * and whole-pipeline negation distinctions. observation belongs to dep. */
+uint8_t shell_flow_pipeline_file_observation_body_results(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_dep_edge_t *observation, uint8_t wanted) SHELL_NONNULL(1, 2, 3);
+
 /* Sparse original observations of indexed metadata groups. The two
  * kinds share storage without copying edge payloads. Unary edges start
  * at zero; comparisons start at the last slot and proceed backwards. */

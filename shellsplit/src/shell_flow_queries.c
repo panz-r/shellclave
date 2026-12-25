@@ -474,6 +474,20 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
              : SHELL_STATUS_FAILURE;
 }
 
+static uint8_t flow_metadata_lane_truth(uint32_t lanes, uint8_t body) {
+  /* A shared status edge can certify a primary only when both possible
+   * body outcomes imply the same truth for that occurrence. */
+  unsigned success =
+      (lanes / SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS) & 3u;
+  unsigned failure =
+      (lanes / SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_FAILURE) & 3u;
+  if (body == SHELL_STATUS_SUCCESS)
+    return (uint8_t)success;
+  if (body == SHELL_STATUS_FAILURE)
+    return (uint8_t)failure;
+  return body == SHELL_STATUS_EITHER ? (uint8_t)(success & failure) : 0;
+}
+
 uint8_t shell_flow_file_observation_edge_status(
     const shell_dep_cmd_t *cmd, const shell_dep_edge_t *observation,
     const shell_flow_graph_t *flow, uint16_t at, uint8_t edge) {
@@ -483,15 +497,7 @@ uint8_t shell_flow_file_observation_edge_status(
   uint8_t body = shell_flow_predicate_edge_status(&flow->points[at], edge);
   if (cmd->pipeline_negated)
     body = shell_status_invert(body);
-  /* A shared status edge can certify a primary only when both possible
-   * body outcomes imply the same truth for that occurrence. */
-  unsigned success = (lanes >> 26u) & 3u;
-  unsigned failure = (lanes >> 28u) & 3u;
-  if (body == SHELL_STATUS_SUCCESS)
-    return (uint8_t)success;
-  if (body == SHELL_STATUS_FAILURE)
-    return (uint8_t)failure;
-  return body == SHELL_STATUS_EITHER ? (uint8_t)(success & failure) : 0;
+  return flow_metadata_lane_truth(lanes, body);
 }
 
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
@@ -905,19 +911,43 @@ void shell_flow_pipeline_file_metadata_index_build(
   }
 }
 
+static SHELL_NONNULL(1, 2) bool pipeline_has_passive_metadata_tail(
+    const shell_dep_cmd_t *cmd, const shell_flow_pipeline_status_index_t *index,
+    uint8_t owner) {
+  uint8_t head = index->head[owner];
+  return head != SHELL_FLOW_NO_OWNER && index->normal_return[head] &&
+         cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+         shell_dep_pipeline_tail(cmd->status_pipeline);
+}
+
 uint8_t shell_flow_pipeline_file_metadata_group_body_results(
     const shell_dep_graph_t *dep,
     const shell_flow_pipeline_status_index_t *index, uint8_t owner,
     uint8_t wanted) {
-  uint8_t head = index->head[owner];
-  if (head == SHELL_FLOW_NO_OWNER || !index->normal_return[head])
-    return 0;
   const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-      !shell_dep_pipeline_tail(cmd->status_pipeline) ||
+  if (!pipeline_has_passive_metadata_tail(cmd, index, owner) ||
       !(flow_file_metadata_group_truth(cmd) & wanted))
     return 0;
   return flow_file_metadata_group_lane(cmd);
+}
+
+uint8_t shell_flow_pipeline_file_observation_body_results(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_dep_edge_t *observation, uint8_t wanted) {
+  uint8_t owner = (uint8_t)observation->from;
+  uint32_t lanes = observation->flags & SHELL_DEP_EDGE_FLAG_METADATA_LANES;
+  if (!lanes)
+    return shell_flow_pipeline_file_metadata_group_body_results(dep, index,
+                                                                owner, wanted);
+  if (!pipeline_has_passive_metadata_tail(&dep->nodes[owner].cmd, index, owner))
+    return 0;
+  return (flow_metadata_lane_truth(lanes, SHELL_STATUS_SUCCESS) & wanted
+              ? SHELL_STATUS_SUCCESS
+              : 0u) |
+         (flow_metadata_lane_truth(lanes, SHELL_STATUS_FAILURE) & wanted
+              ? SHELL_STATUS_FAILURE
+              : 0u);
 }
 
 void shell_flow_metadata_group_index_build(
@@ -930,10 +960,13 @@ void shell_flow_metadata_group_index_build(
   shell_flow_owner_set_t owners = {0};
   bool any = false;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const shell_dep_node_t *node = &dep->nodes[owner];
     if ((direct->point[owner] != SHELL_FLOW_NO_POINT &&
          direct->edge[owner] == UINT16_MAX) ||
-        shell_flow_pipeline_file_metadata_group_body_results(
-            dep, pipeline, owner, SHELL_STATUS_EITHER)) {
+        (node->type == SHELL_NODE_CMD &&
+         pipeline_has_passive_metadata_tail(&node->cmd, pipeline, owner) &&
+         (flow_file_metadata_group_truth(&node->cmd) ||
+          node->cmd.conditional_status_covered))) {
       shell_flow_owner_insert(&owners, owner);
       any = true;
     }
