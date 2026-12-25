@@ -31741,6 +31741,78 @@ static void test_declared_guarded_glob_targets(void) {
   st_policy_free(shape);
 }
 
+static void test_glob_fields_bound_to_declared_data_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("catalog_fixture *");
+  add_command_pattern(shape, "catalog_fixture * *");
+  add_command_pattern(shape, "catalog_fixture * * *");
+  add_command_pattern(shape, "catalog_fixture * * * *");
+  add_command_pattern(shape, "catalog_fixture * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("catalog_fixture"),
+      .data_window_marker = OPERAND_TEXT("--"),
+      .source_spelling = OPERAND_TEXT("./*.fixture"),
+      .literal_fallback = OPERAND_TEXT("./*.fixture"),
+      .window_value_options = OPERAND_TEXT("2:-L,"),
+      .window_short_option_clusters = true,
+      .setting_stop_at_operand = true,
+      .window_positional_data = true,
+      .from_end = true,
+      .argument = 0,
+  };
+  sg_effect_rule_t rule = {
+      .id = 4887,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_WORD_FIELDS,
+                .minimum_fields = 1u,
+                .maximum_fields = 2u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(160);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  glob_fields_fixture_t fields = {.fields = "11:./a.fixture,11:./b.fixture,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  const char closed[] = "catalog_fixture -xL -- -- ./*.fixture";
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -xL -- ./*.fixture", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  /* The first contributed field would be consumed as the label value,
+   * even though the next one starts the implicit positional tail. */
+  check_source_fields(gate, "catalog_fixture -xL ./*.fixture", buffer, size,
+                      SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.fields = NULL;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.minimum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  model.from_end = false;
+  model.argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture ./*.fixture --", buffer, size,
+                      SG_EFFECT_MATCH, rule.id);
+  model.from_end = true;
+  model.argument = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.unresolved = true;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_static_effect_argument_shape(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -34342,6 +34414,7 @@ int main(void) {
   test_declared_deadline_operand();
   test_declared_source_fields();
   test_declared_source_tail_fields();
+  test_glob_fields_bound_to_declared_data_tail();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();

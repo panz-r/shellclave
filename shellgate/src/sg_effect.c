@@ -1511,9 +1511,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
+  bool marked_word_fields = c->kind == SG_EFFECT_COMMAND_WORD_FIELDS &&
+                            model->data_window_marker.length;
   if (model->window_positional_data &&
       (!model->setting_stop_at_operand ||
-       (!marked_data_kind(c->kind) &&
+       (!marked_data_kind(c->kind) && !marked_word_fields &&
         (!(c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
            scoped_path_tail_kind(c->kind)) ||
          !model->path_window_marker.length))))
@@ -1557,11 +1559,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       return false;
   }
   if (model->helper_window_marker.length) {
-    if (scalar_window) {
+    if (scalar_window || marked_word_fields) {
       sg_effect_operand_model_t layout = *model;
       layout.operand_prefix = (sg_effect_operand_bytes_t){0};
       layout.no_file = (sg_effect_operand_bytes_t){0};
       layout.unresolved_prefix = (sg_effect_operand_bytes_t){0};
+      if (marked_word_fields)
+        layout.from_end = false;
       if (!valid_tail_marker_option(&layout, model->data_window_marker))
         return false;
     } else if (!helper_argument_kind(c->kind) &&
@@ -1610,7 +1614,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        (model->setting_stop_at_operand && !named_setting_window &&
         !direct_marker_window && !helper_last_setting_kind(c->kind)))) {
     sg_effect_operand_bytes_t marker;
-    if (scalar_window)
+    if (scalar_window || marked_word_fields)
       marker = model->data_window_marker;
     else if (lexical_tail_window_kind(c->kind))
       marker = model->path_window_marker;
@@ -1654,7 +1658,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       return false;
   }
   if (model->window_value_options.length &&
-      !(named_setting_window || direct_marker_window ||
+      !(named_setting_window || direct_marker_window || marked_word_fields ||
         marked_data_kind(c->kind) ||
         (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
          c->argument_marker_length) ||
@@ -7952,6 +7956,59 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                             first, marker, field_index);
 }
 
+/* Join a source-word field span to the data boundary in the same exact
+ * expansion. The validated frame bounds all counts. A zero-width span
+ * has an insertion point, and a final explicit marker still locates an
+ * empty window at that point. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    windowed_source_fields(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *clause,
+                           operand_storage_t *storage, sg_error_t *error,
+                           command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope != EFFECT_ARGV_EXACT)
+    return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
+  fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
+                                           cursor.used, subjects, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  fact_truth_t proof = FACT_UNKNOWN;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  size_t token = shape == FACT_YES ? source_field_word(cmd, model) : 0;
+  if (token) {
+    sg_effect_operand_model_t layout = *model;
+    layout.argument = 1u;
+    layout.from_end = false;
+    layout.setting_option = (sg_effect_operand_bytes_t){0};
+    shell_netstring_view_t field;
+    size_t index = 0;
+    proof = option_window_tail(&layout, argv, &cursor, &field,
+                               model->data_window_marker, &index);
+    if (proof == FACT_YES || (proof == FACT_NO && index == cursor.fields)) {
+      size_t first = 1;
+      for (size_t t = 1; t < token; ++t)
+        first +=
+            shell_command_certified_field_count(shell_command_argument_value(
+                node, subjects->arguments, (uint32_t)t));
+      proof = first < index
+                  ? FACT_NO
+                  : source_word_field_count(
+                        cmd, clause, token, storage,
+                        shell_command_argument_value(node, subjects->arguments,
+                                                     (uint32_t)token));
+    }
+  }
+  return operand_requirement_violation(node, clause,
+                                       shape == FACT_YES  ? SHAPE_MATCHED
+                                       : shape == FACT_NO ? SHAPE_EXCLUDED
+                                                          : SHAPE_UNPROVED,
+                                       proof, error, subjects);
+}
+
 /* A helper setting's stop rule belongs to the inner argv only. A
  * wrapper can still use a positional metadata field before its marker. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
@@ -8624,7 +8681,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
     case SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS:
-      value = source_fields_requirement(node, clause, storage, error, subjects);
+      value =
+          clause->operand_model->data_window_marker.length
+              ? windowed_source_fields(node, clause, storage, error, subjects)
+              : source_fields_requirement(node, clause, storage, error,
+                                          subjects);
       break;
     case SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL:
     case SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER:

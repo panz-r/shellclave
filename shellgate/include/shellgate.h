@@ -244,7 +244,12 @@ typedef enum {
    * that SOURCE word, not a flattened argv index. The shape and owner
    * policies still see the final argv, including when that word disappears.
    * DENY_IF matches only a proved out-of-range count. An ambiguous literal
-   * fallback is not proof of a missed glob. No filesystem query is performed.
+   * fallback is not proof of a missed glob. Optional data_window_marker
+   * adds a placement obligation: all contributions from the selected word
+   * must start in the admitted data window. Scan from argv[1] with the
+   * independent value-option declarations, not from the source word index.
+   * If the word erases, its insertion point must still be in the data window.
+   * No filesystem query is performed.
    */
   SG_EFFECT_COMMAND_WORD_FIELDS,
   /* Unary REQUIRE or DENY_IF. REQUIRE needs all required umask bits
