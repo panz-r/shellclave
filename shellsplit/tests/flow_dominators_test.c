@@ -7688,6 +7688,7 @@ static void wrapped_builtin_outputs(void) {
        SHELL_DEP_LAUNCH_OUTPUT_SHARED},
       {"( command -- echo row ) >data 2>diag",
        SHELL_DEP_LAUNCH_OUTPUT_SEPARATE},
+      {"( builtin jobs -lp ) >data 2>&1", SHELL_DEP_LAUNCH_OUTPUT_SHARED},
       {"( command printf -v target '%s' row ) >data 2>&1", 0},
   };
   static shell_dep_graph_t graph;
@@ -8508,7 +8509,17 @@ static void read_only_umask_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
 }
 
-static void read_only_history_routes(void) {
+static void read_only_job_and_history_routes(void) {
+  literal_builtin_route("jobs", "( builtin jobs -lp >report )",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
+  literal_builtin_route("jobs", "( command -- jobs -rs )",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("jobs", "( jobs -- )", SHELL_DEP_RETURN_SUCCESS, 1, 0,
+                        true, false);
+  literal_builtin_route("jobs", "! jobs -p && fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
+  literal_builtin_route("jobs", "[[ x == x ]] | jobs -rl",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("history", "( history )", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
   literal_builtin_route("history", "( command -- history -- 3 >report )",
@@ -9352,6 +9363,8 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -Sn32 && { jobs -lp >report; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
   expect_scoped_limit("ulimit -St7 && { history -- 3 || worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
 
@@ -12226,7 +12239,7 @@ int main(void) {
   printed_option_routes();
   quiet_option_routes();
   read_only_umask_routes();
-  read_only_history_routes();
+  read_only_job_and_history_routes();
   read_only_directory_terminator_routes();
   read_only_limit_routes();
   umask_queries_preserve_child_state();

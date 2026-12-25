@@ -13933,6 +13933,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     if (dep_hash_report(tokens, command))
       return SHELL_DEP_RETURN_EITHER;
   }
+  if (dep_token_static_equals(target, "jobs") &&
+      dep_builtin_flags_without_operands(tokens, command, "lpnrs", 0))
+    return SHELL_DEP_RETURN_SUCCESS;
   if (dep_token_static_equals(target, "history") &&
       dep_history_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -20562,15 +20565,21 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
  * Never reparse the operands or extend this view to external semantics. */
 static SHELL_NONNULL(1) bool dep_builtin_output_command(
     const shell_dep_cmd_t *cmd) {
-  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER)
+  uint8_t result = cmd->status_builtin_return;
+  if (result != SHELL_DEP_RETURN_EITHER && result != SHELL_DEP_RETURN_SUCCESS)
     return false;
   uint32_t target = cmd->effective_command_token;
   dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
+  /* Operand-free jobs reporting can emit even with a fixed return. Other
+   * successful certificates include quiet predicates and transfers. */
+  if (result == SHELL_DEP_RETURN_SUCCESS)
+    return dep_token_static_equals(&word, "jobs");
   if (dep_is_export_declaration(&word))
     return true;
   static const char *const emitters[] = {
-      "echo", "printf", "pwd",  "times", "umask",  "ulimit",   "set",    "type",
-      "help", "caller", "dirs", "hash",  "export", "readonly", "history"};
+      "echo",   "printf",   "pwd",  "times",  "umask", "ulimit",
+      "set",    "type",     "help", "caller", "dirs",  "hash",
+      "export", "readonly", "jobs", "history"};
   for (size_t j = 0; j < sizeof emitters / sizeof emitters[0]; ++j)
     if (dep_token_static_equals(&word, emitters[j]))
       return true;
@@ -38358,13 +38367,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shift"))
         outcomes = dep_shift_decimal_status(tokens, effective_command);
-      /* Without job operands, the listing builtin returns success. -x
-       * enters a different execution path and is not a listing flag. */
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "jobs") &&
-          dep_builtin_flags_without_operands(tokens, effective_command, "lpnrs",
-                                             0))
-        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shift") &&
           dep_caller_bad_frame(tokens, effective_command))
@@ -47298,6 +47300,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "help") ||
       dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||
+      dep_token_static_equals(&target, "jobs") ||
       dep_token_static_equals(&target, "history") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
