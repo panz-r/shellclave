@@ -915,6 +915,11 @@ typedef enum {
    * JOIN_OWNER scopes the check to a distinct named path operand on the
    * same invocation. No utility grammar or actual permissions are inferred. */
   SG_EFFECT_COMMAND_OCTAL_MODE_MASK,
+  /* A complete declared argv target suffix for the OCTAL_MODE_MASK
+   * requirement. Every member is interpreted as a requested pathname;
+   * any in-scope member selects the request. This does not inspect modes
+   * on disk, nor follow links or imply a recursive effect. */
+  SG_EFFECT_PERMISSION_TARGET_TAIL,
 } sg_effect_kind_t;
 
 typedef struct {

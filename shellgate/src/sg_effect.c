@@ -232,6 +232,7 @@ static bool numeric_argv_bounds(sg_effect_kind_t kind) {
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
          kind == SG_EFFECT_COMMAND_KEY || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          argv_property_kind(kind);
 }
@@ -494,6 +495,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
       clause->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
   return (graph_file_kind(clause->kind) ||
+          clause->kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
           authored_path_effect_kind(clause->kind) ||
           clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
              ? (sg_effect_path_match_t)clause->file_path_match
@@ -1016,6 +1018,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                             c->kind ==
                                                 SG_EFFECT_COMMAND_FILE_IN_TREE)
                     : !c->path_length);
+  if (c->kind == SG_EFFECT_PERMISSION_TARGET_TAIL)
+    return c->owner_policy && c->path && plain_file_model(model) &&
+           c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+           valid_path_components(c->path, c->path_length,
+                                 c->file_path_match != SG_EFFECT_PATH_EXACT);
   return valid_file_scope(c);
 }
 
@@ -1643,13 +1650,27 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return !r->second.owner_policy &&
            (stderr_nonpipe_kind(r->second.kind) || r->second.peer_policy) &&
            valid_clause(&r->second);
-  if (r->first.kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
-    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
-           (unary_effect_rule(r) ||
-            (r->join == SG_EFFECT_JOIN_OWNER &&
-             r->second.kind == SG_EFFECT_PERMISSION_TARGET &&
-             r->second.owner_policy == r->first.owner_policy &&
-             valid_clause(&r->second)));
+  if (r->first.kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
+      (r->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL &&
+       r->first.kind != SG_EFFECT_COMMAND_OCTAL_MODE_MASK))
+    return false;
+  if (r->first.kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK) {
+    if (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF)
+      return false;
+    if (unary_effect_rule(r))
+      return true;
+    if (r->join != SG_EFFECT_JOIN_OWNER ||
+        r->second.owner_policy != r->first.owner_policy ||
+        !valid_clause(&r->second))
+      return false;
+    if (r->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL) {
+      const sg_effect_operand_model_t *mode = r->first.operand_model;
+      const sg_effect_operand_model_t *tail = r->second.operand_model;
+      return !mode->from_end && mode->argument < tail->argument &&
+             equal_operand_bytes(mode->command, tail->command);
+    }
+    return r->second.kind == SG_EFFECT_PERMISSION_TARGET;
+  }
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) ||
@@ -5877,6 +5898,43 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    select_file_tail(const shell_dep_node_t *node,
+                     const sg_effect_clause_t *selector,
+                     operand_storage_t *storage,
+                     command_subject_index_t *subjects,
+                     unsigned char argv[EFFECT_ARGV_CAPACITY],
+                     path_tail_t *tail, sg_error_t *error);
+
+/* Project exact argv once for the declared suffix and stop at the first
+ * definite target. An earlier unproved member does not erase that proof. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
+    permission_target_tail_scope(const shell_dep_graph_t *graph,
+                                 const sg_effect_clause_t *selector,
+                                 uint32_t owner, operand_storage_t *storage,
+                                 sg_error_t *error,
+                                 command_subject_index_t *subjects) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  fact_truth_t selected =
+      select_file_tail(node, selector, storage, subjects, argv, &tail, error);
+  if (selected != FACT_YES || *error != SG_OK)
+    return selected;
+  fact_truth_t scope = FACT_NO;
+  shell_dep_doc_t doc;
+  fact_truth_t field;
+  while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+    fact_truth_t match =
+        field == FACT_YES ? path_test(graph, &doc, selector) : FACT_UNKNOWN;
+    if (match == FACT_YES)
+      return FACT_YES;
+    if (match > scope)
+      scope = match;
+  }
+  return scope;
+}
+
 /* A scope is only the selected requested path operand. A proven
  * out-of-scope target cannot trigger the rule. Sharing an argv slot
  * does not prove a separate permission request and target. */
@@ -5885,19 +5943,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
                                 const sg_effect_rule_t *rule, uint32_t owner,
                                 operand_storage_t *storage, sg_error_t *error,
                                 command_subject_index_t *subjects) {
+  bool multiple = rule->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL;
   effect_fact_t target;
-  if (!project_clause(graph, owner, &rule->second, &target, storage, error,
-                      subjects) ||
-      *error != SG_OK)
-    return FACT_NO;
-  fact_truth_t scope =
-      clause_test(graph, &rule->second, &target, NULL, error, subjects);
+  fact_truth_t scope;
+  if (multiple)
+    scope = permission_target_tail_scope(graph, &rule->second, owner, storage,
+                                         error, subjects);
+  else {
+    if (!project_clause(graph, owner, &rule->second, &target, storage, error,
+                        subjects) ||
+        *error != SG_OK)
+      return FACT_NO;
+    scope = clause_test(graph, &rule->second, &target, NULL, error, subjects);
+  }
   if (scope == FACT_NO || *error != SG_OK)
     return FACT_NO;
   uint32_t slot = UINT32_MAX;
   fact_truth_t mode = modeled_value_requirement(
       &graph->nodes[owner], &rule->first, storage, error, subjects, &slot);
-  if (slot == target.operand_slot)
+  if (!multiple && slot == target.operand_slot)
     return FACT_UNKNOWN;
   return scope < mode ? scope : mode;
 }
@@ -5941,7 +6005,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     uint32_t edge = UINT32_MAX;
     fact_truth_t violation =
         clause->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK &&
-                step->rule.second.kind == SG_EFFECT_PERMISSION_TARGET
+                (step->rule.second.kind == SG_EFFECT_PERMISSION_TARGET ||
+                 step->rule.second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL)
             ? scoped_octal_mode_violation(graph, &step->rule, owner, &storage,
                                           &error, subjects)
         : clause->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
@@ -6450,14 +6515,6 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
              ? verdict
              : FACT_UNKNOWN;
 }
-
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
-    select_file_tail(const shell_dep_node_t *node,
-                     const sg_effect_clause_t *selector,
-                     operand_storage_t *storage,
-                     command_subject_index_t *subjects,
-                     unsigned char argv[EFFECT_ARGV_CAPACITY],
-                     path_tail_t *tail, sg_error_t *error);
 
 /* Keep alternative roots separate: two roots can reject different fields
  * of the same suffix. Decode each requested path once, then apply every
