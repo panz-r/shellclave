@@ -11726,6 +11726,62 @@ static void pipeline_passive_body_masking(void) {
   }
 }
 
+static void pipeline_status_index(void) {
+  const struct {
+    const char *source;
+    uint8_t masks[3], runs;
+  } cases[] = {
+      {"(( 0 )) | [[ -e probe ]] | [[ a == a ]]; "
+       "! [[ a == a ]] | [[ b != b ]]; [[ a == a ]]",
+       {SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS},
+       2},
+      {"! [[ a == a ]] | [[ -e probe ]] <input; "
+       "[[ a == a ]] | [[ b != b ]] || [[ a == a ]]",
+       {SHELL_STATUS_EITHER, SHELL_STATUS_FAILURE},
+       2},
+      {"false && (( 0 )) | (( 1 )); "
+       "if (( 0 )) | [[ a == a ]]; then [[ a == a ]]; fi",
+       {0, SHELL_STATUS_SUCCESS},
+       2},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    if (!shell_flow_graph_build(&dep, &graph)) {
+      fprintf(stderr, "missing pipeline status index graph: %s\n", source);
+      CHECK(false);
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_pipeline_status_index_t status;
+    memset(&status, 0xff, sizeof status);
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &status);
+    unsigned runs = 0;
+    uint8_t head = SHELL_FLOW_NO_OWNER;
+    for (uint8_t n = 0; n < dep.node_count; ++n) {
+      const shell_dep_node_t *node = &dep.nodes[n];
+      uint8_t mark =
+          node->type == SHELL_NODE_CMD ? node->cmd.status_pipeline : 0;
+      if (mark == SHELL_DEP_PIPE_STATUS_HEAD) {
+        head = n;
+        CHECK(runs < cases[j].runs);
+        CHECK(status.normal_return[head] == cases[j].masks[runs++]);
+      } else {
+        CHECK(!status.normal_return[n]);
+      }
+      if (mark >= SHELL_DEP_PIPE_STATUS_HEAD) {
+        CHECK(head != SHELL_FLOW_NO_OWNER && status.head[n] == head);
+      } else {
+        CHECK(status.head[n] == SHELL_FLOW_NO_OWNER);
+      }
+    }
+    CHECK(runs == cases[j].runs);
+  }
+}
+
 static void pipeline_masking_grade_raw(void) {
   expect_pipeline_grade("false | [[ -e receipt && -f artifact ]]",
                         SHELL_FLOW_PIPELINE_RAW_FAILURE, "false", NULL);
@@ -12428,6 +12484,7 @@ int main(void) {
   pipeline_masking_grade_raw();
   pipeline_passive_setup_masking();
   pipeline_passive_body_masking();
+  pipeline_status_index();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();
   pipeline_setup_masked_upstream();

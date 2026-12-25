@@ -585,6 +585,27 @@ void shell_flow_pipeline_passive_body_masking_build(
     const shell_flow_point_set_t *reached, shell_flow_pipeline_masking_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Demand-built membership and normal-completion status of certified
+ * synchronous pipelines. head maps each represented member to its source
+ * head; other owners have NO_OWNER. normal_return stores the union of
+ * reached SHELL_STATUS_* outcomes at the head only. An indexed run with a
+ * zero mask has no reachable completion in the supplied closure; absence
+ * of an indexed run is not proof of unreachability. Both arrays are in
+ * the owning dependency graph's index space, not CFG point order.
+ */
+typedef struct {
+  uint8_t head[SHELL_DEP_MAX_NODES];
+  uint8_t normal_return[SHELL_DEP_MAX_NODES];
+} shell_flow_pipeline_status_index_t;
+
+/* dep and graph are the unchanged result pair from successful flow
+ * construction, reached is the entry closure, and out is separate writable
+ * storage. O(points + owners), no heap allocation or new reachability walk. */
+void shell_flow_pipeline_status_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    shell_flow_pipeline_status_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
  * Only owners in the supplied command-phase index have initialized facts. */

@@ -441,27 +441,66 @@ static SHELL_NONNULL(1, 4) void flow_pipeline_passive_body_masking(
   }
 }
 
-void shell_flow_pipeline_passive_body_masking_build(
-    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
-    const shell_flow_point_set_t *reached, shell_flow_pipeline_masking_t *out) {
-  memset(out, 0, sizeof *out);
-  for (uint16_t at = 0; at < graph->point_count; ++at) {
+/* Keep the census of reached completion ports in one place. A zero
+ * status means the certified run has no completion in this closure. */
+static SHELL_NONNULL(1, 2, 3, 4) uint8_t
+    flow_pipeline_next_completion(const shell_flow_graph_t *graph,
+                                  const shell_flow_point_set_t *reached,
+                                  uint16_t *cursor, uint8_t *status) {
+  while (*cursor < graph->point_count) {
+    uint16_t at = (*cursor)++;
     const shell_flow_point_t *point = &graph->points[at];
     if (point->kind != SHELL_FLOW_PIPELINE_STATUS)
       continue;
     uint8_t aggregate =
         shell_flow_point_contains(reached, at) ? point->returning_status : 0;
-    /* Split observations for the same head are consecutive in layout.
-     * Merge only reached normal completion masks and enumerate once. */
-    if (at + 1u < graph->point_count &&
-        graph->points[at + 1u].kind == SHELL_FLOW_PIPELINE_STATUS &&
-        graph->points[at + 1u].owner == point->owner) {
-      ++at;
+    /* Split ports for the same head are consecutive in the point layout. */
+    if (*cursor < graph->point_count &&
+        graph->points[*cursor].kind == SHELL_FLOW_PIPELINE_STATUS &&
+        graph->points[*cursor].owner == point->owner) {
+      at = (*cursor)++;
       if (shell_flow_point_contains(reached, at))
         aggregate |= graph->points[at].returning_status;
     }
+    *status = aggregate;
+    return point->owner;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
+void shell_flow_pipeline_passive_body_masking_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached, shell_flow_pipeline_masking_t *out) {
+  memset(out, 0, sizeof *out);
+  uint8_t aggregate;
+  uint16_t cursor = 0;
+  for (uint8_t head;
+       (head = flow_pipeline_next_completion(
+            graph, reached, &cursor, &aggregate)) != SHELL_FLOW_NO_OWNER;)
     if (aggregate)
-      flow_pipeline_passive_body_masking(dep, point->owner, aggregate, out);
+      flow_pipeline_passive_body_masking(dep, head, aggregate, out);
+}
+
+void shell_flow_pipeline_status_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    shell_flow_pipeline_status_index_t *out) {
+  memset(out->head, SHELL_FLOW_NO_OWNER, sizeof out->head);
+  memset(out->normal_return, 0, sizeof out->normal_return);
+  uint8_t status;
+  uint16_t cursor = 0;
+  for (uint8_t head; (head = flow_pipeline_next_completion(graph, reached,
+                                                           &cursor, &status)) !=
+                     SHELL_FLOW_NO_OWNER;) {
+    out->normal_return[head] = status;
+    for (uint8_t owner = head;; ++owner) {
+      const shell_dep_node_t *node = &dep->nodes[owner];
+      if (node->type != SHELL_NODE_CMD)
+        continue;
+      out->head[owner] = head;
+      if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
+        break;
+    }
   }
 }
 
