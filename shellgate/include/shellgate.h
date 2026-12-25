@@ -1231,6 +1231,12 @@ typedef enum {
    * Missing, opaque, or malformed root values cannot prove separation.
    * No link traversal, on-disk properties, or utility model is inferred. */
   SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST,
+  /* REQUIRE or DENY_IF: a surviving stdout/stderr pathname must be
+   * outside the effective protected roots. Closed/local pipe routes
+   * pass, but inherited or opaque bindings do not prove safety.
+   * Open capture covers the selected binding, not earlier overridden
+   * opens that may already have produced filesystem effects. */
+  SG_EFFECT_COMMAND_OUTPUT_FILE_OUTSIDE_ENV_PATH_LIST,
   /* The same exact-path prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value

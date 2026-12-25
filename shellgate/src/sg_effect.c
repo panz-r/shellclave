@@ -104,7 +104,8 @@ static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
 
 static bool protected_workspace_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST ||
-         kind == SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST;
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_OUTSIDE_ENV_PATH_LIST;
 }
 
 static bool env_workspace_input_kind(sg_effect_kind_t kind) {
@@ -123,6 +124,7 @@ static bool env_workspace_output_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_OUTSIDE_ENV_PATH_LIST ||
          env_workspace_output_mode_kind(kind);
 }
 
@@ -8982,8 +8984,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
        * but may still designate a protected file. A closed descriptor,
        * local pipe, or inline document is distinguishable from inheritance. */
       if (file == SHELL_DEP_LAUNCH_FILE_NONE &&
-          c->kind == SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST) {
-        if (!(node->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_INHERITED))
+          protected_workspace_path_kind(c->kind)) {
+        bool inherits =
+            input_workspace
+                ? (node->cmd.launch_stdin_routes &
+                   SHELL_DEP_LAUNCH_STDIN_INHERITED) != 0
+                : (node->cmd.launch_output_modes[c->output_descriptor - 1u] &
+                   SHELL_DEP_LAUNCH_WRITE_INHERITED) != 0;
+        if (!inherits)
           continue;
         file = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
       }
