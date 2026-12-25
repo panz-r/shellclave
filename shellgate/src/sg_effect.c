@@ -575,8 +575,9 @@ static bool launch_disjoint_kind(sg_effect_kind_t kind) {
 
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
-         launch_disjoint_kind(kind) || launch_output_file_kind(kind) ||
-         soft_limit_kind(kind) || executable_path_kind(kind) || cwd_kind(kind);
+         auxiliary_route_binding_kind(kind) || launch_disjoint_kind(kind) ||
+         launch_output_file_kind(kind) || soft_limit_kind(kind) ||
+         executable_path_kind(kind) || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -1670,7 +1671,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->path && !c->path_length && !c->required_umask;
   if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind) &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
-      c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE)
+      c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
+      !auxiliary_route_binding_kind(c->kind))
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
@@ -1823,7 +1825,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (auxiliary_route_binding_kind(c->kind))
     return c->owner_policy && c->auxiliary_descriptor &&
            valid_auxiliary_selector(c) && c->path &&
-           valid_path_components(c->path, c->path_length, true);
+           (c->scope_path_at_command_cwd
+                ? valid_relative_setup_path(c->path, c->path_length)
+                : valid_path_components(c->path, c->path_length, true));
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
@@ -4618,6 +4622,28 @@ static SHELL_NONNULL(1, 2,
   return true;
 }
 
+static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
+    sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *selector,
+    char root[SG_EFFECT_MAX_PATH + 1u], sg_effect_clause_t *absolute);
+
+/* Original document normalization and invocation-relative scope have
+ * different anchors. Neither operation performs filesystem resolution. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    auxiliary_binding_scope(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *selector,
+                            document_key_view_t view) {
+  sg_effect_clause_t lexical;
+  char root[SG_EFFECT_MAX_PATH + 1u];
+  if (selector->scope_path_at_command_cwd) {
+    if (!relative_open_selector(command_cwd_bytes(graph, cmd), selector, root,
+                                &lexical))
+      return FACT_UNKNOWN;
+    selector = &lexical;
+  }
+  return test_file_identity(view.path, view.length, view.parent, selector);
+}
+
 /* A selected auxiliary role exposes one document, not a byte use or
  * an inherited descriptor outside the graph's tracking contract. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
@@ -4633,8 +4659,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   if (selected == FACT_NO || file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
     return selected;
   *view = retained_document_key(graph, file - 1u, keys, scratch);
-  fact_truth_t scope =
-      test_file_identity(view->path, view->length, view->parent, clause);
+  fact_truth_t scope = auxiliary_binding_scope(graph, cmd, clause, *view);
   return selected < scope ? selected : scope;
 }
 
@@ -10226,7 +10251,8 @@ static SHELL_NONNULL(1,
          ((a->kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
            !auxiliary_route_binding_kind(a->kind)) ||
           (a->auxiliary_descriptor == b->auxiliary_descriptor &&
-           a->auxiliary_open_modes == b->auxiliary_open_modes)) &&
+           a->auxiliary_open_modes == b->auxiliary_open_modes &&
+           a->scope_path_at_command_cwd == b->scope_path_at_command_cwd)) &&
          scope_path_match(a) == scope_path_match(b) &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length));
@@ -10980,7 +11006,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       document_key_view_t file = retained_document_key(
           graph, (uint8_t)files - 1u, subjects->document_keys, &scratch);
       fact_truth_t match =
-          test_file_identity(file.path, file.length, file.parent, input);
+          auxiliary
+              ? auxiliary_binding_scope(graph, &node->cmd, input, file)
+              : test_file_identity(file.path, file.length, file.parent, input);
       if (match != FACT_NO) {
         resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);
         if (open_key->length == FILE_KEY_UNKNOWN ||
@@ -11716,7 +11744,9 @@ static SHELL_NONNULL(1,
                      a->setup_path_at_open_cwd == b->setup_path_at_open_cwd
            : auxiliary_route_binding_kind(a->kind)
                ? a->auxiliary_descriptor == b->auxiliary_descriptor &&
-                     a->auxiliary_open_modes == b->auxiliary_open_modes
+                     a->auxiliary_open_modes == b->auxiliary_open_modes &&
+                     a->scope_path_at_command_cwd ==
+                         b->scope_path_at_command_cwd
            : route_binding_kind(a->kind)
                ? (!launch_output_binding_kind(a->kind) ||
                   a->output_descriptor == b->output_descriptor)

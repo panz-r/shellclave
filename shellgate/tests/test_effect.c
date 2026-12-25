@@ -15208,6 +15208,41 @@ static void test_declared_operand_outside_environment_roots(void) {
   st_policy_free(owner);
 }
 
+static void test_invocation_relative_auxiliary_binding(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "cd *");
+  st_policy_t *owner = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60647,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+                .owner_policy = owner,
+                .path = "data",
+                .path_length = sizeof("data") - 1u,
+                .auxiliary_descriptor = 4,
+                .scope_path_at_command_cwd = true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 4<tenant/data/a && cd ./tenant && worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 4<data/a && cd ./tenant && worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
+  check_with_limits(gate, "exec 4<data/a && cd ./tenant; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60647);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_auxiliary_selected_slots_pairwise_distinct(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -15990,7 +16025,10 @@ static void test_truncation_of_surviving_auxiliary_path(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("transform_fixture");
-  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *commands = command_policy("transform_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60644,
       .action = SG_EFFECT_DENY_IF,
@@ -16025,8 +16063,24 @@ static void test_truncation_of_surviving_auxiliary_path(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "transform_fixture 4<\"$INPUT\" >in/data", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60644);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.second.path = ".";
+  rule.second.path_length = 1u;
+  rule.second.scope_path_at_command_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 4<tenant/in && cd ./tenant && transform_fixture >in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60644);
+  check_with_limits(
+      gate,
+      "exec 4<outside && cd ./tenant && transform_fixture >/project/outside",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.path = "../tenant";
+  rule.second.path_length = sizeof("../tenant") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
+  st_policy_free(commands);
 }
 
 static void test_truncation_of_effective_stdin(void) {
@@ -31410,6 +31464,7 @@ int main(void) {
   test_scoped_file_or_explicit_stdin_routes();
   test_stdio_within_declared_operand_workspace();
   test_auxiliary_selected_slots_pairwise_distinct();
+  test_invocation_relative_auxiliary_binding();
   test_declared_tail_outside_environment_roots();
   test_auxiliary_stdio_lexical_separation();
   test_stdout_stderr_separate_lexical_files();

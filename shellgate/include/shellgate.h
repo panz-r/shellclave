@@ -1119,7 +1119,10 @@ typedef enum {
   /* A single modeled auxiliary pathname binding in a canonical lexical
    * tree. Select fd 3–9 and optionally the original open modes. The
    * binding can act as a resource key in route policies or a required
-   * capability on the selected launch. Request capture_launch_fds for a
+   * capability on the selected launch. scope_path_at_command_cwd can
+   * anchor a canonical relative tree, including ".", at the invocation's
+   * proved CWD. The binding itself retains the original open's CWD.
+   * Request capture_launch_fds for a
    * retained graph. This does not claim that the program uses the fd. */
   /* With a source-provenance first clause and JOIN_OWNER, the same
    * selected owner can additionally be scoped by this slot, lexical path,
@@ -1533,7 +1536,7 @@ typedef struct {
   /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
   union {
     bool setup_path_at_open_cwd;
-    bool scope_path_at_command_cwd; /* Declared background file tail. */
+    bool scope_path_at_command_cwd; /* Declared tail or auxiliary binding. */
   };
   /* For an environment workspace rule, use environment_precedence
    * instead of environment_name. The first present
