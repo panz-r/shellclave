@@ -9786,6 +9786,51 @@ static void test_inherited_fsize_soft_limit(void) {
                              "-f");
 }
 
+static void test_inherited_ipc_soft_limits(void) {
+  check_inherited_size_limit(SG_EFFECT_COMMAND_MSGQUEUE_SOFT_LIMIT, 4096, 60181,
+                             "-q");
+  check_inherited_size_limit(SG_EFFECT_COMMAND_SIGPENDING_SOFT_LIMIT, 64, 60182,
+                             "-i");
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "worker");
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t limits[] = {
+      {.id = 60181,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_MSGQUEUE_SOFT_LIMIT,
+                 .maximum_message_queue_bytes = 4096,
+                 .owner_policy = worker}},
+      {.id = 60182,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_SIGPENDING_SOFT_LIMIT,
+                 .maximum_pending_signals = 64,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "ulimit -Sq 4096 && ulimit -Si 64 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -Si 64 && ulimit -Sq 4096 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -Sq 4096 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60182);
+  check(gate, "ulimit -Si 64 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60181);
+  check(gate, "ulimit -Si 64 && ulimit -Sq 4097 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60181);
+  check(gate, "ulimit -Si 65 && ulimit -Sq 4096 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60182);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_distinct_size_limit_seeds(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23562,6 +23607,7 @@ int main(void) {
   test_inherited_descriptor_soft_limit();
   test_inherited_process_soft_limit();
   test_inherited_fsize_soft_limit();
+  test_inherited_ipc_soft_limits();
   test_distinct_size_limit_seeds();
   test_inherited_core_soft_limit();
   test_inherited_data_soft_limit();

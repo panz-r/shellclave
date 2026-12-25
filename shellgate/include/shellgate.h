@@ -839,6 +839,11 @@ typedef enum {
    * for inherited values. Unknown CWD or unresolved values do not prove
    * containment or escape; the policy does not resolve any executable. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE,
+  /* Unary launch constraints on the inherited Bash -q soft limit in bytes
+   * and the -i soft limit as a pending-signal count. Neither measures used
+   * queue space or observed kernel state. */
+  SG_EFFECT_COMMAND_MSGQUEUE_SOFT_LIMIT,
+  SG_EFFECT_COMMAND_SIGPENDING_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -927,11 +932,13 @@ typedef struct {
     uint32_t maximum_open_descriptors;
     /* Inclusive process limit for COMMAND_NPROC_SOFT_LIMIT. */
     uint32_t maximum_processes;
-    uint32_t maximum_virtual_memory_kib; /* Inclusive KiB for AS. */
-    uint32_t maximum_stack_kib;          /* Inclusive KiB for STACK. */
-    uint32_t maximum_data_segment_kib;   /* Inclusive KiB for DATA. */
-    uint32_t maximum_core_file_kib;      /* Inclusive KiB for CORE. */
-    uint32_t maximum_file_size_kib;      /* Inclusive KiB for FSIZE. */
+    uint32_t maximum_virtual_memory_kib;  /* Inclusive KiB for AS. */
+    uint32_t maximum_stack_kib;           /* Inclusive KiB for STACK. */
+    uint32_t maximum_data_segment_kib;    /* Inclusive KiB for DATA. */
+    uint32_t maximum_core_file_kib;       /* Inclusive KiB for CORE. */
+    uint32_t maximum_message_queue_bytes; /* Inclusive bytes for MSGQUEUE. */
+    uint32_t maximum_pending_signals;     /* Inclusive count for SIGPENDING. */
+    uint32_t maximum_file_size_kib;       /* Inclusive KiB for FSIZE. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
