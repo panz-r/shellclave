@@ -6477,6 +6477,18 @@ static void printed_option_routes(void) {
                         false);
   literal_builtin_route("type", "type", SHELL_DEP_RETURN_SUCCESS, 1, 0, true,
                         false);
+  literal_builtin_route("times", "times ignored -Q", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("times", "times -- -Q", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("pwd", "pwd -L ignored -P", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("pwd", "pwd -- -P", SHELL_DEP_RETURN_EITHER, 1, 0, true,
+                        true);
+  literal_builtin_route("pwd", "pwd -L -Q ignored", SHELL_DEP_RETURN_FAILURE, 1,
+                        0, false, true);
+  unproved_builtin_report("pwd ignored \"$mode\"");
+  unproved_builtin_report("times -- \"$option\"");
   unproved_builtin_report("times \"$option\"");
   unproved_builtin_report("pwd \"$mode\"");
   unproved_builtin_report("pwd -P");

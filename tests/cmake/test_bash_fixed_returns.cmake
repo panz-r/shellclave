@@ -731,6 +731,10 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 before=$(builtin pwd -L)
 test "$(command -- pwd '--')" = "$before" || exit 121
 test "$(pwd '-LL')" = "$before" || exit 122
+test "$(pwd -L ignored -P)" = "$before" || exit 127
+test "$(pwd -- -P)" = "$before" || exit 128
+times ignored -Q >/dev/null || exit 129
+times -- -Q >/dev/null || exit 130
 mask=$(umask)
 ( pwd -L; times -- ) >/dev/null || exit 123
 test "$(umask)" = "$mask" || exit 124

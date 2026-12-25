@@ -13567,22 +13567,34 @@ static SHELL_NONNULL(1) bool dep_set_option_report(
          dep_builtin_no_operands(tokens, argument);
 }
 
-/* These report forms do not consume operands. Skip shell redirections
- * via the same retained-argv scan used by the other builtin certificates.
- * A physical pwd can write PWD in POSIX mode; do not model that option
- * as a state-preserving report. */
-static SHELL_NONNULL(1, 3) bool dep_operand_free_report(
+/* These reports ignore static surplus operands once option scanning
+ * stops. Do not ignore their expansions, which occur before invocation.
+ * A physical pwd can write PWD in POSIX mode; keep an actual -P option
+ * outside this state-preserving proof. */
+static SHELL_NONNULL(1, 3) bool dep_static_report_form(
     const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
+  bool options = true;
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (dep_token_static_equals(word, "--"))
-      return dep_builtin_no_operands(tokens, i);
+    if (shell_source_argument_has_dynamic_syntax(word->start, word->len))
+      return false;
+    if (!options)
+      continue;
+    if (dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
     dep_short_options_t option = {.allowed = allowed};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_short_option_byte, &option) ||
-        option.phase != 2 || option.bad)
+                                            dep_short_option_byte, &option))
+      return false;
+    if (option.phase != 2) {
+      options = false; /* empty, a non-option word, or '-' */
+      continue;
+    }
+    if (option.bad)
       return false;
   }
   return true;
@@ -13727,13 +13739,13 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "pwd")) {
     if (dep_bad_short_options(tokens, command, "LP", false, NULL))
       return SHELL_DEP_RETURN_FAILURE;
-    if (dep_operand_free_report(tokens, command, "L"))
+    if (dep_static_report_form(tokens, command, "L"))
       return SHELL_DEP_RETURN_EITHER;
   }
   if (dep_token_static_equals(target, "times")) {
     if (dep_bad_short_options(tokens, command, "", false, NULL))
       return SHELL_DEP_RETURN_FAILURE;
-    if (dep_operand_free_report(tokens, command, ""))
+    if (dep_static_report_form(tokens, command, ""))
       return SHELL_DEP_RETURN_EITHER;
   }
   return dep_exact_builtin_return(dep_static_command_status(target));
