@@ -911,8 +911,9 @@ typedef enum {
   SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST,
   /* Unary REQUIRE or DENY_IF: a policy-declared mode argument is one to
    * four octal digits. Require required_mode_bits and reject bits outside
-   * allowed_mode_bits. No utility grammar or actual permissions are inferred.
-   */
+   * allowed_mode_bits. An optional PERMISSION_TARGET second clause with
+   * JOIN_OWNER scopes the check to a distinct named path operand on the
+   * same invocation. No utility grammar or actual permissions are inferred. */
   SG_EFFECT_COMMAND_OCTAL_MODE_MASK,
 } sg_effect_kind_t;
 

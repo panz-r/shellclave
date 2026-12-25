@@ -1643,6 +1643,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return !r->second.owner_policy &&
            (stderr_nonpipe_kind(r->second.kind) || r->second.peer_policy) &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           (unary_effect_rule(r) ||
+            (r->join == SG_EFFECT_JOIN_OWNER &&
+             r->second.kind == SG_EFFECT_PERMISSION_TARGET &&
+             r->second.owner_policy == r->first.owner_policy &&
+             valid_clause(&r->second)));
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) ||
@@ -3618,11 +3625,12 @@ static SHELL_NONNULL(1) fact_truth_t
 
 /* Compare one certified operand. Neither a destination string nor a
  * numeric interval implies the external command actually obeys it. */
-static fact_truth_t
-modeled_value_requirement(const shell_dep_node_t *node,
-                          const sg_effect_clause_t *c,
-                          operand_storage_t *storage, sg_error_t *error,
-                          command_subject_index_t *subjects) {
+static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
+                                              const sg_effect_clause_t *c,
+                                              operand_storage_t *storage,
+                                              sg_error_t *error,
+                                              command_subject_index_t *subjects,
+                                              uint32_t *slot) {
   const sg_effect_operand_model_t *model = c->operand_model;
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
@@ -3632,6 +3640,8 @@ modeled_value_requirement(const shell_dep_node_t *node,
   size_t length;
   fact_truth_t proof = FACT_UNKNOWN;
   if (modeled_operand_bytes(model, storage->data, &selection, &length)) {
+    if (slot)
+      *slot = selection.slot;
     const char *value = storage->data + model->operand_prefix.length;
     if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
       proof = decimal_interval(value, length, c->minimum_decimal,
@@ -5618,7 +5628,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       break;
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_OCTAL_MODE_MASK:
-      value = modeled_value_requirement(node, clause, storage, error, subjects);
+      value = modeled_value_requirement(node, clause, storage, error, subjects,
+                                        NULL);
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
     case SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS:
@@ -5866,6 +5877,31 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+/* A scope is only the selected requested path operand. A proven
+ * out-of-scope target cannot trigger the rule. Sharing an argv slot
+ * does not prove a separate permission request and target. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
+    scoped_octal_mode_violation(const shell_dep_graph_t *graph,
+                                const sg_effect_rule_t *rule, uint32_t owner,
+                                operand_storage_t *storage, sg_error_t *error,
+                                command_subject_index_t *subjects) {
+  effect_fact_t target;
+  if (!project_clause(graph, owner, &rule->second, &target, storage, error,
+                      subjects) ||
+      *error != SG_OK)
+    return FACT_NO;
+  fact_truth_t scope =
+      clause_test(graph, &rule->second, &target, NULL, error, subjects);
+  if (scope == FACT_NO || *error != SG_OK)
+    return FACT_NO;
+  uint32_t slot = UINT32_MAX;
+  fact_truth_t mode = modeled_value_requirement(
+      &graph->nodes[owner], &rule->first, storage, error, subjects, &slot);
+  if (slot == target.operand_slot)
+    return FACT_UNKNOWN;
+  return scope < mode ? scope : mode;
+}
+
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -5904,7 +5940,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     uint32_t edge = UINT32_MAX;
     fact_truth_t violation =
-        clause->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+        clause->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK &&
+                step->rule.second.kind == SG_EFFECT_PERMISSION_TARGET
+            ? scoped_octal_mode_violation(graph, &step->rule, owner, &storage,
+                                          &error, subjects)
+        : clause->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
             ? pipe_from_violation(graph, clause, owner, pipes, visits, &error,
                                   subjects, &edge)
         : soft_limit_kind(clause->kind)
@@ -5927,7 +5967,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
                                                  &storage, &error, subjects)
         : destination   ? modeled_value_requirement(node, clause, &storage,
-                                                    &error, subjects)
+                                                    &error, subjects, NULL)
                       : file_requirement(graph, clause, owner, &storage, &error,
                                          subjects, file_cache);
     if (error != SG_OK)
