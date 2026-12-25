@@ -1951,6 +1951,11 @@ typedef enum {
    * that the child opened or used the file. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
+  /* Act on a modeled walk exceeding the cap for one proved lexical key.
+   * Select a unary declared file operand or file suffix. Different keys
+   * get independent budgets; uncertain identities never count. */
+  SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

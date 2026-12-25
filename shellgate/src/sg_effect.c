@@ -534,6 +534,7 @@ static bool total_budget_action(sg_effect_action_t action) {
 
 static bool attempt_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+         action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED ||
          total_budget_action(action);
 }
 
@@ -1730,6 +1731,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             route_binding_kind(r->first.kind)) &&
            unary_effect_rule(r) && !r->invalidator;
+  if (r->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED)
+    return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           unary_effect_rule(r) && !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -2293,6 +2298,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (total_command_budget_action(rule->action) ||
       rule->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
+      rule->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED ||
       pathname_budget_kind(rule->first.kind) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
@@ -10992,6 +10998,7 @@ typedef enum {
   OPEN_STREAM_PER_KEY,
   OPEN_STREAM_TOTAL,
   OPEN_STREAM_PROVED_TOTAL,
+  OPEN_STREAM_PROVED_PER_KEY,
   OPEN_STREAM_VERIFY_BINDINGS,
 } open_stream_mode_t;
 
@@ -11022,8 +11029,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
     open_stream_mode_t mode, bool distinct_invocation_paths,
     const shell_flow_point_set_t *completion_live) {
-  bool proof_only = mode == OPEN_STREAM_PROVED_TOTAL;
-  bool aggregate = mode == OPEN_STREAM_TOTAL || proof_only;
+  bool proof_only =
+      mode == OPEN_STREAM_PROVED_TOTAL || mode == OPEN_STREAM_PROVED_PER_KEY;
+  bool aggregate =
+      mode == OPEN_STREAM_TOTAL || mode == OPEN_STREAM_PROVED_TOTAL;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   uint8_t captures = open_budget_captures(clause);
@@ -11262,19 +11271,30 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         } else if (match != FACT_YES) {
           view.length = FILE_KEY_UNKNOWN;
         }
-        uint8_t label =
-            aggregate && flow
-                ? (proof_only
-                       ? (view.length != FILE_KEY_UNKNOWN && !view.parent &&
-                          (!scope || !scope->path ||
-                           test_file_identity(view.path, view.length,
-                                              view.parent, scope) == FACT_YES))
-                       : (!scope || !scope->path ||
-                          test_file_identity(view.path, view.length,
-                                             view.parent, scope) != FACT_NO))
-            : scope ? open_operand_label(scope, view, &stream->keys,
-                                         &fixed_label, exact, flow != NULL)
-                    : ROUTE_KEY_UNRESOLVED;
+        uint8_t label;
+        if (proof_only) {
+          if (view.length == FILE_KEY_UNKNOWN || view.parent ||
+              (scope && scope->path &&
+               test_file_identity(view.path, view.length, view.parent, scope) !=
+                   FACT_YES)) {
+            if (!multiple)
+              break;
+            continue;
+          }
+          label = aggregate ? 1
+                            : route_key_label(&stream->keys, view.path,
+                                              (uint16_t)view.length);
+          if (!label)
+            label = ROUTE_KEY_UNRESOLVED;
+        } else if (aggregate && flow) {
+          label = !scope || !scope->path ||
+                  test_file_identity(view.path, view.length, view.parent,
+                                     scope) != FACT_NO;
+        } else {
+          label = scope ? open_operand_label(scope, view, &stream->keys,
+                                             &fixed_label, exact, flow != NULL)
+                        : ROUTE_KEY_UNRESOLVED;
+        }
         if (label) {
           if (label == ROUTE_KEY_UNRESOLVED) {
             stream->unproved = OPEN_STREAM_INVOKE | owner;
@@ -11506,7 +11526,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      const shell_flow_point_set_t *completion_live) {
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED ||
-      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
+      step->rule.action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
   if (proof_only && !flow)
     return SG_OK;
   uint8_t captures = open_budget_captures(&step->rule.first);
@@ -11540,9 +11561,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   bool total = total_budget_action(step->rule.action);
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand,
-      proof_only ? OPEN_STREAM_PROVED_TOTAL
-      : total    ? OPEN_STREAM_TOTAL
-                 : OPEN_STREAM_PER_KEY,
+      proof_only
+          ? (total ? OPEN_STREAM_PROVED_TOTAL : OPEN_STREAM_PROVED_PER_KEY)
+          : (total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY),
       step->rule.distinct_invocation_paths, completion_live,
       completion_live ? step->rule.budget_exits : 0u);
   if (error != SG_OK)

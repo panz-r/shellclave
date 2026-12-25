@@ -17573,6 +17573,21 @@ static void test_attempt_budget_filters_modeled_completions(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "publish_fixture a; publish_fixture ./a; false",
         SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+  limits[0].first.path = NULL;
+  limits[0].first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "publish_fixture a; publish_fixture b; true", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "publish_fixture a; publish_fixture b; publish_fixture ./b; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check(gate,
+        "if probe; then publish_fixture a; else publish_fixture a; fi; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "publish_fixture a; publish_fixture \"$dynamic\"; publish_fixture ./a; "
+        "true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
