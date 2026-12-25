@@ -2200,6 +2200,14 @@ typedef enum {
    * failure-only aggregate result. No runtime outcome is predicted. */
   SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE,
 
+  /* Require the selected stage's pipeline to report a normal failure,
+   * for example before relying on a check to block a recovery route.
+   * Inversion belongs to the pipeline. Later recovery does not count. */
+  SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE,
+  /* The same selector, but restrict only an admitted stage with a
+   * success-only aggregate result. A mixed or unmodeled result is not proof. */
+  SG_EFFECT_DENY_IF_PIPELINE_NORMAL_SUCCESS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

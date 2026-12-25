@@ -586,7 +586,9 @@ static bool passive_pipeline_body_kind(sg_effect_kind_t kind) {
 
 static bool pipeline_completion_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS ||
-         action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+         action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE ||
+         action == SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE ||
+         action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_SUCCESS;
 }
 
 static bool pipeline_setup_masking_action(sg_effect_action_t action) {
@@ -2773,6 +2775,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_ROUTE;
   case SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS:
   case SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE:
+  case SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE:
+  case SG_EFFECT_DENY_IF_PIPELINE_NORMAL_SUCCESS:
   case SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS:
   case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
   case SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED:
@@ -2800,6 +2804,7 @@ enum {
   SG_PIPE_SETUP = 1u,
   SG_PIPE_PROVED = 2u,
   SG_PIPE_COMPLETION = 4u,
+  SG_PIPE_FORBID_SUCCESS = 8u,
   SG_PIPE_QUERY_COUNT = (SG_PIPE_SETUP | SG_PIPE_PROVED) + 1u,
 };
 _Static_assert(SHELL_FLOW_PIPELINE_RAW_FAILURE == 0 &&
@@ -2812,6 +2817,10 @@ static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
     return SG_PIPE_COMPLETION;
   case SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE:
     return SG_PIPE_COMPLETION | SG_PIPE_PROVED;
+  case SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE:
+    return SG_PIPE_COMPLETION | SG_PIPE_FORBID_SUCCESS;
+  case SG_EFFECT_DENY_IF_PIPELINE_NORMAL_SUCCESS:
+    return SG_PIPE_COMPLETION | SG_PIPE_PROVED | SG_PIPE_FORBID_SUCCESS;
   case SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS:
     return SG_PIPE_SETUP;
   case SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED:
@@ -15341,8 +15350,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                          const shell_flow_pipeline_phase_status_t *phase_status,
                          command_subject_index_t *subjects, uint32_t *visits,
                          sg_effect_result_t *best, int *rank) {
-  bool proof_only =
-      step->rule.action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+  bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
+  uint8_t forbidden = step->pipeline_query & SG_PIPE_FORBID_SUCCESS
+                          ? SHELL_STATUS_SUCCESS
+                          : SHELL_STATUS_FAILURE;
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
@@ -15356,8 +15367,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
                       : phase_status ? phase_status->normal_return[i]
                                      : status->normal_return[head];
-    if (proof_only ? outcome != SHELL_STATUS_FAILURE
-                   : !(outcome & SHELL_STATUS_FAILURE))
+    if (proof_only ? outcome != forbidden : !(outcome & forbidden))
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t subject = memoized_command_test(
@@ -15367,8 +15377,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     if (subject == FACT_NO || (proof_only && subject != FACT_YES))
       continue;
     fact_truth_t violation =
-        subject == FACT_YES && outcome == SHELL_STATUS_FAILURE ? FACT_YES
-                                                               : FACT_UNKNOWN;
+        subject == FACT_YES && outcome == forbidden ? FACT_YES : FACT_UNKNOWN;
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
              head == SHELL_FLOW_NO_OWNER ? UINT32_MAX : head);
     /* Keep a possible violation, but prefer a proved one for this rule. */
