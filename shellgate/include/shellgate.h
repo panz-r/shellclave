@@ -2448,7 +2448,14 @@ typedef struct {
    * SG_EFFECT_MAX_TOTAL_ATTEMPTS. Proof-only attempts use the corresponding
    * limits; DENY_IF_DISTINCT_PATH_TARGETS_EXCEED accepts 1 through 3.
    * Ignored for other actions. */
-  unsigned max_attempts;
+  union {
+    unsigned max_attempts;
+    /* Optional inclusive number of lexical components below the declared
+     * root for either operand-below-root action. Zero leaves depth
+     * unbounded. Only requested operands, not utility traversal, are
+     * constrained. A normalized immediate child has depth one. */
+    unsigned maximum_operand_depth;
+  };
   /* Only the two cleanup actions use this switch. Instead of cutting a
    * route at a selected cleanup invocation, cut it at that invocation's
    * raw successful return. A possible failed cleanup or setup is still

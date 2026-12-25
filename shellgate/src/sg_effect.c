@@ -7042,11 +7042,27 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 }
 
 /* Keep scanning after an unknown to detect a definite outside request. */
+/* The caller proved strict lexical containment. Count normalized
+ * components after the root, never the number of on-disk directories. */
+static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
+                                                           size_t length,
+                                                           size_t root_length,
+                                                           unsigned maximum) {
+  if (!maximum)
+    return true;
+  size_t depth = 1;
+  for (size_t i = root_length + (root_length != 1u); i < length; ++i)
+    if (path[i] == '/' && ++depth > maximum)
+      return false;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     path_tail_tree_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, const char *root,
                         const shell_netstring_view_t *first, size_t length,
-                        size_t root_length, bool strict) {
+                        size_t root_length, bool strict,
+                        unsigned maximum_depth) {
   path_tail_t tail;
   path_tail_init(&tail, first, length);
   fact_truth_t all = FACT_YES;
@@ -7061,6 +7077,10 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       inside = file_tree_membership(path.bytes, path.length,
                                     path.has_parent_component, root,
                                     root_length, strict);
+      if (inside == FACT_YES && strict &&
+          !relative_target_depth_allowed(path.bytes, path.length, root_length,
+                                         maximum_depth))
+        inside = FACT_NO;
     }
     if (inside == FACT_NO)
       return FACT_NO;
@@ -7132,7 +7152,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     workspace_tail_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd,
                         const shell_netstring_view_t *root,
-                        const shell_netstring_view_t *first, size_t length) {
+                        const shell_netstring_view_t *first, size_t length,
+                        unsigned maximum_depth) {
   shell_dep_doc_t doc;
   if (!path_field_document(cmd, root, &doc))
     return FACT_UNKNOWN;
@@ -7142,7 +7163,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
     return FACT_UNKNOWN;
   return path_tail_tree_test(graph, cmd, key.bytes, first, length, key.length,
-                             true);
+                             true, maximum_depth);
 }
 
 typedef struct {
@@ -7612,7 +7633,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       return FACT_UNKNOWN;
   }
   return path_tail_tree_test(graph, cmd, root.data, first, length, root.length,
-                             false);
+                             false, 0);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -7620,7 +7641,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                             const sg_effect_clause_t *clause,
                             operand_storage_t *storage, sg_error_t *error,
                             command_subject_index_t *subjects,
-                            bool proved_helper_only) {
+                            bool proved_helper_only, unsigned maximum_depth) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -7706,7 +7727,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (workspace)
         proof = workspace_tail_test(subjects->graph, &node->cmd, &root, &field,
-                                    tail);
+                                    tail, maximum_depth);
       else if (data_tail)
         proof = same_operand_word(
                     root.payload, root.payload_length,
@@ -7866,7 +7887,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL:
     case SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX:
       value = framed_argv_requirement(node, clause, storage, error, subjects,
-                                      proved_helper_only);
+                                      proved_helper_only, 0);
       break;
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_OCTAL_MODE_MASK:
@@ -7886,7 +7907,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     default:
       value = helper_argument_kind(clause->kind)
                   ? framed_argv_requirement(node, clause, storage, error,
-                                            subjects, proved_helper_only)
+                                            subjects, proved_helper_only, 0)
                   : data_argument_requirement(node, clause, storage, error,
                                               subjects);
       break;
@@ -10159,7 +10180,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
         } else if (operand_root_relation(rule->action))
           acceptable =
               a.length > b.length &&
-              path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length);
+              path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length) &&
+              relative_target_depth_allowed(a.bytes, a.length, b.length,
+                                            rule->maximum_operand_depth);
         else
           acceptable = !equal_operand_bytes(
               (sg_effect_operand_bytes_t){a.bytes, a.length},
@@ -10466,7 +10489,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
       violation = framed_argv_requirement(node, &step->rule.first, &first,
-                                          &error, subjects, false);
+                                          &error, subjects, false,
+                                          step->rule.maximum_operand_depth);
     } else if (relative_binding) {
       violation = relative_binding_violation(graph, &step->rule, (uint8_t)owner,
                                              &first, subjects, &error);

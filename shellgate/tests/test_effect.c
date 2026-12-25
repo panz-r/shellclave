@@ -28858,6 +28858,28 @@ static void test_declared_workspace_output_set(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
   check(gate, "write_job_set --workspace jobs/../alpha jobs/beta/a",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.maximum_operand_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "write_job_set --workspace jobs/alpha jobs/alpha//./a jobs/alpha/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "write_job_set --workspace jobs/alpha '' jobs/alpha/a/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace / /a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "write_job_set --workspace / /a/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4879);
+  check(gate, "write_job_set --workspace jobs/alpha jobs/alpha/p/../a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_FILE_OPERAND_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "write_job_set --workspace jobs/alpha jobs/alpha/p/../a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4879);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "write_job_set --workspace jobs/alpha jobs/alpha/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "write_job_set --workspace jobs/alpha jobs/alpha/a/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
