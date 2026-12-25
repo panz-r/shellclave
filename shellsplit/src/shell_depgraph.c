@@ -13114,8 +13114,10 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
   if (!name->seen)
     name->dash = byte == '-';
   name->seen = true;
-  /* Both shopt's names and set -o's names are bare identifiers. */
-  name->impossible |= shell_ascii_in("/.=-", byte);
+  /* A leading dash is never a name, but the set -o namespace admits
+   * internal hyphens (interactive-comments). This partial test must not
+   * rule out a valid name, even if a later word cannot be decoded. */
+  name->impossible |= name->dash || shell_ascii_in("/.=", byte);
   return true;
 }
 
@@ -38532,7 +38534,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            (dep_token_static_equals(effective_builtin, "history") &&
             dep_bad_short_options(tokens, effective_command, "acdnpsrw", false,
                                   "d")) ||
-           (dep_token_static_equals(effective_builtin, "shopt") &&
+           (!command_resume->builtin_return &&
+            dep_token_static_equals(effective_builtin, "shopt") &&
             (dep_bad_short_options(tokens, effective_command, "psuoq", false,
                                    NULL) ||
              dep_shopt_option_conflict(tokens, effective_command)))))
@@ -38578,6 +38581,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shopt") &&
+          !command_resume->builtin_return &&
           dep_shopt_bad_query_name(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
