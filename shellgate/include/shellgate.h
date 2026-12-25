@@ -554,7 +554,10 @@ typedef enum {
   /* Unary REQUIRE or DENY_IF. Select the same effective, highest-priority
    * nonempty known value as ENV_EFFECTIVE_PRECEDENCE, but represent the
    * allowed values after '=' as one to eight nonempty netstrings. A missing
-   * or unresolved winner does not prove a mismatch. */
+   * or unresolved winner does not prove a mismatch.
+   * A modeled branch can supply different accepted values. Absence and
+   * an empty value may fall through to the next name; opaque choices do
+   * not pass. This does not infer correlations among different names. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a target of
    * REQUIRE_PRIOR_SUCCESS, FRESH_FILE_CAPTURED, CLEANUP_ATTEMPT or a

@@ -4818,37 +4818,6 @@ static SHELL_NONNULL(3) void prepare_env_presence(
   index->presence_ready = true;
 }
 
-typedef enum {
-  LAUNCH_VALUE_UNKNOWN,
-  LAUNCH_VALUE_ABSENT,
-  LAUNCH_VALUE_LITERAL,
-} launch_value_state_t;
-
-/* A local assignment shadows inheritance even when its value is opaque.
- * Borrow inherited bytes, or decode a local literal into caller storage. */
-static SHELL_NONNULL(4, 5) launch_value_state_t
-    launch_env_literal(const shell_dep_doc_t *local,
-                       const env_inherited_entry_t *inherited, uint8_t owner,
-                       char storage[SG_EFFECT_MAX_OPERAND_TEXT],
-                       sg_effect_operand_bytes_t *out) {
-  if (local) {
-    if (!shell_dep_doc_write_literal_prefix(
-            local, storage, SG_EFFECT_MAX_OPERAND_TEXT, &out->length))
-      return LAUNCH_VALUE_UNKNOWN;
-    out->data = storage;
-    return LAUNCH_VALUE_LITERAL;
-  }
-  if (!inherited)
-    return LAUNCH_VALUE_UNKNOWN;
-  if (shell_flow_env_known_value(&inherited->values, owner, &out->data,
-                                 &out->length))
-    return LAUNCH_VALUE_LITERAL;
-  return shell_flow_env_value_presence(&inherited->values, owner) ==
-                 SHELL_FLOW_ENV_ABSENT
-             ? LAUNCH_VALUE_ABSENT
-             : LAUNCH_VALUE_UNKNOWN;
-}
-
 /* A temporary local assignment replaces the whole inherited set, not just
  * one candidate. A nonliteral local value is present but opaque. */
 static SHELL_NONNULL(4) shell_flow_env_alternatives_t
@@ -4873,33 +4842,53 @@ static SHELL_NONNULL(4) shell_flow_env_alternatives_t
   return out;
 }
 
-/* Inspect only the rows that could win. A known nonempty value is a
- * final choice even if a lower-precedence lookup would be unknown. */
+/* Inspect only rows that can win. Any present, nonempty alternative
+ * contributes its own verdict; an absent or empty alternative leaves the
+ * next name in scope. Across names this is an overapproximation, which
+ * cannot invent a proof by borrowing distinct branches' constraints. */
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     effective_env_profile_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
                                uint32_t *visits, sg_error_t *error) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-  for (size_t row = 0; row < index->count; ++row) {
+  bool fallback = true;
+  unsigned grades = 0;
+  for (size_t row = 0; row < index->count && fallback; ++row) {
     const shell_dep_doc_t *local = index->latest[row][owner];
     if (!local && ctx->flow) {
       *error = prepare_env_row(ctx, index, row, visits);
       if (*error != SG_OK)
         return FACT_UNKNOWN;
     }
-    sg_effect_operand_bytes_t actual;
-    launch_value_state_t state = launch_env_literal(
-        local, index->active_inherited[row], owner, storage, &actual);
-    if (state == LAUNCH_VALUE_UNKNOWN)
+    shell_flow_env_alternatives_t values = launch_env_alternatives(
+        local, index->active_inherited[row], owner, storage);
+    if (values.opaque_value)
       return FACT_UNKNOWN;
-    if (state == LAUNCH_VALUE_LITERAL && actual.length)
-      return allowed_setting_value(actual, index->expected_profile,
-                                   index->expected_profile_is_set)
-                 ? FACT_YES
-                 : FACT_NO;
+    fallback = values.may_be_absent;
+    for (uint8_t j = 0; j < values.count; ++j) {
+      shell_flow_env_literal_t value = values.literals[j];
+      if (!value.length) {
+        fallback = true;
+        continue;
+      }
+      fact_truth_t result =
+          allowed_setting_value(
+              (sg_effect_operand_bytes_t){value.data, value.length},
+              index->expected_profile, index->expected_profile_is_set)
+              ? FACT_YES
+              : FACT_NO;
+      grades |= 1u << result;
+      if (grades == ((1u << FACT_YES) | (1u << FACT_NO)))
+        return FACT_UNKNOWN;
+    }
   }
-  /* No declared default: all known empty or absent supplies no value. */
-  return FACT_UNKNOWN;
+  /* The complete absence of a modeled current setting leaves the utility's
+   * fallback unspecified; this is neither a rejection nor a proof. */
+  if (fallback)
+    return FACT_UNKNOWN;
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(

@@ -18995,6 +18995,31 @@ static void test_inherited_environment_value_alternatives(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check_with_limits(gate, over_capacity, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60138);
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET;
+  rule.first.environment_precedence =
+      "TOOL_MODE:DEFAULT_MODE=6:modern,6:strict,";
+  rule.first.environment_precedence_length =
+      sizeof("TOOL_MODE:DEFAULT_MODE=6:modern,6:strict,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_MODE=modern || exit 1; "
+                    "else export TOOL_MODE=strict || exit 1; fi; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export DEFAULT_MODE=modern || exit 1; "
+                    "if probe; then export TOOL_MODE=strict || exit 1; "
+                    "else unset -v TOOL_MODE || exit 1; fi; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export DEFAULT_MODE=legacy || exit 1; "
+                    "if probe; then export TOOL_MODE=strict || exit 1; "
+                    "else export TOOL_MODE= || exit 1; fi; worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate,
+                    "export DEFAULT_MODE=legacy || exit 1; "
+                    "if probe; then export TOOL_MODE=old || exit 1; "
+                    "else export TOOL_MODE= || exit 1; fi; worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
