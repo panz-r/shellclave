@@ -18433,6 +18433,69 @@ static void test_protected_export_report_name(void) {
   st_policy_free(listing);
 }
 
+static void test_background_declared_reader_and_writer_roles(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_fixture * *");
+  add_command_pattern(commands, "inspect_fixture * *");
+  st_policy_t *writer = command_policy("assemble_fixture * *");
+  st_policy_t *reader = command_policy("inspect_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t writes = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t reads = {
+      .shape_policy = reader,
+      .command = OPERAND_TEXT("inspect_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60175,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = writer,
+                .operand_model = &writes},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = reader,
+                 .operand_model = &reads},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture out token & inspect_fixture a ./out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60175);
+  check(gate, "inspect_fixture a out & assemble_fixture ./out token &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60175);
+  check(gate, "assemble_fixture out token & assemble_fixture ./out x &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60175);
+  check(gate, "assemble_fixture out token & inspect_fixture a other &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect_fixture a out & inspect_fixture b ./out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture a/../out token & inspect_fixture a out &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60175);
+  check(gate, "assemble_fixture out token; inspect_fixture a out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* Same-owner read and write are not a pair of background invocations. */
+  reads = writes;
+  reads.argument = 2;
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.second.owner_policy = writer;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture out ./out &", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture out ./out & assemble_fixture other ./other &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture out ./out & assemble_fixture other ./out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60175);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(writer);
+  st_policy_free(reader);
+}
+
 static void test_background_path_access_separates_readers_and_writers(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23281,6 +23344,7 @@ int main(void) {
   test_disjoint_background_output_sets();
   test_protected_launch_environment_output_scope();
   test_protected_export_report_name();
+  test_background_declared_reader_and_writer_roles();
   test_background_path_access_separates_readers_and_writers();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();

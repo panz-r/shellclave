@@ -1492,6 +1492,14 @@ typedef enum {
    * do not establish incompatibility. */
   SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE,
 
+  /* With JOIN_FILE, first declares writes and second declares reads, each
+   * a path-free COMMAND_FILE_OPERAND or COMMAND_FILE_TAIL selector.
+   * Reject a lexical write/write or write/read conflict
+   * between distinct represented background owners. A possible unresolved
+   * conflict cannot discharge the rule. Ignores shell opens and does not
+   * infer runtime concurrency, utility I/O or filesystem identity. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

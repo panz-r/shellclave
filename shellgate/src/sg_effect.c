@@ -1046,7 +1046,8 @@ static bool creator_cleanup_action(sg_effect_action_t action) {
 static bool background_output_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED ||
-         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS;
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS ||
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
 }
 
 static uint8_t background_open_captures(sg_effect_action_t action) {
@@ -1195,6 +1196,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
+    return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           r->join == SG_EFFECT_JOIN_FILE && !r->first.path &&
+           !r->second.path && valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
   if (r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
@@ -8155,6 +8163,7 @@ static SHELL_NONNULL(1,
 
 typedef struct {
   const sg_effect_clause_t *selector;
+  const sg_effect_clause_t *reader;
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures;
@@ -8363,25 +8372,60 @@ static bool background_simple_invocation(const shell_dep_node_t *node) {
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count;
 }
 
+/* Given at least one potential writer, compare each represented reader with
+ * other owners only. An unresolved writer/read pair can prohibit a proof of
+ * independence, but cannot provide a known lexical conflict. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *reader,
+    command_subject_index_t *subjects, uint32_t *visits,
+    background_paths_t *paths, background_output_memo_t *memo, uint32_t first,
+    uint32_t second, uint32_t unknown, uint32_t next_unknown) {
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    uint32_t writer = owner == first ? second : first;
+    if (writer == UINT32_MAX ||
+        !background_simple_invocation(&graph->nodes[owner]))
+      continue;
+    bool unresolved;
+    sg_error_t error = SG_OK;
+    fact_truth_t selected =
+        background_declared_role(graph, reader, owner, subjects, visits, paths,
+                                 true, memo, &unresolved, &error);
+    if (error != SG_OK || memo->conflict == FACT_YES)
+      return error;
+    if (selected == FACT_NO)
+      continue;
+    uint32_t opaque_writer = owner == unknown ? next_unknown : unknown;
+    if (unresolved || opaque_writer != UINT32_MAX)
+      background_open_unproved(memo, owner,
+                               unresolved ? writer : opaque_writer);
+  }
+  return SG_OK;
+}
+
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t background_output_conflict(
+static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
-    uint8_t captures, command_subject_index_t *subjects, uint32_t *visits,
+    const sg_effect_clause_t *reader, uint8_t captures,
+    command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo) {
   if (memo->selector && memo->captures == captures &&
-      equal_route_selector(memo->selector, selector))
+      equal_route_selector(memo->selector, selector) &&
+      (memo->reader == reader ||
+       (memo->reader && reader && equal_route_selector(memo->reader, reader))))
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
   bool capture_only = selector->kind == SG_EFFECT_COMMAND ||
                       selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
-  uint32_t first_unknown = UINT32_MAX;
+  uint32_t first_unknown = UINT32_MAX, second_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
-  *memo =
-      (background_output_memo_t){.selector = selector, .captures = captures};
+  *memo = (background_output_memo_t){
+      .selector = selector, .reader = reader, .captures = captures};
   sg_error_t error = SG_OK;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
@@ -8414,9 +8458,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t background_output_conflict(
       first_owner = owner;
     else if (second_owner == UINT32_MAX)
       second_owner = owner;
-    if (unresolved && first_unknown == UINT32_MAX)
-      first_unknown = owner;
+    if (unresolved) {
+      if (first_unknown == UINT32_MAX)
+        first_unknown = owner;
+      else if (second_unknown == UINT32_MAX)
+        second_unknown = owner;
+    }
   }
+  if (reader && first_owner != UINT32_MAX)
+    return background_declared_reads(graph, reader, subjects, visits, &paths,
+                                     memo, first_owner, second_owner,
+                                     first_unknown, second_unknown);
   if (captures && second_owner != UINT32_MAX) {
     error = background_open_conflict(graph, &selected, first_owner,
                                      second_owner, &paths, visits, memo, false,
@@ -11174,8 +11226,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     if (background_output_action(step->rule.action)) {
       uint8_t captures = background_open_captures(step->rule.action);
+      const sg_effect_clause_t *reader =
+          step->rule.second.kind == SG_EFFECT_NONE ? NULL : &step->rule.second;
       error =
-          background_output_conflict(graph, &step->rule.first, captures,
+          background_output_conflict(graph, &step->rule.first, reader, captures,
                                      &subjects, &visits, &background_outputs);
       if (error != SG_OK)
         return error;
