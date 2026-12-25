@@ -48,7 +48,7 @@ static SHELL_NONNULL(1, 3) void dep_condition_reference(const char *name,
 typedef struct {
   uint32_t end;
   uint8_t status;
-  bool covered;
+  bool covered, intrinsic;
 } dep_condition_result_t;
 
 static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
@@ -94,18 +94,20 @@ typedef struct {
   shell_source_stack_mark_t expansion_mark;
   uint16_t index;
   unsigned operand;
-  bool active, arithmetic_unresolved, expansion_pending, initialized;
+  bool active, keep_literal, arithmetic_unresolved, expansion_pending,
+      initialized;
 } dep_condition_primary_operation_t;
 
 static SHELL_NONNULL(1, 2) void dep_condition_primary_begin(
     dep_condition_primary_operation_t *operation,
     const dep_condition_context_t *ctx, uint16_t index, bool active,
-    const dep_process_guard_t *guard) {
+    bool keep_literal, const dep_process_guard_t *guard) {
   memset(operation, 0, sizeof(*operation));
   operation->primary = &ctx->condition->nodes[index].primary;
   operation->guard = guard;
   operation->index = index;
   operation->active = active;
+  operation->keep_literal = keep_literal;
   operation->initialized = true;
 }
 
@@ -222,14 +224,11 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           &operation->operands[0].source, operation->operands[0].value,
           primary->predicate);
   }
-  /* A wholly skipped simple literal string test still has an intrinsic
-   * result. Preserve it for CFG admission without resolving a word,
-   * creating dependency observations, or treating a skipped branch of
-   * an active compound condition as evaluated. */
-  const shell_dep_cmd_t *cmd = &ctx->graph->nodes[ctx->owner].cmd;
+  /* A wholly skipped condition can have an intrinsic literal result.
+   * Keep it without resolving words or registering dependency observations.
+   * Do not enable this mode for a skipped arm of an active condition. */
   bool literal_only =
-      !operation->active && !ctx->depth && cmd->conditional_operand_count &&
-      !cmd->has_redirections &&
+      operation->keep_literal &&
       (primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
        primary->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
        primary->predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
@@ -244,6 +243,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       (qualified || literal_only) &&
       shell_conditional_evaluate(ctx->context->cmd, primary, operation->values,
                                  &truth, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  result->intrinsic = literal_only && known;
   result->covered = qualified && !operation->operands[0].dynamic &&
                     !operation->operands[1].dynamic &&
                     dep_condition_flow_primary(primary->predicate, known);
@@ -278,7 +278,7 @@ typedef struct dep_condition_frame {
   const dep_process_guard_t *guard;
   const shell_condition_node_t *node;
   dep_condition_step_t step;
-  bool active, left_covered;
+  bool active, left_covered, left_intrinsic;
   uint8_t left_status;
 } dep_condition_frame_t;
 
@@ -291,7 +291,7 @@ typedef struct {
   const dep_process_guard_t *guard;
   uint16_t first_primary[SHELL_CONDITIONAL_MAX_NODES];
   uint16_t index;
-  bool active;
+  bool active, keep_literal;
 } dep_condition_operation_t;
 
 static SHELL_NONNULL(1, 2) void dep_condition_operation_begin(
@@ -302,6 +302,9 @@ static SHELL_NONNULL(1, 2) void dep_condition_operation_begin(
   operation->context = *context;
   operation->index = index;
   operation->active = active;
+  operation->keep_literal =
+      !active && !context->depth &&
+      !context->graph->nodes[context->owner].cmd.has_redirections;
   operation->guard = guard;
   operation->base = shell_source_stack_mark();
   /* The parser appends each operator after its children. Index each
@@ -342,7 +345,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         continue;
       }
       dep_condition_primary_begin(&operation->primary, ctx, operation->index,
-                                  operation->active, operation->guard);
+                                  operation->active, operation->keep_literal,
+                                  operation->guard);
     }
     error = dep_condition_primary_run(&operation->primary, ctx,
                                       &operation->result, yielded);
@@ -368,6 +372,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         if (top->step == DEP_CONDITION_LEFT) {
           top->left_status = operation->result.status;
           top->left_covered = operation->result.covered;
+          top->left_intrinsic = operation->result.intrinsic;
           operation->index = top->node->right;
           operation->active = top->active && (operation->result.status & enter);
           operation->guard = top->guard;
@@ -389,6 +394,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         operation->result.covered =
             top->left_covered &&
             (!(top->left_status & enter) || operation->result.covered);
+        operation->result.intrinsic =
+            top->left_intrinsic &&
+            (!(top->left_status & enter) || operation->result.intrinsic);
         operation->result.status =
             (top->left_status & skip) |
             ((top->left_status & enter) ? operation->result.status : 0);
@@ -420,7 +428,7 @@ static SHELL_NONNULL(1) void dep_condition_publish_flow(
     const dep_condition_operation_t *operation) {
   const dep_condition_context_t *ctx = &operation->context;
   shell_dep_cmd_t *cmd = &ctx->graph->nodes[ctx->owner].cmd;
-  if (!operation->active && cmd->conditional_operand_count) {
+  if (operation->result.intrinsic) {
     uint8_t status = operation->result.status;
     if (status == DEP_STATUS_MAY_SUCCEED || status == DEP_STATUS_MAY_FAIL)
       cmd->conditional_truth = status == DEP_STATUS_MAY_SUCCEED

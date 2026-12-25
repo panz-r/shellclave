@@ -12194,6 +12194,48 @@ static void skipped_literal_conditional_keeps_pipeline_coverage(void) {
   CHECK(!shell_flow_graph_build(&dep, &graph));
 }
 
+static void skipped_compound_literal_condition_keeps_pipeline_coverage(void) {
+  const char *const source[] = {
+      "false && (( 0 )) | [[ a == a && -n yes ]]",
+      "false && (( 0 )) | [[ ! ( a == b || -z yes ) ]]",
+      "false && (( 0 )) | [[ a == a || $opaque == b ]]",
+      "false && (( 0 )) | [[ a != a && $opaque == b ]]",
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof source / sizeof source[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(source[j], strlen(source[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    if (!shell_flow_graph_build(&dep, &graph)) {
+      fprintf(stderr, "missing skipped compound pipeline graph: %s\n",
+              source[j]);
+      CHECK(false);
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_pipeline_status_index_t status;
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &status);
+    unsigned runs = 0;
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+      if (status.head[owner] != owner)
+        continue;
+      CHECK(!status.normal_return[owner]);
+      ++runs;
+    }
+    CHECK(runs == 1);
+  }
+  /* A decisive right arm is insufficient when the left arm could fail
+   * during expansion rather than return a Boolean value. */
+  const char dynamic[] = "false && (( 0 )) | [[ $answer == a || a == a ]]";
+  CHECK(shellsplit_test_dep_graph_parse(dynamic, sizeof dynamic - 1u,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(!shell_flow_graph_build(&dep, &graph));
+}
+
 static void pipeline_status_index(void) {
   const struct {
     const char *source;
@@ -12954,6 +12996,7 @@ int main(void) {
   pipeline_passive_body_masking();
   pipeline_status_index();
   skipped_literal_conditional_keeps_pipeline_coverage();
+  skipped_compound_literal_condition_keeps_pipeline_coverage();
   pipeline_status_continuation_roots();
   pipeline_phase_continuation_roots();
   pipeline_phase_completions();
