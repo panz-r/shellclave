@@ -1101,9 +1101,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
-  bool scalar_window = c->kind == SG_EFFECT_COMMAND_KEY ||
-                       c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                       file_requirement_kind(c->kind);
+  bool scalar_window =
+      c->kind == SG_EFFECT_COMMAND_KEY ||
+      c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      file_requirement_kind(c->kind) || literal_source_kind(c->kind) ||
+      (protected_parameter_kind(c->kind) && !helper_origin_kind(c->kind));
   if (model->helper_window_marker.length) {
     if (scalar_window) {
       sg_effect_operand_model_t layout = *model;
@@ -3752,7 +3754,7 @@ static SHELL_NONNULL(1, 2) shell_dep_doc_t
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
     const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
     operand_storage_t *storage, command_subject_index_t *subjects,
-    operand_selection_t *selection, sg_error_t *error);
+    operand_selection_t *selection, sg_error_t *error, bool source_only);
 
 static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
                             const sg_effect_operand_model_t *model,
@@ -3767,7 +3769,7 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
   bool candidate = model->data_window_marker.length
                        ? read_marked_operand(node, model, storage, subjects,
-                                             &selection, error)
+                                             &selection, error, false)
                        : read_modeled_operand(node, model, storage->data,
                                               sizeof(storage->data), &selection,
                                               (sg_effect_operand_bytes_t){0},
@@ -5897,9 +5899,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
   if (observation.status)
     return observation;
   operand_selection_t selection;
-  bool candidate = read_modeled_operand(
-      node, model, storage->data, sizeof(storage->data), &selection,
-      (sg_effect_operand_bytes_t){0}, error, subjects, true);
+  bool candidate = model->data_window_marker.length
+                       ? read_marked_operand(node, model, storage, subjects,
+                                             &selection, error, true)
+                       : read_modeled_operand(node, model, storage->data,
+                                              sizeof(storage->data), &selection,
+                                              (sg_effect_operand_bytes_t){0},
+                                              error, subjects, true);
   observation = (origin_operand_t){
       candidate ? ORIGIN_OPERAND_CANDIDATE : ORIGIN_OPERAND_OUTSIDE,
       (uint8_t)selection.shape, (uint8_t)selection.source_token};
@@ -9258,7 +9264,7 @@ static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
     const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
     operand_storage_t *storage, command_subject_index_t *subjects,
-    operand_selection_t *selection, sg_error_t *error) {
+    operand_selection_t *selection, sg_error_t *error, bool source_only) {
   *selection = (operand_selection_t){.length = SIZE_MAX};
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -9279,8 +9285,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   shell_netstring_view_t field;
   size_t index;
   if (option_window_tail(&layout, argv, &cursor, &field,
-                         model->data_window_marker, &index) != FACT_YES ||
-      field.payload_length > sizeof(storage->data) ||
+                         model->data_window_marker, &index) != FACT_YES)
+    return true;
+  if (source_only) {
+    layout.argument = (uint32_t)index;
+    select_certified_operand(node, &layout, subjects->arguments, storage->data,
+                             sizeof(storage->data), selection,
+                             (sg_effect_operand_bytes_t){0}, true,
+                             cursor.fields);
+    return true;
+  }
+  if (field.payload_length > sizeof(storage->data) ||
       memchr(field.payload, 0, field.payload_length))
     return true;
   memcpy(storage->data, field.payload, field.payload_length);
@@ -9305,7 +9320,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   operand_selection_t selection;
   bool candidate = model->data_window_marker.length
                        ? read_marked_operand(node, model, storage, subjects,
-                                             &selection, error)
+                                             &selection, error, false)
                        : read_modeled_operand(node, model, storage->data,
                                               sizeof(storage->data), &selection,
                                               (sg_effect_operand_bytes_t){0},

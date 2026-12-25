@@ -1219,11 +1219,11 @@ typedef struct {
     sg_effect_operand_bytes_t helper_window_marker;
     /* Optional delimiter for lexical path-tail selectors. */
     sg_effect_operand_bytes_t path_window_marker;
-    /* COMMAND_KEY and scalar COMMAND_FILE selectors: locate the operand
-     * in the first logical field after this
-     * independent delimiter, scanning from argument. A value consumed by
-     * window_value_options cannot delimit the data. Incompatible with
-     * from_end; missing delimiter/field leaves the operand unproved. */
+    /* COMMAND_KEY, scalar COMMAND_FILE, and direct origin selectors:
+     * locate the operand or start of the origin tail in the first logical
+     * field after this independent delimiter, scanning from argument. A value
+     * consumed by window_value_options cannot delimit the data. Incompatible
+     * with from_end; missing delimiter/field leaves the operand unproved. */
     sg_effect_operand_bytes_t data_window_marker;
     sg_effect_operand_bytes_t key_window_marker; /* COMMAND_KEY alias. */
   };

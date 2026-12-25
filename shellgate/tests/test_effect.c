@@ -25813,6 +25813,9 @@ static void test_declared_argument_origin_tail(void) {
   add_command_pattern(shape, "origin_fixture -- * *");
   add_command_pattern(shape, "origin_fixture -- * * *");
   add_command_pattern(shape, "origin_fixture --");
+  add_command_pattern(shape, "origin_fixture --note * -- *");
+  add_command_pattern(shape, "origin_fixture --note * -- * *");
+  add_command_pattern(shape, "origin_fixture --note * *");
   st_policy_t *commands = command_policy("false");
   add_command_pattern(commands, "origin_fixture --other *");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
@@ -25944,6 +25947,27 @@ static void test_declared_argument_origin_tail(void) {
                       buffer, bytes, SG_EFFECT_MATCH, 6000 + NAME_COUNT - 1u);
   free(names);
   free(many);
+  model.argument = 1;
+  model.data_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "origin_fixture --note \"$PRIVATE_LABEL\" -- first last",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "origin_fixture --note -- -- first \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
+  check_source_fields(gate, "origin_fixture --note -- \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4910);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "origin_fixture --note -- -- first \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "origin_fixture --note -- -- \"$PRIVATE_LABEL\" first",
+                      buffer, bytes, SG_EFFECT_MATCH, 4910);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(commands);
