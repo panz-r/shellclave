@@ -1727,7 +1727,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED)
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+            route_binding_kind(r->first.kind)) &&
            unary_effect_rule(r) && !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
@@ -11009,7 +11010,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
                         const sg_effect_clause_t *selector,
                         const sg_effect_clause_t *extra_scope,
                         route_keys_t *keys, command_subject_index_t *subjects,
-                        sg_error_t *error, bool create);
+                        sg_error_t *error, bool create, bool prove_all);
 
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
@@ -11192,10 +11193,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                 ? possible_binding_keys(graph, owner, operand, &stream->keys,
                                         subjects, &error, true)
                 : finite_binding_keys(graph, node, operand, budget_scope,
-                                      &stream->keys, subjects, &error, true);
+                                      &stream->keys, subjects, &error, true,
+                                      proof_only);
         if (error != SG_OK)
           return error;
-        if (!labels)
+        if (!labels || (proof_only && labels == UINT16_MAX))
           continue;
         if (aggregate)
           labels = 1; /* A possible binding contributes at most one use. */
@@ -12312,16 +12314,18 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   return finite_binding_keys(graph, &graph->nodes[owner], selector, NULL, keys,
-                             subjects, error, create);
+                             subjects, error, create, false);
 }
 
+/* In aggregate proof mode, no pathname labels need interning: prove that
+ * every retained alternative contributes the same one invocation count. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
     finite_binding_keys(const shell_dep_graph_t *graph,
                         const shell_dep_node_t *node,
                         const sg_effect_clause_t *selector,
                         const sg_effect_clause_t *extra_scope,
                         route_keys_t *keys, command_subject_index_t *subjects,
-                        sg_error_t *error, bool create) {
+                        sg_error_t *error, bool create, bool prove_all) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!pack || pack == UINT16_MAX ||
@@ -12337,6 +12341,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
     fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
     if (scope == FACT_UNKNOWN)
       return UINT16_MAX;
+    if (scope == FACT_NO && prove_all)
+      return 0;
     if (scope == FACT_YES) {
       if (extra_scope && extra_scope->path)
         scope = test_file_identity(view.path, view.length, view.parent,
@@ -12344,12 +12350,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
       if (scope == FACT_UNKNOWN)
         return UINT16_MAX;
       if (scope == FACT_NO) {
+        if (prove_all)
+          return 0;
         pack >>= 8;
         continue;
       }
+      if (prove_all && (view.length == FILE_KEY_UNKNOWN || view.parent))
+        return 0;
       uint8_t key =
-          create ? route_key_label(keys, view.path, (uint16_t)view.length)
-                 : route_key_lookup(keys, view.path, (uint16_t)view.length);
+          prove_all ? 1
+          : create  ? route_key_label(keys, view.path, (uint16_t)view.length)
+                    : route_key_lookup(keys, view.path, (uint16_t)view.length);
       if (!key && create)
         return UINT16_MAX;
       if (key && key != (uint8_t)labels)

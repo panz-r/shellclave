@@ -16352,6 +16352,19 @@ static void test_live_file_binding_route_budgets(void) {
                     "else exec <logs/b || exit 1; fi; "
                     "audit_fixture; audit_fixture <logs/c",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <logs/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60152);
+  check_with_limits(gate, reused[0], &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    60152);
+  check_with_limits(gate, reused[1], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <outside/a || exit 1; "
+                    "else exec <logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture <logs/c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
   rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
   rule.first.output_descriptor = 2;
   rule.first.path = NULL;

@@ -1943,10 +1943,12 @@ typedef enum {
   SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED,
 
   /* Act on a modeled walk with more proven pathname argument attempts
-   * than the cap. Accepts a unary declared file operand, file suffix, or
-   * selected auxiliary file slots. Unresolved operands and slots are not
-   * counted. Repetitions count separately; a slot is a capability rather
-   * than a claim that the child opened or used the file. */
+   * than the cap. Accepts a unary declared file operand, file suffix,
+   * selected auxiliary file slots, or a scoped surviving file binding.
+   * A finite set of alternative bindings contributes one request only if
+   * every alternative qualifies. Unresolved operands and slots are not counted.
+   * Repetitions count separately; a slot is a capability rather than a claim
+   * that the child opened or used the file. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
   /* The same route budget accepts COMMAND_KEY or path-free
