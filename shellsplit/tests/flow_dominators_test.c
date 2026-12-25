@@ -9994,6 +9994,19 @@ static void limit_queries_preserve_launch_state(void) {
                       SHELL_FLOW_SOFT_LIMIT_RTTIME, 1001, 1001);
 }
 
+static void hard_copy_preserves_soft_limit_minimum(void) {
+  expect_scoped_limit("ulimit -St3 && ulimit -St hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, UINT32_MAX);
+  expect_scoped_limit("ulimit -St3 && { ulimit -St hard || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -St3 && ( ulimit -St hard && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, UINT32_MAX);
+  expect_scoped_limit("ulimit -St3 && { ( ulimit -St hard ); worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -St3 && ulimit -s hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+}
+
 static void hard_cap_narrows_soft_limit_interval(void) {
   expect_scoped_limit("ulimit -Ht7 && worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, 8);
   expect_scoped_limit("ulimit -St3 && ulimit -Ht7 && worker",
@@ -10066,6 +10079,7 @@ static void numeric_umask_facts(void) {
   scoped_umask_and_limit_share_restore_ports();
   scoped_limit_uses_shared_scope_ports();
   limit_queries_preserve_launch_state();
+  hard_copy_preserves_soft_limit_minimum();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);

@@ -13741,6 +13741,12 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     result.caps_soft = true;
     return result;
   }
+  if (from_hard && resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
+      resource != SHELL_FLOW_SOFT_LIMIT_NOFILE) {
+    result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+    result.raises_soft = true;
+    return result;
+  }
   /* Bash may clamp a soft-only infinity request to the actual hard bound.
    * Only a joint change can certify infinity without that runtime fact. */
   result.unlimited = !soft && !hard && unlimited;
@@ -38462,7 +38468,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
              dep_builtin_return_wrapper(node->cmd.effective_command_wrapper))) {
           shell_dep_soft_limit_transfer_t limit =
               dep_ulimit_soft_limits(tokens, effective_command, child_limit);
-          if (!child_limit || shell_dep_soft_limit_exact(limit))
+          if (!child_limit || shell_dep_soft_limit_scoped(limit))
             node->cmd.status_soft_limit = limit;
         }
       }
@@ -47636,7 +47642,8 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
          cmd->status_soft_limit.resource == limit.resource &&
          cmd->status_soft_limit.unlimited == limit.unlimited &&
          cmd->status_soft_limit.caps_soft == limit.caps_soft &&
-         (!child || shell_dep_soft_limit_exact(limit));
+         cmd->status_soft_limit.raises_soft == limit.raises_soft &&
+         (!child || shell_dep_soft_limit_scoped(limit));
 }
 
 /* Check the positive transfer certificate at the external graph boundary.
@@ -54849,7 +54856,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if ((n->cmd.status_soft_limit.value ||
            n->cmd.status_soft_limit.resource ||
            n->cmd.status_soft_limit.unlimited ||
-           n->cmd.status_soft_limit.caps_soft) &&
+           n->cmd.status_soft_limit.caps_soft ||
+           n->cmd.status_soft_limit.raises_soft) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))

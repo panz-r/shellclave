@@ -1493,6 +1493,9 @@ flow_soft_limit_after(const shell_dep_graph_t *dep,
     return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
   if (effect.resource != resource || point->kind == SHELL_FLOW_INVOKE)
     return before;
+  if (effect.raises_soft)
+    return (shell_flow_soft_limit_range_t){before.lower,
+                                           SHELL_DEP_SOFT_LIMIT_UNKNOWN};
   if (effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN && !effect.unlimited)
     return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
   if (effect.caps_soft) {

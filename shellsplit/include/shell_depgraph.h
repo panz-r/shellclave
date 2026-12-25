@@ -113,6 +113,9 @@ typedef struct {
   /* A finite hard-only update caps the existing soft range on raw success;
    * it does not assign that amount as the new soft bound. */
   bool caps_soft;
+  /* Copying a getrlimit resource's hard bound to its soft bound retains
+   * the incoming minimum on success, without proving a finite maximum. */
+  bool raises_soft;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE
