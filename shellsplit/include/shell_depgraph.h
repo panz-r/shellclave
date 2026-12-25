@@ -100,6 +100,7 @@ typedef enum {
   SHELL_FLOW_SOFT_LIMIT_SIGPENDING,
   SHELL_FLOW_SOFT_LIMIT_RTPRIO,
   SHELL_FLOW_SOFT_LIMIT_RTTIME,
+  SHELL_FLOW_SOFT_LIMIT_NICE, /* Raw Bash -e scheduling priority limit. */
   SHELL_FLOW_SOFT_LIMIT_COUNT,
 } shell_flow_soft_limit_resource_t;
 

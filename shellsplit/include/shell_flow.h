@@ -819,7 +819,8 @@ void shell_flow_umask_index_build_scheduled(
 
 /* Bounds are in the selected resource's units plus one: seconds for CPU,
  * counts for NOFILE/NPROC/SIGPENDING, bytes for MSGQUEUE, a priority level
- * for RTPRIO, microseconds for RTTIME, and KiB for the other byte-size
+ * for RTPRIO, microseconds for RTTIME, Bash's raw scheduling-priority
+ * limit for NICE (not a process niceness), and KiB for the other byte-size
  * resources, including CORE/FSIZE under the fixed Bash contract.
  * Unknown upper is UINT32_MAX (the same endpoint as infinity). UINT32_MAX as a
  * lower endpoint proves an unlimited resource, distinct from an unknown

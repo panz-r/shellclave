@@ -1301,6 +1301,10 @@ typedef enum {
    * helper_marked_field_argument for the field, not a parser word index.
    * A marker consumed by an option value does not select data. */
   SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL,
+  /* Inherited raw scheduling-priority limit selected by Bash ulimit -e.
+   * This compares a resource-limit value, not actual niceness, CPU time,
+   * scheduling success, or a request made by the selected utility. */
+  SG_EFFECT_COMMAND_NICE_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1467,6 +1471,7 @@ typedef struct {
     uint32_t maximum_pending_signals;     /* Inclusive count for SIGPENDING. */
     uint32_t maximum_realtime_priority;   /* Inclusive level for RTPRIO. */
     uint32_t maximum_realtime_microseconds; /* Inclusive usec for RTTIME. */
+    uint32_t maximum_nice_limit;            /* Inclusive raw Bash -e value. */
     uint32_t maximum_file_size_kib;         /* Inclusive KiB for FSIZE. */
     uint32_t maximum_open_descriptors;      /* Inclusive count for NOFILE. */
     /* Common numeric view of the resource-specific maximums. */

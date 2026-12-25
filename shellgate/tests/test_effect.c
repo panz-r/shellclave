@@ -10235,6 +10235,7 @@ static void test_inherited_fsize_soft_limit(void) {
 }
 
 static void test_inherited_realtime_soft_limits(void) {
+  check_inherited_size_limit(SG_EFFECT_COMMAND_NICE_SOFT_LIMIT, 0, 60350, "-e");
   check_inherited_size_limit(SG_EFFECT_COMMAND_RTPRIO_SOFT_LIMIT, 0, 60193,
                              "-r");
   check_inherited_size_limit(SG_EFFECT_COMMAND_RTTIME_SOFT_LIMIT, 1000, 60194,
