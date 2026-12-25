@@ -23661,6 +23661,30 @@ static void test_declared_source_tail_fields(void) {
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, 60168);
   fields.fields = NULL;
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, 60168);
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,6:manual,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_MATCH, 60168);
+  check_source_fields(gate, "catalog_fixture -- fixed manual", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -- fixed", buffer, bytes,
+                      SG_EFFECT_MATCH, 60168);
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture manual", buffer,
+                      bytes, SG_EFFECT_MATCH, 60168);
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 60168);
+  fields.unresolved = true;
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, 60168);
+  fields.unresolved = false;
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT("bogus");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.source_spelling = (sg_effect_operand_bytes_t){0};
   model.literal_fallback = (sg_effect_operand_bytes_t)OPERAND_TEXT("bogus");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);

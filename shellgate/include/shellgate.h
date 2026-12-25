@@ -833,7 +833,11 @@ typedef enum {
    * of nonempty possible fallback fields. A single-field word with equal
    * bytes contributes [0,1] rather than one definite match. REQUIRE needs
    * containment of the resulting range; DENY_IF needs disjointness.
-   * An erased suffix contributes zero. This does not evaluate patterns. */
+   * An erased suffix contributes zero. Optional source_spelling is a
+   * netstring set of raw source word spellings within the suffix. Count
+   * only their contributed fields, so a separate literal or another word
+   * cannot satisfy the selected pattern's minimum. This does not evaluate
+   * patterns. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
   /* Unary REQUIRE or DENY_IF: a surviving append-only output binding on
    * output_descriptor (1 or 2), with every represented pathname in path.
@@ -958,7 +962,8 @@ typedef struct {
   union {
     sg_effect_operand_bytes_t unresolved_prefix;
     /* Optional exact parser word spelling for WORD_FIELDS, without
-     * removing quotes. A mismatch leaves the obligation unproved. */
+     * removing quotes. A mismatch leaves the obligation unproved. For
+     * SOURCE_TAIL_FIELDS this is an optional netstring spelling set. */
     sg_effect_operand_bytes_t source_spelling;
     /* Optional declared-setting delimiter. Stop scanning at this exact
      * independent field, not when it is consumed as a separate option's

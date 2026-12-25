@@ -932,8 +932,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       return false;
     if (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS) {
       sg_effect_operand_model_t layout = *model;
+      layout.source_spelling = (sg_effect_operand_bytes_t){0};
       layout.literal_fallback = (sg_effect_operand_bytes_t){0};
       return plain_file_model(&layout) &&
+             (!model->source_spelling.length ||
+              valid_setting_set(model->source_spelling)) &&
              (!model->literal_fallback.length ||
               valid_setting_set(model->literal_fallback));
     }
@@ -4654,9 +4657,11 @@ source_fields_requirement(const shell_dep_node_t *node,
   size_t token = tail ? model->argument
                       : operand_slot_for_width(model, node->cmd.token_count);
   if (!token || token > node->cmd.token_count ||
-      (model->source_spelling.length &&
-       !same_operand_word(node->cmd.tokens[token], node->cmd.token_lens[token],
-                          model->source_spelling)))
+      (!tail && (token == node->cmd.token_count ||
+                 (model->source_spelling.length &&
+                  !same_operand_word(node->cmd.tokens[token],
+                                     node->cmd.token_lens[token],
+                                     model->source_spelling)))))
     return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
                                          FACT_UNKNOWN, error, subjects);
 
@@ -4678,7 +4683,14 @@ source_fields_requirement(const shell_dep_node_t *node,
     size_t lower = 0, upper = 0;
     setting_test_t fallback = {.kind = SETTING_SET,
                                .bytes = model->literal_fallback};
+    setting_test_t selected = {.kind = SETTING_SET,
+                               .bytes = model->source_spelling};
     for (size_t i = token; i < node->cmd.token_count; ++i) {
+      sg_effect_operand_bytes_t raw = {node->cmd.tokens[i],
+                                       node->cmd.token_lens[i]};
+      if (selected.bytes.length &&
+          compare_setting_value(raw, selected) != FACT_YES)
+        continue;
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, subjects->arguments, (uint32_t)i);
       size_t count = shell_command_certified_field_count(value);
