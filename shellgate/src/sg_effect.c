@@ -82,7 +82,8 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
 
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE;
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -482,8 +483,11 @@ static bool valid_effective_env_profile(const char *text, size_t length,
 
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
-  return c->owner_policy && valid_environment_name(c->environment_name,
-                                                   c->environment_name_length);
+  return c->owner_policy &&
+         valid_environment_name(c->environment_name,
+                                c->environment_name_length) &&
+         (c->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
+          c->output_descriptor == 1 || c->output_descriptor == 2);
 }
 
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
@@ -1420,6 +1424,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
     if (launch_output_file_kind(step->rule.first.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
     bool layered =
@@ -5103,6 +5108,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
         path = (document_key_view_t){cwd.data, cwd.length, false};
     }
+    bool no_output_file = false;
+    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE) {
+      uint16_t file = node->cmd.launch_output_files[c->output_descriptor - 1u];
+      no_output_file = file == SHELL_DEP_LAUNCH_FILE_NONE;
+      if (file && !no_output_file)
+        path = retained_document_key(graph, file - 1u, subjects->document_keys,
+                                     &scratch);
+      if (no_output_file)
+        need_row = false;
+    }
     if (!has_operand && (profile || need_row)) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
@@ -5117,7 +5132,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
-    if (profile) {
+    if (no_output_file) {
+      predicate = FACT_NO;
+    } else if (profile) {
       predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
                                                   visits, &error);
       if (error != SG_OK)

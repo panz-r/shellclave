@@ -18963,6 +18963,7 @@ static void test_launch_files_under_effective_workspace(void) {
   st_policy_t *owner = command_policy("emit_fixture *");
   st_policy_t *commands = command_policy("emit_fixture *");
   add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exec");
   add_command_pattern(commands, "export *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
@@ -18980,10 +18981,19 @@ static void test_launch_files_under_effective_workspace(void) {
                  .environment_name_length = sizeof("JOB_ROOT") - 1u,
                  .owner_policy = owner,
                  .operand_model = &model}},
+      {.id = 60141,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE,
+                 .output_descriptor = 2,
+                 .environment_name = "JOB_ROOT",
+                 .environment_name_length = sizeof("JOB_ROOT") - 1u,
+                 .owner_policy = owner}},
   };
-  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
+  limits.capture_launch_output_files = true;
   check_with_limits(
       gate,
       "cd ./stage && JOB_ROOT=/project/stage emit_fixture --output=a 2>log",
@@ -18992,10 +19002,23 @@ static void test_launch_files_under_effective_workspace(void) {
       gate,
       "JOB_ROOT=/project/stage emit_fixture --output=elsewhere 2>stage/log",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(
+      gate,
+      "JOB_ROOT=/project/stage emit_fixture --output=stage/a 2>stage2/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
+  check_with_limits(gate,
+                    "exec 3>stage/log && cd ./stage && "
+                    "JOB_ROOT=/project/stage emit_fixture --output=a 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "export JOB_ROOT=/project/stage && emit_fixture "
                     "--output=stage/a 2>stage/log",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "JOB_ROOT=/project/stage emit_fixture --output=stage/a 2>&1",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
+  rules[1].first.output_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
