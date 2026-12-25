@@ -1614,6 +1614,11 @@ typedef struct {
    * an option never start the data tail. An explicit delimiter still starts
    * after itself. Use only for an admitted nonpermuting form. */
   bool window_positional_data;
+  /* In a declared direct marker window, an independent "--" closes
+   * option scanning even when the desired marker has another spelling.
+   * If "--" is the desired marker, it still selects the following tail.
+   * A separate option value equal to "--" is never the terminator. */
+  bool window_stop_at_double_dash;
   /* Optional netstring set of exact nonempty values that a declared
    * decimal operand/setting interprets as unbounded. For example, a
    * model may declare "1:0," rather than treating zero as a finite

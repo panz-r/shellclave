@@ -1520,11 +1520,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        !helper_origin_kind(c->kind));
   bool marked_word_fields =
       source_field_bounds(c->kind) && model->data_window_marker.length;
-  if (model->window_positional_data &&
-      (!model->setting_stop_at_operand ||
-       (!marked_data_kind(c->kind) && !marked_word_fields &&
-        ((!lexical_tail_window_kind(c->kind) && !scalar_window) ||
-         !model->data_window_marker.length))))
+  bool direct_data_window =
+      marked_data_kind(c->kind) || marked_word_fields ||
+      ((lexical_tail_window_kind(c->kind) || scalar_window) &&
+       model->data_window_marker.length);
+  if (((model->window_positional_data &&
+        (!direct_data_window || !model->setting_stop_at_operand)) ||
+       (model->window_stop_at_double_dash && !direct_data_window &&
+        !(c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
+          c->argument_marker_length))))
     return false;
   if ((model->decimal_units.data || model->decimal_units.length ||
        model->maximum_fraction_digits || model->decimal_unbounded_values.data ||
@@ -3384,6 +3388,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
+          a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
           a->window_short_option_clusters == b->window_short_option_clusters &&
           a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
           a->helper_data_positional == b->helper_data_positional &&
@@ -7956,6 +7961,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
                  ? FACT_YES
                  : FACT_NO;
     }
+    if (model->window_stop_at_double_dash && field.payload_length == 2u &&
+        field.payload[0] == '-' && field.payload[1] == '-')
+      return FACT_NO;
   }
   return expect_value ? FACT_UNKNOWN : FACT_NO;
 }

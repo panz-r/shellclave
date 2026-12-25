@@ -22022,6 +22022,7 @@ static void test_expanded_nonpermuting_data_boundary(void) {
   add_command_pattern(shape, "collect_items *");
   add_command_pattern(shape, "collect_items * *");
   add_command_pattern(shape, "collect_items * * *");
+  add_command_pattern(shape, "collect_items * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
@@ -22084,6 +22085,25 @@ static void test_expanded_nonpermuting_data_boundary(void) {
   model.setting_stop_at_operand = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
 
+  model.window_positional_data = false;
+  rule.first.argument_marker = "--data";
+  rule.first.argument_marker_length = sizeof("--data") - 1u;
+  rule.first.marked_field_argument = 5u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -xL taken -- --data -item", SG_EFFECT_NO_MATCH, 0,
+        0);
+  model.window_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -xL taken -- --data -item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7316);
+  check(gate, "collect_items -xL -- --data -item suffix", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "collect_items --data -item -- suffix other", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.first.argument_marker = "--";
+  rule.first.argument_marker_length = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -xL -- -- -item suffix", SG_EFFECT_NO_MATCH, 0, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
