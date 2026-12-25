@@ -1775,6 +1775,12 @@ typedef struct {
      * still bounds every prefix, including paths that cannot complete. */
     uint8_t attempt_exits;
   };
+  /* TOTAL_PATH_ATTEMPTS with a declared COMMAND_FILE_TAIL, alone or with
+   * pathname opens. Within each invocation count each proved lexical key
+   * at most once. Unproved fields still count individually when their
+   * multiplicity is bounded. Separate invocations and opens still count
+   * separately, even for the same key. No runtime file identity is implied. */
+  bool distinct_invocation_paths;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.
    * Values cannot repeat across or within classes. Both explicitly

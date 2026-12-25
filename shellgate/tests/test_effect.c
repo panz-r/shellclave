@@ -16643,6 +16643,31 @@ static void test_declared_path_tail_route_budgets(void) {
                     "if probe; then discard_many -- private/a <private/b; "
                     "else discard_many -- private/c <private/d; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t distinct = combined[1];
+  distinct.id = 60236;
+  distinct.distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_OK);
+  check_with_limits(gate, "discard_many -- private/a private/./a <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "discard_many -- private/a private/b <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60236);
+  sg_effect_rule_t comparisons[2] = {distinct, combined[1]};
+  CHECK(sg_gate_set_effect_rules(gate, comparisons, 2) == SG_OK);
+  check_with_limits(gate, "discard_many -- private/a private/./a <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  distinct.first = tail;
+  distinct.second = (sg_effect_clause_t){0};
+  distinct.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_OK);
+  check(gate, "discard_many -- a ./a /project/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a ./a; discard_many -- a ./a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a ./a; discard_many -- b a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60236);
+  check(gate, "discard_many -- x/../a x/../a a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60236);
+  distinct.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_ERR_INVALID);
   combined[1].first = tail;
   combined[1].second = (sg_effect_clause_t){0};
   combined[1].join = 0;
