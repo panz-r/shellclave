@@ -12016,6 +12016,47 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
   return subject < scope ? subject : scope;
 }
 
+/* A finite set of possible stdin paths can rule out a collision
+ * without pretending every path is acquired by this background reader.
+ * Probe the existing writer arena; do not retain a second reader index. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) fact_truth_t
+    background_stdin_choices(const shell_dep_graph_t *graph,
+                             const sg_effect_clause_t *selector, uint32_t owner,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits, background_paths_t *paths,
+                             background_output_memo_t *memo, bool *unresolved,
+                             sg_error_t *error) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  fact_truth_t selected =
+      memoized_command_test(subjects, node, selector->owner_policy, error);
+  *unresolved = false;
+  if (selected == FACT_NO || *error != SG_OK)
+    return selected;
+  bool any = false;
+  for (uint16_t files = node->cmd.launch_stdin_alternatives; files;
+       files >>= 8) {
+    if (*visits == SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    ++*visits;
+    effect_file_key_t scratch;
+    document_key_view_t view = retained_document_key(
+        graph, (uint8_t)files - 1u, subjects->document_keys, &scratch);
+    fact_truth_t scope = bound_route_scope(graph, &node->cmd, selector, &view);
+    if (scope == FACT_NO)
+      continue;
+    any = true;
+    background_output_memo_t witness = {0};
+    fact_truth_t collision =
+        background_record_key(view, owner, true, paths, &witness);
+    if (collision == FACT_YES)
+      background_open_unproved(memo, owner, witness.first);
+    *unresolved |= collision == FACT_UNKNOWN;
+  }
+  return any ? selected : FACT_NO;
+}
+
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -12026,6 +12067,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                              bool read, background_output_memo_t *memo,
                              bool *unresolved, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
+  uint16_t choices = launch_input_binding_kind(selector->kind) && read
+                         ? node->cmd.launch_stdin_alternatives
+                         : 0;
+  if (choices != UINT16_MAX && choices >> 8)
+    return background_stdin_choices(graph, selector, owner, subjects, visits,
+                                    paths, memo, unresolved, error);
   if (route_binding_kind(selector->kind)) {
     effect_file_key_t scratch;
     document_key_view_t view = {.length = FILE_KEY_UNKNOWN};

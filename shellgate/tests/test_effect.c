@@ -23026,6 +23026,66 @@ static void test_background_captured_access_for_independent_roles(void) {
   st_policy_free(reader);
 }
 
+static void test_background_reader_finite_stdin_choices(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("write_fixture");
+  add_command_pattern(commands, "read_fixture");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
+  st_policy_t *writer = command_policy("write_fixture");
+  st_policy_t *reader = command_policy("read_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60646,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
+                .owner_policy = writer,
+                .output_descriptor = 2},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                 .owner_policy = reader,
+                 .path = "/project",
+                 .path_length = sizeof("/project") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate,
+                    "if probe; then exec 3<a || exit 1; "
+                    "else exec 3<b || exit 1; fi; "
+                    "write_fixture 2>c & read_fixture <&3 &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 3<a || exit 1; "
+                    "else exec 3<b || exit 1; fi; "
+                    "write_fixture 2>b & read_fixture <&3 &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60646);
+  check_with_limits(gate,
+                    "if probe; then exec 3<a || exit 1; "
+                    "else exec 3<./a || exit 1; fi; "
+                    "write_fixture 2>a & read_fixture <&3 &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60646);
+  rule.second.path = "/project/only";
+  rule.second.path_length = sizeof("/project/only") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 3<only/a || exit 1; "
+                    "else exec 3<b || exit 1; fi; "
+                    "write_fixture 2>b & read_fixture <&3 &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(writer);
+  st_policy_free(reader);
+}
+
 static void test_background_roles_with_surviving_file_bindings(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31145,6 +31205,7 @@ int main(void) {
   test_background_path_access_separates_readers_and_writers();
   test_background_captured_access_for_independent_roles();
   test_background_roles_with_surviving_file_bindings();
+  test_background_reader_finite_stdin_choices();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();
