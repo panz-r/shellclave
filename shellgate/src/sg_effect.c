@@ -11677,6 +11677,55 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    bound_route_scope(const shell_dep_graph_t *graph,
+                      const shell_dep_cmd_t *cmd,
+                      const sg_effect_clause_t *selector,
+                      const document_key_view_t *view);
+
+/* These queries all bind to post-setup lexical documents. Share the
+ * finite standard-descriptor set, auxiliary mode filter, and scope
+ * projection between selected targets and declared mutations. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    metadata_binding_documents(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd,
+                               const sg_effect_clause_t *selector) {
+  if (auxiliary_route_binding_kind(selector->kind)) {
+    unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = cmd->launch_files[slot];
+    return select_auxiliary_file(graph, file, selector, slot) == FACT_NO
+               ? 0
+               : launch_binding_documents(file, 0);
+  }
+  if (launch_output_binding_kind(selector->kind)) {
+    unsigned lane = selector->output_descriptor - 1u;
+    return launch_binding_documents(cmd->launch_output_files[lane],
+                                    cmd->launch_output_alternatives[lane]);
+  }
+  return launch_binding_documents(common_launch_input_document(cmd),
+                                  cmd->launch_stdin_alternatives);
+}
+
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    metadata_binding_scope(const shell_dep_graph_t *graph,
+                           const shell_dep_cmd_t *cmd,
+                           const sg_effect_clause_t *selector,
+                           document_key_view_t key) {
+  return auxiliary_route_binding_kind(selector->kind)
+             ? launch_path_selector_test(graph, cmd, selector, key)
+             : bound_route_scope(graph, cmd, selector, &key);
+}
+
+/* An opaque lexical key can touch either operand. */
+static SHELL_NONNULL(2) bool metadata_key_touches(
+    document_key_view_t key, const sg_effect_clause_t *path,
+    const sg_effect_clause_t *baseline) {
+  return test_file_identity(key.path, key.length, key.parent, path) !=
+             FACT_NO ||
+         (baseline && test_file_identity(key.path, key.length, key.parent,
+                                         baseline) != FACT_NO);
+}
+
 /* Compare only a certified pathname field. Opaque or malformed inputs
  * can touch either operand; an exact disjoint path disproves that role. */
 static SHELL_NONNULL(1, 3) bool metadata_write_touches(
@@ -11684,11 +11733,9 @@ static SHELL_NONNULL(1, 3) bool metadata_write_touches(
     const sg_effect_clause_t *path, const sg_effect_clause_t *baseline) {
   effect_file_key_t key = {.length = FILE_KEY_UNREAD};
   resolve_file_key(graph, doc, &key);
-  return test_file_identity(key.bytes, key.length, key.has_parent_component,
-                            path) != FACT_NO ||
-         (baseline &&
-          test_file_identity(key.bytes, key.length, key.has_parent_component,
-                             baseline) != FACT_NO);
+  return metadata_key_touches(
+      (document_key_view_t){key.bytes, key.length, key.has_parent_component},
+      path, baseline);
 }
 
 /* Exact argv framing owns the complete list. An independent delimiter
@@ -12106,12 +12153,6 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11, 12, 13) sg_error_t prior_operand_tail(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    bound_route_scope(const shell_dep_graph_t *graph,
-                      const shell_dep_cmd_t *cmd,
-                      const sg_effect_clause_t *selector,
-                      const document_key_view_t *view);
-
 /* Check the lexical file selected at invocation, after descriptor setup.
  * Unlike a declaration of one argv operand, a final standard descriptor
  * may have a complete set of alternative documents. Every applicable
@@ -12126,21 +12167,7 @@ static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t prior_launch_file_binding(
     bool *uncovered) {
   const sg_effect_clause_t *target = &step->rule.first;
   const shell_dep_node_t *node = &graph->nodes[owner];
-  bool auxiliary = auxiliary_route_binding_kind(target->kind);
-  uint16_t docs;
-  if (auxiliary) {
-    unsigned slot = target->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = node->cmd.launch_files[slot];
-    fact_truth_t mode = select_auxiliary_file(graph, file, target, slot);
-    docs = mode == FACT_NO ? 0 : launch_binding_documents(file, 0);
-  } else if (launch_output_binding_kind(target->kind)) {
-    unsigned lane = target->output_descriptor - 1u;
-    docs = launch_binding_documents(node->cmd.launch_output_files[lane],
-                                    node->cmd.launch_output_alternatives[lane]);
-  } else {
-    docs = launch_binding_documents(common_launch_input_document(&node->cmd),
-                                    node->cmd.launch_stdin_alternatives);
-  }
+  uint16_t docs = metadata_binding_documents(graph, &node->cmd, target);
   *uncovered = false;
   if (!docs)
     return SG_OK;
@@ -12160,10 +12187,7 @@ static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t prior_launch_file_binding(
     effect_file_key_t scratch;
     document_key_view_t key = retained_document_key(
         graph, document, reset->subjects->document_keys, &scratch);
-    fact_truth_t scope =
-        auxiliary ? launch_path_selector_test(graph, &node->cmd, target, key)
-                  : bound_route_scope(graph, &node->cmd, target, &key);
-    if (scope == FACT_NO)
+    if (metadata_binding_scope(graph, &node->cmd, target, key) == FACT_NO)
       continue;
     error = prior_file_test_cut(
         graph, flow, reached, reset->subjects->document_keys, memo, target,
