@@ -11276,11 +11276,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
   return SG_OK;
 }
 
+enum {
+  METADATA_PATH_BUCKETS = 128,
+  METADATA_LINK_ID = 0x3fffu,
+  METADATA_LINK_PRESENT = 1u << 14,
+  METADATA_LINK_GROUP = 1u << 15,
+};
+_Static_assert(SHELL_DEP_MAX_EDGES <= METADATA_LINK_ID, "metadata edge link");
+
 typedef struct {
   shell_flow_file_predicate_index_t index;
-  shell_flow_metadata_group_index_t groups;
   shell_flow_file_comparison_operands_t operands;
   uint16_t pipeline_edges[SHELL_DEP_MAX_NODES];
+  uint16_t buckets[METADATA_PATH_BUCKETS], link[SHELL_DEP_MAX_EDGES];
   shell_flow_point_set_t uncovered;
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test, *invalidator;
@@ -11292,6 +11300,67 @@ typedef struct {
   char operand_key[SG_EFFECT_MAX_PATH + 1u];
   size_t operand_key_length;
 } prior_file_test_memo_t;
+
+static SHELL_NONNULL(1) unsigned metadata_bucket(const char *path,
+                                                 size_t length) {
+  return (unsigned)XXH3_64bits(path, length) & (METADATA_PATH_BUCKETS - 1u);
+}
+
+/* Index only certified lexical observations. Collisions select candidates,
+ * never establish identity. Reuse the retained document key; heap or arena
+ * exhaustion in that cache only makes the same deterministic lookup colder. */
+static SHELL_NONNULL(1, 2, 3) void metadata_bucket_edge(
+    const shell_dep_graph_t *graph, document_key_context_t *keys,
+    prior_file_test_memo_t *memo, uint16_t id, unsigned flags) {
+  if (memo->link[id] & METADATA_LINK_PRESENT) {
+    memo->link[id] |= (uint16_t)flags;
+    return;
+  }
+  const shell_dep_edge_t *edge = &graph->edges[id];
+  uint32_t doc = edge->type == SHELL_EDGE_FILE_COMPARE
+                     ? memo->operands.doc[0][edge->to]
+                     : edge->to;
+  effect_file_key_t scratch;
+  document_key_view_t key = retained_document_key(graph, doc, keys, &scratch);
+  if (key.length == FILE_KEY_UNKNOWN)
+    return;
+  unsigned bucket = metadata_bucket(key.path, key.length);
+  memo->link[id] =
+      (uint16_t)(memo->buckets[bucket] | METADATA_LINK_PRESENT | flags);
+  memo->buckets[bucket] = id + 1u;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void metadata_path_index_build(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached, document_key_context_t *keys,
+    const shell_flow_pipeline_status_index_t *pipeline,
+    prior_file_test_memo_t *memo) {
+  shell_flow_file_metadata_index_build(graph, flow, reached, &memo->index,
+                                       &memo->operands);
+  shell_flow_pipeline_file_metadata_index_build(
+      graph, pipeline, memo->pipeline_edges, &memo->operands);
+  shell_flow_metadata_group_index_t groups;
+  shell_flow_metadata_group_index_build(graph, &memo->index, pipeline,
+                                        &memo->operands, &groups);
+  memset(memo->buckets, 0, sizeof memo->buckets);
+  memset(memo->link, 0, graph->edge_count * sizeof memo->link[0]);
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    uint16_t edge = memo->index.edge[owner];
+    if (edge != UINT16_MAX)
+      metadata_bucket_edge(graph, keys, memo, edge, 0);
+    edge = memo->pipeline_edges[owner];
+    if (edge != UINT16_MAX)
+      metadata_bucket_edge(graph, keys, memo, edge, 0);
+  }
+  for (uint16_t j = 0; j < groups.unary_count; ++j)
+    metadata_bucket_edge(graph, keys, memo, groups.edge[j],
+                         METADATA_LINK_GROUP);
+  for (uint16_t j = 0; j < groups.comparison_count; ++j)
+    metadata_bucket_edge(graph, keys, memo,
+                         groups.edge[SHELL_DEP_MAX_EDGES - 1u - j],
+                         METADATA_LINK_GROUP);
+  memo->index_ready = true;
+}
 
 /* Both observation domains select the original metadata operation by
  * its kind and lexical operands, not by normal pipeline status. */
@@ -11454,8 +11523,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
         file.parent || file.length == FILE_KEY_UNKNOWN) {
       goto unresolved;
     }
-    unsigned charge =
-        graph->node_count + (projection ? 0u : 3u * flow->point_count);
+    unsigned charge = projection ? 0u : 3u * flow->point_count;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -11478,17 +11546,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
   if (!memo->index_ready) {
     /* Bound the shared comparison, standalone, and pipeline census walks.
      * Policies with no possible selected operation never start this work. */
-    unsigned charge = 4u * graph->edge_count + 2u * graph->node_count;
+    unsigned charge = 5u * graph->edge_count + 3u * graph->node_count;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
-    shell_flow_file_metadata_index_build(graph, flow, reached, &memo->index,
-                                         &memo->operands);
-    shell_flow_pipeline_file_metadata_index_build(
-        graph, pipeline, memo->pipeline_edges, &memo->operands);
-    shell_flow_metadata_group_index_build(graph, &memo->index, pipeline,
-                                          &memo->operands, &memo->groups);
-    memo->index_ready = true;
+    metadata_path_index_build(graph, flow, reached, keys, pipeline, memo);
   }
   shell_flow_point_set_t roots = {0};
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
@@ -11503,51 +11565,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     goto unresolved;
   shell_flow_edge_cuts_t cuts = {0};
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
-  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
-    uint16_t at = memo->index.point[owner];
-    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-    if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] != UINT16_MAX &&
-        prior_file_test_matches(graph, keys, &memo->operands,
-                                &graph->edges[memo->index.edge[owner]],
-                                selected, observation, comparison)) {
-      const shell_flow_point_t *point = &flow->points[at];
-      for (uint8_t e = 0; e < point->successor_count; ++e) {
-        uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
-        if (status && !(status & ~outcomes))
-          shell_flow_point_insert(&cuts.edge[e], at);
-      }
-    }
-    uint16_t tail_edge = memo->pipeline_edges[owner];
-    if (tail_edge != UINT16_MAX &&
-        !shell_flow_owner_contains(&concurrent, pipeline->head[owner]) &&
-        prior_file_test_matches(graph, keys, &memo->operands,
-                                &graph->edges[tail_edge], selected, observation,
-                                comparison)) {
-      uint8_t result = shell_flow_file_metadata_body_results(cmd, outcomes);
-      if (result & SHELL_STATUS_SUCCESS)
-        shell_flow_owner_insert(&raw_success, (uint8_t)owner);
-      if (result & SHELL_STATUS_FAILURE)
-        shell_flow_owner_insert(&raw_failure, (uint8_t)owner);
-    }
-  }
-  /* The sparse census retained only original literal observations of
-   * eligible owners. Alternate unary/comparison rules share it. */
-  uint16_t group_count =
-      comparison ? memo->groups.comparison_count : memo->groups.unary_count;
-  if (group_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += group_count;
-  for (uint16_t i = 0; i < group_count; ++i) {
-    uint16_t id =
-        memo->groups.edge[comparison ? SHELL_DEP_MAX_EDGES - 1u - i : i];
+  unsigned hash = metadata_bucket(selected->path, selected->path_length);
+  uint16_t slot = memo->buckets[hash];
+  while (slot) {
+    if (*visits == SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
+    uint16_t id = slot - 1u;
+    unsigned link = memo->link[id];
+    slot = (uint16_t)(link & METADATA_LINK_ID);
     const shell_dep_edge_t *edge = &graph->edges[id];
     if (!prior_file_test_matches(graph, keys, &memo->operands, edge, selected,
                                  observation, comparison))
       continue;
     uint8_t owner = (uint8_t)edge->from;
-    uint8_t tail = shell_flow_pipeline_file_metadata_group_body_results(
-        graph, pipeline, owner, outcomes);
-    /* A co-running stage cannot order itself after the mutation. */
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    bool grouped = link & METADATA_LINK_GROUP;
+    uint8_t tail = grouped
+                       ? shell_flow_pipeline_file_metadata_group_body_results(
+                             graph, pipeline, owner, outcomes)
+                   : memo->pipeline_edges[owner] == id
+                       ? shell_flow_file_metadata_body_results(cmd, outcomes)
+                       : 0;
+    /* An observation in a co-running stage cannot order itself after
+     * the possible mutation, even when it determines the pipeline's result. */
     if (tail && shell_flow_owner_contains(&concurrent, pipeline->head[owner]))
       tail = 0;
     if (tail & SHELL_STATUS_SUCCESS)
@@ -11555,9 +11596,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     if (tail & SHELL_STATUS_FAILURE)
       shell_flow_owner_insert(&raw_failure, owner);
     uint16_t at = memo->index.point[owner];
-    if (at == SHELL_FLOW_NO_POINT || memo->index.edge[owner] != UINT16_MAX)
+    if (at == SHELL_FLOW_NO_POINT ||
+        (grouped ? memo->index.edge[owner] != UINT16_MAX
+                 : memo->index.edge[owner] != id))
       continue;
-    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     const shell_flow_point_t *point = &flow->points[at];
     for (uint8_t e = 0; e < point->successor_count; ++e) {
       uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);

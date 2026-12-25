@@ -32176,6 +32176,7 @@ static void test_prior_metadata_checks_whole_declared_path_tail(void) {
   st_policy_t *reader = command_policy("consume_batch -- *");
   add_command_pattern(reader, "consume_batch -- * *");
   add_command_pattern(reader, "consume_batch -- * * *");
+  add_command_pattern(reader, "consume_batch -- * * * * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, reader, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t declared = {
       .shape_policy = reader,
@@ -32210,6 +32211,18 @@ static void test_prior_metadata_checks_whole_declared_path_tail(void) {
   check(gate, "[[ -f a ]] && [[ -f b && -f c ]] && consume_batch -- a b c",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ -f a ]] && [[ -f b && -f c ]] && consume_batch -- a b d",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60312);
+  const char many[] =
+      "[[ -f drop/a && -f drop/aa && -f drop/ab && -f drop/ac ]] && "
+      "[[ -f drop/ad && -f drop/ae && -f drop/af && -f drop/ag ]] && "
+      "consume_batch -- drop/a drop/aa drop/ab drop/ac drop/ad drop/ae "
+      "drop/af drop/ag";
+  check(gate, many, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ -f drop/a && -f drop/aa && -f drop/ab && -f drop/ac ]] && "
+        "[[ -f drop/ad && -f drop/ae && -f drop/af && -e drop/ag ]] && "
+        "consume_batch -- drop/a drop/aa drop/ab drop/ac drop/ad drop/ae "
+        "drop/af drop/ag",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60312);
   st_policy_t *writer = command_policy("rewrite_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, writer, SG_VERDICT_ALLOW) == SG_OK);
