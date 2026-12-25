@@ -6825,30 +6825,22 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9) fact_truth_t
                                     FACT_NO);
 }
 
-/* Keep alternative roots separate: two roots can reject different fields
- * of the same suffix. Decode each requested path once, then apply every
- * still-live root to that immutable lexical identity. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const shell_flow_env_alternatives_t *roots, path_tail_t *tail,
-    uint32_t *visits, sg_error_t *error, bool relative_enabled, bool lists) {
-  if (roots->opaque_value)
-    return FACT_UNKNOWN;
-  fact_truth_t result[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
-  launch_environment_root_list_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
-  fact_truth_t validity[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
-  sg_effect_operand_bytes_t cwd = relative_enabled
-                                      ? canonical_command_cwd(graph, cmd)
-                                      : (sg_effect_operand_bytes_t){0};
+/* Keep complete root alternatives separate. One root list may reject
+ * one field while another rejects a different field; neither supplies
+ * roots to the other. Resolve each requested path once for all values. */
+typedef struct {
+  launch_environment_root_list_t roots;
+  fact_truth_t validity, result;
+} batch_workspace_root_t;
+
+static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
+    scan_workspace_tail(const shell_dep_graph_t *graph,
+                        const shell_dep_cmd_t *cmd, path_tail_t *tail,
+                        batch_workspace_root_t *declared, uint8_t count,
+                        bool absent, uint32_t *visits, sg_error_t *error) {
   uint8_t active = 0;
-  for (uint8_t j = 0; j < roots->count; ++j) {
-    shell_flow_env_literal_t root = roots->literals[j];
-    validity[j] = project_environment_root_list(
-        (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
-        relative_enabled, lists, &declared[j]);
-    result[j] = validity[j];
-    active += result[j] == FACT_YES;
-  }
+  for (uint8_t j = 0; j < count; ++j)
+    active += declared[j].validity == FACT_YES;
   shell_dep_doc_t doc;
   fact_truth_t field;
   while (active && (field = path_tail_next(tail, cmd, &doc)) != FACT_NO) {
@@ -6859,24 +6851,53 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
     resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
-    for (uint8_t j = 0; j < roots->count; ++j) {
-      if (result[j] == FACT_NO || validity[j] != FACT_YES)
+    document_key_view_t file = {key.bytes, key.length,
+                                key.has_parent_component};
+    for (uint8_t j = 0; j < count; ++j) {
+      batch_workspace_root_t *entry = &declared[j];
+      if (entry->result == FACT_NO || entry->validity != FACT_YES)
         continue;
-      fact_truth_t contained = path_in_environment_root_list(
-          (document_key_view_t){key.bytes, key.length,
-                                key.has_parent_component},
-          &declared[j]);
-      if (contained < result[j])
-        result[j] = contained;
+      fact_truth_t contained =
+          path_in_environment_root_list(file, &entry->roots);
+      if (contained < entry->result)
+        entry->result = contained;
       active -= contained == FACT_NO;
     }
   }
-  unsigned grades = roots->may_be_absent ? 1u << FACT_NO : 0u;
-  for (uint8_t j = 0; j < roots->count; ++j)
-    grades |= 1u << result[j];
+  unsigned grades = absent ? 1u << FACT_NO : 0u;
+  for (uint8_t j = 0; j < count; ++j)
+    grades |= 1u << declared[j].result;
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(1) void prepare_batch_workspace_root(
+    batch_workspace_root_t *entry, sg_effect_operand_bytes_t bytes,
+    sg_effect_operand_bytes_t cwd, bool relative_enabled, bool lists) {
+  entry->validity = project_environment_root_list(bytes, cwd, relative_enabled,
+                                                  lists, &entry->roots);
+  entry->result = entry->validity;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const shell_flow_env_alternatives_t *roots, path_tail_t *tail,
+    uint32_t *visits, sg_error_t *error, bool relative_enabled, bool lists) {
+  if (roots->opaque_value)
+    return FACT_UNKNOWN;
+  batch_workspace_root_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  sg_effect_operand_bytes_t cwd = relative_enabled
+                                      ? canonical_command_cwd(graph, cmd)
+                                      : (sg_effect_operand_bytes_t){0};
+  for (uint8_t j = 0; j < roots->count; ++j) {
+    shell_flow_env_literal_t root = roots->literals[j];
+    prepare_batch_workspace_root(
+        &declared[j], (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
+        relative_enabled, lists);
+  }
+  return scan_workspace_tail(graph, cmd, tail, declared, roots->count,
+                             roots->may_be_absent, visits, error);
 }
 
 /* A suffix needs its own framing scratch only when this policy selects it.
