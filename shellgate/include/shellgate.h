@@ -360,10 +360,11 @@ typedef enum {
    * that directly references protected_parameter. REQUIRE
    * additionally refuses unproved origins; a proved source literal passes.
    * Another scalar name does not prove independence from the protected
-   * parameter. With REQUIRE, JOIN_OWNER and a PIPE_STDERR_TO_STDIN second
-   * clause (consumer peer_policy only), apply the requirement to the same
-   * producer on represented direct stderr-to-stdin routes. The producer's
-   * shape declares that this operand can feed diagnostics. Literal affixes
+   * parameter. With REQUIRE or DENY_IF and JOIN_OWNER, a
+   * PIPE_STDOUT_TO_STDIN or PIPE_STDERR_TO_STDIN second clause (consumer
+   * peer_policy only) selects the producer on that represented route.
+   * The producer shape declares the operand role; no emission is inferred.
+   * Literal affixes
    * and concatenated quotes around direct double-quoted references are
    * admitted when the selected source word contributes a single exact
    * field. Unsupported fragments and other dynamic origins stay unproved.

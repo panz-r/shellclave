@@ -20211,7 +20211,7 @@ static void test_protected_diagnostic_origin(void) {
       "| record_diagnostics",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t invalid = rule;
-  invalid.second.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN;
+  invalid.second.kind = SG_EFFECT_PIPE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
   invalid.second.peer_policy = NULL;
@@ -20299,6 +20299,33 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, "diagnose_fixture --message \"$OTHER_LABEL\"",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4916);
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+                                     .peer_policy = sink};
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" "
+                      "| record_diagnostics",
+                      buffer, bytes, SG_EFFECT_MATCH, 4872);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" "
+                      ">log | record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" "
+                      "| inspect_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$OTHER_LABEL\" "
+                      "| record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$OTHER_LABEL\" "
+                      "| record_diagnostics",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 4872);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(sink);

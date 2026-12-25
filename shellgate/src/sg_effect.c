@@ -24,7 +24,7 @@ enum {
   SG_FLOW_OPEN_BUDGET = 1u << 9,
   SG_FLOW_OPEN_KEY_PRIOR = 1u << 10,
   SG_FLOW_DECLARED_SETTING = 1u << 11,
-  SG_FLOW_DIAGNOSTIC_ORIGIN = 1u << 12,
+  SG_FLOW_SCOPED_ORIGIN = 1u << 12,
   SG_FLOW_INPUT_OPEN = 1u << 13,
   SG_FLOW_SETUP_FSIZE = 1u << 14,
 };
@@ -990,10 +990,12 @@ static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_STDERR_INHERITED_ROUTE;
 }
 
-static bool diagnostic_origin_rule(const sg_effect_rule_t *rule) {
+static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
-         rule->action == SG_EFFECT_REQUIRE &&
-         (rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN ||
+         (rule->action == SG_EFFECT_REQUIRE ||
+          rule->action == SG_EFFECT_DENY_IF) &&
+         (rule->second.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
+          rule->second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN ||
           stderr_nonpipe_kind(rule->second.kind)) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
@@ -1220,7 +1222,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if (diagnostic_origin_rule(r))
+  if (scoped_origin_rule(r))
     return !r->second.owner_policy &&
            (stderr_nonpipe_kind(r->second.kind) || r->second.peer_policy) &&
            valid_clause(&r->second);
@@ -1473,8 +1475,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       (rule->action == SG_EFFECT_DENY_IF &&
        route_binding_kind(rule->first.kind)))
     return SG_FLOW_UNARY_COMMAND;
-  if (diagnostic_origin_rule(rule))
-    return SG_FLOW_DIAGNOSTIC_ORIGIN;
+  if (scoped_origin_rule(rule))
+    return SG_FLOW_SCOPED_ORIGIN;
   if (file_tree_requirement_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
@@ -6037,20 +6039,19 @@ static SHELL_NONNULL(3, 4) bool pipe_visit(uint32_t edge_id,
   return true;
 }
 
-/* Diagnostic routes select the producer and a peer command or lexical
- * file. They do not prove launch or byte emission. The producer contract
- * comes only from the declared operand shape. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
-    eval_diagnostic_origin(const sg_effect_step_t *step,
-                           const shell_dep_graph_t *graph,
-                           const shell_flow_command_index_t *reachable,
-                           pipe_endpoint_index_t *pipes,
-                           command_subject_index_t *subjects,
-                           argv_property_memo_t *origin, uint32_t *visits,
-                           sg_effect_result_t *best, int *rank, bool *decided) {
+/* Observed routes select a producer and a peer command or stderr sink.
+ * A scope with no matching retained route does not select a producer. They do
+ * not prove launch or byte emission. The producer contract comes only from the
+ * declared operand shape. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *reachable, pipe_endpoint_index_t *pipes,
+    command_subject_index_t *subjects, argv_property_memo_t *origin,
+    uint32_t *visits, sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *sink = &step->rule.second;
   bool nonpipe = stderr_nonpipe_kind(sink->kind);
-  unsigned kind = sink->kind == SG_EFFECT_STDERR_INHERITED_ROUTE;
+  unsigned kind = nonpipe ? sink->kind == SG_EFFECT_STDERR_INHERITED_ROUTE
+                          : sink->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
   if (nonpipe)
     diagnostic_output_prepare(graph, pipes, kind);
   else
@@ -6059,11 +6060,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint16_t cursor = 0;
   operand_storage_t storage;
   while (next < graph->edge_count) {
-    uint32_t id = nonpipe ? diagnostic_output_next(pipes->stderr_outputs[kind],
-                                                   next, graph->edge_count)
-                  : cursor < pipes->streams.count[1]
-                      ? shell_dep_pipe_stream_edge(&pipes->streams, 1, cursor++)
-                      : graph->edge_count;
+    uint32_t id =
+        nonpipe ? diagnostic_output_next(pipes->stderr_outputs[kind], next,
+                                         graph->edge_count)
+        : cursor < pipes->streams.count[kind]
+            ? shell_dep_pipe_stream_edge(&pipes->streams, kind, cursor++)
+            : graph->edge_count;
     if (!pipe_visit(id, graph->edge_count, &next, visits))
       return SG_ERR_TRUNC;
     if (id == graph->edge_count)
@@ -10233,7 +10235,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
     uint16_t queries = step->flow_queries;
-    if (queries & SG_FLOW_DIAGNOSTIC_ORIGIN) {
+    if (queries & SG_FLOW_SCOPED_ORIGIN) {
       bool has_route;
       if (stderr_nonpipe_kind(step->rule.second.kind)) {
         has_route = diagnostic_output_prepare(
@@ -10241,10 +10243,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
             step->rule.second.kind == SG_EFFECT_STDERR_INHERITED_ROUTE);
       } else {
         pipe_endpoint_prepare(graph, &pipes);
-        has_route = pipes.streams.count[1] != 0;
+        unsigned lane =
+            step->rule.second.kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+        has_route = pipes.streams.count[lane] != 0;
       }
       if (!has_route)
-        queries &= ~SG_FLOW_DIAGNOSTIC_ORIGIN;
+        queries &= ~SG_FLOW_SCOPED_ORIGIN;
     }
     if (queries && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
@@ -10463,11 +10467,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
         break;
       continue;
     }
-    if (step->flow_queries & SG_FLOW_DIAGNOSTIC_ORIGIN) {
+    if (step->flow_queries & SG_FLOW_SCOPED_ORIGIN) {
       bool decided = false;
-      error = eval_diagnostic_origin(step, graph, modeled ? &commands : NULL,
-                                     &pipes, &subjects, &data_form, &visits,
-                                     &best, &rank, &decided);
+      error = eval_scoped_origin(step, graph, modeled ? &commands : NULL,
+                                 &pipes, &subjects, &data_form, &visits, &best,
+                                 &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
