@@ -708,6 +708,11 @@ typedef enum {
    * capture; this is not runtime filesystem containment. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
+  /* Select a background simple-command class via owner_policy and limit
+   * its captured pathname census to path, using file_path_match. Only
+   * valid as the unary subject of a captured background disjointness
+   * requirement; outside-scope opens are not compared. */
+  SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1302,7 +1307,9 @@ typedef enum {
    * any other selected owner's captured inputs or outputs. Read/read
    * and the same owner's read/write are not conflicts. Request both
    * input and output open capture on retained graphs. This is a lexical
-   * setup check, not a claim about program I/O or runtime concurrency. */
+   * setup check, not a claim about program I/O or runtime concurrency.
+   * BACKGROUND_OPEN_IN_SCOPE selects the same command class and scopes
+   * both directions of pathname evidence to a configured lexical region. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS,
 
   /* The same route budget accepts COMMAND_KEY or path-free

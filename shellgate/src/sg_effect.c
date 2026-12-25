@@ -366,7 +366,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
       launch_file_tree_kind(clause->kind) ||
       clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
-  return graph_file_kind(clause->kind)
+  return (graph_file_kind(clause->kind) ||
+          clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
              ? (sg_effect_path_match_t)clause->file_path_match
              : SG_EFFECT_PATH_EXACT;
 }
@@ -786,6 +787,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
     return c->maximum_file_size_kib <= SHELL_DEP_SOFT_LIMIT_MAX &&
            (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
+  if (c->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
+    return c->owner_policy && c->path &&
+           c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+           valid_path_components(c->path, c->path_length,
+                                 c->file_path_match != SG_EFFECT_PATH_EXACT);
   if (cwd_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
   if (launch_file_kind(c->kind)) {
@@ -989,6 +995,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
+    return false;
+  if (r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
+    return background_open_captures(r->action) && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
@@ -7441,7 +7451,9 @@ static SHELL_NONNULL(1,
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
          (a->kind == SG_EFFECT_COMMAND ||
-          (route_binding_kind(a->kind)
+          (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
+               ? scope_path_match(a) == scope_path_match(b)
+           : route_binding_kind(a->kind)
                ? (a->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
                   a->output_descriptor == b->output_descriptor)
                : equal_operand_model(a->operand_model, b->operand_model)));
@@ -7577,8 +7589,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t
     effect_file_key_t scratch;
     document_key_view_t view =
         retained_document_key(graph, doc, keys, &scratch);
+    fact_truth_t scope = memo->selector->path
+                             ? test_file_identity(view.path, view.length,
+                                                  view.parent, memo->selector)
+                             : FACT_YES;
+    if (scope == FACT_NO)
+      continue;
     fact_truth_t conflict =
-        background_record_key(view, owner, read, paths, memo);
+        scope == FACT_UNKNOWN
+            ? FACT_UNKNOWN
+            : background_record_key(view, owner, read, paths, memo);
     if (conflict == FACT_YES)
       return SG_OK;
     if (conflict == FACT_UNKNOWN)
@@ -7610,7 +7630,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t background_output_conflict(
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
-  bool capture_only = selector->kind == SG_EFFECT_COMMAND;
+  bool capture_only = selector->kind == SG_EFFECT_COMMAND ||
+                      selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
   bool multiple = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX;

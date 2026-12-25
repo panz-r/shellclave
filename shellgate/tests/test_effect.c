@@ -17453,6 +17453,37 @@ static void test_background_path_access_separates_readers_and_writers(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
         SG_OK);
   CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 60163);
+  limits.capture_input_opens = true;
+  rule.first.kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
+  rule.first.path = "/project/shared";
+  rule.first.path_length = sizeof("/project/shared") - 1u;
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture <in & worker_fixture >in &", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "worker_fixture <shared/in & worker_fixture >shared/in &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60163);
+  check_with_limits(
+      gate, "worker_fixture <shared/in & worker_fixture >shared/../in &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60163);
+  sg_effect_rule_t stacked[] = {rule, rule};
+  stacked[1].id = 60164;
+  stacked[1].first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, stacked, 2) == SG_OK);
+  check_with_limits(gate, "worker_fixture <in & worker_fixture >in &", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60164);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "worker_fixture >shared/in & worker_fixture >>./shared/in &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60163);
+  check_with_limits(gate,
+                    "worker_fixture <shared/in & worker_fixture >shared/in &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);
