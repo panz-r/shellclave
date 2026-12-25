@@ -17514,6 +17514,28 @@ static void test_protected_export_report_name(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.output_descriptor = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_OUTPUT_ROUTES,
+      .owner_policy = listing,
+      .output_descriptor = 1,
+      .allowed_output_routes = SHELL_DEP_LAUNCH_WRITE_INHERITED,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "export LEAF=fixture && export -p", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && export -p 1>&2", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && export -p >public/list",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && export -p 1>&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export -p", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60165);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "export -p", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(listing);

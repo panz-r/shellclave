@@ -721,8 +721,9 @@ typedef enum {
    * absent from the inherited export state. A temporary prefix is not
    * itself an inherited export. REQUIRE restricts an unresolved state;
    * DENY_IF needs proved presence. With JOIN_OWNER, an optional
-   * COMMAND_OUTPUT_FILE_IN_TREE second clause on fd 1 and the same owner
-   * policy selects the listing's surviving output destination. Replaced
+   * COMMAND_OUTPUT_FILE_IN_TREE or COMMAND_OUTPUT_ROUTES second clause
+   * on fd 1 and the same owner policy selects the listing's surviving output
+   * boundary. A route set does not establish a specific recipient. Replaced
    * setup opens do not qualify. No assertion about emitted bytes,
    * filesystem aliases, or other forms of environment reporting. */
   SG_EFFECT_EXPORT_REPORT_ENV_ABSENT,

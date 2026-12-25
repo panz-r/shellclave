@@ -996,9 +996,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-          r->first.kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT ||
           creator_cleanup_action(r->action) || combined_open_budget(r)) &&
-         r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)) ||
+         r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
+       !(r->first.kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT &&
+         (r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+          r->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES))) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
@@ -1236,7 +1238,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind != SG_EFFECT_NONE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
-           r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE &&
+           (r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+            r->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES) &&
            r->second.output_descriptor == 1 &&
            r->second.owner_policy == r->first.owner_policy &&
            valid_clause(&r->second);
@@ -1663,6 +1666,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
     if (launch_output_file_kind(step->rule.first.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+        step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
