@@ -1249,8 +1249,10 @@ typedef enum {
    * check each in-scope lexical alternative at invocation, rather than a
    * replaced open. Known non-file bindings do not select a subject;
    * unavailable bindings do not establish compliance. Retained graphs need
-   * capture_launch_stdin for this role. Select one certified unary metadata
-   * predicate by file_predicate_flag;
+   * capture_launch_stdin for this role. COMMAND_AUX_FILE_IN_TREE can instead
+   * select one surviving auxiliary file by slot, lexical scope and original
+   * open mode; request capture_launch_fds. Neither role proves byte use.
+   * Select one certified unary metadata predicate by file_predicate_flag;
    * bounded test/[ forms are included alongside passive [[ ]]. A tree scope
    * checks each selected original open against that occurrence's exact lexical
    * pathname. A certified passive pipeline tail contributes only when its raw
@@ -2628,8 +2630,8 @@ typedef struct {
    * Zero places no phase condition. */
   uint8_t pipeline_completion_phase; /* sg_effect_pipeline_completion_phase_t */
   /* For metadata prerequisites of declared file operands/tails, input
-   * opens or final stdin pathnames: also invalidate either observed pathname on
-   * represented shell output opens or file routes. Opens count before
+   * opens or final launch pathnames: also invalidate either observed pathname
+   * on represented shell output opens or file routes. Opens count before
    * completion, even if a later setup action fails. A conflicting output in the
    * input's own setup blocks proof without assuming an ordering inside that
    * setup phase. Requires output-open capture on retained graphs. This is

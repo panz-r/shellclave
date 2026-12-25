@@ -32098,6 +32098,54 @@ static void test_file_observation_before_final_stdin(void) {
   st_policy_free(commands);
 }
 
+static void test_file_observation_before_auxiliary_binding(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *owner = command_policy("worker");
+  const char root[] = "/project/in";
+  sg_effect_rule_t rule = {
+      .id = 60715,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+                .owner_policy = owner,
+                .path = root,
+                .path_length = sizeof(root) - 1u,
+                .auxiliary_descriptor = 3,
+                .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  const char guarded[] = "[[ -f in/a ]] && worker 3<in/a";
+  CHECK(shell_dep_graph_parse(guarded, sizeof(guarded) - 1u, "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t incomplete;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &incomplete) ==
+        SG_OK);
+  CHECK(incomplete.status == SG_EFFECT_UNKNOWN && incomplete.rule_id == 60715);
+  limits.capture_launch_fds = true;
+  check_with_limits(gate, guarded, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f in/a ]] && worker 3<in/a 3<in/b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60715);
+  check_with_limits(gate, "worker 4<in/a", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker 3>in/a", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker 3<in/a 3<&-", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  rule.metadata_reset_on_output = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "[[ -f in/a ]] && worker 3<in/a >in/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60715);
+  check_with_limits(gate, "[[ -f in/a ]] && worker 3<in/a >in/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_file_observation_before_declared_operand(void) {
   st_policy_t *owner = command_policy("fixture_use *");
   const sg_effect_operand_model_t model = {
@@ -33618,6 +33666,7 @@ int main(void) {
   test_passive_body_normal_completion();
   test_file_predicate_before_exact_open();
   test_file_observation_before_final_stdin();
+  test_file_observation_before_auxiliary_binding();
   test_file_observation_before_declared_operand();
   test_file_observation_before_path_list();
   test_compound_metadata_prerequisite_requires_full_lane();

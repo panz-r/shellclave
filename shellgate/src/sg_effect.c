@@ -550,6 +550,10 @@ static bool auxiliary_route_binding_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
 }
 
+static bool metadata_launch_binding_kind(sg_effect_kind_t kind) {
+  return launch_input_binding_kind(kind) || auxiliary_route_binding_kind(kind);
+}
+
 static bool route_binding_kind(sg_effect_kind_t kind) {
   return launch_input_binding_kind(kind) || launch_output_binding_kind(kind) ||
          auxiliary_route_binding_kind(kind);
@@ -2445,7 +2449,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        (r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
         r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
         r->first.kind != SG_EFFECT_INPUT_OPEN &&
-        !launch_input_binding_kind(r->first.kind))))
+        !metadata_launch_binding_kind(r->first.kind))))
     return false;
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
        !passive_pipeline_open_rule(r) && !combined_open_budget(r) &&
@@ -2653,7 +2657,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
-            launch_input_binding_kind(r->first.kind) ||
+            metadata_launch_binding_kind(r->first.kind) ||
             output_open_kind(r->first.kind)) &&
            valid_clause(&r->second);
   if (file_observation_kind(r->first.kind))
@@ -12111,20 +12115,26 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
  * Unlike a declaration of one argv operand, fd 0 may have a complete set
  * of alternative documents. Every applicable alternative needs a proof;
  * a guard for one name cannot stand in for another. */
-static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t
-    prior_stdin_binding(const sg_effect_step_t *step,
-                        const shell_dep_graph_t *graph,
-                        const shell_flow_graph_t *flow,
-                        const shell_flow_point_set_t *reached,
-                        prior_file_test_memo_t *memo,
-                        const shell_flow_pipeline_status_index_t *pipeline,
-                        uint8_t owner, uint16_t at, uint32_t *visits,
-                        const metadata_reset_query_t *reset, bool *uncovered) {
+static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t prior_launch_file_binding(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    prior_file_test_memo_t *memo,
+    const shell_flow_pipeline_status_index_t *pipeline, uint8_t owner,
+    uint16_t at, uint32_t *visits, const metadata_reset_query_t *reset,
+    bool *uncovered) {
   const sg_effect_clause_t *target = &step->rule.first;
   const shell_dep_node_t *node = &graph->nodes[owner];
-  uint16_t docs =
-      launch_binding_documents(common_launch_input_document(&node->cmd),
-                               node->cmd.launch_stdin_alternatives);
+  bool auxiliary = auxiliary_route_binding_kind(target->kind);
+  uint16_t docs;
+  if (auxiliary) {
+    unsigned slot = target->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = node->cmd.launch_files[slot];
+    fact_truth_t mode = select_auxiliary_file(graph, file, target, slot);
+    docs = mode == FACT_NO ? 0 : launch_binding_documents(file, 0);
+  } else {
+    docs = launch_binding_documents(common_launch_input_document(&node->cmd),
+                                    node->cmd.launch_stdin_alternatives);
+  }
   *uncovered = false;
   if (!docs)
     return SG_OK;
@@ -12144,7 +12154,10 @@ static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t
     effect_file_key_t scratch;
     document_key_view_t key = retained_document_key(
         graph, document, reset->subjects->document_keys, &scratch);
-    if (bound_route_scope(graph, &node->cmd, target, &key) == FACT_NO)
+    fact_truth_t scope =
+        auxiliary ? launch_path_selector_test(graph, &node->cmd, target, key)
+                  : bound_route_scope(graph, &node->cmd, target, &key);
+    if (scope == FACT_NO)
       continue;
     error = prior_file_test_cut(
         graph, flow, reached, reset->subjects->document_keys, memo, target,
@@ -12188,13 +12201,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 12) sg_error_t
     }
     if (cut_ready && !shell_flow_point_contains(&memo->uncovered, at))
       continue;
-    if (launch_input_binding_kind(target->kind) ||
+    if (metadata_launch_binding_kind(target->kind) ||
         (!target->path && target->kind == SG_EFFECT_COMMAND_FILE_TAIL)) {
       bool uncovered;
       sg_error_t error =
-          launch_input_binding_kind(target->kind)
-              ? prior_stdin_binding(step, graph, flow, reached, memo, pipeline,
-                                    owner, at, visits, &reset, &uncovered)
+          metadata_launch_binding_kind(target->kind)
+              ? prior_launch_file_binding(step, graph, flow, reached, memo,
+                                          pipeline, owner, at, visits, &reset,
+                                          &uncovered)
               : prior_operand_tail(step, graph, flow, reached, subjects, memo,
                                    at, pipeline, visits, owner, &uncovered,
                                    &reset, schedule);
@@ -12249,7 +12263,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
   const sg_effect_clause_t *target = &step->rule.first;
   if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       target->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-      launch_input_binding_kind(target->kind)) {
+      metadata_launch_binding_kind(target->kind)) {
     unsigned charge = graph->node_count + (flow ? 3u * flow->point_count : 0u);
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
