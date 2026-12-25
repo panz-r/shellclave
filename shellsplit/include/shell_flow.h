@@ -137,14 +137,15 @@ typedef struct {
  * The invocation and raw return precede the head's composite status. An
  * external command or certified either-result test can return either status.
  * If its return determines the tail result, distinct composite points retain
- * that correlation. Both invocation kinds may have literal arguments and
- * certified pathname opens on numbered descriptors 0 through 9, including
- * combined output and read-write setup. Literal inputs, pathname opens and
- * local copies, moves and closes share one setup point for direct
- * members and admitted wrappers alike.
- * A copy or move requires a compatible earlier binding. Descriptor numbers do
- * not imply access direction. Failed setup follows the same aggregate route as
- * a failed stage without reaching invocation or raw return. An argument that
+ * that correlation. A variable-return tail's failed setup has its own
+ * completion point even when it reports the same result as raw failure. Both
+ * invocation kinds may have literal arguments and certified pathname opens on
+ * numbered descriptors 0 through 9, including combined output and read-write
+ * setup. Literal inputs, pathname opens and local copies, moves and closes
+ * share one setup point for direct members and admitted wrappers alike. A copy
+ * or move requires a compatible earlier binding. Descriptor numbers do not
+ * imply access direction. Failed setup follows the same aggregate route as a
+ * failed stage without reaching invocation or raw return. An argument that
  * requires expansion does not qualify for the literal-argument proof. An
  * otherwise passive run may have one certified setup on a predicate or a
  * redirect-only stage, instead of a command invocation. The original owner is

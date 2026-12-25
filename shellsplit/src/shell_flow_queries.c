@@ -647,10 +647,11 @@ static SHELL_NONNULL(1, 2, 3, 4) uint8_t
       *first_point = at;
     uint8_t aggregate =
         shell_flow_point_contains(reached, at) ? point->returning_status : 0;
-    /* Split ports for the same head are consecutive in the point layout. */
-    if (*cursor < graph->point_count &&
-        graph->points[*cursor].kind == SHELL_FLOW_PIPELINE_STATUS &&
-        graph->points[*cursor].owner == point->owner) {
+    /* All split ports for one head are consecutive in point layout,
+     * including a setup-failure port with the same mask as a raw return. */
+    while (*cursor < graph->point_count &&
+           graph->points[*cursor].kind == SHELL_FLOW_PIPELINE_STATUS &&
+           graph->points[*cursor].owner == point->owner) {
       at = (*cursor)++;
       if (shell_flow_point_contains(reached, at))
         aggregate |= graph->points[at].returning_status;

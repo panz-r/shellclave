@@ -123,6 +123,11 @@ static bool control_pipeline_inverted_tail(control_stage_t recipe) {
          (recipe.flags & CONTROL_PIPE_INVERTED_TAIL_SETUP);
 }
 
+static uint8_t control_pipeline_failed_tail_status(control_stage_t recipe) {
+  return control_pipeline_inverted_tail(recipe) ? SHELL_STATUS_SUCCESS
+                                                : SHELL_STATUS_FAILURE;
+}
+
 /* In a split, the first point follows a normal body (or raw success when
  * invoked), the second its alternate failure path. A passive body's status
  * may still be unknown after setup passes. */
@@ -163,8 +168,12 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
        * with completion, including after whole-pipeline inversion. */
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status + 1u);
-      if (setup)
-        control_pipeline_setup_links(out, setup_point, status + 1u);
+      if (setup) {
+        /* Failed setup and a raw failure report the same pipeline status
+         * but witness different prerequisites. Never merge those ports. */
+        control_pipeline_setup_links(out, setup_point, status + 2u);
+        control_return_status(out, status + 2u, success, failure);
+      }
       control_return_status(out, status, success, failure);
       control_return_status(out, status + 1u, success, failure);
     }
@@ -215,13 +224,16 @@ static SHELL_NONNULL(1) uint16_t
   out->points[used++] = (shell_flow_point_t){.owner = head,
                                              .kind = SHELL_FLOW_PIPELINE_STATUS,
                                              .returning_status = first_status};
-  if (control_pipeline_status_split(recipe))
-    out->points[used++] = (shell_flow_point_t){
+  if (control_pipeline_status_split(recipe)) {
+    shell_flow_point_t failed = {
         .owner = head,
         .kind = SHELL_FLOW_PIPELINE_STATUS,
-        .returning_status = control_pipeline_inverted_tail(recipe)
-                                ? SHELL_STATUS_SUCCESS
-                                : SHELL_STATUS_FAILURE};
+        .returning_status = control_pipeline_failed_tail_status(recipe)};
+    out->points[used++] = failed;
+    if ((recipe.flags & CONTROL_SETUP) &&
+        recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN)
+      out->points[used++] = failed;
+  }
   return used;
 }
 

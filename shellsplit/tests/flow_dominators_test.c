@@ -2901,7 +2901,7 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
     fprintf(stderr, "missing file setup pipeline CFG: %s\n", source);
     CHECK(false);
   }
-  CHECK(graph.point_count == (tail ? 9u : 8u));
+  CHECK(graph.point_count == (tail ? 10u : 8u));
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2915,6 +2915,10 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
   CHECK(point->successor_count == 2 && point->successor[0] == invocation);
   uint16_t failed_setup = point->successor[1];
   CHECK(graph.points[failed_setup].kind == SHELL_FLOW_PIPELINE_STATUS);
+  uint16_t failed_return = graph.points[phases.failure[0]].successor[0];
+  CHECK((failed_return != failed_setup) == tail);
+  CHECK(graph.points[failed_return].returning_status ==
+        graph.points[failed_setup].returning_status);
   shell_flow_forward_index(&graph, failed_setup, &reached);
   CHECK(!shell_flow_point_contains(&reached, invocation) &&
         !shell_flow_point_contains(&reached, phases.success[0]));
@@ -11817,13 +11821,14 @@ static void status_outcome_point_kinds(void) {
   shell_flow_graph_t flow;
   memset(&flow, 0xff, sizeof flow);
   CHECK(shell_flow_graph_build(&dep, &flow));
-  unsigned aggregate = 0, predicates = 0;
+  unsigned yes = 0, no = 0, predicates = 0;
   for (uint16_t at = 0; at < flow.point_count; ++at) {
     const shell_flow_point_t *point = &flow.points[at];
     if (point->kind == SHELL_FLOW_PIPELINE_STATUS) {
       CHECK(point->returning_status == SHELL_STATUS_SUCCESS ||
             point->returning_status == SHELL_STATUS_FAILURE);
-      ++aggregate;
+      yes += point->returning_status == SHELL_STATUS_SUCCESS;
+      no += point->returning_status == SHELL_STATUS_FAILURE;
     } else if (point->kind == SHELL_FLOW_PREDICATE) {
       CHECK(point->returning_status == SHELL_STATUS_SUCCESS ||
             point->returning_status == SHELL_STATUS_FAILURE);
@@ -11832,7 +11837,7 @@ static void status_outcome_point_kinds(void) {
       CHECK(!point->returning_status);
     }
   }
-  CHECK(aggregate == 2 && predicates == 2);
+  CHECK(yes == 1 && no == 2 && predicates == 2);
 }
 
 static void pipeline_raw_failure_phase_index(void) {
@@ -12335,6 +12340,9 @@ static void pipeline_phase_continuation_cuts(void) {
     const char *source;
     uint8_t outputs[4];
   } cases[] = {
+      {"if ! (( 1 )) | worker <input; then only_yes; else only_no; fi",
+       {SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS, SHELL_STATUS_EITHER,
+        SHELL_STATUS_SUCCESS}},
       {"false | [[ a == a ]]; later", {0, SHELL_STATUS_SUCCESS, 0, 0}},
       {"(( 1 )) | [[ a == a ]] <input; later",
        {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE}},
@@ -12348,8 +12356,9 @@ static void pipeline_phase_continuation_cuts(void) {
                                           NULL, &dep) == SHELL_DEP_OK);
     shell_flow_graph_t graph;
     CHECK(shell_flow_graph_build(&dep, &graph));
-    shell_flow_point_set_t reached;
+    shell_flow_point_set_t reached, entry = {0};
     shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_point_insert(&entry, SHELL_FLOW_ENTRY_ID);
     shell_flow_command_index_t commands;
     shell_flow_command_index_build(&graph, &reached, &commands);
     shell_flow_reverse_t reverse;
@@ -12370,6 +12379,15 @@ static void pipeline_phase_continuation_cuts(void) {
         CHECK(shell_flow_pipeline_phase_continuation_cuts(
                   &dep, &graph, &commands, &reverse, &selected, phase, mask,
                   &cuts) == expected);
+        if (j == 0) {
+          shell_flow_point_set_t uncovered;
+          shell_flow_forward_edge_cut_index(&graph, &entry, &cuts, &uncovered);
+          shell_flow_command_index_t after;
+          shell_flow_command_index_build(&graph, &uncovered, &after);
+          /* Success has two distinct phase origins; cutting just one
+           * leaves the same branch possible via the other. */
+          CHECK(after.invocation_count == (expected && result ? 2 : 3));
+        }
       }
     }
   }
