@@ -5400,23 +5400,30 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
   targets->unmodeled = UINT16_MAX;
   targets->any = false;
   if (clause->kind == SG_EFFECT_INPUT_OPEN) {
-    for (uint32_t i = 0; i < graph->edge_count; ++i) {
-      effect_fact_t fact;
-      if (!project_input_open_phase(graph, i, phases, &fact) ||
-          targets->by_owner[fact.owner] != UINT16_MAX)
+    index_input_opens(graph, phases, opens);
+    if (clause->path)
+      prepare_open_scope(opens, clause);
+    for (uint16_t j = 0; j < opens->input_count; ++j) {
+      uint16_t slot = opens->count + j;
+      uint16_t i = opens->edges[slot];
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      uint32_t owner = edge->to;
+      if (targets->by_owner[owner] != UINT16_MAX ||
+          cached_open_document(graph, opens, clause, edge->from, NULL) ==
+              FACT_NO)
         continue;
       sg_error_t error = SG_OK;
-      fact_truth_t subject =
-          clause_test(graph, clause, &fact, NULL, &error, subjects);
+      fact_truth_t subject = memoized_command_test(
+          subjects, &graph->nodes[owner], clause->owner_policy, &error);
       if (error != SG_OK)
         return error;
       if (subject == FACT_NO)
         continue;
-      if (fact.certainty != FACT_YES) {
-        targets->unmodeled = (uint16_t)i;
+      if (opens->phase_truth[slot] != FACT_YES) {
+        targets->unmodeled = i;
         break;
       }
-      targets->by_owner[fact.owner] = (uint16_t)i;
+      targets->by_owner[owner] = i;
       targets->any = true;
     }
     return SG_OK;
@@ -6653,11 +6660,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
-  if (!input) {
+  if (input)
+    index_input_opens(graph, phases, opens);
+  else
     index_setup_opens(graph, phases, opens);
-    if (clause->path)
-      prepare_open_scope(opens, clause);
-  }
+  if (clause->path)
+    prepare_open_scope(opens, clause);
   route_keys_init(&stream->keys);
   bool exact = exact_open_scope(clause);
   uint8_t fixed_label = 0;
@@ -6665,13 +6673,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
   sg_error_t error = SG_OK;
-  uint32_t candidates = input ? graph->edge_count : opens->count;
-  for (uint32_t j = 0; j < candidates; ++j) {
-    uint16_t i = input ? (uint16_t)j : opens->edges[j];
+  uint16_t candidates = input ? opens->input_count : opens->count;
+  for (uint16_t j = 0; j < candidates; ++j) {
+    uint16_t slot = input ? opens->count + j : j;
+    uint16_t i = opens->edges[slot];
     const shell_dep_edge_t *edge = &graph->edges[i];
-    effect_fact_t observation;
-    if (input && !project_input_open_phase(graph, i, phases, &observation))
-      continue;
     uint32_t document = input ? edge->from : edge->to;
     uint32_t owner_id = input ? edge->to : edge->from;
     if (seen[document])
@@ -6680,8 +6686,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
     fact_truth_t path =
-        input ? cached_path_test(graph, observation.document, clause, &key)
-              : setup_open_matches(graph, opens, clause, (uint16_t)j, &key);
+        input ? cached_open_document(graph, opens, clause, document, &key)
+              : setup_open_matches(graph, opens, clause, slot, &key);
     if (path == FACT_NO)
       continue;
     fact_truth_t owner = memoized_command_test(
@@ -6690,8 +6696,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       return error;
     if (owner == FACT_NO)
       continue;
-    fact_truth_t phase =
-        input ? observation.certainty : (fact_truth_t)opens->phase_truth[j];
+    fact_truth_t phase = (fact_truth_t)opens->phase_truth[slot];
     if (phase != FACT_YES || (!exact && path == FACT_UNKNOWN)) {
       stream->unproved = i;
       return SG_OK;
@@ -6715,9 +6720,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       stream->unproved = i;
       return SG_OK;
     }
-    uint16_t slot = stream->count++;
-    source_edges[slot] = i;
-    source_labels[slot] = label;
+    uint16_t packed = stream->count++;
+    source_edges[packed] = i;
+    source_labels[packed] = label;
     ++counts[owner_id];
   }
   uint16_t open_count = stream->count;
