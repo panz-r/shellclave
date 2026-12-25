@@ -13833,6 +13833,31 @@ static SHELL_NONNULL(1) uint8_t
                                             : SHELL_DEP_RETURN_SUCCESS;
 }
 
+static SHELL_NONNULL(1) bool dep_history_count(const dep_token_t *operand);
+
+/* A static display count is not a history mutation; no flags other than
+ * the option terminator participate. Device output and history contents
+ * are intentionally not part of this certificate. */
+static SHELL_NONNULL(1) bool dep_history_report(const dep_token_list_t *tokens,
+                                                uint32_t command) {
+  bool terminated = false, counted = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (counted)
+      return false;
+    if (!terminated && dep_token_static_equals(word, "--")) {
+      terminated = true;
+      continue;
+    }
+    if (!dep_history_count(word))
+      return false;
+    counted = true;
+  }
+  return true;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13908,6 +13933,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     if (dep_hash_report(tokens, command))
       return SHELL_DEP_RETURN_EITHER;
   }
+  if (dep_token_static_equals(target, "history") &&
+      dep_history_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -20541,8 +20569,8 @@ static SHELL_NONNULL(1) bool dep_builtin_output_command(
   if (dep_is_export_declaration(&word))
     return true;
   static const char *const emitters[] = {
-      "echo", "printf", "pwd",    "times", "umask", "ulimit", "set",
-      "type", "help",   "caller", "dirs",  "hash",  "export", "readonly"};
+      "echo", "printf", "pwd",  "times", "umask",  "ulimit",   "set",    "type",
+      "help", "caller", "dirs", "hash",  "export", "readonly", "history"};
   for (size_t j = 0; j < sizeof emitters / sizeof emitters[0]; ++j)
     if (dep_token_static_equals(&word, emitters[j]))
       return true;
@@ -31484,8 +31512,7 @@ static SHELL_NONNULL(2) bool dep_loop_history_count_byte(unsigned char byte,
 }
 
 /* A short positive decimal requests only display of the history tail. */
-static SHELL_NONNULL(1) bool dep_loop_history_count(
-    const dep_token_t *operand) {
+static SHELL_NONNULL(1) bool dep_history_count(const dep_token_t *operand) {
   unsigned digits = 0;
   return shell_source_visit_static_argument(operand->start, operand->len,
                                             dep_loop_history_count_byte,
@@ -34752,10 +34779,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "history")) {
-        uint32_t flag = dep_loop_next_operand(&tokens, first);
-        if (flag == tokens.count ||
-            !dep_loop_history_count(&tokens.tokens[flag]) ||
-            dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
+        if (!dep_history_report(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "dirs")) {
@@ -47274,6 +47298,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "help") ||
       dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||
+      dep_token_static_equals(&target, "history") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
       dep_token_static_equals(&target, "unset") ||
@@ -51284,10 +51309,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return flag.start && flag.len && dep_token_static_equals(&flag, "-l");
   }
   if (dep_token_static_equals(&target, "history")) {
-    if (cmd->token_count != 2)
-      return false;
-    dep_token_t count = {cmd->tokens[1], cmd->token_lens[1]};
-    return count.start && count.len && dep_loop_history_count(&count);
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_history_report(&argv, 0);
   }
   if (dep_token_static_equals(&target, "dirs")) {
     if (cmd->token_count < 2 || cmd->token_count > 3)

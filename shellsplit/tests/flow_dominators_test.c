@@ -6163,7 +6163,10 @@ static void literal_builtin_route(const char *builtin, const char *source,
   CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
                                         NULL, &dep) == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&dep).valid);
-  CHECK(shell_flow_graph_build(&dep, &flow));
+  bool modeled = shell_flow_graph_build(&dep, &flow);
+  if (!modeled)
+    fprintf(stderr, "Unmodeled literal builtin route: %s\n", source);
+  CHECK(modeled);
   shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_build(&flow, &reached, &phases);
   CHECK(phases.invocation_count == invoked);
@@ -8505,6 +8508,15 @@ static void read_only_umask_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
 }
 
+static void read_only_history_routes(void) {
+  literal_builtin_route("history", "( history )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
+  literal_builtin_route("history", "( command -- history -- 3 >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("history", "( ! history 3 )", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+}
+
 static void read_only_directory_terminator_routes(void) {
   literal_builtin_route("dirs", "( builtin dirs -l -- -c >report )",
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
@@ -9340,6 +9352,9 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -St7 && { history -- 3 || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+
   expect_scoped_limit("ulimit -S -t 7 && { ulimit -St; worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("( ulimit -S -n 32 && { ulimit -Hn <input || worker; } )",
@@ -12211,6 +12226,7 @@ int main(void) {
   printed_option_routes();
   quiet_option_routes();
   read_only_umask_routes();
+  read_only_history_routes();
   read_only_directory_terminator_routes();
   read_only_limit_routes();
   umask_queries_preserve_child_state();
