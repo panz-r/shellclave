@@ -1017,8 +1017,10 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE: the independently admitted helper's two path roles
    * must request different canonical absolute files in the same lexical
-   * parent. An optional path bounds that parent. This proves neither
-   * actual file type nor atomic replacement. */
+   * parent. An optional path bounds that parent. With helper_data_marker
+   * the source stays fixed and the destination follows the helper's
+   * separately declared option window. This proves neither actual file
+   * type nor atomic replacement. */
   SG_EFFECT_COMMAND_HELPER_SIBLING_FILES,
   /* Unary REQUIRE: the independently admitted helper's declared target
    * (helper_second_path_argument) must be strictly below its declared

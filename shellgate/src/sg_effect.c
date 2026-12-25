@@ -1099,7 +1099,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_model_t inner = {
         .window_value_options = model->helper_data_value_options,
     };
-    bool target = helper_root_target_kind(c->kind);
+    bool target = helper_path_pair_kind(c->kind);
     bool key = c->kind == SG_EFFECT_COMMAND_HELPER_KEY;
     if ((!target && !key && !helper_origin_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
