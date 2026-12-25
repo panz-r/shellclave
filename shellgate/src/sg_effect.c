@@ -650,6 +650,8 @@ static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
     return SG_EFFECT_PATH_OUTSIDE_TREE;
+  if (clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE)
+    return SG_EFFECT_PATH_IN_TREE;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
@@ -5228,7 +5230,8 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                          setup_open_index_t *index,
                          const sg_effect_clause_t *clause, uint32_t document,
                          effect_file_key_t *key) {
-  if (!clause->path)
+  bool cwd_tree = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
+  if (!clause->path && !cwd_tree)
     return FACT_YES;
   if (!index->path_truth[document] || key) {
     effect_file_key_t scratch;
@@ -5241,11 +5244,19 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
         memcpy(key->bytes, view.path, view.length);
     }
     if (!index->path_truth[document]) {
-      fact_truth_t truth =
-          clause->setup_path_at_open_cwd
-              ? test_setup_relative_scope(graph, &graph->nodes[document].doc,
-                                          view, clause)
-              : test_file_identity(view.path, view.length, view.parent, clause);
+      const shell_dep_doc_t *doc = &graph->nodes[document].doc;
+      fact_truth_t truth;
+      if (cwd_tree) {
+        sg_effect_clause_t lexical = *clause;
+        lexical.path = ".";
+        lexical.path_length = 1u;
+        truth = test_setup_relative_scope(graph, doc, view, &lexical);
+      } else {
+        truth = clause->setup_path_at_open_cwd
+                    ? test_setup_relative_scope(graph, doc, view, clause)
+                    : test_file_identity(view.path, view.length, view.parent,
+                                         clause);
+      }
       index->path_truth[document] = 1u + truth;
     }
   }
@@ -5257,8 +5268,6 @@ static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
                           setup_open_index_t *index,
                           const sg_effect_clause_t *clause, uint16_t slot,
                           effect_file_key_t *key) {
-  if (!clause->path)
-    return FACT_YES;
   uint16_t edge = indexed_file_output(index, slot);
   return cached_open_document(graph, index, clause, graph->edges[edge].to, key);
 }
@@ -11380,7 +11389,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     index_input_opens(graph, phases, opens);
   else if (output)
     index_setup_opens(graph, phases, opens);
-  if (clause->path)
+  if (clause->path || cwd_scope)
     prepare_open_scope(opens, clause);
   route_keys_init(&stream->keys);
   bool exact = exact_open_scope(clause);
@@ -11424,20 +11433,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
-    fact_truth_t path = FACT_UNKNOWN;
-    if (cwd_scope) {
-      const shell_dep_node_t *owner = &graph->nodes[owner_id];
-      sg_effect_clause_t lexical;
-      if (owner->type == SHELL_NODE_CMD &&
-          launch_cwd_tree(graph, &owner->cmd, &lexical)) {
-        resolve_file_key(graph, &graph->nodes[document].doc, &key);
-        path = test_file_identity(key.bytes, key.length,
-                                  key.has_parent_component, &lexical);
-      }
-    } else {
-      path = read ? cached_open_document(graph, opens, clause, document, &key)
-                  : setup_open_matches(graph, opens, clause, slot, &key);
-    }
+    fact_truth_t path =
+        read ? cached_open_document(graph, opens, clause, document, &key)
+             : setup_open_matches(graph, opens, clause, slot, &key);
     if (path == FACT_NO)
       continue;
     fact_truth_t owner = memoized_command_test(
