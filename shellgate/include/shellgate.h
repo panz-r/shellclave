@@ -1369,6 +1369,11 @@ typedef enum {
    * This compares a resource-limit value, not actual niceness, CPU time,
    * scheduling success, or a request made by the selected utility. */
   SG_EFFECT_COMMAND_NICE_SOFT_LIMIT,
+  /* Retained writes from original fd 1, for tools whose policy declares
+   * diagnostic data on stdout. As with the stderr counterparts, neither
+   * a pathname setup alone nor assignment to a descriptor proves a route. */
+  SG_EFFECT_STDOUT_FILE_ROUTE,
+  SG_EFFECT_STDOUT_INHERITED_ROUTE,
 } sg_effect_kind_t;
 
 typedef struct {

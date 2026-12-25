@@ -744,11 +744,40 @@ static SHELL_NONNULL(1) uint8_t
               : 0u);
 }
 
+enum { NONPIPE_OUTPUT_COUNT = 4, NONPIPE_OUTPUT_ABSENT = NONPIPE_OUTPUT_COUNT };
+
+static const sg_effect_kind_t nonpipe_output_kinds[NONPIPE_OUTPUT_COUNT] = {
+    SG_EFFECT_STDERR_FILE_ROUTE,
+    SG_EFFECT_STDERR_INHERITED_ROUTE,
+    SG_EFFECT_STDOUT_FILE_ROUTE,
+    SG_EFFECT_STDOUT_INHERITED_ROUTE,
+};
+
+static unsigned nonpipe_output_lane(sg_effect_kind_t kind) {
+  switch (kind) {
+  case SG_EFFECT_STDERR_FILE_ROUTE:
+    return 0;
+  case SG_EFFECT_STDERR_INHERITED_ROUTE:
+    return 1;
+  case SG_EFFECT_STDOUT_FILE_ROUTE:
+    return 2;
+  case SG_EFFECT_STDOUT_INHERITED_ROUTE:
+    return 3;
+  default:
+    return NONPIPE_OUTPUT_ABSENT;
+  }
+}
+
+static bool nonpipe_output_kind(sg_effect_kind_t kind) {
+  return nonpipe_output_lane(kind) != NONPIPE_OUTPUT_ABSENT;
+}
+
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_INPUT_OPEN ||
          pathname_budget_kind(kind) || kind == SG_EFFECT_FILE_OUTPUT ||
          kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND ||
-         kind == SG_EFFECT_STDERR_FILE_ROUTE || output_open_kind(kind);
+         (nonpipe_output_kind(kind) && !(nonpipe_output_lane(kind) & 1u)) ||
+         output_open_kind(kind);
 }
 
 static bool file_kind(sg_effect_kind_t kind) {
@@ -1945,7 +1974,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
-  if (c->kind == SG_EFFECT_STDERR_INHERITED_ROUTE)
+  if (nonpipe_output_kind(c->kind) && (nonpipe_output_lane(c->kind) & 1u))
     return !c->path && !c->path_length && !c->peer_policy;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
@@ -2295,11 +2324,6 @@ static bool environment_pipe_subject_kind(sg_effect_kind_t kind) {
          effective_env_profile_kind(kind) || env_workspace_kind(kind);
 }
 
-static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_STDERR_FILE_ROUTE ||
-         kind == SG_EFFECT_STDERR_INHERITED_ROUTE;
-}
-
 static bool origin_scope_action(const sg_effect_rule_t *rule) {
   sg_effect_kind_t origin = rule->first.kind;
   return (protected_parameter_kind(origin) || literal_source_kind(origin)) &&
@@ -2353,7 +2377,7 @@ static SHELL_NONNULL(1, 2) bool same_outer_helper_window(
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (environment_pipe_kind(rule->second.kind) ||
-          stderr_nonpipe_kind(rule->second.kind)) &&
+          nonpipe_output_kind(rule->second.kind)) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
 
@@ -2912,7 +2936,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
                 ? r->second.owner_policy == r->first.owner_policy
                 : !r->second.owner_policy) &&
-           (stderr_nonpipe_kind(r->second.kind) || r->second.peer_policy) &&
+           (nonpipe_output_kind(r->second.kind) || r->second.peer_policy) &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
       (r->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL &&
@@ -3796,8 +3820,10 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
         (effect_fact_t){.owner = e->from, .peer = e->to, .certainty = FACT_YES};
     return true;
   }
-  if (kind == SG_EFFECT_STDERR_INHERITED_ROUTE) {
-    if (e->type != SHELL_EDGE_WRITE || e->source_fd != 2u ||
+  unsigned output_lane = nonpipe_output_lane(kind);
+  unsigned source_fd = output_lane < 2u ? 2u : 1u;
+  if (output_lane != NONPIPE_OUTPUT_ABSENT && (output_lane & 1u)) {
+    if (e->type != SHELL_EDGE_WRITE || e->source_fd != source_fd ||
         g->nodes[e->from].type != SHELL_NODE_CMD ||
         g->nodes[e->to].type != SHELL_NODE_FD)
       return false;
@@ -3821,8 +3847,8 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
   if (e->type == SHELL_EDGE_FD_OPEN &&
       (e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
     return false;
-  if (kind == SG_EFFECT_STDERR_FILE_ROUTE &&
-      (e->type == SHELL_EDGE_FD_OPEN || e->source_fd != 2u ||
+  if (output_lane != NONPIPE_OUTPUT_ABSENT &&
+      (e->type == SHELL_EDGE_FD_OPEN || e->source_fd != source_fd ||
        g->nodes[e->from].type != SHELL_NODE_CMD))
     return false;
   if (kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND && output_edge_appends(e))
@@ -8335,10 +8361,11 @@ typedef struct {
   shell_dep_pipe_streams_t streams;
   uint16_t mate[SHELL_DEP_MAX_EDGES];
   uint16_t direct_stdin[SHELL_DEP_MAX_NODES];
-  uint64_t stderr_outputs[2][(SHELL_DEP_MAX_EDGES + 63u) / 64u];
+  uint64_t nonpipe_outputs[NONPIPE_OUTPUT_COUNT]
+                          [(SHELL_DEP_MAX_EDGES + 63u) / 64u];
   uint8_t direct_stdin_source_fd; /* Zero until a selected lane is projected. */
-  bool ready, mates_ready, stderr_outputs_ready;
-  unsigned stderr_output_mask;
+  bool ready, mates_ready, nonpipe_outputs_ready;
+  unsigned nonpipe_output_mask;
   /* Latest positive environment scope, reusing the underlying stream index.
    * Edge+1 names a witness; the high bit means only possible membership. */
   const st_policy_t *environment_peer;
@@ -8359,28 +8386,29 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
   }
 }
 
-/* Scan the existing stderr output edges once for both non-pipe sinks.
- * The two disjoint bitmaps distinguish files from inherited descriptors. */
+/* Scan each retained non-pipe standard output route once. Lanes
+ * distinguish source descriptors independently from destination classes. */
 static SHELL_NONNULL(1, 2) bool diagnostic_output_prepare(
     const shell_dep_graph_t *graph, pipe_endpoint_index_t *index,
     unsigned kind) {
-  if (!index->stderr_outputs_ready) {
-    memset(index->stderr_outputs, 0, sizeof(index->stderr_outputs));
-    index->stderr_output_mask = 0;
+  if (!index->nonpipe_outputs_ready) {
+    memset(index->nonpipe_outputs, 0, sizeof(index->nonpipe_outputs));
+    index->nonpipe_output_mask = 0;
     for (uint32_t i = 0; i < graph->edge_count; ++i) {
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      if (edge->source_fd != 1u && edge->source_fd != 2u)
+        continue;
       effect_fact_t fact;
-      unsigned target = graph->nodes[graph->edges[i].to].type == SHELL_NODE_FD;
-      if (project(graph, i,
-                  target ? SG_EFFECT_STDERR_INHERITED_ROUTE
-                         : SG_EFFECT_STDERR_FILE_ROUTE,
-                  &fact)) {
-        index->stderr_outputs[target][i / 64u] |= UINT64_C(1) << (i % 64u);
-        index->stderr_output_mask |= 1u << target;
+      unsigned target = (edge->source_fd == 1u ? 2u : 0u) +
+                        (graph->nodes[edge->to].type == SHELL_NODE_FD);
+      if (project(graph, i, nonpipe_output_kinds[target], &fact)) {
+        index->nonpipe_outputs[target][i / 64u] |= UINT64_C(1) << (i % 64u);
+        index->nonpipe_output_mask |= 1u << target;
       }
     }
-    index->stderr_outputs_ready = true;
+    index->nonpipe_outputs_ready = true;
   }
-  return (index->stderr_output_mask & (1u << kind)) != 0;
+  return (index->nonpipe_output_mask & (1u << kind)) != 0;
 }
 
 /* next is below edge_count, which is within the bitmap capacity. */
@@ -10281,10 +10309,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     command_subject_index_t *subjects, argv_property_memo_t *origin,
     uint32_t *visits, sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *sink = &step->rule.second;
-  bool nonpipe = stderr_nonpipe_kind(sink->kind);
+  bool nonpipe = nonpipe_output_kind(sink->kind);
   bool reverse = sink->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
-  unsigned kind = nonpipe ? sink->kind == SG_EFFECT_STDERR_INHERITED_ROUTE
-                          : policy_pipe_output_lane(sink);
+  unsigned kind =
+      nonpipe ? nonpipe_output_lane(sink->kind) : policy_pipe_output_lane(sink);
   if (nonpipe)
     diagnostic_output_prepare(graph, pipes, kind);
   else
@@ -10294,7 +10322,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
   operand_storage_t storage;
   while (next < graph->edge_count) {
     uint32_t id =
-        nonpipe ? diagnostic_output_next(pipes->stderr_outputs[kind], next,
+        nonpipe ? diagnostic_output_next(pipes->nonpipe_outputs[kind], next,
                                          graph->edge_count)
         : cursor < pipes->streams.count[kind]
             ? shell_dep_pipe_stream_edge(&pipes->streams, kind, cursor++)
@@ -10315,8 +10343,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     uint8_t other = (uint8_t)(reverse ? edge->from : edge->to);
     sg_error_t error = SG_OK;
     fact_truth_t peer =
-        nonpipe ? (kind ? FACT_YES
-                        : path_test(graph, &graph->nodes[edge->to].doc, sink))
+        nonpipe ? ((kind & 1u)
+                       ? FACT_YES
+                       : path_test(graph, &graph->nodes[edge->to].doc, sink))
                 : memoized_command_test(subjects, &graph->nodes[other],
                                         sink->peer_policy, &error);
     if (error != SG_OK)
@@ -17373,7 +17402,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   pipes.environment_ready = false;
   pipes.mates_ready = false;
   pipes.direct_stdin_source_fd = 0;
-  pipes.stderr_outputs_ready = false;
+  pipes.nonpipe_outputs_ready = false;
   route_label_index_t route_labels;
   route_labels.memo.known = 0;
   open_route_index_t open_attempts;
@@ -17406,10 +17435,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     uint16_t queries = step->flow_queries;
     if (queries & SG_FLOW_SCOPED_ORIGIN) {
       bool has_route;
-      if (stderr_nonpipe_kind(step->rule.second.kind)) {
+      if (nonpipe_output_kind(step->rule.second.kind)) {
         has_route = diagnostic_output_prepare(
-            graph, &pipes,
-            step->rule.second.kind == SG_EFFECT_STDERR_INHERITED_ROUTE);
+            graph, &pipes, nonpipe_output_lane(step->rule.second.kind));
       } else {
         pipe_endpoint_prepare(graph, &pipes);
         unsigned lane = policy_pipe_output_lane(&step->rule.second);

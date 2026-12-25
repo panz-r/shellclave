@@ -29317,6 +29317,35 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, "diagnose_fixture --message \"$OTHER_LABEL\"",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4916);
+  sg_effect_rule_t stdout_file = file;
+  stdout_file.id = 60314;
+  stdout_file.second.kind = SG_EFFECT_STDOUT_FILE_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &stdout_file, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >log",
+                      buffer, bytes, SG_EFFECT_MATCH, 60314);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >>log",
+                      buffer, bytes, SG_EFFECT_MATCH, 60314);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>log 1>&2", buffer,
+      bytes, SG_EFFECT_MATCH, 60314);
+  sg_effect_rule_t stdout_inherited = inherited;
+  stdout_inherited.second.kind = SG_EFFECT_STDOUT_INHERITED_ROUTE;
+  stdout_inherited.id = 60315;
+  CHECK(sg_gate_set_effect_rules(gate, &stdout_inherited, 1) == SG_OK);
+  check_source_fields(gate, "diagnose_fixture --message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 60315);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 1>&-",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" | "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
                                      .peer_policy = sink};
   rule.action = SG_EFFECT_DENY_IF;
