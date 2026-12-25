@@ -1987,6 +1987,7 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
 static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (route_binding_kind(rule->second.kind) ||
+          launch_output_mode_tree_kind(rule->second.kind) ||
           rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES);
 }
 
@@ -3174,6 +3175,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
     if (launch_output_file_kind(step->rule.first.kind) ||
         launch_output_binding_kind(step->rule.second.kind) ||
+        launch_output_mode_tree_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
         (step->rule.invalidator &&
          launch_output_binding_kind(step->rule.invalidator->kind)) ||

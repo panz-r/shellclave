@@ -1076,6 +1076,9 @@ typedef enum {
    * inside path, or inside the invocation CWD if path is omitted, with an
    * original open mode in required_output_file_modes. This grades the
    * surviving binding, not preceding opens or bytes written. */
+  /* A source-provenance rule with JOIN_OWNER can use this as its
+   * same-owner output scope. Both the selected lexical path and the
+   * original open mode must match; an earlier replaced open is not in scope. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE,
   /* Unary REQUIRE or DENY_IF: select original output open modes and
    * require the surviving pathname to fit the effective workspace root
