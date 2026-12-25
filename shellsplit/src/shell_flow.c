@@ -167,29 +167,16 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     uint16_t status = stage + 3u;
     control_link(out, stage, raw_success);
     control_link(out, stage, raw_failure);
-    if (recipe.pipeline_kind == CONTROL_PIPE_INDEPENDENT_RETURN) {
-      control_link(out, raw_success, status);
-      control_link(out, raw_failure, status);
-      if (setup) {
-        control_pipeline_setup_links(out, setup_point, status + 1u);
-        control_return_status(out, status + 1u, success, failure);
-      }
-      control_return_status(out, status, success, failure);
-    } else {
-      /* A tail's raw success and raw failure cannot be merged before
-       * routing. Use separate observations to preserve their correlation
-       * with completion, including after whole-pipeline inversion. */
-      control_link(out, raw_success, status);
-      control_link(out, raw_failure, status + 1u);
-      if (setup) {
-        /* Failed setup and a raw failure report the same pipeline status
-         * but witness different prerequisites. Never merge those ports. */
-        control_pipeline_setup_links(out, setup_point, status + 2u);
-        control_return_status(out, status + 2u, success, failure);
-      }
-      control_return_status(out, status, success, failure);
-      control_return_status(out, status + 1u, success, failure);
+    /* Preserve the original raw phase even when the effective pipeline
+     * status is independent of it. Failed setup has its own origin. */
+    control_link(out, raw_success, status);
+    control_link(out, raw_failure, status + 1u);
+    if (setup) {
+      control_pipeline_setup_links(out, setup_point, status + 2u);
+      control_return_status(out, status + 2u, success, failure);
     }
+    control_return_status(out, status, success, failure);
+    control_return_status(out, status + 1u, success, failure);
     return;
   }
   if (recipe.pipeline_kind != CONTROL_PIPE_PASSIVE) {
@@ -235,15 +222,17 @@ static SHELL_NONNULL(1) uint16_t
   out->points[used++] = (shell_flow_point_t){.owner = head,
                                              .kind = SHELL_FLOW_PIPELINE_STATUS,
                                              .returning_status = first_status};
-  if (control_pipeline_status_split(recipe)) {
-    shell_flow_point_t failed = {
+  bool split = control_pipeline_status_split(recipe);
+  if (split || control_pipeline_variable_return(recipe)) {
+    shell_flow_point_t alternate = {
         .owner = head,
         .kind = SHELL_FLOW_PIPELINE_STATUS,
-        .returning_status = control_pipeline_failed_tail_status(recipe)};
-    out->points[used++] = failed;
+        .returning_status =
+            split ? control_pipeline_failed_tail_status(recipe) : first_status};
+    out->points[used++] = alternate;
     if ((recipe.flags & CONTROL_SETUP) &&
-        recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN)
-      out->points[used++] = failed;
+        control_pipeline_variable_return(recipe))
+      out->points[used++] = alternate;
   } else if (control_pipeline_independent_setup(recipe)) {
     out->points[used++] =
         (shell_flow_point_t){.owner = head,

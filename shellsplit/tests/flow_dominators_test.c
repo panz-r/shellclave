@@ -2852,7 +2852,7 @@ static void expect_external_pipeline(const char *source, bool tail,
     fprintf(stderr, "missing external pipeline CFG: %s\n", source);
     CHECK(false);
   }
-  CHECK(graph.point_count == (tail ? 8u : 7u));
+  CHECK(graph.point_count == 8u);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2883,7 +2883,7 @@ static void expect_external_pipeline(const char *source, bool tail,
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
           !!(mask & SHELL_STATUS_FAILURE));
   }
-  CHECK((aggregate[0] != aggregate[1]) == tail);
+  CHECK(aggregate[0] != aggregate[1]);
 }
 
 static void expect_pipeline_file_setup(const char *source, bool tail,
@@ -2897,7 +2897,7 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
     fprintf(stderr, "missing file setup pipeline CFG: %s\n", source);
     CHECK(false);
   }
-  CHECK(graph.point_count == (tail ? 10u : 9u));
+  CHECK(graph.point_count == 10u);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -12436,6 +12436,11 @@ static void pipeline_phase_continuation_cuts(void) {
        {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS}},
       {"! (( 1 )) <input | [[ a == a ]]; later",
        {0, 0, SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE}},
+      {"worker <input | [[ a == a ]]; later",
+       {SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS,
+        SHELL_STATUS_SUCCESS}},
+      {"! worker | [[ a == a ]]; later",
+       {SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE, 0, 0}},
       {"false <input | [[ a == a ]]; later",
        {0, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS}},
       {"[[ a == a ]] | worker; later",
