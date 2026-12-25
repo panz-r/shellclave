@@ -925,6 +925,9 @@ typedef struct {
   /* sg_effect_path_match_t for FSIZE and umask setup requirements.
    * Separate from the tagged numeric bounds above. Zero is exact. */
   uint8_t setup_file_path_match;
+  /* Output mode bits for FSIZE and umask setup requirements: APPEND,
+   * TRUNCATE, READ_WRITE. Zero selects every original output mode. */
+  uint8_t setup_path_open_modes;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.

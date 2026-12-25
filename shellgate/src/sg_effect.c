@@ -464,6 +464,8 @@ static SHELL_NONNULL(1) bool valid_setup_path_scope(
     const sg_effect_clause_t *clause) {
   sg_effect_path_match_t mode = scope_path_match(clause);
   return mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+         !(clause->setup_path_open_modes &
+           ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR)) &&
          (clause->path
               ? valid_path_components(clause->path, clause->path_length,
                                       mode != SG_EFFECT_PATH_EXACT)
@@ -4229,6 +4231,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* An unavailable original open mode is a possible selected open, never
+ * a proof of either inclusion or exclusion under a mode filter. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    setup_attribute_scope(const shell_dep_graph_t *graph,
+                          setup_open_index_t *opens,
+                          const sg_effect_clause_t *clause, uint16_t slot) {
+  uint16_t mask = clause->setup_path_open_modes;
+  uint8_t mode =
+      graph->nodes[graph->edges[opens->edges[slot]].to].doc.path_open_mode;
+  if (mask && mode != SHELL_DEP_PATH_OPEN_NONE && !(mask & (1u << mode)))
+    return FACT_NO;
+  fact_truth_t path = cached_open_scope(graph, opens, clause, slot);
+  return path == FACT_YES && mask && mode == SHELL_DEP_PATH_OPEN_NONE
+             ? FACT_UNKNOWN
+             : path;
+}
+
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_required_setup_umask(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
@@ -4256,7 +4275,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
                                        : (shell_flow_umask_bits_t){0};
     if (!umask_can_contribute(bits, clause->required_umask, proof_only))
       continue;
-    fact_truth_t target = cached_open_scope(graph, opens, clause, j);
+    fact_truth_t target = setup_attribute_scope(graph, opens, clause, j);
     if (target == FACT_NO)
       continue;
     fact_truth_t subject =
@@ -5320,7 +5339,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
             : FACT_UNKNOWN;
     if (proof == FACT_YES || (proof_only && proof == FACT_UNKNOWN))
       continue;
-    fact_truth_t scope = cached_open_scope(graph, opens, clause, j);
+    fact_truth_t scope = setup_attribute_scope(graph, opens, clause, j);
     if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
       continue;
     sg_error_t error = SG_OK;
