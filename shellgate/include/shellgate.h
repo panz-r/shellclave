@@ -1449,8 +1449,11 @@ typedef enum {
    * count all selected attempts on one modeled route, across identities.
    * Repeated paths still count; mutually exclusive branches do not add.
    * max_attempts and optional mixed command roles work as for
-   * BOUNDED_ATTEMPTS. Unsupported setup or an unproved selection cannot
-   * discharge the obligation. This does not measure runtime I/O. */
+   * BOUNDED_ATTEMPTS. A reached candidate with an unknown pathname may
+   * count against the common cap if its multiplicity is bounded, without
+   * claiming an identity or proven membership. Unsupported setup or an
+   * unresolved-length suffix cannot discharge the obligation. This does
+   * not measure runtime I/O. */
   SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
 
   /* Proof-only compatibility check for explicit pipe endpoint settings.

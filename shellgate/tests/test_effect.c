@@ -15204,6 +15204,11 @@ static void test_declared_path_tail_route_budgets(void) {
   check(gate, "discard_many -- a b; discard_many -- c", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60137);
   check(gate, "discard_many -- a b", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- x/../a b", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- x/../a b c", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60137);
+  check(gate, "discard_many -- a \"$unknown\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60137);
   combined[1].max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

@@ -8546,7 +8546,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
     setup_open_index_t *opens, command_subject_index_t *subjects,
-    open_route_stream_t *stream, const sg_effect_clause_t *operand) {
+    open_route_stream_t *stream, const sg_effect_clause_t *operand,
+    bool aggregate) {
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   uint8_t captures = open_budget_captures(clause);
@@ -8598,13 +8599,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     if (owner == FACT_NO)
       continue;
     fact_truth_t phase = (fact_truth_t)opens->phase_truth[slot];
-    if (phase != FACT_YES || (!exact && path == FACT_UNKNOWN) ||
+    if (phase != FACT_YES || (!aggregate && !exact && path == FACT_UNKNOWN) ||
         (modes && mode == SHELL_DEP_PATH_OPEN_NONE)) {
       stream->unproved = i;
       return SG_OK;
     }
     uint8_t label;
-    if (exact) {
+    if (aggregate) {
+      label = 1; /* Count possible membership without interning the path. */
+    } else if (exact) {
       /* A possible matching open is an obligation on the rule's one key,
        * not a claim that its actual pathname is known. Intern lazily, once. */
       if (!fixed_label)
@@ -8677,7 +8680,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           }
           doc = &field;
         }
-        if (!binding) {
+        if (!binding && (!aggregate || clause->path)) {
           scratch.length = FILE_KEY_UNREAD;
           resolve_file_key(graph, match == FACT_YES ? doc : NULL, &scratch);
           view = (document_key_view_t){scratch.bytes, scratch.length,
@@ -8685,8 +8688,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         } else if (match != FACT_YES) {
           view.length = FILE_KEY_UNKNOWN;
         }
-        uint8_t label = open_operand_label(clause, view, &stream->keys,
-                                           &fixed_label, exact, flow != NULL);
+        uint8_t label =
+            aggregate && flow
+                ? (!clause->path ||
+                   test_file_identity(view.path, view.length, view.parent,
+                                      clause) != FACT_NO)
+                : open_operand_label(clause, view, &stream->keys, &fixed_label,
+                                     exact, flow != NULL);
         if (label) {
           if (label == ROUTE_KEY_UNRESOLVED ||
               stream->count == SHELL_DEP_MAX_NODES) {
@@ -8754,8 +8762,9 @@ typedef struct {
   const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator,
       *operand;
   open_route_stream_t stream;
-  open_attempt_memo_t attempts[2];
+  open_attempt_memo_t attempts;
   uint8_t distinct_known;
+  bool aggregate;
   uint16_t cleanup_witness, verifier_witness;
   bool cleanup_requires_success, verifier_fresh;
   uint16_t distinct_conflicts[3];
@@ -8769,18 +8778,20 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     const shell_flow_command_index_t *commands,
     const sg_effect_clause_t *clause, setup_open_index_t *opens,
     command_subject_index_t *subjects, open_route_index_t *memo,
-    const sg_effect_clause_t *operand) {
-  if (memo->selector && same_phase_selector(memo->selector, clause) &&
+    const sg_effect_clause_t *operand, bool aggregate) {
+  if (memo->selector && memo->aggregate == aggregate &&
+      same_phase_selector(memo->selector, clause) &&
       equal_optional_route_selector(memo->operand, operand))
     return SG_OK;
-  sg_error_t error = project_open_route_stream(
-      graph, flow, commands, clause, opens, subjects, &memo->stream, operand);
+  sg_error_t error =
+      project_open_route_stream(graph, flow, commands, clause, opens, subjects,
+                                &memo->stream, operand, aggregate);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
   memo->operand = operand;
-  for (unsigned j = 0; j < 2; ++j)
-    memo->attempts[j].known = memo->attempts[j].tightest_proved = 0;
+  memo->aggregate = aggregate;
+  memo->attempts.known = memo->attempts.tightest_proved = 0;
   memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
@@ -8807,12 +8818,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                : UINT16_MAX;
   }
   ensure_flow_schedule(flow, reached, schedule);
-  uint8_t one_group[SHELL_DEP_MAX_NODES];
-  if (total)
-    memset(one_group, 1, stream->count);
   uint16_t observation = shell_flow_sparse_label_attempt_limit(
-      flow, &schedule->value, stream->offsets,
-      total ? one_group : stream->labels, limit);
+      flow, &schedule->value, stream->offsets, stream->labels, limit);
   return observation == SHELL_FLOW_NO_POINT ? UINT16_MAX
                                             : stream->edges[observation];
 }
@@ -8851,8 +8858,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
-  sg_error_t error = prepare_open_route_index(graph, flow, commands, clause,
-                                              opens, subjects, memo, operand);
+  bool total = step->rule.action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  sg_error_t error = prepare_open_route_index(
+      graph, flow, commands, clause, opens, subjects, memo, operand, total);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -8873,8 +8881,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       edge = memo->distinct_conflicts[slot];
     }
   } else if (edge == UINT16_MAX && any) {
-    bool total = step->rule.action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
-    open_attempt_memo_t *attempts = &memo->attempts[total];
+    open_attempt_memo_t *attempts = &memo->attempts;
     uint8_t limit = step->rule.max_attempts;
     if (attempts->tightest_proved && limit >= attempts->tightest_proved)
       return SG_OK;
@@ -9115,8 +9122,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL);
+  sg_error_t error =
+      prepare_open_route_index(graph, flow, commands, &step->rule.first, opens,
+                               subjects, memo, NULL, false);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -9275,8 +9283,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL);
+  sg_error_t error =
+      prepare_open_route_index(graph, flow, commands, &step->rule.first, opens,
+                               subjects, memo, NULL, false);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
