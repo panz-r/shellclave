@@ -638,6 +638,21 @@ void shell_flow_soft_limit_index_build(
     shell_flow_soft_limit_resource_t resource,
     shell_flow_soft_limit_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 7);
 
+typedef struct {
+  shell_flow_soft_limit_range_t setup[SHELL_DEP_MAX_NODES];
+} shell_flow_soft_limit_setup_index_t;
+
+/* The same transfer and schedule, also projecting the inherited bound
+ * at each reached FILE_SETUP phase into optional caller storage. The
+ * command's own setter cannot establish the bound for its redirections. */
+void shell_flow_soft_limit_index_build_phases(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_soft_limit_index_t *out,
+    shell_flow_soft_limit_setup_index_t *setup) SHELL_NONNULL(1, 2, 3, 4, 7);
+
 /* Original CPU-only entry point retains the same transfer semantics. */
 typedef shell_flow_soft_limit_range_t shell_flow_cpu_limit_range_t;
 typedef shell_flow_soft_limit_index_t shell_flow_cpu_limit_index_t;
