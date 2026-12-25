@@ -453,6 +453,9 @@ typedef struct {
   bool capture_launch_env;
   /* Retain the fd-1/fd-2 relation from the same post-setup route journal. */
   bool capture_launch_output_relation;
+  /* Retain input pathname opens even if their byte route is replaced.
+   * Includes the input half of read-write opens, not here-documents. */
+  bool capture_input_opens;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -462,6 +465,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0, /* cwd_buf_size: use default 16384 */
     NULL,
     0,
+    false,
     false,
     false,
     false,
@@ -1420,6 +1424,8 @@ typedef struct {
   uint32_t sair_operation_count;
   /* Successful source graph retained output setup independently of bytes. */
   bool output_opens_captured;
+  /* Successful source graph also retained input setup independently. */
+  bool input_opens_captured;
 } shell_dep_graph_t;
 
 /**
