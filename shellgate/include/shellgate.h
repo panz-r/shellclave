@@ -1856,6 +1856,12 @@ typedef enum {
    * certify a conflict. No filesystem identity is inferred. */
   SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
 
+  /* Require a prior raw return (success or failure) of the second
+   * selected command on every modeled route to the first. A setup
+   * failure, group exit, or a pipeline's aggregate status is not a
+   * return from the selected invocation. No ordinal join is needed. */
+  SG_EFFECT_REQUIRE_PRIOR_RETURN,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

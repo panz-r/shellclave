@@ -2093,6 +2093,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (!total_property(r->first.kind) || r->second.kind != SG_EFFECT_NONE)
       return false;
     break;
+  case SG_EFFECT_REQUIRE_PRIOR_RETURN:
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && valid_clause(&r->second);
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     if (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
       return !r->first.path && !r->second.path &&
@@ -2237,6 +2241,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       source_tail_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
+  case SG_EFFECT_REQUIRE_PRIOR_RETURN:
+    return SG_FLOW_PRIOR;
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     return rule->first.kind == SG_EFFECT_COMMAND ? SG_FLOW_PRIOR
                                                  : SG_FLOW_KEYED_PAIR;
@@ -8736,7 +8742,7 @@ typedef struct {
   uint16_t at[2u * SHELL_DEP_MAX_NODES];
   uint16_t point[2u * SHELL_DEP_MAX_NODES];
   uint16_t count, total;
-  bool complete;
+  bool complete, any_return;
 } prior_success_trace_t;
 
 /* A repeated pair has the same first witness (or none) and logical visit
@@ -8747,6 +8753,7 @@ typedef struct {
   uint16_t spent;
   uint16_t edge; /* UINT16_MAX if there is no edge witness. */
   uint8_t owner; /* SHELL_FLOW_NO_OWNER when there is no owner witness. */
+  bool any_return;
 } prior_success_result_t;
 
 enum { PRIOR_RESULT_SLOTS = 4 };
@@ -8773,9 +8780,10 @@ static SHELL_NONNULL(1,
 
 static SHELL_NONNULL(1, 2, 3) prior_success_result_t *prior_result_for(
     prior_success_results_t *results, const sg_effect_clause_t *target,
-    const st_policy_t *verifier) {
+    const st_policy_t *verifier, bool any_return) {
   for (uint8_t i = 0; i < PRIOR_RESULT_SLOTS; ++i)
     if (results->entry[i].verifier == verifier && results->entry[i].target &&
+        results->entry[i].any_return == any_return &&
         same_phase_selector(results->entry[i].target, target))
       return &results->entry[i];
   unsigned slot = results->next;
@@ -8875,7 +8883,8 @@ static SHELL_NONNULL(1, 2) sg_error_t
       t->at[slot] = t->total;
       if (prior_success_at(q, point) || q->error != SG_OK)
         return q->error;
-    } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+    } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+               (t->any_return && point->kind == SHELL_FLOW_RETURN_FAILURE)) {
       fact_truth_t guard = memoized_command_test(
           q->subjects, &q->graph->nodes[point->owner], t->verifier, &q->error);
       if (q->error != SG_OK)
@@ -8894,11 +8903,13 @@ typedef struct {
  * Keep two bounded cursors hot for interleaved verifier scopes. */
 static SHELL_NONNULL(1, 2, 3) prior_success_trace_t *prior_trace_for(
     prior_success_traces_t *traces, const st_policy_t *verifier,
-    const shell_flow_graph_t *flow) {
+    const shell_flow_graph_t *flow, bool any_return) {
   unsigned slot;
-  if (traces->entry[0].verifier && traces->entry[0].verifier == verifier)
+  if (traces->entry[0].verifier == verifier &&
+      traces->entry[0].any_return == any_return)
     slot = 0;
-  else if (traces->entry[1].verifier && traces->entry[1].verifier == verifier)
+  else if (traces->entry[1].verifier == verifier &&
+           traces->entry[1].any_return == any_return)
     slot = 1;
   else {
     slot = traces->replace;
@@ -8906,6 +8917,7 @@ static SHELL_NONNULL(1, 2, 3) prior_success_trace_t *prior_trace_for(
     trace->verifier = verifier;
     trace->count = trace->total = 0;
     trace->complete = false;
+    trace->any_return = any_return;
     shell_flow_cursor_init(&trace->cursor, flow, SHELL_FLOW_ENTRY_ID);
   }
   traces->replace = (uint8_t)(slot ^ 1u);
@@ -9019,7 +9031,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
              UINT32_MAX);
     return SG_OK;
   }
-  prior_success_result_t *memo = prior_result_for(results, target, verifier);
+  bool any_return = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  prior_success_result_t *memo =
+      prior_result_for(results, target, verifier, any_return);
   uint8_t witness;
   uint16_t edge;
   if (memo->target) {
@@ -9057,7 +9071,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
     q.visit_base = *visits;
     if (flow && (!open_target || q.open_edges) &&
         q.witness == SHELL_FLOW_NO_OWNER) {
-      prior_success_trace_t *trace = prior_trace_for(traces, verifier, flow);
+      prior_success_trace_t *trace =
+          prior_trace_for(traces, verifier, flow, any_return);
       sg_error_t error = prior_success_replay(&q, trace);
       if (error != SG_OK)
         return error;
@@ -9082,8 +9097,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11) sg_error_t eval_prior_success(
       return q.error;
     witness = q.witness;
     edge = q.edge;
-    *memo = (prior_success_result_t){
-        target, verifier, (uint16_t)(*visits - before), edge, witness};
+    *memo =
+        (prior_success_result_t){target, verifier, (uint16_t)(*visits - before),
+                                 edge,   witness,  any_return};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN,

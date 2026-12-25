@@ -8447,6 +8447,23 @@ static void test_prior_success(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  sg_effect_rule_t raw = rule;
+  raw.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  raw.id = 129;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check(gate, "verify a; deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a >fixture || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        129);
+  check(gate, "if probe; then verify a; fi; deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 129);
+  check(gate, "deploy; verify a", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 129);
+  sg_effect_rule_t both[] = {raw, rule};
+  both[1].outcome = SG_VERDICT_NEEDS_REASON;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "verify a; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_NEEDS_REASON,
+        121);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   /* A local predicate can route a verifier, not replace its successful
    * return. Runtime option or scalar queries retain the other branch. */
   check(gate, "if [[ -n ready ]]; then verify a; else inspect; fi && deploy",
