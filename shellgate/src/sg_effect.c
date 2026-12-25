@@ -2237,7 +2237,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       ((!pipeline_completion_action(r->action) &&
         r->second.kind != SG_EFFECT_COMMAND_PIPELINE_COMPLETION) ||
        (unsigned)r->pipeline_completion_phase >
-           SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE))
+           SG_EFFECT_PIPELINE_AFTER_RAW_RETURN))
     return false;
   if (r->cleanup_exits &&
       ((!creator_cleanup_action(r->action) && !open_budget_action(r->action)) ||
@@ -11154,14 +11154,15 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
   return SG_OK;
 }
 
-static const shell_flow_pipeline_phase_t pipeline_completion_phase[4] = {
+static const shell_flow_pipeline_phase_t pipeline_completion_phase[5] = {
     SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS,
     SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
     SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS,
     SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+    SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN,
 };
 _Static_assert(SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS == 1 &&
-                   SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE ==
+                   SG_EFFECT_PIPELINE_AFTER_RAW_RETURN ==
                        sizeof pipeline_completion_phase /
                            sizeof pipeline_completion_phase[0],
                "compiled pipeline completion phase order");
@@ -16536,7 +16537,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   prior_pipeline_memo_t prior_pipeline_memo = {0};
   shell_flow_pipeline_status_index_t pipeline_status;
   bool pipeline_status_ready = false;
-  enum { PASSIVE_RAW_PHASE_BASE = 4, PIPE_PHASE_CACHE_SLOTS = 6 };
+  enum { PASSIVE_RAW_PHASE_BASE = 5, PIPE_PHASE_CACHE_SLOTS = 7 };
   shell_flow_pipeline_phase_status_t
       pipeline_phase_status[PIPE_PHASE_CACHE_SLOTS];
   uint8_t pipeline_phases_ready = 0;
@@ -16735,12 +16736,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
           unsigned slot = raw + (passive ? PASSIVE_RAW_PHASE_BASE : 0u);
           shell_flow_pipeline_phase_t phase = pipeline_completion_phase[raw];
           if (!(pipeline_phases_ready & (1u << slot))) {
-            unsigned charge = passive ? graph->node_count
-                              : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS
-                                  ? commands.success_count
-                              : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE
-                                  ? commands.failure_count
-                                  : commands.setup_count;
+            unsigned charge =
+                passive ? graph->node_count
+                : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS
+                    ? commands.success_count
+                : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE
+                    ? commands.failure_count
+                : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN
+                    ? (unsigned)commands.success_count + commands.failure_count
+                    : commands.setup_count;
             if (charge > SG_EFFECT_MAX_VISITS - visits)
               return SG_ERR_TRUNC;
             visits += charge;

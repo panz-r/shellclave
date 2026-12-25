@@ -31074,6 +31074,38 @@ static void test_prior_passive_tail_result(void) {
   st_policy_free(proceed);
 }
 
+static void test_pipeline_either_raw_return(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("true");
+  st_policy_t *proceed = command_policy("proceed");
+  sg_effect_rule_t rule =
+      pipeline_failure_rule(subject, SG_VERDICT_DENY, 60707);
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | true >receipt", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60707);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | true >receipt", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | true >receipt", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60707);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = proceed};
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_PIPELINE_COMPLETION, .owner_policy = subject};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | true >receipt && proceed", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "[[ a == a ]] | true >receipt; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60707);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(subject);
+  st_policy_free(proceed);
+}
+
 static void test_pipeline_normal_completion_policy(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32101,6 +32133,7 @@ int main(void) {
   test_prior_pipeline_original_phase();
   test_guard_before_truncating_setup();
   test_prior_passive_tail_result();
+  test_pipeline_either_raw_return();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
   test_pipe_failure_not_byteflow();

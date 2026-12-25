@@ -2407,6 +2407,8 @@ typedef enum {
   SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE,
   SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS,
   SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE,
+  /* Either ordinary invocation result, never a failed setup. */
+  SG_EFFECT_PIPELINE_AFTER_RAW_RETURN,
 } sg_effect_pipeline_completion_phase_t;
 
 typedef struct {
