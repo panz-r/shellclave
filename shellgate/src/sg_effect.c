@@ -1641,7 +1641,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (!r->max_attempts || r->max_attempts > 3u))
     return false;
   if (r->distinct_invocation_paths &&
-      (r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
+      ((r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+        r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) ||
        !(r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
          (combined_open_budget(r) &&
           r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))))
@@ -11341,6 +11342,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
               if (invocation_keys[plane] & bit)
                 continue;
               invocation_keys[plane] |= bit;
+            } else if (proof_only) {
+              /* Counting an uninterned duplicate could overstate the lower
+               * bound. Keep only the certifiable part of this invocation. */
+              continue;
             }
           }
           if (stream->count == SHELL_DEP_MAX_NODES) {

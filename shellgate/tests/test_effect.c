@@ -17933,6 +17933,14 @@ static void test_declared_path_tail_route_budgets(void) {
         SG_VERDICT_DENY, 60236);
   check(gate, "discard_many -- x/../a x/../a a", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60236);
+  distinct.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_OK);
+  check(gate, "discard_many -- a ./a /project/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a ./a; discard_many -- b a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60236);
+  check(gate, "discard_many -- x/../a x/../a a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- a; discard_many -- ./a; discard_many -- a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60236);
   distinct.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_ERR_INVALID);
   combined[1].first = tail;

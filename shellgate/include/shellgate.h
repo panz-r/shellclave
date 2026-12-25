@@ -2066,10 +2066,11 @@ typedef struct {
      * only spend the same budget when one modeled route contains both. */
     uint8_t budget_exits;
   };
-  /* TOTAL_PATH_ATTEMPTS with a declared COMMAND_FILE_TAIL, alone or with
-   * pathname opens. Within each invocation count each proved lexical key
-   * at most once. Unproved fields still count individually when their
-   * multiplicity is bounded. Separate invocations and opens still count
+  /* Either total pathname budget with a declared COMMAND_FILE_TAIL, alone
+   * or with pathname opens. Within each invocation count each proved lexical
+   * key at most once. An upper-bound requirement still counts unproved fields
+   * individually if their multiplicity is bounded; a lower-bound proof
+   * excludes them. Separate invocations and opens still count
    * separately, even for the same key. No runtime file identity is implied. */
   bool distinct_invocation_paths;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
