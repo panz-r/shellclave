@@ -25092,6 +25092,20 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "REGISTRY=internal launcher_fixture -- inspect_fixture",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t environment = rule.second;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launcher_fixture -- inspect_fixture --registry=external",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "launcher_fixture -- inspect_fixture --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "REGISTRY=external launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launcher_fixture -- inspect_fixture -- --registry=external",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launcher_fixture -- publish_fixture --registry=external",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = environment;
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   sg_effect_operand_model_t deadline = model;
   deadline.helper_value_prefix =

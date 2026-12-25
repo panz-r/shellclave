@@ -2396,6 +2396,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (helper_root_target_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (helper_last_setting_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
@@ -2652,7 +2655,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_SETUP_LIMIT;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (declared_setting_kind(rule->first.kind) || layered_setting_rule(rule))
+  if (declared_setting_kind(rule->first.kind) || layered_setting_rule(rule) ||
+      (rule->action == SG_EFFECT_DENY_IF &&
+       helper_last_setting_kind(rule->first.kind)))
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||

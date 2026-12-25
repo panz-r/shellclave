@@ -1134,7 +1134,9 @@ typedef enum {
    * must have a value from setting_value's netstring set. Configure
    * helper_value_prefix as its long name, with optional short alias in
    * helper_second_path_prefix. The helper's stop delimiter and other
-   * value-taking options are separate from the wrapper grammar. */
+   * value-taking options are separate from the wrapper grammar. Unary DENY_IF
+   * tests only a proven explicit mismatch; an absent option or inadmissible
+   * helper does not establish one. */
   SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
   /* Unary REQUIRE: the last explicit named option in the admitted helper
    * must have a decimal value within [minimum_decimal, maximum_decimal].
