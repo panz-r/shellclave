@@ -251,7 +251,7 @@ static SHELL_NONNULL(1, 2) void flow_literal_comparison_operands(
 static inline SHELL_NONNULL(1, 2, 3, 6) void flow_file_observation_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,
-    shell_flow_file_comparison_operands_t *operands, bool include_builtin,
+    shell_flow_file_comparison_operands_t *operands, bool include_certified,
     shell_flow_file_predicate_index_t *out) {
   bool comparison = operands != NULL;
   if (operands)
@@ -262,11 +262,13 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_file_observation_index_build(
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if ((point->kind != SHELL_FLOW_PREDICATE &&
-         !(include_builtin && point->kind == SHELL_FLOW_INVOKE)) ||
+         !(include_certified && point->kind == SHELL_FLOW_INVOKE)) ||
         !shell_flow_point_contains(reached, at))
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
-    if (point->kind == SHELL_FLOW_INVOKE) {
+    if (include_certified && (point->kind == SHELL_FLOW_INVOKE ||
+                              (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+                               !cmd->conditional_operand_count))) {
       int kind = comparison ? SHELL_DEP_TEST_FILE_COMPARISON
                             : SHELL_DEP_TEST_FILE_UNARY;
       if (cmd->status_file_test_polarity != kind &&
@@ -350,8 +352,14 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
                                          const shell_flow_graph_t *flow,
                                          uint16_t at, uint8_t edge) {
   const shell_flow_point_t *point = &flow->points[at];
-  if (point->kind == SHELL_FLOW_PREDICATE)
-    return shell_flow_file_predicate_edge_status(cmd, point, edge);
+  if (point->kind == SHELL_FLOW_PREDICATE) {
+    if (cmd->conditional_operand_count)
+      return shell_flow_file_predicate_edge_status(cmd, point, edge);
+    uint8_t status = shell_flow_predicate_edge_status(point, edge);
+    return cmd->pipeline_negated != (cmd->status_file_test_polarity < 0)
+               ? shell_status_invert(status)
+               : status;
+  }
   bool raw_success =
       flow->points[point->successor[edge]].kind == SHELL_FLOW_RETURN_SUCCESS;
   /* These ports precede leading !. Only the test argv's internal ! has

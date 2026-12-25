@@ -339,9 +339,10 @@ void shell_flow_file_predicate_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
-/* Index both passive unary [[ ]] and bounded standalone test/[ unary
- * file observations. The latter use reached INVOKE points whose outgoing
- * ports are raw returns. All rows reference retained FILE_TEST edges.
+/* Index literal unary file observations from passive [[ ]] and bounded
+ * standalone test/[. Includes covered Boolean conditionals whose outcome
+ * is uniquely determined by the one observed file test. Invoked test/[
+ * use raw-return successors; all rows reference retained FILE_TEST edges.
  * The arguments and complexity are as for the passive-only index. */
 void shell_flow_file_test_index_build(const shell_dep_graph_t *dep,
                                       const shell_flow_graph_t *flow,
