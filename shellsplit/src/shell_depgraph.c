@@ -13843,6 +13843,40 @@ static SHELL_NONNULL(1) bool dep_is_export_declaration(
          dep_token_static_equals(target, "typeset");
 }
 
+/* Bash declare/typeset -p queries named variables without applying
+ * attributes. Export and readonly with names do not share that behavior.
+ * Retain only literal identifiers, never array references or assignments. */
+static SHELL_NONNULL(1) bool dep_named_declaration_report(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool options = true;
+  uint32_t flags = 0;
+  unsigned names = 0;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
+    uint32_t next = options ? dep_static_short_flags(word, "px") : 0;
+    if (next) {
+      flags |= next;
+      continue;
+    }
+    if (!(flags & (UINT32_C(1) << ('p' - 'a'))))
+      return false;
+    options = false;
+    shell_builtin_variable_scan_t name = {.valid = true};
+    if (!shell_source_visit_static_argument(
+            word->start, word->len, shell_builtin_variable_byte, &name) ||
+        !name.length || !name.valid)
+      return false;
+    ++names;
+  }
+  return names != 0;
+}
+
 /* An operand-free unset never changes a binding. The two mutually
  * exclusive namespaces still produce Bash's usage failure with no names. */
 static SHELL_NONNULL(1) uint8_t
@@ -14015,8 +14049,9 @@ static SHELL_NONNULL(1, 2) uint8_t
       dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_is_export_declaration(target) &&
-      dep_builtin_flags_without_operands(tokens, command, "px",
-                                         UINT32_C(1) << ('x' - 'a')))
+      (dep_builtin_flags_without_operands(tokens, command, "px",
+                                          UINT32_C(1) << ('x' - 'a')) ||
+       dep_named_declaration_report(tokens, command)))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "pwd")) {
     if (dep_bad_short_options(tokens, command, "LP", false, NULL))
@@ -15059,10 +15094,19 @@ static SHELL_NONNULL(1) uint16_t
       if (cmd->status_builtin_return != SHELL_DEP_RETURN_FAILURE &&
           dep_token_static_equals(&target, "cd"))
         return SHELL_DEP_ENV_CWD;
-      if (cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
-          (dep_token_static_equals(&target, "export") ||
-           dep_is_export_declaration(&target)))
-        return SHELL_DEP_ENV_EXPORT_REPORT;
+      if (cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER) {
+        if (dep_token_static_equals(&target, "export"))
+          return SHELL_DEP_ENV_EXPORT_REPORT;
+        if (dep_is_export_declaration(&target)) {
+          /* A certified named query ends in an identifier. Only a listing
+           * ends in an option or its terminator. */
+          uint32_t last = cmd->token_count - 1u;
+          dep_token_t tail = {cmd->tokens[last], cmd->token_lens[last]};
+          if (dep_static_short_flags(&tail, "px") ||
+              dep_token_static_equals(&tail, "--"))
+            return SHELL_DEP_ENV_EXPORT_REPORT;
+        }
+      }
     }
     return SHELL_DEP_ENV_PRESERVE;
   }

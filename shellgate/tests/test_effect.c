@@ -21669,6 +21669,9 @@ static void test_protected_export_report_name(void) {
   add_command_pattern(listing, "export -n LEAF");
   add_command_pattern(commands, "export * *");
   add_command_pattern(commands, "export * * *");
+  add_command_pattern(commands, "declare * *");
+  add_command_pattern(listing, "declare -p OTHER");
+  add_command_pattern(listing, "typeset -px OTHER");
   add_command_pattern(commands, "declare *");
   add_command_pattern(commands, "typeset * *");
   add_command_pattern(commands, "builtin declare *");
@@ -21707,6 +21710,10 @@ static void test_protected_export_report_name(void) {
                     SG_VERDICT_DENY, 60165);
   check_with_limits(gate, "export LEAF=fixture && readonly -p >public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && declare -p OTHER >public",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && typeset -px OTHER >public",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export LEAF=fixture && declare -xp >public", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
   check_with_limits(gate, "export LEAF=fixture && typeset -px -- >public",

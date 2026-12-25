@@ -8598,6 +8598,19 @@ static void read_only_directory_terminator_routes(void) {
   unproved_builtin_report("dirs -- \"$index\"");
 }
 
+static void read_only_named_declaration_routes(void) {
+  literal_builtin_route("declare", "( declare -p X | [[ x == x ]] )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("typeset",
+                        "( command -- typeset '-x' -p -- 'VALUE' SECOND >out )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("declare", "builtin declare -px NAME || fallback",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  unproved_builtin_report("declare -x NAME");
+  unproved_builtin_report("export -p NAME");
+  unproved_builtin_report("declare -p \"$name\"");
+}
+
 static void read_only_registry_routes(void) {
   literal_builtin_route("alias", "( builtin alias -p >report )",
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
@@ -12383,6 +12396,7 @@ int main(void) {
   read_only_umask_routes();
   read_only_job_and_history_routes();
   read_only_directory_terminator_routes();
+  read_only_named_declaration_routes();
   read_only_registry_routes();
   read_only_limit_routes();
   umask_queries_preserve_child_state();
