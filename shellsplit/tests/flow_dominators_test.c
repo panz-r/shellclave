@@ -8793,6 +8793,23 @@ static void read_only_umask_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, false, true);
 }
 
+static void preserving_wait_routes(void) {
+  literal_builtin_route("wait", "( builtin wait -fn -- '%1' )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("wait", "command -- wait -- 21 >receipt",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("wait", "wait /not-a-child && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("wait", "wait -n -- ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
+                        false, true);
+  unproved_builtin_report("wait -- \"$child\"");
+  static shell_dep_graph_t graph;
+  const char mutating[] = "wait -n -p destination";
+  CHECK(shellsplit_test_dep_graph_parse(mutating, sizeof(mutating) - 1u,
+                                        "/project", NULL,
+                                        &graph) == SHELL_DEP_EPARSE);
+}
+
 static void read_only_job_and_history_routes(void) {
   literal_builtin_route("jobs", "( builtin jobs -lp >report )",
                         SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
@@ -13300,6 +13317,7 @@ int main(void) {
   printed_option_routes();
   quiet_option_routes();
   read_only_umask_routes();
+  preserving_wait_routes();
   read_only_job_and_history_routes();
   read_only_directory_terminator_routes();
   read_only_named_declaration_routes();

@@ -13988,6 +13988,9 @@ static SHELL_NONNULL(1) bool dep_registry_report(
   return shell_builtin_registry_query_complete(&query);
 }
 
+static SHELL_NONNULL(1) uint8_t
+    dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2, 4) uint8_t
@@ -14077,6 +14080,8 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "wait"))
+    return dep_wait_return(tokens, command);
   if (dep_token_static_equals(target, "unset"))
     return dep_empty_unset_return(tokens, command);
   /* Only an operand-free export listing has that effect role.
@@ -14310,6 +14315,33 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
     consumed = true;
   }
   return consumed;
+}
+
+/* Literal wait operands and -f/-n select child statuses without writing
+ * shell variables. In particular -p, which can unset or write a target,
+ * is not a preserving form. Do not prove any child exists or has exited. */
+static SHELL_NONNULL(1) uint8_t
+    dep_wait_return(const dep_token_list_t *tokens, uint32_t command) {
+  bool options = true;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
+    if (options && dep_static_short_flags(word, "fn"))
+      continue;
+    dep_shopt_query_name_t name = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_shopt_query_name_byte, &name) ||
+        (options && name.dash))
+      return SHELL_DEP_RETURN_UNPROVED;
+    options = false;
+  }
+  return dep_wait_all_bad_names(tokens, command) ? SHELL_DEP_RETURN_FAILURE
+                                                 : SHELL_DEP_RETURN_EITHER;
 }
 
 /* Bash requires both an optstring and a destination before the getopts
@@ -47480,6 +47512,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "history") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
+      dep_token_static_equals(&target, "wait") ||
       dep_token_static_equals(&target, "unset") ||
       dep_is_export_declaration(&target) ||
       dep_token_static_equals(&target, "readonly")) {
