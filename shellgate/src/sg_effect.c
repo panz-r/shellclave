@@ -555,6 +555,11 @@ static bool pathname_budget_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
 }
 
+static bool setup_path_selector_kind(sg_effect_kind_t kind) {
+  return pathname_budget_kind(kind) || kind == SG_EFFECT_INPUT_OPEN ||
+         output_open_kind(kind);
+}
+
 enum {
   OPEN_BUDGET_READ = 1u << SHELL_DEP_PATH_OPEN_READ,
   OPEN_BUDGET_WRITE =
@@ -1669,8 +1674,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
         (fresh_file_action(r->action) || batch_invocation_verification(r) ||
          (prior_return_action(r->action) &&
-          (((output_open_kind(r->first.kind) ||
-             r->first.kind == SG_EFFECT_INPUT_OPEN) &&
+          ((setup_path_selector_kind(r->first.kind) &&
             open_verifier_role(&r->second)) ||
            (lexical_route_role(&r->first) && lexical_route_role(&r->second)))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
@@ -1681,18 +1685,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     bool auxiliary_writer =
         auxiliary_route_binding_kind(c->kind) && c->auxiliary_open_modes &&
         !(c->auxiliary_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR));
-    bool output =
-        prior_return_action(r->action) &&
-        (launch_output_binding_kind(c->kind) || auxiliary_writer) &&
-        (batch_invocation_verification(r) || output_open_kind(r->first.kind) ||
-         r->first.kind == SG_EFFECT_INPUT_OPEN ||
-         lexical_route_role(&r->first)) &&
-        (lexical_route_role(&r->second) ||
-         r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL);
+    bool output = prior_return_action(r->action) &&
+                  (launch_output_binding_kind(c->kind) || auxiliary_writer) &&
+                  (batch_invocation_verification(r) ||
+                   setup_path_selector_kind(r->first.kind) ||
+                   lexical_route_role(&r->first)) &&
+                  (lexical_route_role(&r->second) ||
+                   r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL);
     bool tail = c->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
                 ((prior_return_action(r->action) &&
-                  (r->first.kind == SG_EFFECT_INPUT_OPEN ||
-                   output_open_kind(r->first.kind)) &&
+                  setup_path_selector_kind(r->first.kind) &&
                   open_verifier_role(&r->second)) ||
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   r->first.kind == SG_EFFECT_INPUT_OPEN) ||
@@ -1868,6 +1870,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (pathname_budget_kind(r->first.kind)) {
+    if (prior_return_action(r->action))
+      return r->join == SG_EFFECT_JOIN_FILE && open_verifier_role(&r->second) &&
+             valid_clause(&r->second);
     if (!open_budget_action(r->action))
       return false;
     if (route_binding_kind(r->second.kind))
@@ -2315,7 +2320,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
       rule->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
-      pathname_budget_kind(rule->first.kind) ||
+      (pathname_budget_kind(rule->first.kind) &&
+       open_budget_action(rule->action)) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
       (rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
@@ -2323,6 +2329,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
         rule->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT ||
         route_binding_kind(rule->first.kind))))
     return SG_FLOW_OPEN_BUDGET;
+  if (setup_path_selector_kind(rule->first.kind) &&
+      prior_return_action(rule->action) && open_verifier_role(&rule->second))
+    return SG_FLOW_OPEN_KEY_PRIOR;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (input_open && rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       return SG_FLOW_OPEN_KEY_PRIOR;
@@ -2330,8 +2339,6 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
-    if (prior_return_action(rule->action) && open_verifier_role(&rule->second))
-      return SG_FLOW_OPEN_KEY_PRIOR;
     uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
     return prior_return_action(rule->action) ? query | SG_FLOW_PRIOR : query;
   }
@@ -12352,11 +12359,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         uint32_t *visits, sg_effect_result_t *best, int *rank,
         command_subject_index_t *subjects) {
   bool invocation = batch_invocation_verification(&step->rule);
-  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
+  uint8_t captures = open_budget_captures(&step->rule.first);
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if (!invocation &&
-      (!(input ? graph->input_opens_captured : graph->output_opens_captured) ||
-       (fresh && !graph->output_opens_captured))) {
+      (((captures & SG_CAPTURE_INPUT_OPENS) && !graph->input_opens_captured) ||
+       (((captures & SG_CAPTURE_OUTPUT_OPENS) || fresh) &&
+        !graph->output_opens_captured))) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -12373,8 +12381,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                edge & ~OPEN_STREAM_INVOKE, UINT32_MAX);
     else
       consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-               input ? graph->edges[edge].to : graph->edges[edge].from,
-               UINT32_MAX);
+               setup_edge_owner(graph, &graph->edges[edge]), UINT32_MAX);
   }
   return SG_OK;
 }

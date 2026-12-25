@@ -12615,6 +12615,55 @@ static void test_prior_success_for_declared_batch_invocations(void) {
   st_policy_free(revise);
 }
 
+static void test_mode_scoped_open_prerequisite(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify_fixture *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verify = command_policy("verify_fixture *");
+  const sg_effect_operand_model_t key = {
+      .shape_policy = verify,
+      .command = OPERAND_TEXT("verify_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60261,
+      .action = SG_EFFECT_REQUIRE_PRIOR_FAILURE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = verify,
+                 .operand_model = &key},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "cd ./job && { verify_fixture a || : >./a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && { verify_fixture a || : >b; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60261);
+  check_with_limits(gate, "cd ./job && : >>a >/project/outside", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_open_modes |= 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "cd ./job && { verify_fixture a || : >a <b; }",
+                        &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60261);
+  CHECK(graph.nodes[graph.edges[hit.first_edge].to].type == SHELL_NODE_CMD);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
+  check_with_limits(gate, "cd ./job && { verify_fixture a || : >a <a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(verify);
+}
+
 static void test_scoped_open_verification(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28132,6 +28181,7 @@ int main(void) {
   test_builtin_report_launch_output();
   test_output_open_prior_success();
   test_prior_success_for_declared_batch_invocations();
+  test_mode_scoped_open_prerequisite();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
   test_exact_open_verification();
