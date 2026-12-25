@@ -18831,6 +18831,7 @@ static void test_command_budget_raw_return_phase(void) {
   add_command_pattern(framed, "publish_fixture -- * *");
   add_command_pattern(framed, "publish_fixture --note * -- *");
   add_command_pattern(framed, "publish_fixture --note * *");
+  add_command_pattern(framed, "publish_fixture --note * * *");
   add_command_pattern(framed, "publish_fixture first -- *");
   rules[0].first.owner_policy = framed;
   sg_effect_operand_model_t marked = key;
@@ -18865,6 +18866,21 @@ static void test_command_budget_raw_return_phase(void) {
         "! publish_fixture --note first -- job=a@run && "
         "! publish_fixture -- job=a@run && true",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
+  marked.window_positional_data = true;
+  marked.data_window_offset = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate,
+        "! publish_fixture --note -- header job=a@run && "
+        "! publish_fixture -- header job=a@run && true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
+  check(gate,
+        "! publish_fixture --note job=a@run header job=b@run && "
+        "! publish_fixture -- header job=a@run && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "! publish_fixture --note -- job=a@run && "
+        "! publish_fixture -- header job=a@run && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
   marked.from_end = true;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) != SG_OK);
   rules[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
@@ -22666,7 +22682,6 @@ static void test_direct_origin_offset_in_data_window(void) {
                       "for item in one; do CODE=literal; "
                       "interpret_fixture -- literal \"$CODE\"; done",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 60350);
-  free(buffer);
   model.setting_stop_at_operand = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "interpret_fixture --note label -- file literal",
@@ -22684,6 +22699,21 @@ static void test_direct_origin_offset_in_data_window(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "interpret_fixture -- file literal", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60350);
+  model.data_window_offset = 1u;
+  model.setting_stop_at_operand = true;
+  model.window_positional_data = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for item in one; do CODE=context; "
+                      "interpret_fixture --note -- \"$CODE\" literal; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "interpret_fixture --note -- context \"$CODE\"; done",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 60350);
+  check(gate, "interpret_fixture --note -- -mode literal", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60350);
+  free(buffer);
   model.data_window_marker = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

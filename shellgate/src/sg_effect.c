@@ -1511,13 +1511,19 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
+  bool scalar_window =
+      c->kind == SG_EFFECT_COMMAND_KEY ||
+      c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      file_requirement_kind(c->kind) ||
+      ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
+       !helper_origin_kind(c->kind));
   bool marked_word_fields =
       source_field_bounds(c->kind) && model->data_window_marker.length;
   if (model->window_positional_data &&
       (!model->setting_stop_at_operand ||
        (!marked_data_kind(c->kind) && !marked_word_fields &&
-        (!lexical_tail_window_kind(c->kind) ||
-         !model->path_window_marker.length))))
+        ((!lexical_tail_window_kind(c->kind) && !scalar_window) ||
+         !model->data_window_marker.length))))
     return false;
   if ((model->decimal_units.data || model->decimal_units.length ||
        model->maximum_fraction_digits || model->decimal_unbounded_values.data ||
@@ -1539,12 +1545,6 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET) ||
        !valid_setting_marker_values(c)))
     return false;
-  bool scalar_window =
-      c->kind == SG_EFFECT_COMMAND_KEY ||
-      c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-      file_requirement_kind(c->kind) ||
-      ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
-       !helper_origin_kind(c->kind));
   if (model->data_window_offset) {
     bool marker =
         c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX
