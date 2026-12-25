@@ -1110,11 +1110,63 @@ static inline uint8_t flow_env_join(uint8_t left, uint8_t right) {
   return SHELL_FLOW_ENV_PRESENT;
 }
 
+/* Packed alternatives belong to the same interned literal table as the
+ * transfer byte. Equality/dedup never examines value bytes during flow.
+ * UNKNOWN subsumes absence and any present value. PRESENT subsumes exact
+ * literals, but not absence. Saturation preserves this distinction. */
+_Static_assert(SHELL_FLOW_ENV_ALTERNATIVE_COUNT == sizeof(uint32_t),
+               "environment alternatives pack one byte each");
+
+static inline bool flow_env_has(uint32_t state, uint8_t atom) {
+  while (state) {
+    if ((uint8_t)state == atom)
+      return true;
+    state >>= 8;
+  }
+  return false;
+}
+
+static uint32_t flow_env_exact_join(uint32_t left, uint32_t right) {
+  if (!left || left == right)
+    return right;
+  if (!right)
+    return left;
+  if (left == SHELL_FLOW_ENV_UNKNOWN || right == SHELL_FLOW_ENV_UNKNOWN)
+    return SHELL_FLOW_ENV_UNKNOWN;
+  for (; right; right >>= 8) {
+    uint8_t atom = (uint8_t)right;
+    if (flow_env_has(left, atom))
+      continue;
+    if (atom == SHELL_FLOW_ENV_ABSENT &&
+        flow_env_has(left, SHELL_FLOW_ENV_PRESENT))
+      return SHELL_FLOW_ENV_PRESENT | (SHELL_FLOW_ENV_ABSENT << 8);
+    if (atom == SHELL_FLOW_ENV_PRESENT) {
+      bool absent = flow_env_has(left, SHELL_FLOW_ENV_ABSENT) ||
+                    flow_env_has(right, SHELL_FLOW_ENV_ABSENT);
+      return SHELL_FLOW_ENV_PRESENT |
+             (absent ? SHELL_FLOW_ENV_ABSENT << 8 : 0u);
+    }
+    if (flow_env_has(left, SHELL_FLOW_ENV_PRESENT))
+      continue;
+    unsigned shift = 0;
+    while (shift < 32u && (uint8_t)(left >> shift))
+      shift += 8u;
+    if (shift == 32u) {
+      bool absent = flow_env_has(left, SHELL_FLOW_ENV_ABSENT) ||
+                    flow_env_has(right, SHELL_FLOW_ENV_ABSENT);
+      return SHELL_FLOW_ENV_PRESENT |
+             (absent ? SHELL_FLOW_ENV_ABSENT << 8 : 0u);
+    }
+    left |= (uint32_t)atom << shift;
+  }
+  return left;
+}
+
 /* Zero is the unreached meet identity, not proof of absence. Invocation
  * can start an opaque transition; a successful return assigns a constant
  * for the matching scalar only. Reaching an open cannot commit a change. */
-static inline uint8_t flow_env_after(const shell_flow_point_t *point,
-                                     const uint8_t *actions, uint8_t before) {
+static inline uint32_t flow_env_after(const shell_flow_point_t *point,
+                                      const uint8_t *actions, uint32_t before) {
   if (point->kind == SHELL_FLOW_INVOKE)
     return actions[point->owner] ? SHELL_FLOW_ENV_UNKNOWN : before;
   if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
@@ -1127,9 +1179,9 @@ static inline uint8_t flow_env_after(const shell_flow_point_t *point,
 
 static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
-    uint8_t *incoming, flow_scheduled_work_t *work) {
+    uint32_t *incoming, flow_scheduled_work_t *work, bool exact) {
   const shell_flow_point_t *point = &graph->points[at];
-  uint8_t after =
+  uint32_t after =
       point->kind == SHELL_FLOW_SCOPE_RESTORE
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
           : flow_env_after(point, actions, incoming[at]);
@@ -1140,8 +1192,9 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t i = 0; i < next.count; ++i) {
     uint16_t to = next.points[i];
-    uint8_t prior = incoming[to];
-    incoming[to] = flow_env_join(prior, after);
+    uint32_t prior = incoming[to];
+    incoming[to] = exact ? flow_env_exact_join(prior, after)
+                         : flow_env_join((uint8_t)prior, (uint8_t)after);
     if (work && incoming[to] != prior)
       flow_scheduled_queue(work, to);
   }
@@ -1181,7 +1234,7 @@ static SHELL_NONNULL(1, 4, 5) uint8_t
   return table[pos] = (uint8_t)(id + FLOW_ENV_EXACT);
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
+static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, const char *name, size_t length,
@@ -1221,7 +1274,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
       export_operand[owner] = (uint8_t)operand;
   }
 
-  memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
+  if (exact)
+    for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
+      exact->alternatives[j] = SHELL_FLOW_ENV_UNKNOWN;
+  else
+    memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   bool generates = false;
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
@@ -1241,26 +1298,31 @@ static SHELL_NONNULL(1, 2, 3, 6, 8) void flow_env_index_build(
   }
   if (!generates)
     return;
-  uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
+  uint32_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
   incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_ENV_UNKNOWN;
   if (order) {
     for (uint16_t i = 0; i < order->count; ++i)
-      flow_env_step(graph, order->points[i], actions, incoming, NULL);
+      flow_env_step(graph, order->points[i], actions, incoming, NULL,
+                    exact != NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
                               components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_env_step(graph, at, actions, incoming, &work);
+      flow_env_step(graph, at, actions, incoming, &work, exact != NULL);
   }
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
     uint8_t owner = graph->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
-        shell_dep_pipeline_external_return(cmd))
-      launch[owner] = incoming[at];
+        shell_dep_pipeline_external_return(cmd)) {
+      if (exact)
+        exact->alternatives[owner] = incoming[at];
+      else
+        launch[owner] = (uint8_t)incoming[at];
+    }
   }
 }
 
@@ -1297,27 +1359,55 @@ void shell_flow_env_value_index_build(
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, out->launch, out);
+                       name, length, NULL, out);
 }
 
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) {
-  uint8_t fact = index->launch[owner];
-  return fact >= FLOW_ENV_EXACT ? SHELL_FLOW_ENV_PRESENT
-                                : (shell_flow_env_presence_t)fact;
+  uint32_t facts = index->alternatives[owner];
+  if (!facts || facts == SHELL_FLOW_ENV_UNKNOWN)
+    return SHELL_FLOW_ENV_UNKNOWN;
+  if (facts == SHELL_FLOW_ENV_ABSENT)
+    return SHELL_FLOW_ENV_ABSENT;
+  return flow_env_has(facts, SHELL_FLOW_ENV_ABSENT) ? SHELL_FLOW_ENV_UNKNOWN
+                                                    : SHELL_FLOW_ENV_PRESENT;
 }
 
 bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
                                 uint8_t owner, const char **value,
                                 size_t *length) {
-  uint8_t fact = index->launch[owner];
-  if (fact < FLOW_ENV_EXACT)
+  uint32_t fact = index->alternatives[owner];
+  if (fact < FLOW_ENV_EXACT || fact > UINT8_MAX)
     return false;
   unsigned literal = fact - FLOW_ENV_EXACT;
   *value = index->values + index->offset[literal];
   *length = index->length[literal];
   return true;
+}
+
+shell_flow_env_alternatives_t
+shell_flow_env_value_alternatives(const shell_flow_env_value_index_t *index,
+                                  uint8_t owner) {
+  uint32_t state = index->alternatives[owner];
+  shell_flow_env_alternatives_t out = {0};
+  if (!state || state == SHELL_FLOW_ENV_UNKNOWN) {
+    out.may_be_absent = out.opaque_value = true;
+    return out;
+  }
+  for (; state; state >>= 8) {
+    uint8_t atom = (uint8_t)state;
+    if (atom == SHELL_FLOW_ENV_ABSENT)
+      out.may_be_absent = true;
+    else if (atom == SHELL_FLOW_ENV_PRESENT)
+      out.opaque_value = true;
+    else {
+      unsigned id = atom - FLOW_ENV_EXACT;
+      out.literals[out.count++] = (shell_flow_env_literal_t){
+          index->values + index->offset[id], index->length[id]};
+    }
+  }
+  return out;
 }
 
 enum { FLOW_ONE_EMPTY = 1u, FLOW_ONE_MIXED = UINT8_MAX };

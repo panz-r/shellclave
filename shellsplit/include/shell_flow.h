@@ -703,8 +703,9 @@ void shell_flow_env_index_build_scheduled(
  * pool; returned value spans are borrowed until the next build. */
 #define SHELL_FLOW_ENV_VALUE_BYTES 4096u
 #define SHELL_FLOW_ENV_LITERAL_BYTES 256u
+#define SHELL_FLOW_ENV_ALTERNATIVE_COUNT 4u
 typedef struct {
-  uint8_t launch[SHELL_DEP_MAX_NODES];
+  uint32_t alternatives[SHELL_DEP_MAX_NODES];
   uint8_t value_count;
   uint16_t used;
   uint16_t offset[SHELL_DEP_MAX_NODES], length[SHELL_DEP_MAX_NODES];
@@ -725,6 +726,25 @@ shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
 bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
                                 uint8_t owner, const char **value,
                                 size_t *length) SHELL_NONNULL(1, 3, 4);
+
+typedef struct {
+  const char *data;
+  size_t length;
+} shell_flow_env_literal_t;
+
+typedef struct {
+  shell_flow_env_literal_t literals[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  uint8_t count;
+  bool may_be_absent, opaque_value;
+} shell_flow_env_alternatives_t;
+
+/* A small exhaustive set of known values, plus separate grades for possible
+ * absence and opaque present values. Exceeding bounded literal capacity
+ * loses exact values, not the proof of unconditional presence. The spans
+ * borrow the corresponding unchanged index. */
+shell_flow_env_alternatives_t
+shell_flow_env_value_alternatives(const shell_flow_env_value_index_t *index,
+                                  uint8_t owner) SHELL_NONNULL(1);
 
 /* Positive provenance in a completed lowered scalar journal. Bits name
  * Shellsplit's existing variable indices, not values or environment slots. */
