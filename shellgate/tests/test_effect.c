@@ -13198,6 +13198,18 @@ static void test_output_route_policy_excludes_inheritance(void) {
                     0);
   CHECK(shell_dep_graph_validate(&graph).valid);
   rule.first.allowed_output_routes = SHELL_DEP_LAUNCH_WRITE_INHERITED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "audit_fixture | observe_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "audit_fixture 2>&1 | observe_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60150);
+  check_with_limits(gate, "audit_fixture 2>&-", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60150);
+  rule.first.allowed_output_routes |= SHELL_DEP_LAUNCH_WRITE_CLOSED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "audit_fixture 2>&-", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  rule.first.allowed_output_routes |= SHELL_DEP_LAUNCH_WRITE_UNKNOWN;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);

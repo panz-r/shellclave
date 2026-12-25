@@ -837,7 +837,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path && !c->path_length &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
            c->allowed_output_routes &&
-           !(c->allowed_output_routes & ~SHELL_DEP_LAUNCH_WRITE_EXPLICIT);
+           !(c->allowed_output_routes & ~(SHELL_DEP_LAUNCH_WRITE_EXPLICIT |
+                                          SHELL_DEP_LAUNCH_WRITE_INHERITED));
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
