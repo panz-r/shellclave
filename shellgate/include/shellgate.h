@@ -1319,11 +1319,13 @@ typedef enum {
    * safety. Unproved argv or a missing selected field cannot pass REQUIRE;
    * DENY_IF needs an admitted helper and a witnessed prefix in its data. */
   SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX,
-  /* REQUIRE: a declared helper-relative final argv field must exist
+  /* REQUIRE or DENY_IF: a declared helper-relative final argv field must exist
    * after the helper_data_marker in the independently admitted helper
    * form. helper_value_argument starts the scan. Use
    * helper_marked_field_argument for the field, not a parser word index.
-   * A marker consumed by an option value does not select data. */
+   * A marker consumed by an option value does not select data. DENY_IF
+   * requires an admitted helper and a located data boundary proving that
+   * the selected field is outside the data suffix. */
   SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL,
   /* Inherited raw scheduling-priority limit selected by Bash ulimit -e.
    * This compares a resource-limit value, not actual niceness, CPU time,

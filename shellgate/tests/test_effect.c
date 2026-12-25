@@ -24982,6 +24982,28 @@ static void test_helper_selected_field_is_postmarker_data(void) {
       gate,
       "delegate_fixture -- archive_fixture --label --data --data filler other",
       SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 61126);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "delegate_fixture -- archive_fixture --label --data --data filler other",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(
+      gate,
+      "delegate_fixture -- archive_fixture --data -label --label filler other",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data ordinary filler "
+        "other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- alternate_fixture --label --data --data filler "
+        "other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data --data \"$data\" "
+        "other",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.helper_marked_field_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

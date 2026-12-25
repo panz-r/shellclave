@@ -322,7 +322,8 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
 
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
   return helper_protected_origin_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX;
+         kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
+         kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
@@ -2696,8 +2697,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
-  if (helper_origin_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
+  if (helper_proof_only_kind(r->first.kind) ||
+      helper_literal_origin_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE ||
             (r->action == SG_EFFECT_DENY_IF &&
              helper_proof_only_kind(r->first.kind))) &&
@@ -3041,7 +3042,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       numeric_argv_bounds(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
-      rule->first.kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
+      helper_proof_only_kind(rule->first.kind) ||
       source_tail_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
