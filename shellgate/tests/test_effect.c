@@ -12793,6 +12793,51 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_stdin_file_matches_declared_operand(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture *");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "cd *");
+  st_policy_t *owner = command_policy("inspect_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("inspect_fixture"),
+      .argument = 1,
+      .file_prefix = OPERAND_TEXT("--input=")};
+  const sg_effect_rule_t rule = {
+      .id = 60123,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "inspect_fixture --input=incoming/a <./incoming/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "inspect_fixture --input=incoming/a <incoming/a <other",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60123);
+  check_with_limits(
+      gate,
+      "exec 3<incoming/a && cd ./incoming && inspect_fixture --input=a <&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "exec 3<incoming/a && cd ./elsewhere && inspect_fixture --input=a <&3",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60123);
+  check_with_limits(gate, "inspect_fixture --input=incoming/a </dev/stdin",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60123);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_stdin_launch_file_in_tree(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19596,6 +19641,7 @@ int main(void) {
   test_input_open_cleanup();
   test_interleaved_open_directions();
   test_stdin_launch_file_in_tree();
+  test_stdin_file_matches_declared_operand();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();

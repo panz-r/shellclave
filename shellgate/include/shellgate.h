@@ -564,6 +564,13 @@ typedef enum {
    * do not discharge the requirement. Request capture_launch_stdin on
    * retained graphs. This does not resolve filesystem aliases. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+  /* Unary REQUIRE. Compare the common fd-0 file binding with one
+   * policy-declared file operand. The shape identifies that operand;
+   * both identities use their own represented CWD. Omit path, and
+   * request capture_launch_stdin on retained graphs. An unknown binding,
+   * shape, or lexical identity does not pass. This does not claim that
+   * the invocation reads the operand or the descriptor. */
+  SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND,
 } sg_effect_kind_t;
 
 typedef struct {

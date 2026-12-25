@@ -99,7 +99,9 @@ static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
 }
 
 static bool file_requirement_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_IS || file_tree_requirement_kind(kind);
+  return kind == SG_EFFECT_COMMAND_FILE_IS ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+         file_tree_requirement_kind(kind);
 }
 
 static bool file_operand_kind(sg_effect_kind_t kind) {
@@ -534,6 +536,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE)
     return c->owner_policy && !model->no_file.length && !c->path &&
            !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !model->no_file.length;
   if (file_requirement_kind(c->kind) && !c->path)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -719,7 +724,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       ((destination_kind(r->first.kind) ||
-        r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
+        r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
+        r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
@@ -1280,7 +1286,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
-    if (stdin_requirement_kind(step->rule.first.kind))
+    if (stdin_requirement_kind(step->rule.first.kind) ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
@@ -2503,6 +2510,33 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
   return out;
 }
 
+/* Both lexical identities use the CWD of their own occurrence. In
+ * particular, an earlier redirected descriptor does not move when a
+ * later invocation changes working directory. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    stdin_matches_operand(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const file_projection_t *operand) {
+  if (!cmd->launch_stdin_file)
+    return launch_stdin_allowed(cmd->launch_stdin_routes,
+                                SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
+               ? FACT_NO
+               : FACT_UNKNOWN;
+  if (operand->length == FILE_KEY_UNKNOWN || operand->parent)
+    return FACT_UNKNOWN;
+  effect_file_key_t input;
+  input.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &graph->nodes[cmd->launch_stdin_file - 1u].doc,
+                   &input);
+  if (input.length == FILE_KEY_UNKNOWN || input.has_parent_component)
+    return FACT_UNKNOWN;
+  return equal_operand_bytes(
+             (sg_effect_operand_bytes_t){input.bytes, input.length},
+             (sg_effect_operand_bytes_t){operand->path, operand->length})
+             ? FACT_YES
+             : FACT_NO;
+}
+
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, operand_storage_t *storage,
@@ -2523,6 +2557,8 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                       projected.parent, cwd.data, cwd.length,
                                       false)
                : FACT_UNKNOWN;
+  } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
+    path = stdin_matches_operand(g, &node->cmd, &projected);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
