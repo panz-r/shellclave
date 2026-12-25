@@ -2061,6 +2061,12 @@ typedef enum {
   SG_EFFECT_CLEANUP_EXIT_ALL = (1u << 3) - 1u,
 } sg_effect_cleanup_exit_t;
 
+typedef enum {
+  SG_EFFECT_COMMAND_BUDGET_INVOCATION = 0,
+  SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS,
+  SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE,
+} sg_effect_command_budget_phase_t;
+
 typedef struct {
   uint64_t id;
   sg_effect_clause_t first, second;
@@ -2147,6 +2153,11 @@ typedef struct {
    * excludes them. Separate invocations and opens still count
    * separately, even for the same key. No runtime file identity is implied. */
   bool distinct_invocation_paths;
+  /* Optional occurrence phase for total command budgets and proof-only
+   * per-key command budgets. Zero counts invocation. The other values
+   * count the chosen raw return, never an inverted or pipeline status or
+   * a failure to complete setup. Completion filters still apply separately. */
+  uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.
    * Values cannot repeat across or within classes. Both explicitly

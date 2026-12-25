@@ -1773,6 +1773,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED &&
       (!r->max_attempts || r->max_attempts > 3u))
     return false;
+  if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION &&
+      ((r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS &&
+        r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
+       !(total_command_budget_action(r->action) ||
+         r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED)))
+    return false;
   if (r->distinct_invocation_paths &&
       ((r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
         r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) ||
@@ -9921,15 +9927,15 @@ typedef struct {
 typedef struct {
   const uint16_t *points;
   uint16_t count;
-} cleanup_stop_span_t;
+} command_phase_span_t;
 
-static SHELL_NONNULL(1) cleanup_stop_span_t
+static SHELL_NONNULL(1) command_phase_span_t
     cleanup_stops(const shell_flow_command_index_t *commands,
                   bool requires_success) {
-  return requires_success
-             ? (cleanup_stop_span_t){commands->success, commands->success_count}
-             : (cleanup_stop_span_t){commands->invocation,
-                                     commands->invocation_count};
+  return requires_success ? (command_phase_span_t){commands->success,
+                                                   commands->success_count}
+                          : (command_phase_span_t){commands->invocation,
+                                                   commands->invocation_count};
 }
 
 typedef struct {
@@ -10118,7 +10124,7 @@ static SHELL_NONNULL(1, 2) bool creator_cleanup_bypass(
  * case only an invocation with a proven declared operand cuts a route. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     file_cleanup_cut(const shell_dep_graph_t *graph,
-                     const shell_flow_graph_t *flow, cleanup_stop_span_t stops,
+                     const shell_flow_graph_t *flow, command_phase_span_t stops,
                      const sg_effect_clause_t *clean,
                      cleanup_flow_index_t *index,
                      command_subject_index_t *subjects, cleanup_cut_t *out) {
@@ -11335,6 +11341,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create);
 
+static SHELL_NONNULL(1) command_phase_span_t
+    command_budget_span(const shell_flow_command_index_t *phases,
+                        uint8_t phase) {
+  switch (phase) {
+  case SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS:
+    return (command_phase_span_t){phases->success, phases->success_count};
+  case SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE:
+    return (command_phase_span_t){phases->failure, phases->failure_count};
+  default:
+    return (command_phase_span_t){phases->invocation, phases->invocation_count};
+  }
+}
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
@@ -11344,7 +11363,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     setup_open_index_t *opens, command_subject_index_t *subjects,
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
     open_stream_mode_t mode, bool distinct_invocation_paths,
-    const shell_flow_point_set_t *completion_live) {
+    uint8_t command_phase, const shell_flow_point_set_t *completion_live) {
   bool proof_only =
       mode == OPEN_STREAM_PROVED_TOTAL || mode == OPEN_STREAM_PROVED_PER_KEY;
   bool aggregate =
@@ -11469,6 +11488,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t open_count = stream->count;
   uint8_t invocation_count[SHELL_DEP_MAX_NODES] = {0};
   uint8_t invocation_start[SHELL_DEP_MAX_NODES];
+  command_phase_span_t invocation_points =
+      flow ? command_budget_span(phases, command_phase)
+           : (command_phase_span_t){NULL, graph->node_count};
   if (operand) {
     bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     bool binding = route_binding_kind(operand->kind);
@@ -11477,13 +11499,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool key_subject = operand->kind == SG_EFFECT_COMMAND_KEY;
     operand_storage_t storage;
     uint16_t fields = 0;
-    uint16_t total = flow ? phases->invocation_count : graph->node_count;
-    for (uint16_t j = 0; j < total; ++j) {
-      if (completion_live &&
-          !shell_flow_point_contains(completion_live, phases->invocation[j]))
+    for (uint16_t j = 0; j < invocation_points.count; ++j) {
+      if (completion_live && !shell_flow_point_contains(
+                                 completion_live, invocation_points.points[j]))
         continue;
       uint8_t owner =
-          flow ? flow->points[phases->invocation[j]].owner : (uint8_t)j;
+          flow ? flow->points[invocation_points.points[j]].owner : (uint8_t)j;
       const shell_dep_node_t *node = &graph->nodes[owner];
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
@@ -11692,7 +11713,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       ++setup;
     }
     if ((operand || (proof_only && captures)) &&
-        invoke < phases->invocation_count && phases->invocation[invoke] == at) {
+        invoke < invocation_points.count &&
+        invocation_points.points[invoke] == at) {
       uint8_t owner = flow->points[at].owner;
       if (proof_only && counts[owner]) {
         cursor[owner] = next;
@@ -11735,7 +11757,7 @@ typedef struct {
   open_route_stream_t stream;
   open_attempt_memo_t attempts;
   uint8_t distinct_known;
-  uint8_t mode, verifier_return_mask;
+  uint8_t mode, verifier_return_mask, command_budget_phase;
   bool distinct_invocation_paths;
   uint16_t cleanup_witness, verifier_witness;
   bool cleanup_requires_success, verifier_fresh;
@@ -11752,23 +11774,25 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     const sg_effect_clause_t *clause, setup_open_index_t *opens,
     command_subject_index_t *subjects, open_route_index_t *memo,
     const sg_effect_clause_t *operand, open_stream_mode_t mode,
-    bool distinct_invocation_paths,
+    bool distinct_invocation_paths, uint8_t command_phase,
     const shell_flow_point_set_t *completion_live, uint8_t completion_mask) {
   if (memo->selector && memo->mode == mode &&
       memo->distinct_invocation_paths == distinct_invocation_paths &&
+      memo->command_budget_phase == command_phase &&
       memo->attempts.exit_mask == completion_mask &&
       same_phase_selector(memo->selector, clause) &&
       equal_optional_route_selector(memo->operand, operand))
     return SG_OK;
   sg_error_t error = project_open_route_stream(
       graph, flow, commands, clause, opens, subjects, &memo->stream, operand,
-      mode, distinct_invocation_paths, completion_live);
+      mode, distinct_invocation_paths, command_phase, completion_live);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
   memo->operand = operand;
   memo->mode = (uint8_t)mode;
   memo->distinct_invocation_paths = distinct_invocation_paths;
+  memo->command_budget_phase = command_phase;
   memo->attempts.tightest_proved = memo->attempts.total_limit = 0;
   memo->attempts.exit_mask = completion_mask;
   memo->distinct_known = 0;
@@ -11900,7 +11924,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (flow && completion_live)
     charge += flow->point_count + (captures ? commands->setup_count : 0u);
   if (operand) {
-    charge += flow ? commands->invocation_count : graph->node_count;
+    charge +=
+        flow ? command_budget_span(commands, step->rule.command_budget_phase)
+                   .count
+             : graph->node_count;
     if (operand->kind == SG_EFFECT_COMMAND_FILE_TAIL)
       charge += SHELL_DEP_MAX_NODES; /* Max framed suffix fields examined. */
     if (operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT)
@@ -11918,8 +11945,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       proof_only
           ? (total ? OPEN_STREAM_PROVED_TOTAL : OPEN_STREAM_PROVED_PER_KEY)
           : (total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY),
-      step->rule.distinct_invocation_paths, completion_live,
-      completion_live ? step->rule.budget_exits : 0u);
+      step->rule.distinct_invocation_paths, step->rule.command_budget_phase,
+      completion_live, completion_live ? step->rule.budget_exits : 0u);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -12136,7 +12163,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     batch_cleanup_bypass(const shell_dep_graph_t *graph,
                          const shell_flow_graph_t *flow,
                          const shell_flow_point_set_t *reached,
-                         cleanup_stop_span_t stop,
+                         command_phase_span_t stop,
                          const sg_effect_clause_t *clean,
                          cleanup_flow_index_t *exits,
                          flow_schedule_cache_t *schedule, route_keys_t *keys,
@@ -12190,7 +12217,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     scoped_open_cleanup_witness(
         const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-        cleanup_stop_span_t stop, const shell_flow_point_set_t *reached,
+        command_phase_span_t stop, const shell_flow_point_set_t *reached,
         const sg_effect_clause_t *clean, cleanup_flow_index_t *exits,
         flow_schedule_cache_t *schedule, open_route_stream_t *stream,
         command_subject_index_t *subjects, uint16_t *edge_out) {
@@ -12286,7 +12313,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL,
-      OPEN_STREAM_PER_KEY, false, NULL, 0);
+      OPEN_STREAM_PER_KEY, false, 0, NULL, 0);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -12591,7 +12618,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo,
       invocation ? &step->rule.first : NULL,
-      invocation ? OPEN_STREAM_VERIFY_BINDINGS : OPEN_STREAM_PER_KEY, false,
+      invocation ? OPEN_STREAM_VERIFY_BINDINGS : OPEN_STREAM_PER_KEY, false, 0,
       NULL, 0);
   if (error != SG_OK)
     return error;
@@ -12917,7 +12944,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14) sg_error_t
       *visits += charge;
       sg_error_t error = prepare_open_route_index(
           graph, flow, commands, selector, opens, subjects, open_memo, selector,
-          OPEN_STREAM_VERIFY_BINDINGS, false, completion_live, completion_mask);
+          OPEN_STREAM_VERIFY_BINDINGS, false, 0, completion_live,
+          completion_mask);
       if (error != SG_OK)
         return error;
       uint16_t edge = open_memo->stream.unproved;
@@ -13249,7 +13277,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_ERR_TRUNC;
   *visits += size;
 
-  cleanup_stop_span_t stops =
+  command_phase_span_t stops =
       cleanup_stops(commands, step->rule.cleanup_requires_success);
   if (step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (SHELL_DEP_MAX_NODES > SG_EFFECT_MAX_VISITS - *visits)

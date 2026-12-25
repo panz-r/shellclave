@@ -17806,6 +17806,57 @@ static void test_batch_freshness_of_invocation_input_keys(void) {
   st_policy_free(consumer);
 }
 
+static void test_command_budget_raw_return_phase(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("publish_fixture *");
+  sg_effect_rule_t rules[] = {
+      {.id = 60275,
+       .action = SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = owner},
+       .max_attempts = 1,
+       .attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+       .command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "publish_fixture a && publish_fixture b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! publish_fixture a && ! publish_fixture b && true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
+  check(gate, "publish_fixture a && publish_fixture b; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! publish_fixture a && ! publish_fixture b && false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "publish_fixture a && publish_fixture b && true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60275);
+  check(gate, "! publish_fixture a && ! publish_fixture b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const sg_effect_operand_model_t key = {.shape_policy = owner,
+                                         .command =
+                                             OPERAND_TEXT("publish_fixture"),
+                                         .argument = 1};
+  rules[0].action = SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED;
+  rules[0].first.kind = SG_EFFECT_COMMAND_KEY;
+  rules[0].first.operand_model = &key;
+  rules[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "! publish_fixture a && ! publish_fixture a && true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
+  check(gate, "! publish_fixture a && ! publish_fixture b && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_attempt_budget_filters_modeled_completions(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28637,6 +28688,7 @@ int main(void) {
   test_original_open_modes_select_route_budget();
   test_input_open_route_budgets();
   test_attempt_budget_filters_modeled_completions();
+  test_command_budget_raw_return_phase();
   test_distinct_path_targets_on_selected_completions();
   test_completion_budget_ignores_irrelevant_unproved_tail();
   test_common_attempt_budget_across_command_roles();
