@@ -1639,6 +1639,10 @@ typedef struct {
    * Its own redirections precede this reset. Only subsequent raw verifier
    * success of the same key can re-establish proof. This does not track
    * file contents, and opens are not implicit invalidators for this rule.
+   * For same-path captured setup verification or captured input freshness,
+   * a path-free COMMAND_FILE_TAIL invalidator can reset every declared
+   * member of one admitted argument suffix. An opaque field may reset any
+   * key. The attempt still starts at invocation, after shell setup.
    * A COMMAND_OUTPUT_FILE_IN_TREE invalidator can instead select a final
    * output descriptor and lexical scope for the writer. It resets proof
    * on possible invocation, not merely on opening a replaced binding.

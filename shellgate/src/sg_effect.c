@@ -1276,7 +1276,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->first.kind == SG_EFFECT_INPUT_OPEN ||
                    lexical_route_role(&r->first)) &&
                   lexical_route_role(&r->second);
-    if ((!file && !key && !output) ||
+    bool tail = c->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+                ((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+                  (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+                   output_open_kind(r->first.kind)) &&
+                  lexical_route_role(&r->second)) ||
+                 (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+                  r->first.kind == SG_EFFECT_INPUT_OPEN));
+    if ((!file && !key && !output && !tail) ||
         (!output && (c->path || c->path_length)) || !valid_clause(c))
       return false;
   }
@@ -9504,6 +9511,56 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
+/* Project the complete invalidating argument set once. Only already
+ * interned observer identities matter; an opaque selected field may
+ * invalidate any of them. Affected keys share the existing label planes. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t project_tail_invalidators(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const sg_effect_clause_t *selector, route_keys_t *keys,
+    command_subject_index_t *subjects,
+    uint64_t resets[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES]) {
+  memset(resets, 0, sizeof(*resets) * ROUTE_KEY_PLANES);
+  operand_storage_t storage;
+  unsigned fields = 0;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint8_t owner = flow->points[commands->invocation[j]].owner;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    unsigned char argv[EFFECT_ARGV_CAPACITY];
+    path_tail_t tail;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = select_file_tail(node, selector, &storage, subjects,
+                                            argv, &tail, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    bool unknown = subject != FACT_YES;
+    while (!unknown) {
+      shell_dep_doc_t doc;
+      fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
+      if (field == FACT_NO)
+        break;
+      if (++fields > SHELL_DEP_MAX_NODES)
+        return SG_ERR_TRUNC;
+      uint8_t label =
+          field == FACT_YES
+              ? classified_file_target(graph, &doc, keys, false, true)
+              : ROUTE_KEY_UNRESOLVED;
+      if (label == ROUTE_KEY_UNRESOLVED)
+        unknown = true;
+      else if (label) {
+        unsigned bit = label - 1u;
+        resets[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
+      }
+    }
+    if (unknown)
+      for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
+        resets[lane][owner] = UINT64_MAX;
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     scoped_open_cleanup_witness(
         const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
@@ -9669,11 +9726,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return SG_OK;
     }
   }
-  uint8_t reset[SHELL_FLOW_MAX_POINTS];
+  union {
+    uint8_t single[SHELL_FLOW_MAX_POINTS];
+    uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+  } reset;
+  bool multi = invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   if (invalidator) {
-    error = project_open_key_phases(graph, flow, commands->invocation,
-                                    commands->invocation_count, invalidator,
-                                    &stream->keys, subjects, reset, true);
+    error = multi
+                ? project_tail_invalidators(graph, flow, commands, invalidator,
+                                            &stream->keys, subjects, reset.tail)
+                : project_open_key_phases(graph, flow, commands->invocation,
+                                          commands->invocation_count,
+                                          invalidator, &stream->keys, subjects,
+                                          reset.single, true);
     if (error != SG_OK)
       return error;
   }
@@ -9702,8 +9767,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (invalidator) {
       for (uint16_t k = 0; k < commands->invocation_count; ++k) {
         uint16_t at = commands->invocation[k];
-        route_seed_after(flow, at, seeds,
-                         route_invalidated_bits(reset[at], base, all));
+        uint64_t changed =
+            multi ? reset.tail[(base - 1u) / 64u][flow->points[at].owner] & all
+                  : route_invalidated_bits(reset.single[at], base, all);
+        route_seed_after(flow, at, seeds, changed);
       }
     }
     if (freshness_outputs) {
@@ -9762,8 +9829,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     const sg_effect_clause_t *verifier = &step->rule.second;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
     uint32_t charge = flow->point_count;
-    if (invalidator)
+    if (invalidator) {
       charge += commands->invocation_count;
+      if (invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+        charge += SHELL_DEP_MAX_NODES;
+    }
     if (fresh)
       charge += graph->edge_count + commands->invocation_count +
                 commands->setup_count;
