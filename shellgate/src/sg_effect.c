@@ -3026,8 +3026,8 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
 typedef struct {
   sg_effect_operand_bytes_t name;
   union {
-    shell_flow_env_index_t presence;
-    shell_flow_env_value_index_t values;
+    shell_flow_env_index_t *presence;
+    shell_flow_env_value_index_t *values;
   };
 } env_inherited_entry_t;
 
@@ -3048,6 +3048,9 @@ typedef struct {
   /* Names borrow installed clause bytes. These exact graph facts only
    * live for one evaluation and are independent of prefix profile order. */
   env_inherited_entry_t inherited[ENV_PREFIX_WIDTH];
+  /* Evaluation wrapper owns the optional typed slab. Local-only or
+   * irrelevant selectors do not acquire an inherited row. */
+  void **inherited_storage;
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
   bool presence_ready;
@@ -4756,17 +4759,32 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
     *visits += ctx->flow->point_count;
     ensure_flow_schedule(ctx->flow, ctx->reached, ctx->schedule);
   }
+  void *storage = *index->inherited_storage;
+  if (!storage) {
+    size_t width = index->exact_environment
+                       ? sizeof(shell_flow_env_value_index_t)
+                       : sizeof(shell_flow_env_index_t);
+    storage = malloc(index->cache_width * width);
+    if (!storage) {
+      *error = SG_ERR_MEMORY;
+      return NULL;
+    }
+    *index->inherited_storage = storage;
+  }
   entry->name = name;
   const shell_flow_schedule_t *schedule =
       ctx->schedule->ready ? &ctx->schedule->value : NULL;
-  if (index->exact_environment)
+  if (index->exact_environment) {
+    entry->values = &((shell_flow_env_value_index_t *)storage)[slot];
     shell_flow_env_value_index_build(ctx->graph, ctx->flow, ctx->reachable,
                                      schedule, name.data, name.length,
-                                     &entry->values);
-  else
+                                     entry->values);
+  } else {
+    entry->presence = &((shell_flow_env_index_t *)storage)[slot];
     shell_flow_env_index_build_scheduled(ctx->graph, ctx->flow, ctx->reachable,
                                          schedule, name.data, name.length,
-                                         &entry->presence);
+                                         entry->presence);
+  }
   return entry;
 }
 
@@ -4794,8 +4812,8 @@ static inline SHELL_NONNULL(1) uint8_t
   if (!inherited)
     return SHELL_FLOW_ENV_UNKNOWN;
   return index->exact_environment
-             ? shell_flow_env_value_presence(&inherited->values, (uint8_t)owner)
-             : inherited->presence.launch[owner];
+             ? shell_flow_env_value_presence(inherited->values, (uint8_t)owner)
+             : inherited->presence->launch[owner];
 }
 
 /* Presence uses the same predicate as REQUIRE, projected once for the
@@ -4827,7 +4845,7 @@ static SHELL_NONNULL(4) shell_flow_env_alternatives_t
                             char storage[SG_EFFECT_MAX_OPERAND_TEXT]) {
   if (!local)
     return inherited
-               ? shell_flow_env_value_alternatives(&inherited->values, owner)
+               ? shell_flow_env_value_alternatives(inherited->values, owner)
                : (shell_flow_env_alternatives_t){.may_be_absent = true,
                                                  .opaque_value = true};
   shell_flow_env_alternatives_t out = {0};
@@ -5025,13 +5043,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     return error;
   const env_inherited_entry_t *inherited = NULL;
   bool effective = exact_env_kind(c->kind) && !profile;
-  if ((need_absence || effective) && flow) {
+  bool presence_only = need_absence && proof_only;
+  if (presence_only && flow) {
     error = prepare_env_row(ctx, index, 0, visits);
     if (error != SG_OK)
       return error;
     inherited = index->active_inherited[0];
   }
-  bool presence_only = need_absence && proof_only;
   if (presence_only)
     prepare_env_presence(flow, reachable, index, inherited, graph->node_count);
   uint32_t next = 0;
@@ -5051,12 +5069,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t subject = FACT_UNKNOWN;
-    if (profile) {
+    bool need_row = !presence_only && (need_absence || effective) && flow &&
+                    !inherited && !index->latest[0][i];
+    if (profile || need_row) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
         return error;
       if (subject == FACT_NO)
         continue;
+    }
+    if (need_row) {
+      error = prepare_env_row(ctx, index, 0, visits);
+      if (error != SG_OK)
+        return error;
+      inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
     if (profile) {
@@ -5080,7 +5106,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
-    if (!profile) {
+    if (!profile && !need_row) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
         return error;
@@ -9016,12 +9042,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
              UINT32_MAX, witness, UINT32_MAX);
   return SG_OK;
 }
-static SHELL_NONNULL(1, 2, 3, 6) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
                 scalar_origin_context_t *scalar_origins,
-                document_key_context_t *document_keys) {
+                document_key_context_t *document_keys,
+                void **environment_rows) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -9057,6 +9084,7 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_error_t
   env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
   env_prefix.cache_width = plan->env_cache_width;
+  env_prefix.inherited_storage = environment_rows;
   env_prefix.cold_profile_names = 0;
   for (unsigned j = 0; j < env_prefix.cache_width; ++j) {
     env_prefix.inherited[j].name = (sg_effect_operand_bytes_t){0};
@@ -9552,8 +9580,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   bool can_trace = plan->scalar_origins && arguments && graph->sair_source &&
                    graph->scalar_assignment_count &&
                    !(graph->status & ~SHELL_DEP_STATUS_SAIR_CASE);
-  sg_error_t error = effect_eval(plan, graph, out, arguments,
-                                 can_trace ? &context : NULL, &keys);
+  void *environment_rows = NULL;
+  sg_error_t error =
+      effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
+                  &keys, &environment_rows);
+  free(environment_rows);
   free(keys.arena);
   free(context.events);
   return error;

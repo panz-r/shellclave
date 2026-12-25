@@ -4890,6 +4890,27 @@ static void test_effective_environment_precedence_set(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60112);
   check_with_limits(gate, "PRIMARY=$unknown FALLBACK=modern transport_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60112);
+  static const char local[] = "PRIMARY=modern transport_fixture";
+  static const char inherit[] =
+      "export PRIMARY='' FALLBACK=modern && transport_fixture";
+  sg_effect_result_t borrowed;
+  CHECK(shell_dep_graph_parse(local, sizeof local - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_test_alloc_fail_at(1);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_NO_MATCH && sg_test_alloc_count() == 0);
+  sg_test_alloc_reset();
+  CHECK(shell_dep_graph_parse(inherit, sizeof inherit - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_test_alloc_fail_at(1);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_ERR_MEMORY);
+  sg_test_alloc_reset();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_NO_MATCH && sg_test_alloc_count() == 1);
+  sg_test_alloc_reset();
   spec[19] = 's';
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
