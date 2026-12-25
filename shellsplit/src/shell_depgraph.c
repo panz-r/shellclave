@@ -13478,6 +13478,7 @@ static unsigned dep_ulimit_resource_code(unsigned char selector) {
       ['n' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NOFILE + 1,
       ['u' - 'a'] = SHELL_FLOW_SOFT_LIMIT_NPROC + 1,
       ['f' - 'a'] = SHELL_FLOW_SOFT_LIMIT_FSIZE + 1,
+      ['l' - 'a'] = SHELL_FLOW_SOFT_LIMIT_MEMLOCK + 1,
       ['c' - 'a'] = SHELL_FLOW_SOFT_LIMIT_CORE + 1,
       ['d' - 'a'] = SHELL_FLOW_SOFT_LIMIT_DATA + 1,
       ['s' - 'a'] = SHELL_FLOW_SOFT_LIMIT_STACK + 1,

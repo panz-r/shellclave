@@ -800,6 +800,10 @@ typedef enum {
    * Retained graphs need capture_launch_fds. No actual read or filesystem
    * containment is inferred. */
   SG_EFFECT_AUX_FD_FILES_IN_TREE,
+  /* Unary REQUIRE or DENY_IF: inherited Bash -l soft limit in KiB.
+   * Like COMMAND_CPU_SOFT_LIMIT, check the inclusive configured interval;
+   * this is a bound, not a count of pages actually locked. */
+  SG_EFFECT_COMMAND_MEMLOCK_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {

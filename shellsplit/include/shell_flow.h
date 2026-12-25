@@ -605,8 +605,8 @@ void shell_flow_umask_index_build_scheduled(
 
 /* Bounds are in the selected resource's units plus one: seconds for CPU,
  * counts for NOFILE/NPROC, and KiB for byte-size resources, including the
- * 1024-byte CORE/FSIZE blocks of the fixed non-POSIX Bash contract. Unknown
- * upper is UINT32_MAX (the same endpoint as infinity). UINT32_MAX as a
+ * 1024-byte CORE/FSIZE blocks and MEMLOCK KiB under the fixed Bash contract.
+ * Unknown upper is UINT32_MAX (the same endpoint as infinity). UINT32_MAX as a
  * lower endpoint proves an unlimited resource, distinct from an unknown
  * range. Two zero fields mean the owner has no reached invocation. */
 typedef struct {

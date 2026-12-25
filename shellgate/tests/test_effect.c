@@ -9319,6 +9319,53 @@ static void test_inherited_cpu_soft_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_inherited_memlock_soft_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60167,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_MEMLOCK_SOFT_LIMIT,
+                .minimum_soft_limit = 16,
+                .maximum_soft_limit = 64,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -S -l 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "ulimit -S -l 65 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60167);
+  check(gate, "ulimit -S -l 15 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60167);
+  check(gate,
+        "if probe; then ulimit -S -l 32; else ulimit -S -l 64; fi && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -s 64 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60167);
+  check(gate, "( ulimit -S -l 64 ); worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60167);
+  check(gate, "ulimit -S -l 64 || worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60167);
+  check(gate, "ulimit -S -l 64 && { ulimit -S -s 30; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -S -s 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -l 128 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60167);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_inherited_descriptor_soft_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -22849,6 +22896,7 @@ int main(void) {
   test_umask_policy();
   test_proved_launch_umask();
   test_inherited_cpu_soft_limit();
+  test_inherited_memlock_soft_limit();
   test_inherited_descriptor_soft_limit();
   test_inherited_process_soft_limit();
   test_inherited_fsize_soft_limit();
