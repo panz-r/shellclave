@@ -211,7 +211,6 @@ static SHELL_NONNULL(1, 3) bool semantic_word_has_dynamic_syntax(
 static SHELL_NONNULL(1, 3) bool token_is_unmodeled_current_shell_builtin(
     const char *input, size_t input_length, const shell_token_t *token) {
   switch (token_static_builtin_kind(input, input_length, token)) {
-  case SHELL_SOURCE_BUILTIN_ALIAS:
   case SHELL_SOURCE_BUILTIN_BIND:
   case SHELL_SOURCE_BUILTIN_COMPGEN:
   case SHELL_SOURCE_BUILTIN_COMPLETE:
@@ -759,6 +758,8 @@ typedef struct {
   shell_builtin_unset_t unset;
   bool wait_builtin;
   bool wait_options;
+  bool registry_report;
+  shell_builtin_registry_query_t registry;
   bool test_builtin;
   shell_builtin_test_t test;
   const char *test_command;
@@ -824,6 +825,7 @@ static SHELL_NONNULL(1, 3, 4) bool semantic_set_builtin_target(
     return true;
   shell_source_builtin_kind_t kind =
       token_static_builtin_kind(input, input_length, token);
+  state->registry_report = shell_source_registry_builtin(kind);
   state->declaration = kind == SHELL_SOURCE_BUILTIN_DECLARE ||
                        kind == SHELL_SOURCE_BUILTIN_TYPESET ||
                        kind == SHELL_SOURCE_BUILTIN_LOCAL ||
@@ -1772,6 +1774,15 @@ semantic_command_step(semantic_command_task_t *command,
       } else if (wrapper_step != SHELL_SOURCE_WRAPPER_MORE) {
         builtin = (semantic_builtin_state_t){0};
       }
+      continue;
+    }
+    if (builtin.registry_report) {
+      if (semantic_word_end <= token.position)
+        SEMANTIC_COMMAND_DONE(false);
+      if (!shell_builtin_registry_query_word(
+              &builtin.registry, input + token.position,
+              semantic_word_end - token.position))
+        SEMANTIC_COMMAND_DONE(true);
       continue;
     }
     if (builtin.test_builtin) {

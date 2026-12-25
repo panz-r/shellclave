@@ -9221,6 +9221,54 @@ typedef enum {
   SHELL_SOURCE_BUILTIN_WAIT,
 } shell_source_builtin_kind_t;
 
+/* Admission and retained-graph certificates share these decoded argv
+ * transitions. Reject alias assignments. */
+typedef struct {
+  bool named, ended;
+} shell_builtin_registry_query_t;
+
+static inline bool
+shell_source_registry_builtin(shell_source_builtin_kind_t kind) {
+  return kind == SHELL_SOURCE_BUILTIN_ALIAS;
+}
+
+typedef struct {
+  unsigned char first[2];
+  size_t length;
+  bool name;
+} shell_registry_word_t;
+
+static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
+                                                             void *ctx) {
+  shell_registry_word_t *word = ctx;
+  if (word->length < sizeof(word->first))
+    word->first[word->length] = byte;
+  word->name &= shell_ascii_alnum(byte) || shell_ascii_in("_.+@%", byte) ||
+                (word->length != 0 && byte == '-');
+  ++word->length;
+  return true;
+}
+
+static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
+    shell_builtin_registry_query_t *query, const char *raw, size_t length) {
+  shell_registry_word_t word = {.name = true};
+  if (!shell_source_visit_static_argument(raw, length, shell_registry_word_byte,
+                                          &word) ||
+      !word.length)
+    return false;
+  if (!query->ended && !query->named && word.length == 2 &&
+      word.first[0] == '-') {
+    if (word.first[1] == '-') {
+      query->ended = true;
+      return true;
+    }
+    if (word.first[1] == 'p')
+      return true;
+  }
+  query->named = true;
+  return word.name;
+}
+
 typedef struct {
   const char *name;
   size_t length;

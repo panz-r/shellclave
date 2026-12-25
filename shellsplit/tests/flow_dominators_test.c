@@ -6160,8 +6160,11 @@ static void literal_builtin_route(const char *builtin, const char *source,
   shell_flow_graph_t flow;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t phases;
-  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
-                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+      source, strlen(source), "/project", NULL, &dep);
+  if (parsed != SHELL_DEP_OK)
+    fprintf(stderr, "Literal builtin route refused (%d): %s\n", parsed, source);
+  CHECK(parsed == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&dep).valid);
   bool modeled = shell_flow_graph_build(&dep, &flow);
   if (!modeled)
@@ -8536,6 +8539,24 @@ static void read_only_directory_terminator_routes(void) {
   unproved_builtin_report("dirs -- \"$index\"");
 }
 
+static void read_only_registry_routes(void) {
+  literal_builtin_route("alias", "( builtin alias -p >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("alias", "( alias -- known missing )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  const char *rejected[] = {
+      "alias -p x=true",
+      "alias \"$entry\"",
+      "alias x'='true",
+      "command builtin alias -p x=true",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i)
+    CHECK(shellsplit_test_dep_graph_parse(rejected[i], strlen(rejected[i]),
+                                          "/project", NULL,
+                                          &graph) == SHELL_DEP_EPARSE);
+}
+
 static void read_only_limit_routes(void) {
   literal_builtin_route("ulimit", "( ulimit )", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
@@ -9363,6 +9384,8 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -St7 && { alias release_tool || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("ulimit -Sn32 && { jobs -lp >report; worker; }",
                       SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
   expect_scoped_limit("ulimit -St7 && { history -- 3 || worker; }",
@@ -12241,6 +12264,7 @@ int main(void) {
   read_only_umask_routes();
   read_only_job_and_history_routes();
   read_only_directory_terminator_routes();
+  read_only_registry_routes();
   read_only_limit_routes();
   umask_queries_preserve_child_state();
   literal_return_preserves_file_observation();

@@ -13858,6 +13858,26 @@ static SHELL_NONNULL(1) bool dep_history_report(const dep_token_list_t *tokens,
   return true;
 }
 
+static SHELL_NONNULL(1) shell_source_builtin_kind_t
+    dep_registry_report_kind(const dep_token_t *target) {
+  shell_source_builtin_kind_t kind =
+      shell_source_static_builtin_kind(target->start, target->len);
+  return shell_source_registry_builtin(kind) ? kind : SHELL_SOURCE_BUILTIN_NONE;
+}
+
+static SHELL_NONNULL(1) bool dep_registry_report(const dep_token_list_t *tokens,
+                                                 uint32_t command) {
+  shell_builtin_registry_query_t query = {0};
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!shell_builtin_registry_query_word(&query, word->start, word->len))
+      return false;
+  }
+  return true;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13933,6 +13953,10 @@ static SHELL_NONNULL(1, 2) uint8_t
     if (dep_hash_report(tokens, command))
       return SHELL_DEP_RETURN_EITHER;
   }
+  shell_source_builtin_kind_t registry = dep_registry_report_kind(target);
+  if (registry != SHELL_SOURCE_BUILTIN_NONE)
+    return dep_registry_report(tokens, command) ? SHELL_DEP_RETURN_EITHER
+                                                : SHELL_DEP_RETURN_UNPROVED;
   if (dep_token_static_equals(target, "jobs") &&
       dep_builtin_flags_without_operands(tokens, command, "lpnrs", 0))
     return SHELL_DEP_RETURN_SUCCESS;
@@ -20574,7 +20598,8 @@ static SHELL_NONNULL(1) bool dep_builtin_output_command(
    * successful certificates include quiet predicates and transfers. */
   if (result == SHELL_DEP_RETURN_SUCCESS)
     return dep_token_static_equals(&word, "jobs");
-  if (dep_is_export_declaration(&word))
+  if (dep_is_export_declaration(&word) ||
+      dep_registry_report_kind(&word) != SHELL_SOURCE_BUILTIN_NONE)
     return true;
   static const char *const emitters[] = {
       "echo",   "printf",   "pwd",  "times",  "umask", "ulimit",
@@ -34786,6 +34811,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
             !dep_token_static_equals(&tokens.tokens[flag], "-l") ||
             dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
           goto failed;
+      } else if (dep_registry_report_kind(&tokens.tokens[command_word])) {
+        if (!dep_registry_report(&tokens, command_word))
+          goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "history")) {
         if (!dep_history_report(&tokens, command_word))
@@ -47301,6 +47329,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||
       dep_token_static_equals(&target, "jobs") ||
+      dep_registry_report_kind(&target) != SHELL_SOURCE_BUILTIN_NONE ||
       dep_token_static_equals(&target, "history") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
@@ -51311,6 +51340,12 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
     return flag.start && flag.len && dep_token_static_equals(&flag, "-l");
   }
+  shell_source_builtin_kind_t registry = dep_registry_report_kind(&target);
+  if (registry != SHELL_SOURCE_BUILTIN_NONE) {
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_registry_report(&argv, 0);
+  }
   if (dep_token_static_equals(&target, "history")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
@@ -54456,18 +54491,20 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                             NULL, NULL);
           } else {
             /* The metadata pass checked these builtins' argv shapes. */
-            admitted = dep_for_stable_command(&word) ||
-                       dep_token_static_equals(&word, "printf") ||
-                       dep_token_static_equals(&word, "times") ||
-                       dep_token_static_equals(&word, "caller") ||
-                       dep_token_static_equals(&word, "ulimit") ||
-                       dep_token_static_equals(&word, "dirs") ||
-                       dep_token_static_equals(&word, "history") ||
-                       dep_token_static_equals(&word, "hash") ||
-                       dep_token_static_equals(&word, "shopt") ||
-                       dep_token_static_equals(&word, "set") ||
-                       dep_token_static_equals(&word, "help") ||
-                       dep_token_static_equals(&word, "umask");
+            admitted =
+                dep_for_stable_command(&word) ||
+                dep_token_static_equals(&word, "printf") ||
+                dep_token_static_equals(&word, "times") ||
+                dep_token_static_equals(&word, "caller") ||
+                dep_token_static_equals(&word, "ulimit") ||
+                dep_token_static_equals(&word, "dirs") ||
+                dep_registry_report_kind(&word) != SHELL_SOURCE_BUILTIN_NONE ||
+                dep_token_static_equals(&word, "history") ||
+                dep_token_static_equals(&word, "hash") ||
+                dep_token_static_equals(&word, "shopt") ||
+                dep_token_static_equals(&word, "set") ||
+                dep_token_static_equals(&word, "help") ||
+                dep_token_static_equals(&word, "umask");
           }
         }
         if (!admitted || !cmd->effective_command_known ||
