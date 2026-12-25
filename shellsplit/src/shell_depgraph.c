@@ -13596,6 +13596,13 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return opaque;
   dep_ulimit_numeric_t amount = {0};
   const dep_token_t *value = words[mode + 1u];
+  /* Bash may clamp a soft-only infinity request to the actual hard bound.
+   * Only a joint change can certify infinity without that runtime fact. */
+  if (!soft && !hard && dep_token_static_equals(value, "unlimited")) {
+    result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+    result.unlimited = true;
+    return result;
+  }
   if (dep_token_static_equals(value, "hard") ||
       dep_token_static_equals(value, "soft") ||
       dep_token_static_equals(value, "unlimited")) {
@@ -47226,6 +47233,7 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
       dep_ulimit_soft_limits(&argv, cmd->effective_command_token, child);
   return cmd->status_soft_limit.value == limit.value &&
          cmd->status_soft_limit.resource == limit.resource &&
+         cmd->status_soft_limit.unlimited == limit.unlimited &&
          (!child || shell_dep_soft_limit_exact(limit));
 }
 
@@ -54446,7 +54454,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: inconsistent redirect-only fact",
                              i);
       if ((n->cmd.status_soft_limit.value ||
-           n->cmd.status_soft_limit.resource) &&
+           n->cmd.status_soft_limit.resource ||
+           n->cmd.status_soft_limit.unlimited) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))

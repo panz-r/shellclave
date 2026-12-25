@@ -606,8 +606,9 @@ void shell_flow_umask_index_build_scheduled(
 /* Bounds are in the selected resource's units plus one: seconds for CPU,
  * counts for NOFILE/NPROC, and KiB for byte-size resources, including the
  * 1024-byte CORE/FSIZE blocks of the fixed non-POSIX Bash contract. Unknown
- * upper is UINT32_MAX; both fields zero mean the owner has no reached
- * invocation. */
+ * upper is UINT32_MAX (the same endpoint as infinity). UINT32_MAX as a
+ * lower endpoint proves an unlimited resource, distinct from an unknown
+ * range. Two zero fields mean the owner has no reached invocation. */
 typedef struct {
   uint32_t lower, upper;
 } shell_flow_soft_limit_range_t;
@@ -617,7 +618,7 @@ typedef struct {
 } shell_flow_soft_limit_index_t;
 
 /* A bit indexed by the resource enum marks a reachable raw success
- * whose finite transfer can establish a bound. Compute once per shared
+ * whose exact transfer can establish an endpoint. Compute once per shared
  * entry closure. A missing bit means every reached launch stays unknown
  * for that resource, not that it is absent or unconstrained at runtime. */
 uint32_t shell_flow_soft_limit_seed_mask(

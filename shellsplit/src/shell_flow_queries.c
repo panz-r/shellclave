@@ -947,15 +947,15 @@ void shell_flow_umask_index_build_scheduled(
       setup);
 }
 
-static inline SHELL_NONNULL(1) uint32_t
+static inline SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     flow_soft_limit_transfer(const shell_dep_graph_t *dep, uint8_t owner,
                              shell_flow_soft_limit_resource_t resource) {
   shell_dep_soft_limit_transfer_t effect =
       dep->nodes[owner].cmd.status_soft_limit;
   return effect.resource == resource ||
                  effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
-             ? effect.value
-             : SHELL_DEP_SOFT_LIMIT_NONE;
+             ? effect
+             : (shell_dep_soft_limit_transfer_t){0};
 }
 
 /* A range is a convex summary of possible inherited bounds, not a proof
@@ -968,7 +968,13 @@ flow_soft_limit_after(const shell_dep_graph_t *dep,
   if (point->kind != SHELL_FLOW_INVOKE &&
       point->kind != SHELL_FLOW_RETURN_SUCCESS)
     return before;
-  uint32_t effect = flow_soft_limit_transfer(dep, point->owner, resource);
+  shell_dep_soft_limit_transfer_t transfer =
+      flow_soft_limit_transfer(dep, point->owner, resource);
+  uint32_t effect = transfer.value;
+  if (transfer.unlimited)
+    return point->kind == SHELL_FLOW_RETURN_SUCCESS
+               ? (shell_flow_soft_limit_range_t){UINT32_MAX, UINT32_MAX}
+               : before;
   if (point->kind == SHELL_FLOW_INVOKE)
     return effect == SHELL_DEP_SOFT_LIMIT_UNKNOWN
                ? (shell_flow_soft_limit_range_t){1,

@@ -74,7 +74,7 @@ typedef enum {
 
 /* Soft-limit transfer on the admitted caller-shell invocation.
  * A finite value is in the tagged resource’s units plus one,
- * established only on raw success.
+ * established only on raw success, as is literal infinity.
  * Zero leaves the limit unchanged. Opaque mutations are unknown even on
  * raw failure (an unsupported multi-operation setter may partially apply).
  */
@@ -97,8 +97,11 @@ typedef enum {
 } shell_flow_soft_limit_resource_t;
 
 typedef struct {
-  uint32_t value; /* Encoded amount, or SHELL_DEP_SOFT_LIMIT_UNKNOWN. */
+  uint32_t value; /* Encoded amount or a SHELL_DEP_SOFT_LIMIT_* sentinel. */
   uint8_t resource;
+  /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount
+   * without reducing the encoding's largest finite amount. */
+  bool unlimited;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE

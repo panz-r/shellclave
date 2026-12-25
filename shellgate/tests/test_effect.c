@@ -9169,6 +9169,29 @@ static void test_inherited_cpu_soft_limit(void) {
         "if probe; then ulimit -S -t 8; else ulimit -S -t 12; fi && worker",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
 
+  check(gate, "ulimit -t unlimited && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -S -t 7 && { ulimit -t unlimited || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 && { ( ulimit -t unlimited ); worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then ulimit -S -t 8; else ulimit -t unlimited; fi && "
+        "worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+  check(gate,
+        "if probe; then ulimit -S -t 7; else ulimit -t unlimited; fi && "
+        "worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 && ulimit -S -u unlimited && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t unlimited && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.maximum_cpu_seconds = SHELL_DEP_SOFT_LIMIT_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -t unlimited && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+
   sg_effect_rule_t invalid = rule;
   invalid.first.maximum_cpu_seconds = UINT32_MAX;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
