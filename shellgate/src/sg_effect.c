@@ -886,7 +886,16 @@ static bool creator_cleanup_action(sg_effect_action_t action) {
 
 static bool background_output_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
-         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED ||
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS;
+}
+
+static uint8_t background_open_captures(sg_effect_action_t action) {
+  if (action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
+  return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED
+             ? SG_CAPTURE_OUTPUT_OPENS
+             : 0;
 }
 
 static bool operand_pair_requirement(sg_effect_action_t action) {
@@ -980,6 +989,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           unary_effect_rule(r);
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL && !combined_open_budget(r))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
@@ -1602,11 +1614,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->setup_umask = true;
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
       plan->setup_fsize = true;
-    plan->launch_captures |= open_budget_captures(&step->rule.first);
+    plan->launch_captures |= open_budget_captures(&step->rule.first) |
+                             background_open_captures(step->rule.action);
     if (plan->setup_umask || plan->setup_fsize ||
-        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
-        step->rule.action ==
-            SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED)
+        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
@@ -10340,11 +10351,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
       continue;
     }
     if (background_output_action(step->rule.action)) {
-      uint8_t captures =
-          step->rule.action ==
-                  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED
-              ? SG_CAPTURE_OUTPUT_OPENS
-              : 0;
+      uint8_t captures = background_open_captures(step->rule.action);
       error =
           background_output_conflict(graph, &step->rule.first, captures,
                                      &subjects, &visits, &background_outputs);

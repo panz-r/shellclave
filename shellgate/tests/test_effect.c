@@ -17408,6 +17408,56 @@ static void test_disjoint_background_output_sets(void) {
   st_policy_free(owner);
 }
 
+static void test_background_path_access_separates_readers_and_writers(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "other_fixture");
+  st_policy_t *worker = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60163,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = worker},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture <in & worker_fixture <./in &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture <in >in & worker_fixture <other &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture >in & other_fixture <in &", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, "worker_fixture <in <other & worker_fixture >./in >last &", &limits,
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 60163);
+  CHECK(hit.first_owner != hit.second_owner);
+  CHECK(graph.nodes[hit.first_owner].cmd.backgrounded &&
+        graph.nodes[hit.second_owner].cmd.backgrounded);
+  check_with_limits(gate, "worker_fixture 3<>in & worker_fixture <in &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60163);
+  check_with_limits(gate, "worker_fixture <in & worker_fixture >>./in &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60163);
+  check_with_limits(gate,
+                    "worker_fixture <dynamic/../in & worker_fixture >in &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60163);
+  const char missing[] = "worker_fixture <in & worker_fixture >in &";
+  limits.capture_input_opens = false;
+  CHECK(shell_dep_graph_parse(missing, sizeof missing - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 60163);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_disjoint_captured_background_outputs(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -21666,6 +21716,7 @@ int main(void) {
   test_expanded_data_argument();
   test_disjoint_background_output_operands();
   test_disjoint_background_output_sets();
+  test_background_path_access_separates_readers_and_writers();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
   test_protected_diagnostic_origin();

@@ -1297,6 +1297,14 @@ typedef enum {
    * captured setup opens and their optional declared filename role. */
   SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS,
 
+  /* Unary COMMAND with owner policy. Require the selected represented
+   * background owners' captured pathname outputs to be disjoint from
+   * any other selected owner's captured inputs or outputs. Read/read
+   * and the same owner's read/write are not conflicts. Request both
+   * input and output open capture on retained graphs. This is a lexical
+   * setup check, not a claim about program I/O or runtime concurrency. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
