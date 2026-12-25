@@ -17421,6 +17421,30 @@ TEST(validation_rejects_hidden_contradictory_builtin_owner) {
   pass_count++;
 }
 
+TEST(umask_mask_write_certifies_raw_result_without_output) {
+  static const struct {
+    const char *source;
+    uint8_t expected;
+  } cases[] = {
+      {"umask 077", SHELL_DEP_RETURN_SUCCESS},
+      {"command umask -p -- 077 ignored", SHELL_DEP_RETURN_SUCCESS},
+      {"builtin umask 'u=rwx,go='", SHELL_DEP_RETURN_SUCCESS},
+      {"umask -S 077", SHELL_DEP_RETURN_EITHER},
+      {"umask -p", SHELL_DEP_RETURN_EITHER},
+      {"umask 088", SHELL_DEP_RETURN_FAILURE},
+      {"umask \"$mask\"", SHELL_DEP_RETURN_UNPROVED},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int command = find_first_cmd(&graph);
+    ASSERT(command >= 0);
+    ASSERT(graph.nodes[command].cmd.status_builtin_return == cases[i].expected);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_truncated_operand_crossing_successor) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo ./a; echo ./b", &graph) == SHELL_DEP_OK);
@@ -42646,6 +42670,7 @@ int main(int argc, char **argv) {
   RUN(env_name_api_rejects_multiword_assignment_span);
   RUN(validation_rejects_foreground_background_group_body);
   RUN(validation_rejects_hidden_contradictory_builtin_owner);
+  RUN(umask_mask_write_certifies_raw_result_without_output);
   RUN(validation_rejects_truncated_operand_crossing_successor);
   RUN(validation_rejects_truncated_duplicate_retained_argument);
   RUN(validation_rejects_duplicate_unopened_literal_file);

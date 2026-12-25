@@ -14037,6 +14037,11 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_FAILURE;
     if (mode.query || (mode.transition & SHELL_DEP_UMASK_REPORT))
       return SHELL_DEP_RETURN_EITHER;
+    /* The mask write itself has no failure return. Keeping this fact
+     * independent of scope lets a pipeline observe the same raw return
+     * without attributing the child's mutation to its parent. */
+    if (mode.transition >= SHELL_DEP_UMASK_TRANSFER)
+      return SHELL_DEP_RETURN_SUCCESS;
   }
   if (dep_token_static_equals(target, "ulimit")) {
     /* The only recognized option errors here are reached before any

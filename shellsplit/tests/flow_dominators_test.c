@@ -1890,7 +1890,7 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | [[ b == b ]] & proceed",
       "{ [[ a == a ]] ; } | [[ b == b ]] && proceed",
       "[[ a == a ]] | exit 0",
-      "umask 077 | [[ a == a ]]",
+      "umask \"$mask\" | [[ a == a ]]",
       "true <\"$input\" | [[ a == a ]]",
       "[[ a == a ]] | false 1>&2",
       "[[ a == a ]] | true <<<\"$payload\"",
@@ -1927,7 +1927,7 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "time builtin true <<<data | [[ a == a ]]",
       "[[ a == a ]] <fixture | command true <<<data",
       "command true <<<left | [[ a == a ]] | builtin false <<<right",
-      "[[ a == a ]] | builtin umask 077 <<<data",
+      "[[ a == a ]] | builtin umask 077 <<<\"$data\"",
       "[[ a == a ]] | builtin true 10<<<data",
       "[[ a == a ]] | command true 8<<<\"$WORD\" 8<<<known 0<&8",
       "[[ a == a ]] | command true 8<\"$PATHNAME\" 8<<<known 0<&8",
@@ -7267,7 +7267,6 @@ static void fixed_return_omissions(void) {
       "time true",
       "false | true",
       "C=stage umask -S | [[ x == x ]]",
-      "( umask -p -- 077 )",
       "( umask \"$mode\" )",
       "( ulimit -S -n 64 )",
       "( ulimit -Hn64 )",
@@ -8131,7 +8130,7 @@ static void unknown_return_controls(void) {
       {"time command true <<<data && later", false},
       {"command true <<<data & later", false},
       {"(builtin true <<<data) && later", true},
-      {"builtin umask 077 8<<<data 0<&8 && later", false},
+      {"builtin umask 077 8<<<data 0<&8 && later", true},
       {"command \"$name\" && later", false},
       {"command worker \"$argument\" && later", false},
       {"command worker a* && later", false},
@@ -8163,7 +8162,10 @@ static void unknown_return_controls(void) {
                                           strlen(cases[t].source), "/project",
                                           NULL, &graph) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&graph).valid);
-    CHECK(shell_flow_graph_build(&graph, &flow) == cases[t].supported);
+    bool supported = shell_flow_graph_build(&graph, &flow);
+    if (supported != cases[t].supported)
+      fprintf(stderr, "unexpected return coverage for %s\n", cases[t].source);
+    CHECK(supported == cases[t].supported);
     if (!cases[t].supported) {
       CHECK(!flow.point_count);
       continue;
@@ -9090,6 +9092,14 @@ static void compound_runtime_coverage_limits(void) {
   expect_uncovered_compound("[[ -v setting && -e receipt ]]");
   expect_uncovered_compound("[[ -e receipt && 1/0 -eq 1 ]]");
   expect_uncovered_compound("[[ -e \"$path\" && -e receipt ]]");
+}
+
+static void exact_umask_pipeline_return(void) {
+  literal_builtin_route("umask",
+                        "[[ yes == yes ]] | command umask -p 077 || proceed",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("umask", "[[ a == a ]] | builtin umask 077 <<<data",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
 }
 
 static void read_only_umask_routes(void) {
@@ -10569,6 +10579,10 @@ static void umask_preserves_scope(void) {
   CHECK(got.set == 077 && got.clear == 0700);
   got = last_umask("(umask 077); create");
   CHECK(!got.set && !got.clear);
+  got = last_umask("( umask -p -- 077; create )");
+  CHECK(got.set == 077 && got.clear == 0700);
+  got = last_umask("umask 077; umask 000 | [[ x == x ]]; create");
+  CHECK(got.set == 077 && got.clear == 0700);
   const char *const scripts[] = {
       "( umask \"$mode\"; create )",
       "( umask 077 | create )",
@@ -13931,6 +13945,7 @@ int main(void) {
   fixed_builtin_points();
   printed_option_routes();
   quiet_option_routes();
+  exact_umask_pipeline_return();
   read_only_umask_routes();
   preserving_wait_routes();
   read_only_job_and_history_routes();
