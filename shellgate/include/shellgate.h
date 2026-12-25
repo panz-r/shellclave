@@ -2528,6 +2528,14 @@ typedef struct {
    * With no classes the rule compares nonempty values byte for byte.
    * The text is copied at installation; no utility semantics are implied. */
   sg_effect_operand_bytes_t pipe_environment_classes;
+  /* Alternative to equivalence classes for compatibility rules: up to
+   * eight ordered (producer value, consumer value) pairs, framed as
+   * consecutive netstrings. The table authorizes listed directions only;
+   * neither reversal, reflexivity nor transitivity is inferred. Values
+   * are nonempty literal prefixes/effective explicit winners as selected
+   * by the respective role profiles, not runtime collation semantics. */
+  sg_effect_operand_bytes_t pipe_environment_pairs;
+
   /* For a background independence action, restrict only on proved
    * same-path evidence from two distinct owners. Unresolved roles and
    * incomplete captures may prevent proving independence but do not

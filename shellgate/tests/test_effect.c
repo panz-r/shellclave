@@ -6035,6 +6035,42 @@ static void test_pipe_environment_precedence(void) {
   paired.pipe_environment_classes =
       (sg_effect_operand_bytes_t){repeated, sizeof repeated - 1u};
   CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_ERR_INVALID);
+  paired.action = SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE;
+  paired.pipe_environment_classes = (sg_effect_operand_bytes_t){0};
+  char direction[] = "1:C,5:POSIX,5:POSIX,1:X,";
+  paired.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t){direction, sizeof(direction) - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  direction[2] = 'Z';
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OUT_ALL=POSIX sort_rows | IN_ALL=X join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OUT_ALL=POSIX sort_rows | IN_ALL=C join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=X join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=C join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
+  paired.action = SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+  direction[2] = 'C';
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=$mode join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=X join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
+  sg_effect_rule_t class_and_pairs[] = {paired, paired};
+  class_and_pairs[0].pipe_environment_pairs = (sg_effect_operand_bytes_t){0};
+  class_and_pairs[0].pipe_environment_classes =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("12:1:C,5:POSIX,,4:1:X,,");
+  class_and_pairs[1].pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:POSIX,1:C,");
+  class_and_pairs[1].id = 165;
+  CHECK(sg_gate_set_effect_rules(gate, class_and_pairs, 2) == SG_OK);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=POSIX join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 165);
+  paired.pipe_environment_classes = class_and_pairs[0].pipe_environment_classes;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
