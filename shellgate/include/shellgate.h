@@ -1040,9 +1040,12 @@ typedef enum {
    * unsupported flow with both roles possibly present, contributes UNKNOWN
    * with the configured outcome. This is per route and analysis unit, not
    * the graph-wide scope join and not a claim about actual utility effects.
-   * For two path-free COMMAND_FILE_OPERAND roles use JOIN_FILE instead.
-   * Compare normalized absolute lexical identities using each invocation's
-   * modeled CWD. An unresolved identity may coincide with either role.
+   * For lexical roles use JOIN_FILE. Each side may declare a path-free
+   * COMMAND_FILE_OPERAND or select a final file binding in a lexical tree
+   * (COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE). Request
+   * the corresponding launch captures on retained graphs. Compare absolute
+   * lexical identities from each occurrence's CWD. Unresolved paths,
+   * including parent components, may coincide with the other role.
    * This neither resolves aliases on disk nor tests file contents. */
   SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
   /* Two COMMAND_KEY clauses, no join: consumer first, producer second.

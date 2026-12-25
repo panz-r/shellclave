@@ -13768,6 +13768,76 @@ static void test_cleanup_of_selected_launch_binding(void) {
   st_policy_free(clean);
 }
 
+static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "use_fixture_path *");
+  add_command_pattern(commands, "probe");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  st_policy_t *use = command_policy("use_fixture_path *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file = {.shape_policy = use,
+                                          .command =
+                                              OPERAND_TEXT("use_fixture_path"),
+                                          .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 60151,
+      .action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1u,
+                .owner_policy = inspect},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = use,
+                 .operand_model = &file},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate,
+                    "inspect_fixture <private/a; use_fixture_path private/./a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60151);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60151);
+  check_with_limits(gate,
+                    "if probe; then inspect_fixture <private/a; "
+                    "else use_fixture_path private/a; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "inspect_fixture <private/a; use_fixture_path private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "inspect_fixture <private/a; use_fixture_path dir/../private/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60151);
+  check_with_limits(
+      gate, "inspect_fixture <private/a <outside; use_fixture_path private/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t role = rule.first;
+  rule.first = rule.second;
+  rule.second = role;
+  rule.second.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.second.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture 2>>private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60151);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture >>private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(inspect);
+  st_policy_free(use);
+}
+
 static void test_input_open_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -20923,6 +20993,7 @@ int main(void) {
   test_fresh_input_open();
   test_final_file_binding_requires_prior_verification();
   test_cleanup_of_selected_launch_binding();
+  test_lexical_route_exclusion_uses_final_file_bindings();
   test_input_open_cleanup();
   test_interleaved_open_directions();
   test_workspace_input_across_alternative_opens();
