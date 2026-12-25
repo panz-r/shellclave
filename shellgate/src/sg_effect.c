@@ -1431,8 +1431,8 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
-           (!fresh && (launch_output_binding_kind(r->first.kind) ||
-                       auxiliary_route_binding_kind(r->first.kind)))));
+           auxiliary_route_binding_kind(r->first.kind) ||
+           (!fresh && launch_output_binding_kind(r->first.kind))));
 }
 
 static SHELL_NONNULL(1) bool exact_open_scope(
@@ -1738,9 +1738,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              !r->second.path) ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             launch_output_binding_kind(r->second.kind) ||
+            auxiliary_route_binding_kind(r->second.kind) ||
             (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-             (launch_input_binding_kind(r->second.kind) ||
-              auxiliary_route_binding_kind(r->second.kind)))) &&
+             launch_input_binding_kind(r->second.kind))) &&
            valid_clause(&r->second);
   if ((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
        r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) &&
@@ -1847,10 +1847,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-      launch_output_binding_kind(r->second.kind))
+      (launch_output_binding_kind(r->second.kind) ||
+       auxiliary_route_binding_kind(r->first.kind) ||
+       auxiliary_route_binding_kind(r->second.kind)))
     return (launch_input_binding_kind(r->first.kind) ||
+            auxiliary_route_binding_kind(r->first.kind) ||
             (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->first.path)) &&
+           (launch_output_binding_kind(r->second.kind) ||
+            auxiliary_route_binding_kind(r->second.kind) ||
+            (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->second.path)) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (command_route_exclusion(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
@@ -13818,7 +13825,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
       break;
     case SG_EFFECT_REQUIRE_FRESH_FILE:
     case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
-      if (launch_input_binding_kind(step->rule.first.kind)) {
+      if (launch_input_binding_kind(step->rule.first.kind) ||
+          auxiliary_route_binding_kind(step->rule.first.kind)) {
         witness = SHELL_FLOW_NO_OWNER;
         if (!flow || !graph->output_opens_captured)
           error = unmodeled_key_subject(graph, &step->rule.first, subjects,

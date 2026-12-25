@@ -1643,6 +1643,9 @@ typedef enum {
    * read binding supplies the lexical key instead. Capture launch stdin
    * and output opens on retained graphs. The proof observes invocation,
    * not the time of any earlier open or the runtime file object.
+   * A selected auxiliary binding can be a declared producer or consumer
+   * role. The original open mode may be restricted, but the model does not
+   * assert a read or a write through the descriptor.
    * A path-free declared consumer or the final stdin role may select
    * COMMAND_OUTPUT_FILE_IN_TREE as its second clause. A successful
    * producer needs the matching final write binding on the selected

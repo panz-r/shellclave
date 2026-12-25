@@ -17383,6 +17383,35 @@ static void test_batch_freshness_of_invocation_input_keys(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "assemble_fixture a b && submit_fixture <b <c",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  rule.first.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+  rule.first.auxiliary_descriptor = 3;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture 3<c 3<b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture 3<b 3<c",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  check_with_limits(
+      gate, "assemble_fixture a b && { : >b >outside; submit_fixture 3<b; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture 3<a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = rule.first;
+  rule.second.owner_policy = producer;
+  rule.second.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                                    .owner_policy = consumer,
+                                    .operand_model = &consume};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "assemble_fixture a b 3>made && submit_fixture ./made",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture a b 3>made && submit_fixture made b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(producer);
