@@ -5408,6 +5408,46 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
+/* One projection of requested path, original descriptor and open mode
+ * handles stdin, auxiliary and output bindings. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    file_binding_operand_test(const shell_dep_graph_t *g,
+                              const shell_dep_cmd_t *cmd,
+                              const sg_effect_clause_t *c,
+                              const file_projection_t *projected,
+                              document_key_context_t *keys) {
+  fact_truth_t path;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
+    uint16_t docs = launch_binding_documents(common_launch_input_document(cmd),
+                                             cmd->launch_stdin_alternatives);
+    path = launch_file_matches_operand(g, docs, projected, keys, NULL, NULL);
+  } else if (c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND) {
+    unsigned slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = cmd->launch_files[slot];
+    fact_truth_t selected = select_auxiliary_file(g, file, c, slot);
+    path = selected;
+    if (selected == FACT_YES) {
+      uint16_t docs = launch_binding_documents(file, 0);
+      path = launch_file_matches_operand(g, docs, projected, keys, NULL, NULL);
+    }
+  } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
+    unsigned fd = c->output_descriptor - 1u;
+    uint16_t docs = launch_binding_documents(
+        cmd->launch_output_files[fd], cmd->launch_output_alternatives[fd]);
+    path = launch_file_matches_operand(g, docs, projected, keys, NULL, NULL);
+    if (path != FACT_NO && c->required_output_file_modes) {
+      fact_truth_t mode = launch_routes_allowed(
+          cmd->launch_output_modes[fd], (uint8_t)c->required_output_file_modes,
+          SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+      if (mode < path)
+        path = mode;
+    }
+  } else {
+    return FACT_UNKNOWN;
+  }
+  return path;
+}
+
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, operand_storage_t *storage,
@@ -5450,37 +5490,9 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
       path = launch_binding_tree_test(g, &node->cmd, &tree, false,
                                       subjects->document_keys);
     }
-  } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
-    uint16_t docs =
-        launch_binding_documents(common_launch_input_document(&node->cmd),
-                                 node->cmd.launch_stdin_alternatives);
-    path = launch_file_matches_operand(g, docs, &projected,
-                                       subjects->document_keys, NULL, NULL);
-  } else if (c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND) {
-    unsigned slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = node->cmd.launch_files[slot];
-    fact_truth_t selected = select_auxiliary_file(g, file, c, slot);
-    path = selected;
-    if (selected == FACT_YES) {
-      uint16_t docs = launch_binding_documents(file, 0);
-      path = launch_file_matches_operand(g, docs, &projected,
-                                         subjects->document_keys, NULL, NULL);
-    }
-  } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
-    unsigned fd = c->output_descriptor - 1u;
-    uint16_t docs =
-        launch_binding_documents(node->cmd.launch_output_files[fd],
-                                 node->cmd.launch_output_alternatives[fd]);
-    path = launch_file_matches_operand(g, docs, &projected,
-                                       subjects->document_keys, NULL, NULL);
-    if (path != FACT_NO && c->required_output_file_modes) {
-      fact_truth_t mode =
-          launch_routes_allowed(node->cmd.launch_output_modes[fd],
-                                (uint8_t)c->required_output_file_modes,
-                                SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-      if (mode < path)
-        path = mode;
-    }
+  } else if (operand_file_binding_kind(c->kind)) {
+    path = file_binding_operand_test(g, &node->cmd, c, &projected,
+                                     subjects->document_keys);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
