@@ -614,6 +614,14 @@ static SHELL_NONNULL(1) uint8_t
               : 0u);
 }
 
+static SHELL_NONNULL(1) bool auxiliary_access_role(
+    const sg_effect_clause_t *clause, bool read) {
+  unsigned modes = read ? OPEN_BUDGET_READ : OPEN_BUDGET_WRITE;
+  return auxiliary_route_binding_kind(clause->kind) &&
+         clause->auxiliary_open_modes &&
+         !(clause->auxiliary_open_modes & ~(modes | OPEN_BUDGET_RDWR));
+}
+
 static SHELL_NONNULL(1) uint8_t
     setup_limit_captures(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
@@ -1900,11 +1908,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool declared_writer = ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
                            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
                           !r->first.path) ||
-                         launch_output_binding_kind(r->first.kind);
+                         launch_output_binding_kind(r->first.kind) ||
+                         auxiliary_access_role(&r->first, false);
   bool declared_reader = ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
                            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
                           !r->second.path) ||
-                         launch_input_binding_kind(r->second.kind);
+                         launch_input_binding_kind(r->second.kind) ||
+                         auxiliary_access_role(&r->second, true);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
     return declared_writer && declared_reader &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);

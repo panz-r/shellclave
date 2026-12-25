@@ -948,11 +948,13 @@ typedef struct {
    * offset is not an authoritative path unless cwd_known is true. */
   bool cwd_known;
   bool cwd_absolute; /* False when CWD is rooted at a relative initial path */
-  /* For opt-in foreground external launches: after successful setup and
+  /* For opt-in external launches: after successful setup and
    * at successful exec, one-based FILE document index in each numeric
    * auxiliary slot. Includes direct invocations and locally certified
    * command searches in supported scopes, including inside pipelines whose
-   * aggregate control flow is not modeled. NONE proves no script-established
+   * aggregate control flow is not modeled. Also covers explicitly redirected
+   * direct standalone asynchronous launches, without a lifetime claim.
+   * NONE proves no script-established
    * FILE binding for that slot; UNKNOWN indicates uncollected or ambiguous
    * state. An open in either direction can qualify, but is not a byte use.
    * Entries do not include close-on-exec saves or describe process startup

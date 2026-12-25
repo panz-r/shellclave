@@ -20875,14 +20875,8 @@ static void dep_publish_launch_bindings(
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (state->truncated)
     return;
-  if (cmd->backgrounded) {
-    /* Only the file bindings of a direct standalone async child are
-     * needed here. Keep foreground-only auxiliary and relation facts
-     * unpublished even when the caller captures them. */
-    files = output_relation = false;
-    if (!stdin_routes && !output_files)
-      return;
-  }
+  if (cmd->backgrounded)
+    output_relation = false;
   if (!cmd->status_search_return && !dep_direct_external(cmd)) {
     if (!(output_relation || output_files) || !dep_builtin_output_command(cmd))
       return;
@@ -21253,7 +21247,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
           (local && control_group < 0 && !command->group_depth &&
            command->has_redirections && dep_direct_external(command));
       bool files = false;
-      if (context->capture_launch_fds && !command->backgrounded) {
+      if (context->capture_launch_fds && command->backgrounded) {
+        files = untimed && async_file_launch;
+      } else if (context->capture_launch_fds) {
         /* A fully certified list may name the single observable external
          * pipeline phase. Do not treat the other members as launch owners. */
         bool scoped_pipeline =

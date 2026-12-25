@@ -22033,6 +22033,33 @@ static void test_background_roles_with_surviving_file_bindings(void) {
   check_with_limits(gate,
                     "write_fixture 2>work/a & read_fixture <work/a <other &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+      .owner_policy = writer,
+      .auxiliary_descriptor = 3,
+      .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+      .path = "/project",
+      .path_length = sizeof("/project") - 1u,
+  };
+  rule.second = rule.first;
+  rule.second.owner_policy = reader;
+  rule.second.auxiliary_descriptor = 4;
+  rule.second.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture 3>>work/a & read_fixture 4<./work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60242);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(gate, "write_fixture 3>>work/a & read_fixture 4>work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture 3>>work/a 3>&- & read_fixture 4<work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "write_fixture 3>>work/a & read_fixture 4<work/b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
