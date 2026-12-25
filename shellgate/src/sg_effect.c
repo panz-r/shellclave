@@ -1307,7 +1307,7 @@ static bool environment_pipe_kind(sg_effect_kind_t kind) {
 
 static bool environment_pipe_subject_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_ABSENT || env_literal_kind(kind) ||
-         effective_env_profile_kind(kind);
+         effective_env_profile_kind(kind) || env_workspace_kind(kind);
 }
 
 static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
@@ -6911,9 +6911,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
           ctx, index, c, subjects, (uint8_t)i, visits, &error);
       if (error != SG_OK)
         return error;
+      if (violation == FACT_YES && scope == FACT_UNKNOWN)
+        violation = FACT_UNKNOWN;
       if (!proof_only || violation == FACT_YES)
-        consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
-                 UINT32_MAX);
+        consider(best, rank, step, violation, edge, UINT32_MAX, i, peer);
       if (violation == FACT_YES) {
         *decided = true;
         return SG_OK;

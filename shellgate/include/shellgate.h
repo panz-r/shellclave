@@ -942,7 +942,9 @@ typedef enum {
   SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST,
   /* The proven launch CWD must be at or below a root in every possible
-   * complete effective list. This does not resolve a physical directory. */
+   * complete effective list. This does not resolve a physical directory.
+   * Environment workspace rules can scope their subject to a represented
+   * direct producer/receiver pipe using an owner join and peer policy. */
   SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 

@@ -5500,6 +5500,82 @@ static void test_effective_environment_on_pipe_receiver(void) {
   st_policy_free(consumer);
 }
 
+static void test_workspace_policy_on_pipe_endpoints(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "receive_fixture -- * *");
+  add_command_pattern(commands, "inspect_fixture");
+  st_policy_t *producer = command_policy("emit_fixture");
+  st_policy_t *receiver = command_policy("receive_fixture -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t batch = {
+      .shape_policy = receiver,
+      .command = OPERAND_TEXT("receive_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60238,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = receiver,
+                .environment_name = "ROOTS",
+                .environment_name_length = sizeof("ROOTS") - 1u,
+                .operand_model = &batch},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
+                 .owner_policy = receiver,
+                 .peer_policy = producer},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "emit_fixture | ROOTS=/project/a:/project/b receive_fixture -- a/x b/y",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check(gate,
+                                 "emit_fixture | ROOTS=/project/a:/project/b "
+                                 "receive_fixture -- a/x outside/y",
+                                 SG_EFFECT_MATCH, SG_VERDICT_DENY, 60238);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner &&
+        graph.edges[hit.first_edge].from == hit.second_owner);
+  check(gate, "inspect_fixture | ROOTS=/elsewhere receive_fixture -- a/x b/y",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture | ROOTS=/elsewhere receive_fixture -- a/x b/y <other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture | ROOTS=$roots receive_fixture -- a/x b/y",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60238);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "emit_fixture | ROOTS=$roots receive_fixture -- a/x b/y",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
+      .owner_policy = producer,
+      .environment_name = "ROOTS",
+      .environment_name_length = sizeof("ROOTS") - 1u,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+      .peer_policy = receiver,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=/project:/other emit_fixture | receive_fixture -- a/x b/y",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  hit = check(gate,
+              "ROOTS=/outside:/other emit_fixture | receive_fixture -- a/x b/y",
+              SG_EFFECT_MATCH, SG_VERDICT_DENY, 60238);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner &&
+        graph.edges[hit.first_edge].to == hit.second_owner);
+  check(gate, "ROOTS=/outside:/other emit_fixture | inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(producer);
+  st_policy_free(receiver);
+}
+
 static void test_pipe_environment_literal(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -25610,6 +25686,7 @@ int main(void) {
   test_proved_environment_literal_mismatch();
   test_effective_environment_on_pipe_producer();
   test_effective_environment_on_pipe_receiver();
+  test_workspace_policy_on_pipe_endpoints();
   test_pipe_environment_literal();
   test_pipe_environment_selected_descriptor_lane();
   test_pipe_environment_precedence();
