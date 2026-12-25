@@ -1243,7 +1243,8 @@ typedef enum {
   SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST,
   /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
    * REQUIRE_PRIOR_RETURN, with JOIN_FILE and a scoped pathname open or
-   * a declared exact file operand first role. Select one certified unary
+   * a declared file operand first role. With no fixed selector path, use
+   * the invocation's proved exact operand key. Select one certified unary
    * metadata predicate by file_predicate_flag; bounded test/[ forms are
    * included alongside passive [[ ]]. A tree scope checks each selected
    * original open against that occurrence's exact lexical pathname.

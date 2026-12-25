@@ -32120,6 +32120,56 @@ static void test_prior_metadata_applies_to_each_open_in_tree(void) {
   st_policy_free(commands);
 }
 
+static void test_prior_metadata_uses_declared_invocation_operand(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *readers = command_policy("consume_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, readers, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t declared = {
+      .shape_policy = readers,
+      .command = OPERAND_TEXT("consume_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60311,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = readers,
+                .operand_model = &declared},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -f a ]] && consume_fixture ./a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && consume_fixture b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60311);
+  check(gate, "[[ -f a ]] && { consume_fixture a; consume_fixture b; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60311);
+  check(gate, "[[ -f a && -f b ]] && { consume_fixture a; consume_fixture b; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && consume_fixture \"$candidate\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60311);
+  check(gate, "[[ -f a ]]; consume_fixture a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60311);
+  check(gate, "false && consume_fixture b", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_COMPARISON_RESULT,
+      .path = "/project/base",
+      .path_length = sizeof("/project/base") - 1u,
+      .file_predicate_flag = SHELL_FILE_COMPARE_NEWER,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a -nt base ]] && consume_fixture a", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "[[ base -nt a ]] && consume_fixture a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60311);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(readers);
+}
+
 static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -33032,6 +33082,7 @@ int main(void) {
   test_compound_metadata_prerequisite_requires_full_lane();
   test_prior_metadata_uses_selected_open_cwd();
   test_prior_metadata_applies_to_each_open_in_tree();
+  test_prior_metadata_uses_declared_invocation_operand();
   test_pipeline_metadata_group_keeps_body_and_setup_distinct();
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();

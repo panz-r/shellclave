@@ -2568,7 +2568,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_FILE &&
            (direct_open_scope_kind(r->first.kind)
                 ? r->first.path != NULL
-                : exact_open_scope(&r->first)) &&
+                : r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                      exact_open_scope(&r->first)) &&
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
@@ -11288,6 +11289,10 @@ typedef struct {
   uint8_t outcomes;
   bool index_ready;
   uint32_t scope_document; /* UINT32_MAX for a rule-authored absolute path. */
+  /* Projected operand storage is local to the observation. Retain one
+   * canonical key beside its cut, not borrowed pointers into that storage. */
+  char operand_key[SG_EFFECT_MAX_PATH + 1u];
+  size_t operand_key_length;
 } prior_file_test_memo_t;
 
 /* Both observation domains select the original metadata operation by
@@ -11330,13 +11335,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
     const sg_effect_clause_t *test, uint8_t outcomes,
     const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits,
-    uint32_t scope_document) {
+    uint32_t scope_document, const shell_dep_doc_t *projected) {
   bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
   uint32_t flag = test->file_predicate_flag;
+  effect_file_key_t scratch = {.length = FILE_KEY_UNREAD};
+  if (projected) {
+    resolve_file_key(graph, projected, &scratch);
+    if (scratch.length == FILE_KEY_UNKNOWN || scratch.has_parent_component) {
+      memo->uncovered = *reached;
+      memo->test = NULL;
+      return SG_OK;
+    }
+  }
   if (memo->test && memo->test->kind == test->kind &&
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
       memo->scope_document == scope_document &&
-      same_required_path(memo->path, path) &&
+      (projected ? memo->operand_key_length == scratch.length &&
+                       !memcmp(memo->operand_key, scratch.bytes, scratch.length)
+                 : memo->operand_key_length == 0 &&
+                       same_required_path(memo->path, path)) &&
       (!comparison ||
        (memo->test->setup_path_at_open_cwd == test->setup_path_at_open_cwd &&
         same_required_path(memo->test, test))))
@@ -11344,12 +11361,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
   sg_effect_clause_t absolute, absolute_observation;
   char observation_path[SG_EFFECT_MAX_PATH + 1u];
   const sg_effect_clause_t *observation = test;
-  effect_file_key_t scratch;
   const sg_effect_clause_t *selected = path;
-  if (scope_document != UINT32_MAX) {
+  if (projected || scope_document != UINT32_MAX) {
     document_key_view_t file =
-        retained_document_key(graph, scope_document, keys, &scratch);
-    const shell_dep_doc_t *doc = &graph->nodes[scope_document].doc;
+        projected
+            ? (document_key_view_t){scratch.bytes, scratch.length, false}
+            : retained_document_key(graph, scope_document, keys, &scratch);
+    const shell_dep_doc_t *doc =
+        projected ? projected : &graph->nodes[scope_document].doc;
     /* A relative selector can pick different absolute files on different
      * routes through an unknown CWD. A representative edge cannot stand
      * for those other paths, even when its own spelling is absolute. */
@@ -11470,6 +11489,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->path = path;
   memo->scope_document = scope_document;
+  memo->operand_key_length = projected ? scratch.length : 0;
+  if (projected)
+    memcpy(memo->operand_key, scratch.bytes, scratch.length);
   memo->test = test;
   memo->outcomes = outcomes;
   return SG_OK;
@@ -11488,8 +11510,9 @@ static uint8_t prior_observation_outcomes(sg_effect_action_t action) {
          ((mask & PRIOR_RAW_FAILURE) ? SHELL_STATUS_FAILURE : 0u);
 }
 
-/* This requirement is conditional on the operand denoting the policy's
- * exact path. It needs a modeled invocation, not the command's setup. */
+/* A configured exact path makes the check conditional on that path.
+ * Otherwise derive an exact lexical key from each admitted operand.
+ * Both require a modeled invocation, not the command's setup. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
@@ -11523,14 +11546,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
       return error;
     if (selected == FACT_NO)
       continue;
-    if (flow && !cut_ready) {
-      error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
-                                  memo, target, &step->rule.second,
-                                  prior_observation_outcomes(step->rule.action),
-                                  pipeline, visits, UINT32_MAX);
+    bool can_project = !target->path && selected == FACT_YES;
+    if (flow && (target->path || can_project)) {
+      error = prior_file_test_cut(
+          graph, flow, reached, subjects->document_keys, memo, target,
+          &step->rule.second, prior_observation_outcomes(step->rule.action),
+          pipeline, visits, UINT32_MAX, can_project ? doc : NULL);
       if (error != SG_OK)
         return error;
-      cut_ready = true;
+      cut_ready = target->path != NULL;
       if (!shell_flow_point_contains(&memo->uncovered, at))
         continue;
     }
@@ -11603,7 +11627,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
       sg_error_t error = prior_file_test_cut(
           graph, flow, reached, subjects->document_keys, memo, target,
           &step->rule.second, prior_observation_outcomes(step->rule.action),
-          pipeline, visits, by_occurrence ? doc : UINT32_MAX);
+          pipeline, visits, by_occurrence ? doc : UINT32_MAX, NULL);
       if (error != SG_OK)
         return error;
       if (!shell_flow_point_contains(&memo->uncovered, setup_point[owner]))
