@@ -273,7 +273,7 @@ flow_file_metadata_edge_kind(shell_dep_edge_type_t type) {
                                            : 0;
 }
 
-static inline SHELL_NONNULL(1, 2) bool flow_literal_metadata_edge(
+bool shell_flow_file_metadata_literal_edge(
     const shell_dep_graph_t *dep, const shell_dep_edge_t *edge,
     const shell_flow_file_comparison_operands_t *operands,
     bool source_literal) {
@@ -286,6 +286,14 @@ static inline SHELL_NONNULL(1, 2) bool flow_literal_metadata_edge(
              ? shell_flow_literal_test_document(node)
              : !(node->doc.flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                                     SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
+}
+
+enum { FLOW_FILE_METADATA_GROUP = 1u << 2 };
+
+static inline SHELL_NONNULL(1) bool flow_file_metadata_group(
+    const shell_dep_cmd_t *cmd, unsigned kinds) {
+  return (kinds & FLOW_FILE_METADATA_GROUP) &&
+         shell_dep_test_file_all_true(cmd->status_file_test_polarity);
 }
 
 static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
@@ -305,7 +313,8 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
         !shell_flow_point_contains(reached, at))
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
-    if (!(flow_file_metadata_kind(cmd, include_certified) & kinds))
+    if (!(flow_file_metadata_kind(cmd, include_certified) & kinds) &&
+        !flow_file_metadata_group(cmd, kinds))
       continue;
     out->point[point->owner] = at;
     any = true;
@@ -320,13 +329,15 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
         kind != flow_file_metadata_kind(&dep->nodes[test->from].cmd,
                                         include_certified))
       continue;
-    if (flow_literal_metadata_edge(dep, test, operands,
-                                   flow->points[out->point[test->from]].kind ==
-                                       SHELL_FLOW_INVOKE))
+    if (shell_flow_file_metadata_literal_edge(
+            dep, test, operands,
+            flow->points[out->point[test->from]].kind == SHELL_FLOW_INVOKE))
       out->edge[test->from] = e;
   }
   for (uint32_t owner = 0; owner < dep->node_count; ++owner)
-    if (out->edge[owner] == UINT16_MAX)
+    if (out->edge[owner] == UINT16_MAX &&
+        (out->point[owner] == SHELL_FLOW_NO_POINT ||
+         !flow_file_metadata_group(&dep->nodes[owner].cmd, kinds)))
       out->point[owner] = SHELL_FLOW_NO_POINT;
 }
 
@@ -371,7 +382,8 @@ void shell_flow_file_metadata_index_build(
     shell_flow_file_comparison_operands_t *operands) {
   flow_file_observation_index_build(dep, flow, reached,
                                     SHELL_DEP_TEST_FILE_UNARY |
-                                        SHELL_DEP_TEST_FILE_COMPARISON,
+                                        SHELL_DEP_TEST_FILE_COMPARISON |
+                                        FLOW_FILE_METADATA_GROUP,
                                     operands, true, out);
 }
 
@@ -414,6 +426,11 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
     uint8_t status = shell_flow_predicate_edge_status(point, edge);
     if (cmd->pipeline_negated)
       status = shell_status_invert(status);
+    if (shell_dep_test_file_all_true(cmd->status_file_test_polarity)) {
+      uint8_t body = cmd->status_file_test_polarity > 0 ? SHELL_STATUS_SUCCESS
+                                                        : SHELL_STATUS_FAILURE;
+      return status == body ? SHELL_STATUS_SUCCESS : 0;
+    }
     if (status & ~flow_file_metadata_body_coverage(cmd))
       return 0;
     return flow_file_metadata_body_negated(cmd) ? shell_status_invert(status)
@@ -834,7 +851,7 @@ void shell_flow_pipeline_file_metadata_index_build(
         !shell_dep_pipeline_tail(cmd->status_pipeline) ||
         kind != flow_file_metadata_kind(cmd, true))
       continue;
-    if (flow_literal_metadata_edge(dep, edge, operands, true))
+    if (shell_flow_file_metadata_literal_edge(dep, edge, operands, true))
       edges_by_owner[edge->from] = e;
   }
 }

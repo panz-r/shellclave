@@ -49,13 +49,18 @@ static SHELL_NONNULL(1, 3) void dep_condition_reference(const char *name,
 typedef struct {
   bool observed;
   int8_t polarity;
-  uint8_t outcomes;
+  uint8_t outcomes, all_true;
 } dep_condition_metadata_t;
 
 static int8_t
 dep_condition_metadata_certificate(dep_condition_metadata_t observation) {
   if (!observation.outcomes)
-    return 0;
+    return !observation.observed ? 0
+           : observation.all_true == DEP_STATUS_MAY_SUCCEED
+               ? SHELL_DEP_TEST_FILE_ALL_TRUE
+           : observation.all_true == DEP_STATUS_MAY_FAIL
+               ? -SHELL_DEP_TEST_FILE_ALL_TRUE
+               : 0;
   int offset = observation.outcomes == DEP_STATUS_MAY_SUCCEED
                    ? SHELL_DEP_TEST_FILE_SUCCESS_ONLY
                : observation.outcomes == DEP_STATUS_MAY_FAIL
@@ -69,6 +74,7 @@ static dep_condition_metadata_t
 dep_condition_metadata_negate(dep_condition_metadata_t observation) {
   observation.polarity = -observation.polarity;
   observation.outcomes = shell_status_invert(observation.outcomes);
+  observation.all_true = shell_status_invert(observation.all_true);
   return observation;
 }
 
@@ -82,10 +88,13 @@ dep_condition_metadata_primary(const shell_conditional_primary_t *primary,
   int8_t kind = unary        ? SHELL_DEP_TEST_FILE_UNARY
                 : comparison ? SHELL_DEP_TEST_FILE_COMPARISON
                              : 0;
-  return (dep_condition_metadata_t){.observed = kind != 0,
-                                    .polarity = primary->negated ? -kind : kind,
-                                    .outcomes =
-                                        !known && kind ? DEP_STATUS_EITHER : 0};
+  return (dep_condition_metadata_t){
+      .observed = kind != 0,
+      .polarity = primary->negated ? -kind : kind,
+      .outcomes = !known && kind ? DEP_STATUS_EITHER : 0,
+      .all_true = !known && kind ? (primary->negated ? DEP_STATUS_MAY_FAIL
+                                                     : DEP_STATUS_MAY_SUCCEED)
+                                 : 0};
 }
 
 static dep_condition_metadata_t
@@ -94,20 +103,31 @@ dep_condition_metadata_join(dep_condition_metadata_t left,
                             uint8_t right_status, uint8_t enter) {
   if (!(left_status & enter))
     return left;
+  /* The non-short-circuit outcome implies that both sides returned in
+   * the enter lane: true for &&, false for ||. No corresponding claim
+   * follows from the skipped lane when both sides contain observations. */
+  uint8_t all_true = (!left.observed || (left.all_true & enter)) &&
+                             (!right.observed || (right.all_true & enter))
+                         ? enter
+                         : 0;
   if (left.observed && right.observed)
-    return (dep_condition_metadata_t){.observed = true};
+    return (dep_condition_metadata_t){.observed = true, .all_true = all_true};
   uint8_t skip = shell_status_invert(enter);
   if (left.observed) {
     /* The enter outcome must come through that same left outcome. The
      * skipped outcome can also come from the right, which would generally
      * establish the opposite metadata fact, so do not credit it then. */
-    left.outcomes &= ((right_status & enter) ? enter : 0) |
-                     ((right_status & skip) ? 0 : skip);
+    uint8_t both = ((right_status & enter) ? enter : 0) |
+                   ((right_status & skip) ? 0 : skip);
+    left.outcomes &= both;
+    left.all_true &= both;
     return left;
   }
   /* If the left can short-circuit, the skip lane has a path on which the
    * right metadata operation never occurs. */
-  right.outcomes &= (left_status & skip) ? enter : DEP_STATUS_EITHER;
+  uint8_t evaluated = (left_status & skip) ? enter : DEP_STATUS_EITHER;
+  right.outcomes &= evaluated;
+  right.all_true &= evaluated;
   return right;
 }
 

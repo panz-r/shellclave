@@ -393,13 +393,25 @@ void shell_flow_file_test_comparison_index_build(
  * predicates and certified invocations with raw-return CFG ports. Select a
  * row by its retained edge type; ordered comparison operands
  * are written only in the common comparison table. No per-rule rebuild
- * or additional point/edge table is needed when alternating rule kinds. */
+ * or additional point/edge table is needed when alternating rule kinds.
+ * For a multi-primary all-true certificate, point is valid and edge is
+ * UINT16_MAX: inspect literal observation edges of that same owner and
+ * use shell_flow_file_test_edge_status for the selected CFG edge. */
 void shell_flow_file_metadata_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out,
     shell_flow_file_comparison_operands_t *operands)
     SHELL_NONNULL(1, 2, 3, 4, 5);
+
+/* edge is a FILE_TEST or FILE_COMPARE edge in dep. For comparisons,
+ * operands must be the table populated by this metadata census; it may
+ * be NULL for unary tests. source_literal requires the direct spelling
+ * rather than a later resolved path for a unary invoked builtin. */
+bool shell_flow_file_metadata_literal_edge(
+    const shell_dep_graph_t *dep, const shell_dep_edge_t *edge,
+    const shell_flow_file_comparison_operands_t *operands, bool source_literal)
+    SHELL_NONNULL(1, 2);
 
 /* For a passive conditional CMD with an indexed file metadata primary, map
  * wanted original primary outcomes (a SHELL_STATUS_* mask) to body results

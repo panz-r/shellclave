@@ -8350,6 +8350,7 @@ static void compound_unary_metadata_polarity(void) {
       {"[[ ! ( -f artifact && -n yes ) ]] <receipt", -1},
       {"! [[ -f artifact && -n yes ]]", 1},
       {"[[ -f artifact && ( -n yes || -e hidden ) ]]", 1},
+      {"[[ -f artifact && -f artifact ]]", SHELL_DEP_TEST_FILE_ALL_TRUE},
       {"[[ -f artifact && ( -e alternate || -n yes ) ]]", 0},
       {"[[ -f artifact && -t 0 ]]",
        SHELL_DEP_TEST_FILE_UNARY + SHELL_DEP_TEST_FILE_SUCCESS_ONLY},
