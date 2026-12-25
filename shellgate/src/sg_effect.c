@@ -1098,7 +1098,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
                r->second.kind == SG_EFFECT_COMMAND_KEY &&
                c->kind == SG_EFFECT_COMMAND_KEY;
-    if ((!file && !key) || c->path || c->path_length || !valid_clause(c))
+    bool output = r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+                  c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE &&
+                  (output_open_kind(r->first.kind) ||
+                   r->first.kind == SG_EFFECT_INPUT_OPEN ||
+                   lexical_route_role(&r->first)) &&
+                  lexical_route_role(&r->second);
+    if ((!file && !key && !output) ||
+        (!output && (c->path || c->path_length)) || !valid_clause(c))
       return false;
   }
   switch (r->outcome) {
@@ -1824,6 +1831,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (launch_output_file_kind(step->rule.first.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
         step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
+        (step->rule.invalidator && step->rule.invalidator->kind ==
+                                       SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)

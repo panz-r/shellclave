@@ -1500,6 +1500,10 @@ typedef struct {
    * Its own redirections precede this reset. Only subsequent raw verifier
    * success of the same key can re-establish proof. This does not track
    * file contents, and opens are not implicit invalidators for this rule.
+   * A COMMAND_OUTPUT_FILE_IN_TREE invalidator can instead select a final
+   * output descriptor and lexical scope for the writer. It resets proof
+   * on possible invocation, not merely on opening a replaced binding.
+   * Enable capture_launch_output_files on retained graphs for this role.
    * For REQUIRE_FRESH_KEY or keyed REQUIRE_PRIOR_SUCCESS use invalidator
    * with a COMMAND_KEY clause. Exact keys reset only their matching
    * verification; an unresolved possible key can reset any. The attempted

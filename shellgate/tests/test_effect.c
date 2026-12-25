@@ -14577,6 +14577,32 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "verify_fixture 2>private/a 2>public && "
                     "inspect_fixture <private/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  /* Use the already-selected rewriting command class. */
+  sg_effect_clause_t output_reset = {
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+      .owner_policy = rewrite,
+      .output_descriptor = 2,
+      .path = "/project/private",
+      .path_length = sizeof("/project/private") - 1u,
+  };
+  rule.invalidator = &output_reset;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_fixture 2>private/a && rewrite_fixture declared "
+                    "2>private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60159);
+  check_with_limits(gate,
+                    "verify_fixture 2>private/a && rewrite_fixture declared "
+                    "2>private/a 2>public && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_fixture 2>private/a && rewrite_fixture declared "
+                    "2>private/b && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "rewrite_fixture declared 2>private/a; verify_fixture "
+                    "2>private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(verify);
