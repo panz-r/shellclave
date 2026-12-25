@@ -18884,6 +18884,57 @@ static void test_cwd_tree_request(void) {
   st_policy_free(owner);
 }
 
+static void test_cwd_within_launch_environment_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("worker");
+  st_policy_t *commands = command_policy("worker");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60137,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+                .environment_name = "JOB_ROOT",
+                .environment_name_length = sizeof("JOB_ROOT") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "JOB_ROOT=/project worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export JOB_ROOT=/project/jobs && cd ./jobs/build && worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export JOB_ROOT=/project/jobs && cd ./jobs-other && worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/outside && JOB_ROOT=/project worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=relative worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "unset -v JOB_ROOT && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    60137);
+  check_with_limits(gate, "cd ./jobs && JOB_ROOT=$root worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=/outside worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60137);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_launch_path_environment_tree(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -20147,6 +20198,7 @@ int main(void) {
   test_cwd_tree_request();
   test_explicit_relative_executable_request();
   test_exact_executable_request();
+  test_cwd_within_launch_environment_workspace();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_workspace_output_set();

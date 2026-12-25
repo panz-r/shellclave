@@ -83,13 +83,15 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
 static bool exact_env_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
          effective_env_profile_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
 }
 
 static bool unary_env_kind(sg_effect_kind_t kind) {
   return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
          effective_env_profile_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
 }
 
 static bool umask_kind(sg_effect_kind_t kind) {
@@ -637,7 +639,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_env_assignment(c->environment_assignment,
                                 c->environment_assignment_length);
   if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
-      c->kind == SG_EFFECT_COMMAND_ENV_ABSENT)
+      c->kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+      c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE)
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
@@ -1273,7 +1276,8 @@ static SHELL_NONNULL(1) uint16_t
     return (uint16_t)(equals - name);
   }
   return clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
-                 clause->kind == SG_EFFECT_COMMAND_ENV_ABSENT
+                 clause->kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+                 clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE
              ? (uint16_t)clause->environment_name_length
              : 0;
 }
@@ -4924,6 +4928,19 @@ static SHELL_NONNULL(2) fact_truth_t
   return FACT_YES;
 }
 
+static SHELL_NONNULL(1, 2) fact_truth_t
+    launch_cwd_in_env_tree(const shell_dep_graph_t *graph,
+                           const shell_dep_cmd_t *cmd,
+                           sg_effect_operand_bytes_t root) {
+  if (!root.length || !valid_path_components(root.data, root.length, true))
+    return FACT_NO;
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+    return FACT_UNKNOWN;
+  return file_tree_membership(cwd.data, cwd.length, false, root.data,
+                              root.length, false);
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -4936,6 +4953,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   const sg_effect_clause_t *c = &step->rule.first;
   bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
   bool path_list = c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE;
+  bool cwd_workspace = c->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool profile = effective_env_profile_kind(c->kind);
   const char *value = NULL;
@@ -4951,10 +4969,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         (sg_effect_operand_bytes_t){value, value_length}, visits,
         c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
   } else {
+    bool name_only = need_absence || cwd_workspace;
     const char *name =
-        need_absence ? c->environment_name : c->environment_assignment;
+        name_only ? c->environment_name : c->environment_assignment;
     size_t name_length = step->env_name_length;
-    if (!need_absence) {
+    if (!name_only) {
       value = name + name_length + 1u;
       value_length = c->environment_assignment_length - name_length - 1u;
     }
@@ -5018,7 +5037,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       predicate =
           state == LAUNCH_VALUE_UNKNOWN  ? FACT_UNKNOWN
           : state == LAUNCH_VALUE_ABSENT ? FACT_NO
-          : path_list ? env_path_list_test(actual, value, value_length)
+          : path_list     ? env_path_list_test(actual, value, value_length)
+          : cwd_workspace ? launch_cwd_in_env_tree(graph, &node->cmd, actual)
           : equal_operand_bytes(
                 actual, (sg_effect_operand_bytes_t){value, value_length})
               ? FACT_YES

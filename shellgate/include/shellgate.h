@@ -640,6 +640,14 @@ typedef enum {
    * or unresolved bindings do not prove disjointness. This is separate
    * from checking pathname opens and does not resolve runtime aliases. */
   SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT,
+  /* Unary REQUIRE or DENY_IF. At a selected external launch, the effective
+   * value of environment_name must name a canonical absolute lexical root
+   * containing its CWD. A local assignment supersedes inherited export.
+   * Known absence or invalid spelling does not supply a workspace. Unknown
+   * export or CWD cannot prove compliance or a mismatch. For retained
+   * graphs, request capture_launch_env. Does not resolve filesystem aliases
+   * or prove that the utility respects this setting. */
+  SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -752,7 +760,7 @@ typedef struct {
   union {
     const char *path;
     /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX
-     * and COMMAND_ENV_ABSENT. */
+     * COMMAND_ENV_ABSENT and COMMAND_CWD_IN_ENV_TREE. */
     const char *environment_name;
     /* Exact Bash identifier, copied at install for the protected-parameter
      * source predicates. */
