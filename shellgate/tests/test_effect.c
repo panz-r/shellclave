@@ -15717,6 +15717,29 @@ static void test_workspace_accepts_multiple_in_tree_live_paths(void) {
                     "else exec <outside/b 2>work/log-b || exit 1; fi; "
                     "JOB_ROOT=/project/work worker_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60156);
+  rules[0].first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST;
+  rules[1].first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then exec <work/a 2>audit/a || exit 1; "
+      "else exec <cache/b 2>cache/b || exit 1; fi; "
+      "JOB_ROOT=/project/work:/project/cache:/project/audit worker_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project/work:/project/audit worker_fixture "
+                    "<work/input 2>audit/old 2>outside/new",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60157);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project/work:/project/audit worker_fixture "
+                    "<outside/input 2>audit/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60156);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>work/log || exit 1; "
+      "else exec 2>outside/log || exit 1; fi; "
+      "JOB_ROOT=/project/work:/project/audit worker_fixture <work/input",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60157);
   rules[0].action = SG_EFFECT_DENY_IF;
   rules[0].first = (sg_effect_clause_t){
       .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,

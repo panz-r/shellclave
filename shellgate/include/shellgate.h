@@ -936,6 +936,11 @@ typedef enum {
    * possible complete effective list. The operand model may select a
    * prefixed value; list grammar is identical to FILE_TAIL_IN_ENV_PATH_LIST. */
   SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST,
+  /* Restrict the surviving file binding of fd 0 or the selected output fd
+   * to the effective root list. An earlier open that no longer supplies the
+   * selected fd does not qualify. Only represented lexical paths are tested. */
+  SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST,
+  SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

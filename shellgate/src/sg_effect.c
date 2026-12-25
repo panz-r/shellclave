@@ -96,13 +96,21 @@ static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST;
 }
 
+static bool env_workspace_input_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST;
+}
+
+static bool env_workspace_output_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          executable_environment_roots_kind(kind) ||
-         env_workspace_operand_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
-         env_workspace_tail_kind(kind);
+         env_workspace_operand_kind(kind) || env_workspace_output_kind(kind) ||
+         env_workspace_input_kind(kind) || env_workspace_tail_kind(kind);
 }
 
 static bool cwd_env_path_list_kind(sg_effect_kind_t kind) {
@@ -843,8 +851,8 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
   return c->owner_policy &&
          valid_environment_name(c->environment_name,
                                 c->environment_name_length) &&
-         (c->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
-          c->output_descriptor == 1 || c->output_descriptor == 2);
+         (!env_workspace_output_kind(c->kind) || c->output_descriptor == 1 ||
+          c->output_descriptor == 2);
 }
 
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
@@ -2250,7 +2258,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
+        env_workspace_input_kind(step->rule.first.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
@@ -2261,7 +2269,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         (step->rule.invalidator &&
          launch_output_binding_kind(step->rule.invalidator->kind)) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
+        env_workspace_output_kind(step->rule.first.kind) ||
         step->rule.first.kind ==
             SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
@@ -6584,7 +6592,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                   path, bytes,
                   (sg_effect_operand_bytes_t){wanted, wanted_length},
                   clause->relative_environment_root)
-        : clause->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST
+        : (clause->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
+           clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
+           clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST)
             ? launch_path_in_environment_roots(
                   path, bytes,
                   (sg_effect_operand_bytes_t){wanted, wanted_length},
@@ -6927,9 +6937,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
         path = (document_key_view_t){scratch.bytes, length, false};
     }
     uint16_t path_alternatives = 0;
-    bool input_workspace = c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE;
-    if (input_workspace ||
-        c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE) {
+    bool input_workspace = env_workspace_input_kind(c->kind);
+    if (input_workspace || env_workspace_output_kind(c->kind)) {
       uint16_t file =
           input_workspace
               ? common_launch_input_document(&node->cmd)
