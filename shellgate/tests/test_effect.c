@@ -15307,6 +15307,51 @@ static void test_stdio_within_declared_operand_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_scoped_file_or_explicit_stdin_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "feed_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("worker_fixture");
+  sg_effect_rule_t rule = {
+      .id = 60645,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES,
+                .owner_policy = owner,
+                .path = "/project/in",
+                .path_length = sizeof("/project/in") - 1u,
+                .allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_PIPE |
+                                        SHELL_DEP_LAUNCH_STDIN_NO_READ},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture <in/file", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "feed_fixture | worker_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 0<&-", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "feed_fixture | worker_fixture <other", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60645);
+  check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60645);
+  check_with_limits(gate, "worker_fixture <\"$INPUT\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60645);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture <\"$INPUT\"", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.allowed_stdin_routes |= SHELL_DEP_LAUNCH_STDIN_INHERITED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_output_binding_outside_environment_roots(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31300,6 +31345,7 @@ int main(void) {
   test_declared_operand_outside_environment_roots();
   test_stdin_binding_outside_environment_roots();
   test_output_binding_outside_environment_roots();
+  test_scoped_file_or_explicit_stdin_routes();
   test_stdio_within_declared_operand_workspace();
   test_auxiliary_selected_slots_pairwise_distinct();
   test_declared_tail_outside_environment_roots();

@@ -428,6 +428,7 @@ uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
 static bool stdin_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
          kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES ||
          kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
@@ -522,6 +523,7 @@ static bool launch_output_file_kind(sg_effect_kind_t kind) {
 static bool launch_route_class_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
          kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES ||
          kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
 
@@ -753,6 +755,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES ||
       launch_file_tree_kind(clause->kind) ||
       clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
       launch_output_mode_tree_kind(clause->kind) ||
@@ -1822,6 +1825,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES)
+    return c->owner_policy && c->path &&
+           valid_path_components(c->path, c->path_length, true) &&
+           c->allowed_stdin_routes &&
+           !(c->allowed_stdin_routes &
+             ~(SHELL_DEP_LAUNCH_STDIN_DOCUMENT | SHELL_DEP_LAUNCH_STDIN_PIPE |
+               SHELL_DEP_LAUNCH_STDIN_NULL | SHELL_DEP_LAUNCH_STDIN_NO_READ));
   if (c->kind == SG_EFFECT_COMMAND_STDIN_ROUTES)
     return c->owner_policy && !c->path && !c->path_length &&
            c->allowed_stdin_routes &&
@@ -4641,7 +4651,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                            &view);
   }
   bool input = clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
-               clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+               clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+               clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES;
   unsigned fd = input ? 0u : clause->output_descriptor - 1u;
   bool cwd_root = launch_cwd_file_kind(clause->kind) ||
                   (launch_output_mode_tree_kind(clause->kind) && !clause->path);
@@ -4661,12 +4672,36 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   return retained_path_alternatives(graph, clause, docs, keys);
 }
 
+/* Grade the union of possible launch classes without flattening
+ * a scoped pathname into the nonfile whitelist. A partly captured
+ * combination cannot prove either a mismatch or universal compliance. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    scoped_stdin_route_test(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause,
+                            document_key_context_t *keys) {
+  uint8_t routes = cmd->launch_stdin_routes;
+  if (!routes || (routes & SHELL_DEP_LAUNCH_STDIN_UNKNOWN))
+    return FACT_UNKNOWN;
+  uint8_t nonfile = routes & ~SHELL_DEP_LAUNCH_STDIN_FILE;
+  unsigned grades =
+      (nonfile & clause->allowed_stdin_routes ? 1u << FACT_YES : 0u) |
+      (nonfile & ~clause->allowed_stdin_routes ? 1u << FACT_NO : 0u);
+  if (routes & SHELL_DEP_LAUNCH_STDIN_FILE)
+    grades |= 1u << launch_binding_tree_test(graph, cmd, clause, false, keys);
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner,
                                   document_key_context_t *keys) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
   if (launch_cwd_file_kind(c->kind) || route_binding_kind(c->kind))
     return launch_binding_tree_test(g, cmd, c, false, keys);
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES)
+    return scoped_stdin_route_test(g, cmd, c, keys);
   if (stdin_requirement_kind(c->kind))
     return launch_stdin_allowed(cmd->launch_stdin_routes,
                                 c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT

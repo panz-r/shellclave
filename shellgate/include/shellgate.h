@@ -1267,6 +1267,14 @@ typedef enum {
    * declared operand's CWD. A known non-file binding is not in the tree.
    * Retained graphs need the corresponding standard descriptor capture. */
   SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
+  /* REQUIRE or DENY_IF: a selected launch's stdin must be a pathname
+   * inside path, or a separately admitted non-inherited route class.
+   * allowed_stdin_routes selects DOCUMENT, PIPE, NULL or NO_READ;
+   * pathname opens are always scoped, never admitted by the mask.
+   * An inherited descriptor does not prove a terminal. The constraint
+   * applies to launch routes, not process behavior or file identity.
+   * Retained graphs need launch stdin capture. */
+  SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES,
   /* The same exact-path prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value
