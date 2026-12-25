@@ -215,7 +215,6 @@ static SHELL_NONNULL(1, 3) bool token_is_unmodeled_current_shell_builtin(
   case SHELL_SOURCE_BUILTIN_COMPGEN:
   case SHELL_SOURCE_BUILTIN_DOT:
   case SHELL_SOURCE_BUILTIN_EVAL:
-  case SHELL_SOURCE_BUILTIN_FC:
   case SHELL_SOURCE_BUILTIN_LET:
   case SHELL_SOURCE_BUILTIN_MAPFILE:
   case SHELL_SOURCE_BUILTIN_POPD:
@@ -769,8 +768,11 @@ typedef struct {
  * the compact recognizer; graph observers retain one compiled program and its
  * actual lookup targets for later snapshots. Source-only callers need neither.
  */
-static SHELL_NONNULL(1, 2) bool semantic_finish_test(
+static SHELL_NONNULL(1, 2) bool semantic_finish_builtin(
     semantic_builtin_state_t *state, const char *input) {
+  if (state->registry_report &&
+      !shell_builtin_registry_query_complete(&state->registry))
+    return true;
   if (!state->test_builtin)
     return false;
   if (shell_builtin_test_unsupported(&state->test))
@@ -1404,7 +1406,7 @@ semantic_command_step(semantic_command_task_t *command,
     case_body = case_count && case_depth[case_count - 1] == compound_depth;
     if (shell_token_type_is_case_terminator(token.type)) {
       if (!case_body || integer_assignment ||
-          semantic_finish_test(&builtin, input))
+          semantic_finish_builtin(&builtin, input))
         SEMANTIC_COMMAND_DONE(true);
       /* An empty timed stage in this arm cannot be terminal in the enclosing
        * substitution once the arm's explicit terminator has been read. */
@@ -1453,7 +1455,7 @@ semantic_command_step(semantic_command_task_t *command,
           shell_source_match_plain_word(input, input_length, token.position,
                                         "esac", 4, &after) &&
           after == token.position + token.length) {
-        if (integer_assignment || semantic_finish_test(&builtin, input))
+        if (integer_assignment || semantic_finish_builtin(&builtin, input))
           SEMANTIC_COMMAND_DONE(true);
         case_count--;
         shell_tokenizer_case_boundary(&state, after, false);
@@ -1565,7 +1567,7 @@ semantic_command_step(semantic_command_task_t *command,
     bool after_compound = compound_end;
     compound_end = false;
     if (list_operator) {
-      if (semantic_finish_test(&builtin, input))
+      if (semantic_finish_builtin(&builtin, input))
         SEMANTIC_COMMAND_DONE(true);
       if (integer_assignment)
         SEMANTIC_COMMAND_DONE(true);
@@ -1619,7 +1621,7 @@ semantic_command_step(semantic_command_task_t *command,
     }
     if (token.type == SHELL_TOKEN_GROUP_END ||
         token.type == SHELL_TOKEN_SUBSHELL_END) {
-      if (semantic_finish_test(&builtin, input))
+      if (semantic_finish_builtin(&builtin, input))
         SEMANTIC_COMMAND_DONE(true);
       if (integer_assignment)
         SEMANTIC_COMMAND_DONE(true);
@@ -1964,7 +1966,7 @@ semantic_command_step(semantic_command_task_t *command,
     }
   }
   command->task.unsupported =
-      case_count || semantic_finish_test(&builtin, input) ||
+      case_count || semantic_finish_builtin(&builtin, input) ||
       integer_assignment || terminal_empty_time ||
       (parenthesized_substitution && command_start &&
        pipeline_prefix.has_time && !pipeline_prefix.has_stage);

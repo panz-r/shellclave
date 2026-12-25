@@ -13876,7 +13876,7 @@ static SHELL_NONNULL(1) bool dep_registry_report(
     if (!shell_builtin_registry_query_word(&query, word->start, word->len))
       return false;
   }
-  return true;
+  return shell_builtin_registry_query_complete(&query);
 }
 
 /* These output-producing queries preserve shell state, but their raw

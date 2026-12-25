@@ -8567,6 +8567,10 @@ static void read_only_registry_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("compopt", "command compopt -- true || fallback",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("fc", "( fc -lnr -2 -1 >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("fc", "command -- fc -l -- prefix || fallback",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("exec", "exec <input", SHELL_DEP_RETURN_SUCCESS, 1, 1,
                         true, true);
   literal_builtin_route("exec", "exec <input || fallback",
@@ -8582,6 +8586,16 @@ static void read_only_registry_routes(void) {
       "compopt -Do filenames",
       "compopt -p",
       "compopt \"$mode\"",
+      "fc",
+      "fc -n",
+      "fc -s -1",
+      "fc -l -s -1",
+      "fc -l -e editor",
+      "fc \"$mode\"",
+      "fc | consumer",
+      "( fc )",
+      "if probe; then fc; fi",
+      "case x in x) fc;; esac",
       "complete -c demo",
       "complete -r demo",
       "complete -p -r demo",

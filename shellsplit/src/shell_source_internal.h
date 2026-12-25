@@ -9226,6 +9226,7 @@ typedef enum {
 typedef struct {
   shell_source_builtin_kind_t kind;
   bool named, ended, print;
+  uint8_t history_positions;
 } shell_builtin_registry_query_t;
 
 static inline bool
@@ -9234,13 +9235,15 @@ shell_source_registry_builtin(shell_source_builtin_kind_t kind) {
          kind == SHELL_SOURCE_BUILTIN_TRAP ||
          kind == SHELL_SOURCE_BUILTIN_ENABLE ||
          kind == SHELL_SOURCE_BUILTIN_COMPLETE ||
-         kind == SHELL_SOURCE_BUILTIN_COMPOPT;
+         kind == SHELL_SOURCE_BUILTIN_COMPOPT ||
+         kind == SHELL_SOURCE_BUILTIN_FC;
 }
 
 typedef struct {
   unsigned char first[2];
   size_t length;
   bool name, enable_flags, compopt_flags;
+  bool fc_flags, fc_listing, fc_ordinal;
 } shell_registry_word_t;
 
 static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
@@ -9254,18 +9257,39 @@ static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
       word->length ? shell_ascii_in("anps", byte) : byte == '-';
   word->compopt_flags &=
       word->length ? shell_ascii_in("DEI", byte) : byte == '-';
+  word->fc_flags &= word->length ? shell_ascii_in("lnr", byte) : byte == '-';
+  word->fc_listing |= word->length && byte == 'l';
+  word->fc_ordinal &= shell_ascii_digit(byte) || (!word->length && byte == '-');
   ++word->length;
   return true;
 }
 
 static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
     shell_builtin_registry_query_t *query, const char *raw, size_t length) {
-  shell_registry_word_t word = {
-      .name = true, .enable_flags = true, .compopt_flags = true};
+  shell_registry_word_t word = {.name = true,
+                                .enable_flags = true,
+                                .compopt_flags = true,
+                                .fc_flags = true,
+                                .fc_ordinal = true};
   if (!shell_source_visit_static_argument(raw, length, shell_registry_word_byte,
                                           &word) ||
       !word.length)
     return false;
+  if (query->kind == SHELL_SOURCE_BUILTIN_FC) {
+    if (!query->ended && !query->named) {
+      if (word.length == 2 && word.first[0] == '-' && word.first[1] == '-') {
+        query->ended = true;
+        return true;
+      }
+      if (word.length > 1 && word.fc_flags) {
+        query->print |= word.fc_listing;
+        return true;
+      }
+    }
+    query->named = true;
+    return query->print && query->history_positions++ < 2u &&
+           (word.name || (word.length > 1u && word.fc_ordinal));
+  }
   if (!query->ended && !query->named && word.length == 2 &&
       word.first[0] == '-') {
     if (word.first[1] == '-') {
@@ -9292,6 +9316,13 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
   query->named = true;
   return word.name &&
          (query->kind == SHELL_SOURCE_BUILTIN_ALIAS || query->print);
+}
+
+/* fc defaults to editing then executing, even with no operands. Only
+ * an explicit listing flag selects the side-effect-free report lane. */
+static inline SHELL_NONNULL(1) bool shell_builtin_registry_query_complete(
+    const shell_builtin_registry_query_t *query) {
+  return query->kind != SHELL_SOURCE_BUILTIN_FC || query->print;
 }
 
 typedef struct {
