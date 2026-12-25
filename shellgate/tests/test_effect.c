@@ -15254,6 +15254,51 @@ static void test_fresh_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_common_attempt_budget_across_command_roles(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "submit_fixture *");
+  add_command_pattern(commands, "probe");
+  st_policy_t *owners = command_policy("publish_fixture *");
+  add_command_pattern(owners, "submit_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60176,
+      .action = SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 2,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = owners},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_fixture a; submit_fixture b; probe", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "publish_fixture a; submit_fixture b; publish_fixture c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60176);
+  check(gate,
+        "if probe; then publish_fixture a; submit_fixture b; "
+        "else publish_fixture c; submit_fixture d; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture a || submit_fixture b || publish_fixture c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60176);
+  rule.max_attempts = 12;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish_fixture a; submit_fixture b; publish_fixture c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owners);
+}
+
 static void test_single_operand_counts_against_common_path_budget(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23459,6 +23504,7 @@ int main(void) {
   test_keyed_input_open_prior_success();
   test_original_open_modes_select_route_budget();
   test_input_open_route_budgets();
+  test_common_attempt_budget_across_command_roles();
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
   test_combined_pathname_open_budget();

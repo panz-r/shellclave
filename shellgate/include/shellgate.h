@@ -1500,6 +1500,14 @@ typedef enum {
    * infer runtime concurrency, utility I/O or filesystem identity. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
 
+  /* Unary COMMAND with an owner policy. Bound the total invocations matching
+   * the selected role on one modeled route, without a common resource key.
+   * Each reached possible matching invocation counts once, independent of
+   * its return status. Setup failure does not count as an invocation;
+   * unsupported flow cannot establish a passing cap. No actual retries,
+   * idempotency, external effects or results are inferred. */
+  SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -1569,7 +1577,8 @@ typedef struct {
     const sg_effect_clause_t *invalidator;
   };
   /* BOUNDED_ATTEMPTS accepts 1 through SG_EFFECT_MAX_ATTEMPTS;
-   * TOTAL_PATH_ATTEMPTS accepts 1 through SG_EFFECT_MAX_TOTAL_ATTEMPTS.
+   * TOTAL_PATH_ATTEMPTS and TOTAL_COMMAND_ATTEMPTS accept 1 through
+   * SG_EFFECT_MAX_TOTAL_ATTEMPTS.
    * Ignored for other actions. */
   unsigned max_attempts;
   /* Only the two cleanup actions use this switch. Instead of cutting a

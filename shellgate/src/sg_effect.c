@@ -375,9 +375,14 @@ static uint8_t distinct_target_cap(sg_effect_action_t action) {
   }
 }
 
+static bool total_budget_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
+         action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS;
+}
+
 static bool attempt_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-         action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+         total_budget_action(action);
 }
 
 static bool open_budget_action(sg_effect_action_t action) {
@@ -1127,9 +1132,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                            (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
-    unsigned cap = r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS
-                       ? SG_EFFECT_MAX_TOTAL_ATTEMPTS
-                       : SG_EFFECT_MAX_ATTEMPTS;
+    unsigned cap = total_budget_action(r->action) ? SG_EFFECT_MAX_TOTAL_ATTEMPTS
+                                                  : SG_EFFECT_MAX_ATTEMPTS;
     if (!r->max_attempts || r->max_attempts > cap)
       return false;
   }
@@ -1196,6 +1200,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           unary_effect_rule(r) && !r->invalidator && !r->first.path &&
+           !r->first.path_length;
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
@@ -1584,7 +1592,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
-  if (rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+  if (rule->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
+      rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
       (rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
@@ -8801,6 +8810,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   if (operand) {
     bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     bool binding = route_binding_kind(operand->kind);
+    bool command = operand->kind == SG_EFFECT_COMMAND;
     operand_storage_t storage;
     uint16_t fields = 0;
     uint16_t total = flow ? phases->invocation_count : graph->node_count;
@@ -8811,6 +8821,25 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
+      if (command) {
+        fact_truth_t subject =
+            direct_operand_owner(&node->cmd)
+                ? memoized_command_test(subjects, node, operand->owner_policy,
+                                        &error)
+                : FACT_UNKNOWN;
+        if (error != SG_OK)
+          return error;
+        if (subject == FACT_NO)
+          continue;
+        if (!flow || stream->count == SHELL_DEP_MAX_NODES) {
+          stream->unproved = OPEN_STREAM_INVOKE | owner;
+          return SG_OK;
+        }
+        invocation_start[owner] = (uint8_t)stream->count;
+        source_labels[stream->count++] = 1u;
+        invocation_count[owner] = 1u;
+        continue;
+      }
       path_tail_t tail;
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       const shell_dep_doc_t *doc = NULL;
@@ -9031,7 +9060,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
-  bool total = step->rule.action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  bool total = total_budget_action(step->rule.action);
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand, total);
   if (error != SG_OK)
