@@ -17897,6 +17897,9 @@ static void test_attempt_budget_filters_modeled_completions(void) {
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "publish_fixture * *");
+  add_command_pattern(commands, "publish_fixture * * *");
+  add_command_pattern(commands, "publish_fixture * * * *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, ":");
   add_command_pattern(commands, "true");
@@ -18042,8 +18045,29 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, ": >a; publish_fixture ./a; false", &capture,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *framed = command_policy("publish_fixture -- *");
+  add_command_pattern(framed, "publish_fixture -- * *");
+  add_command_pattern(framed, "publish_fixture --note * -- *");
+  add_command_pattern(framed, "publish_fixture --note * *");
+  sg_effect_operand_model_t marked = file;
+  marked.shape_policy = framed;
+  marked.data_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  marked.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  limits[0].second.owner_policy = framed;
+  limits[0].second.operand_model = &marked;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check_with_limits(gate, ": >a; publish_fixture --note -- -- ./a; true",
+                    &capture, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ": >a; publish_fixture -- b a; true", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a; publish_fixture --note -- a; true", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  marked.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
+  st_policy_free(framed);
   st_policy_free(owner);
 }
 

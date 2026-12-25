@@ -1098,9 +1098,22 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
-  if (model->helper_window_marker.length && !helper_argument_kind(c->kind) &&
-      !lexical_tail_window_kind(c->kind) && c->kind != SG_EFFECT_COMMAND_KEY)
-    return false;
+  bool scalar_window = c->kind == SG_EFFECT_COMMAND_KEY ||
+                       c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                       file_requirement_kind(c->kind);
+  if (model->helper_window_marker.length) {
+    if (scalar_window) {
+      sg_effect_operand_model_t layout = *model;
+      layout.operand_prefix = (sg_effect_operand_bytes_t){0};
+      layout.no_file = (sg_effect_operand_bytes_t){0};
+      layout.unresolved_prefix = (sg_effect_operand_bytes_t){0};
+      if (!valid_tail_marker_option(&layout, model->data_window_marker))
+        return false;
+    } else if (!helper_argument_kind(c->kind) &&
+               !lexical_tail_window_kind(c->kind)) {
+      return false;
+    }
+  }
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY &&
@@ -1114,7 +1127,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
          c->argument_marker_length) ||
         ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind) ||
-          c->kind == SG_EFFECT_COMMAND_KEY) &&
+          scalar_window) &&
          model->helper_window_marker.length)))
     return false;
   if (!helper_last_setting_kind(c->kind) &&
@@ -1387,16 +1400,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->unresolved_prefix.length && valid_operand_bytes(marker) &&
            (!marker.length != !model->operand_prefix.length);
   }
-  if (c->kind == SG_EFFECT_COMMAND_KEY) {
-    sg_effect_operand_model_t layout = *model;
-    layout.operand_prefix = (sg_effect_operand_bytes_t){0};
-    layout.key_suffix = (sg_effect_operand_bytes_t){0};
-    layout.unresolved_prefix = (sg_effect_operand_bytes_t){0};
+  if (c->kind == SG_EFFECT_COMMAND_KEY)
     return c->owner_policy && !c->path && !c->path_length &&
-           (model->strip_key_suffix == (model->key_suffix.length != 0)) &&
-           (!model->key_window_marker.length ||
-            valid_tail_marker_option(&layout, model->key_window_marker));
-  }
+           (model->strip_key_suffix == (model->key_suffix.length != 0));
   if (destination_kind(c->kind))
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
@@ -3709,6 +3715,11 @@ static SHELL_NONNULL(1, 2) shell_dep_doc_t
                            .flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH};
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
+    const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    operand_selection_t *selection, sg_error_t *error);
+
 static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
                             const sg_effect_operand_model_t *model,
                             bool require_proof, effect_fact_t *out,
@@ -3720,9 +3731,14 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
     return false;
   operand_selection_t selection;
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
-  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects, false))
+  bool candidate = model->data_window_marker.length
+                       ? read_marked_operand(node, model, storage, subjects,
+                                             &selection, error)
+                       : read_modeled_operand(node, model, storage->data,
+                                              sizeof(storage->data), &selection,
+                                              (sg_effect_operand_bytes_t){0},
+                                              error, subjects, false);
+  if (!candidate)
     return false;
   out->shape = selection.shape;
   out->operand_slot = selection.slot;
@@ -9161,43 +9177,40 @@ static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
 }
 
 /* Locate marked data in the exact admitted argv. Extraction prefixes are
- * not option declarations. Keep the two interpretations separate. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8) fact_truth_t marked_data_field(
-    const shell_dep_node_t *node, const sg_effect_clause_t *selector,
+ * not option declarations. Keep the two interpretations separate. This
+ * produces the same shape and logical slot as fixed-operand projection. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
+    const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
     operand_storage_t *storage, command_subject_index_t *subjects,
-    unsigned char argv[EFFECT_ARGV_CAPACITY], shell_netstring_view_t *field,
-    size_t *index, sg_error_t *error) {
-  const sg_effect_operand_model_t *model = selector->operand_model;
+    operand_selection_t *selection, sg_error_t *error) {
+  *selection = (operand_selection_t){.length = SIZE_MAX};
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
-  if (scope == EFFECT_ARGV_OUTSIDE)
-    return FACT_NO;
-  if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
-    return modeled_operand_subject(node, selector, SHAPE_UNPROVED, error,
-                                   subjects);
   if (scope != EFFECT_ARGV_EXACT)
-    return FACT_UNKNOWN;
+    return scope != EFFECT_ARGV_OUTSIDE;
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
                                            cursor.used, subjects, error);
-  fact_truth_t subject =
-      selector->owner_policy == model->shape_policy
-          ? shape
-          : framed_command_test(node, selector->owner_policy, argv, cursor.used,
-                                subjects, error);
-  if (*error != SG_OK)
-    return FACT_UNKNOWN;
-  if (subject == FACT_NO)
-    return FACT_NO;
-  if (subject != FACT_YES || shape != FACT_YES)
-    return FACT_UNKNOWN;
+  if (shape == FACT_NO)
+    selection->shape = SHAPE_EXCLUDED;
+  if (shape != FACT_YES)
+    return true;
+  selection->shape = SHAPE_MATCHED;
   sg_effect_operand_model_t layout = *model;
   layout.setting_option = (sg_effect_operand_bytes_t){0};
   layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
-  return option_window_tail(&layout, argv, &cursor, field,
-                            model->key_window_marker, index) == FACT_YES
-             ? FACT_YES
-             : FACT_UNKNOWN;
+  shell_netstring_view_t field;
+  size_t index;
+  if (option_window_tail(&layout, argv, &cursor, &field,
+                         model->data_window_marker, &index) != FACT_YES ||
+      field.payload_length > sizeof(storage->data) ||
+      memchr(field.payload, 0, field.payload_length))
+    return true;
+  memcpy(storage->data, field.payload, field.payload_length);
+  selection->length = field.payload_length;
+  selection->slot = (uint32_t)index;
+  return true;
 }
 
 /* A selected attempt without a proved key cannot discharge a retry
@@ -9213,29 +9226,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       !node->cmd.token_count)
     return FACT_NO;
   const sg_effect_operand_model_t *model = selector->operand_model;
-  if (model->key_window_marker.length) {
-    unsigned char argv[EFFECT_ARGV_CAPACITY];
-    shell_netstring_view_t field;
-    size_t index;
-    fact_truth_t marked = marked_data_field(node, selector, storage, subjects,
-                                            argv, &field, &index, error);
-    if (marked != FACT_YES)
-      return marked;
-    if (field.payload_length > sizeof(storage->data) ||
-        memchr(field.payload, 0, field.payload_length))
-      return FACT_UNKNOWN;
-    memcpy(storage->data, field.payload, field.payload_length);
-    if (!project_command_key_bytes(model, storage->data, field.payload_length,
-                                   key))
-      return FACT_UNKNOWN;
-    if (slot)
-      *slot = (uint32_t)index;
-    return FACT_YES;
-  }
   operand_selection_t selection;
-  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &selection, (sg_effect_operand_bytes_t){0}, error,
-                            subjects, false))
+  bool candidate = model->data_window_marker.length
+                       ? read_marked_operand(node, model, storage, subjects,
+                                             &selection, error)
+                       : read_modeled_operand(node, model, storage->data,
+                                              sizeof(storage->data), &selection,
+                                              (sg_effect_operand_bytes_t){0},
+                                              error, subjects, false);
+  if (!candidate)
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
