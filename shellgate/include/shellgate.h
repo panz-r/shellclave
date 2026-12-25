@@ -1111,8 +1111,8 @@ typedef enum {
    * the model, not verification of file contents, executable identity or
    * effects of undeclared tools. */
   SG_EFFECT_REQUIRE_FRESH_FILE,
-  /* Both clauses are COMMAND_ENV_LITERAL with the same NAME=value and
-   * no join. Require that literal on both selected endpoints of each
+  /* Both clauses are COMMAND_ENV_LITERAL with no join. Require each
+   * selected endpoint's own declared NAME=value on each
    * represented direct stdout-to-stdin pipe. The clauses' owner policies
    * select producer and consumer, respectively. The rule does not require
    * a pipe to exist, infer an inherited value, or compare actual locale

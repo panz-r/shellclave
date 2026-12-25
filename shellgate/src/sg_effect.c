@@ -1322,12 +1322,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL)
     return r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL && !r->join &&
-           valid_clause(&r->second) &&
-           r->first.environment_assignment_length ==
-               r->second.environment_assignment_length &&
-           !memcmp(r->first.environment_assignment,
-                   r->second.environment_assignment,
-                   r->first.environment_assignment_length);
+           valid_clause(&r->second);
   if (unary_env_kind(r->second.kind))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT &&
@@ -1821,6 +1816,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     } else {
       step->env_name_length =
           compiled_environment_name_length(&step->rule.first);
+      if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL)
+        step->env_profile_lengths[1] =
+            compiled_environment_name_length(&step->rule.second);
     }
     compile_clause(&step->rule.first, &model, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_classes, &paths);
@@ -6323,16 +6321,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   bool agreement = step->rule.action != SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL;
   const char *name = step->rule.first.environment_name;
   size_t name_length = precedence ? 0 : step->env_name_length;
-  const char *value = agreement ? NULL : name + name_length + 1u;
-  size_t value_length =
-      agreement
-          ? 0
-          : step->rule.first.environment_assignment_length - name_length - 1u;
+  sg_effect_operand_bytes_t literals[2];
+  uint8_t rows[2] = {0, 0}, cache_role[2] = {0, 0};
   sg_error_t error;
   if (precedence) {
     error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
-    error = index_env_prefixes(graph, name, name_length, index, visits);
+    sg_effect_operand_bytes_t names[2] = {{name, name_length}};
+    size_t count = 1;
+    if (!agreement) {
+      size_t second_length = step->env_profile_lengths[1];
+      names[1] = (sg_effect_operand_bytes_t){step->rule.second.environment_name,
+                                             second_length};
+      if (!equal_operand_bytes(names[0], names[1])) {
+        rows[1] = 1;
+        count = 2;
+      }
+      literals[0] = (sg_effect_operand_bytes_t){
+          name + name_length + 1u,
+          step->rule.first.environment_assignment_length - name_length - 1u};
+      literals[1] = (sg_effect_operand_bytes_t){
+          names[1].data + second_length + 1u,
+          step->rule.second.environment_assignment_length - second_length - 1u};
+      cache_role[1] = rows[1] || !equal_operand_bytes(literals[0], literals[1]);
+    }
+    error = index_env_profile(graph, names, count, index, visits);
     if (index->pipe_orders[0] || index->pipe_orders[1]) {
       index->pipe_orders[0] = index->pipe_orders[1] = 0;
       index->agreement_ready = false;
@@ -6342,8 +6355,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     return error;
   prepare_pipe_env_classes(index, step->rule.pipe_environment_classes);
 
-  uint8_t literal[SHELL_DEP_MAX_NODES];
-  memset(literal, EFFECT_SUBJECT_UNTESTED, sizeof(literal));
+  uint8_t literal[2][SHELL_DEP_MAX_NODES];
+  if (!agreement) {
+    memset(literal[0], EFFECT_SUBJECT_UNTESTED, graph->node_count);
+    if (cache_role[1])
+      memset(literal[1], EFFECT_SUBJECT_UNTESTED, graph->node_count);
+  }
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
   pipe_endpoint_prepare(graph, pipes);
@@ -6386,11 +6403,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       proof = (fact_truth_t)(memo - 1u);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
-        if (literal[owner[j]] == EFFECT_SUBJECT_UNTESTED)
-          literal[owner[j]] = (uint8_t)literal_prefix_test(
-              index->latest[0][owner[j]], value, value_length);
-        if (literal[owner[j]] < proof)
-          proof = literal[owner[j]];
+        uint8_t *memo = &literal[cache_role[j]][owner[j]];
+        if (*memo == EFFECT_SUBJECT_UNTESTED)
+          *memo = (uint8_t)literal_prefix_test(index->latest[rows[j]][owner[j]],
+                                               literals[j].data,
+                                               literals[j].length);
+        if (*memo < proof)
+          proof = (fact_truth_t)*memo;
       }
     }
     if (proof == FACT_YES)
