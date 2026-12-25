@@ -9136,6 +9136,17 @@ static void invalid_limit_amount_has_no_transfer(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
   literal_builtin_route("ulimit", "ulimit nonsense && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "builtin ulimit -Semaybe && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "ulimit -R -S 22oops && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "( ulimit -l -- 'un bounded' >report )",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
+  literal_builtin_route("ulimit", "ulimit -Sq '' && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("ulimit", "ulimit -a -Semaybe", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
+  unproved_builtin_report("ulimit -l \"$limit\"");
 }
 
 static void read_only_limit_routes(void) {

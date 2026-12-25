@@ -13426,74 +13426,7 @@ static SHELL_NONNULL(1) bool dep_printf_bad_count_name(
 }
 
 typedef struct {
-  bool seen;
-  bool bad_prefix;
-} dep_ulimit_amount_head_t;
-
-static SHELL_NONNULL(2) bool dep_ulimit_amount_head_byte(unsigned char byte,
-                                                         void *context) {
-  dep_ulimit_amount_head_t *head = context;
-  if (!head->seen) {
-    head->bad_prefix = shell_ascii_alpha(byte) || shell_ascii_in("._+", byte);
-    head->seen = true;
-  }
-  return true;
-}
-
-/* A non-decimal prefix cannot start an amount unless the entire word is a
- * reserved value. Stop before changing resource-option ownership. */
-static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
-    const dep_token_list_t *tokens, uint32_t command) {
-  bool resource = false, seen = false, bad = false, end_options = false;
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    /* Once no resource owns an argument, -- ends resource selection. */
-    if (!resource && !seen && !end_options &&
-        dep_token_static_equals(word, "--")) {
-      end_options = true;
-      continue;
-    }
-    dep_short_options_t mode = {.allowed = "SH"};
-    if (!resource && !seen && !end_options &&
-        shell_source_visit_static_argument(word->start, word->len,
-                                           dep_short_option_byte, &mode) &&
-        mode.phase == 2 && !mode.bad)
-      continue;
-    if (!resource && !seen && !end_options &&
-        (dep_token_static_equals(word, "-c") ||
-         dep_token_static_equals(word, "-d") ||
-         dep_token_static_equals(word, "-f") ||
-         dep_token_static_equals(word, "-n") ||
-         dep_token_static_equals(word, "-s") ||
-         dep_token_static_equals(word, "-t"))) {
-      resource = true;
-      continue;
-    }
-    if (seen)
-      return false;
-    dep_ulimit_amount_head_t head = {0};
-    bad = shell_source_visit_static_argument(
-              word->start, word->len, dep_ulimit_amount_head_byte, &head) &&
-          (!head.seen || head.bad_prefix) &&
-          !dep_token_static_equals(word, "hard") &&
-          !dep_token_static_equals(word, "soft") &&
-          !dep_token_static_equals(word, "unlimited");
-    if (!resource)
-      return bad;
-    seen = true;
-  }
-  return seen && bad;
-}
-
-typedef struct {
-  bool seen;
-  bool numeric;
   bool invalid;
-  bool sign;
-  bool signed_digits;
-  bool suffix_seen;
   bool overflow;
   uint32_t amount;
 } dep_ulimit_numeric_t;
@@ -13501,15 +13434,6 @@ typedef struct {
 static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
                                                      void *context) {
   dep_ulimit_numeric_t *value = context;
-  if (!value->seen) {
-    value->seen = true;
-    value->numeric = shell_ascii_digit(byte) != 0;
-    value->sign = byte == '+' || byte == '-';
-    value->signed_digits = true;
-  } else {
-    value->suffix_seen = true;
-    value->signed_digits &= shell_ascii_digit(byte) != 0;
-  }
   if (!shell_ascii_digit(byte)) {
     value->invalid = true;
   } else if (!value->invalid && !value->overflow) {
@@ -13737,6 +13661,17 @@ static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
   return amount->length && !amount->decimal.invalid
              ? DEP_ULIMIT_WRITABLE_NUMBER
              : DEP_ULIMIT_WRITABLE_INVALID;
+}
+
+static SHELL_NONNULL(1) bool dep_ulimit_bad_amount(
+    const dep_token_list_t *tokens, uint32_t command) {
+  const dep_token_t *words[DEP_ULIMIT_SET_WORDS];
+  unsigned count =
+      dep_ulimit_words(tokens, command, words, DEP_ULIMIT_SET_WORDS);
+  dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
+  dep_ulimit_amount_t amount;
+  return dep_ulimit_setting(words, count, &selector, &amount) ==
+         DEP_ULIMIT_WRITABLE_INVALID;
 }
 
 /* Only exact single-resource forms get a typed transfer. An opaque
@@ -14080,13 +14015,6 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
-static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
-    const dep_token_list_t *tokens, uint32_t command);
-static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
-    const dep_token_list_t *tokens, uint32_t command);
-
-/* These output-producing queries preserve shell state, but their raw
- * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2, 4) uint8_t
     dep_static_builtin_argv_return(const dep_token_t *target,
                                    const dep_token_list_t *tokens,
@@ -14120,9 +14048,7 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_EITHER;
     /* These single-resource/default forms fail during amount validation,
      * before applying a resource update. Report mode takes precedence. */
-    if (dep_ulimit_bad_default_value(tokens, command) ||
-        dep_ulimit_bad_numeric_amount(tokens, command) ||
-        dep_ulimit_bad_attached_amount(tokens, command))
+    if (dep_ulimit_bad_amount(tokens, command))
       return SHELL_DEP_RETURN_FAILURE;
   }
   if (dep_token_static_equals(target, "shopt"))
@@ -14218,94 +14144,6 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_EITHER;
   }
   return dep_exact_builtin_return(dep_static_command_status(target));
-}
-
-/* A single resource's digit-leading amount must be entirely decimal.
- * An unavailable resource option fails too. Exclude -a, which ignores
- * the operand, and limit this proof to one resource. */
-static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
-    const dep_token_list_t *tokens, uint32_t command) {
-  unsigned phase = 0;
-  bool end_options = false;
-  dep_ulimit_numeric_t value = {0};
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    if (phase == 0 && !end_options && dep_token_static_equals(word, "--")) {
-      end_options = true;
-      continue;
-    }
-    if (phase == 0 && !end_options &&
-        (dep_token_static_equals(word, "-S") ||
-         dep_token_static_equals(word, "-H")))
-      continue;
-    if (phase == 0 && !end_options &&
-        (dep_token_static_equals(word, "-c") ||
-         dep_token_static_equals(word, "-d") ||
-         dep_token_static_equals(word, "-f") ||
-         dep_token_static_equals(word, "-n") ||
-         dep_token_static_equals(word, "-s") ||
-         dep_token_static_equals(word, "-t") ||
-         dep_token_static_equals(word, "-u"))) {
-      phase = 1;
-      continue;
-    }
-    if (phase == 2 ||
-        !shell_source_visit_static_argument(word->start, word->len,
-                                            dep_ulimit_numeric_byte, &value))
-      return false;
-    phase = 2;
-  }
-  /* A signed amount is not a decimal value after the option terminator. */
-  return phase == 2 && ((value.numeric && value.invalid) ||
-                        (end_options && value.sign && value.suffix_seen &&
-                         value.signed_digits));
-}
-
-typedef struct {
-  dep_ulimit_numeric_t value;
-  unsigned prefix;
-  bool nondecimal_start;
-} dep_ulimit_attached_t;
-
-static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
-                                                      void *context) {
-  dep_ulimit_attached_t *arg = context;
-  if (arg->prefix == 0) {
-    arg->prefix = 1;
-    return byte == '-';
-  }
-  if (arg->prefix == 1) {
-    if (byte == 'S' || byte == 'H')
-      return true;
-    arg->prefix = 2;
-    return shell_ascii_in("cdfnst", byte);
-  }
-  if (!arg->value.seen)
-    arg->nondecimal_start = shell_ascii_in("._+-", byte);
-  return dep_ulimit_numeric_byte(byte, &arg->value);
-}
-
-/* Mode flags leave the sole resource option free to own its attached value. */
-static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
-    const dep_token_list_t *tokens, uint32_t command) {
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    dep_short_options_t mode = {.allowed = "SH"};
-    if (shell_source_visit_static_argument(word->start, word->len,
-                                           dep_short_option_byte, &mode) &&
-        mode.phase == 2 && !mode.bad)
-      continue;
-    dep_ulimit_attached_t arg = {0};
-    return shell_source_visit_static_argument(word->start, word->len,
-                                              dep_ulimit_attached_byte, &arg) &&
-           (arg.nondecimal_start || (arg.value.numeric && arg.value.invalid)) &&
-           dep_builtin_no_operands(tokens, i);
-  }
-  return false;
 }
 
 /* An explicit empty format, unlike a missing format, returns success
