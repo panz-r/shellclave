@@ -28276,6 +28276,39 @@ static sg_effect_rule_t pipeline_setup_failure_rule(const st_policy_t *selector,
   return rule;
 }
 
+static void test_passive_pipeline_body_policy(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule = pipeline_failure_rule(NULL, SG_VERDICT_DENY, 60300);
+  rule.first.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a != a ]] | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60300);
+  check(gate, "[[ a == a ]] <input | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "(( 0 )) | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got = check(gate, "[[ a != a ]] | [[ a == a ]]",
+                                 SG_EFFECT_MATCH, SG_VERDICT_DENY, 60300);
+  CHECK(graph.nodes[got.first_owner].cmd.kind == SHELL_COMMAND_CONDITIONAL);
+  check(gate, "[[ a != a ]] | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | [[ a != a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60300);
+  check(gate, "[[ a == a ]] | [[ a != a ]] || true", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60300);
+  check(gate, "[[ a != a ]] | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.owner_policy = commands;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipe_passive_setup_path_scope(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -28936,6 +28969,7 @@ int main(void) {
   test_pipe_setup_failure_scope_separation();
   test_pipe_setup_failure_preservation();
   test_pipe_passive_setup_path_scope();
+  test_passive_pipeline_body_policy();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();

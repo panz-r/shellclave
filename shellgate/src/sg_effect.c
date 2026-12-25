@@ -539,6 +539,11 @@ static bool output_open_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
 }
 
+static bool passive_pipeline_body_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_PIPE_CONDITIONAL_BODY ||
+         kind == SG_EFFECT_PIPE_ARITHMETIC_BODY;
+}
+
 static bool pipeline_setup_masking_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
          action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
@@ -1465,6 +1470,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (passive_pipeline_body_kind(c->kind))
+    return !c->owner_policy && !c->peer_policy && !c->operand_model &&
+           !c->path && !c->path_length && !c->required_umask;
   if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind) &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
@@ -2337,6 +2345,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
+  if (passive_pipeline_body_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
+            r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED) &&
+           unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
       r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
       r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
@@ -2686,6 +2698,8 @@ static SHELL_NONNULL(1,
   return (next->flow_queries & SG_FLOW_PIPE_FAILURE) &&
          next->rank == head->rank && next->rule.outcome == head->rule.outcome &&
          next->pipeline_query == head->pipeline_query &&
+         head->rule.first.kind == SG_EFFECT_COMMAND &&
+         next->rule.first.kind == SG_EFFECT_COMMAND &&
          next->rule.first.owner_policy == head->rule.first.owner_policy;
 }
 
@@ -2922,7 +2936,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->flow_queries = flow_queries(&step->rule);
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_query = compiled_pipeline_query(step->rule.action);
-      if (step->pipeline_query & SG_PIPE_PROVED)
+      if ((step->pipeline_query & SG_PIPE_PROVED) &&
+          step->rule.first.kind == SG_EFFECT_COMMAND)
         plan->pipeline_proof_phases |=
             1u << (step->pipeline_query & SG_PIPE_SETUP);
     } else {
@@ -14776,6 +14791,38 @@ static SHELL_NONNULL(1, 2) void passive_pipe_open_candidates(
   }
 }
 
+/* Keep one witness per passive body kind and confidence. This is a
+ * policy projection of Shellsplit's owned phase facts, not a rescan
+ * of script syntax. An uncertified pipeline only supplies possibility. */
+typedef struct {
+  uint8_t owner[2][2]; /* [arithmetic][proved] */
+} passive_body_witness_t;
+
+static SHELL_NONNULL(1, 4) void build_passive_body_witnesses(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached, passive_body_witness_t *out) {
+  memset(out, SHELL_FLOW_NO_OWNER, sizeof *out);
+  shell_flow_pipeline_masking_t grade;
+  if (flow)
+    shell_flow_pipeline_passive_body_masking_build(graph, flow, reached,
+                                                   &grade);
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        (node->cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+         node->cmd.kind != SHELL_COMMAND_CONDITIONAL) ||
+        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
+      continue;
+    bool arithmetic = node->cmd.kind == SHELL_COMMAND_ARITHMETIC;
+    if (out->owner[arithmetic][0] == SHELL_FLOW_NO_OWNER &&
+        (!flow || shell_flow_owner_contains(&grade.possible, (uint8_t)i)))
+      out->owner[arithmetic][0] = (uint8_t)i;
+    if (flow && out->owner[arithmetic][1] == SHELL_FLOW_NO_OWNER &&
+        shell_flow_owner_contains(&grade.proved, (uint8_t)i))
+      out->owner[arithmetic][1] = (uint8_t)i;
+  }
+}
+
 /* Without a successful CFG, do not treat a missing raw failure as a
  * proof. Membership is retained by dependency lowering even for a run
  * whose status is not certified. A null command has no policy subject. */
@@ -14919,6 +14966,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
+  passive_body_witness_t passive_pipe_body;
+  bool passive_pipe_body_ready = false;
   shell_flow_pipeline_masking_t passive_pipe_open;
   bool passive_pipe_open_ready = false;
   bool umask_indexed = false;
@@ -15057,6 +15106,24 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       bool proved = query & SG_PIPE_PROVED;
       if (!modeled && proved)
         continue;
+      if (passive_pipeline_body_kind(step->rule.first.kind)) {
+        if (!passive_pipe_body_ready) {
+          if (graph->node_count > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += graph->node_count;
+          build_passive_body_witnesses(graph, modeled ? &flow : NULL,
+                                       modeled ? &reached : NULL,
+                                       &passive_pipe_body);
+          passive_pipe_body_ready = true;
+        }
+        bool arithmetic =
+            step->rule.first.kind == SG_EFFECT_PIPE_ARITHMETIC_BODY;
+        uint8_t owner = passive_pipe_body.owner[arithmetic][proved];
+        if (owner != SHELL_FLOW_NO_OWNER)
+          consider(&best, &rank, step, proved ? FACT_YES : FACT_UNKNOWN,
+                   UINT32_MAX, UINT32_MAX, owner, UINT32_MAX);
+        continue;
+      }
       shell_flow_pipeline_failure_phase_t phase = query & SG_PIPE_SETUP;
       uint8_t bit = (uint8_t)(1u << phase);
       if (!(pipe_failures_indexed & bit)) {

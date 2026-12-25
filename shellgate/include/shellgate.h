@@ -1137,6 +1137,13 @@ typedef enum {
    * May start after path_window_marker. A possibly in-scope opaque
    * field prevents independence proof; no async lifetime is inferred. */
   SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE,
+  /* Unary REQUIRE_PIPE_FAILURE_STATUS or DENY_IF_PIPE_FAILURE_MASKED
+   * for a local conditional or arithmetic stage, respectively. Neither
+   * selector accepts argv policies or a path. Descriptor setup failure
+   * is separate; a possible normal pipeline success is not proof of
+   * runtime execution or a failed predicate. */
+  SG_EFFECT_PIPE_CONDITIONAL_BODY,
+  SG_EFFECT_PIPE_ARITHMETIC_BODY,
 } sg_effect_kind_t;
 
 typedef struct {
