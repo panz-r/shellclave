@@ -1322,13 +1322,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (!valid_operand_model(model))
     return false;
   if ((model->decimal_units.data || model->decimal_units.length ||
-       model->maximum_fraction_digits) &&
+       model->maximum_fraction_digits || model->decimal_unbounded_values.data ||
+       model->decimal_unbounded_values.length) &&
       ((c->kind != SG_EFFECT_COMMAND_DECIMAL_IN_RANGE &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
        model->maximum_fraction_digits > 18u ||
-       !valid_decimal_units(model->decimal_units)))
+       !valid_decimal_units(model->decimal_units) ||
+       !valid_operand_bytes(model->decimal_unbounded_values) ||
+       (model->decimal_unbounded_values.length &&
+        !valid_setting_set(model->decimal_unbounded_values))))
     return false;
   if ((model->setting_marker_values.data ||
        model->setting_marker_values.length) &&
@@ -2932,7 +2936,8 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->unresolved_prefix.length + m->helper_window_marker.length +
          m->helper_second_path_prefix.length + m->window_value_options.length +
          m->helper_data_marker.length + m->helper_data_value_options.length +
-         m->decimal_units.length + m->setting_marker_values.length;
+         m->decimal_units.length + m->setting_marker_values.length +
+         m->decimal_unbounded_values.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -2959,6 +2964,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->helper_data_value_options,
                               b->helper_data_value_options) &&
           equal_operand_bytes(a->decimal_units, b->decimal_units) &&
+          equal_operand_bytes(a->decimal_unbounded_values,
+                              b->decimal_unbounded_values) &&
           equal_operand_bytes(a->setting_marker_values,
                               b->setting_marker_values));
 }
@@ -3239,6 +3246,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->helper_data_marker, next_text);
     copy_operand_bytes(&model->helper_data_value_options, next_text);
     copy_operand_bytes(&model->decimal_units, next_text);
+    copy_operand_bytes(&model->decimal_unbounded_values, next_text);
     copy_operand_bytes(&model->setting_marker_values, next_text);
     c->operand_model = model;
   }
@@ -5068,13 +5076,31 @@ static SHELL_NONNULL(1) int decimal_fraction_compare(const char *text,
   return remainder ? -1 : 0;
 }
 
+/* Both decimal sentinels and allowed settings use full byte identity. */
+static bool setting_value_in_set(sg_effect_operand_bytes_t value,
+                                 sg_effect_operand_bytes_t set) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)set.data, set.length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    if (value.length == field.payload_length &&
+        !memcmp(value.data, field.payload, value.length))
+      return true;
+  return false;
+}
+
 /* Compare in unscaled units so even a very large request remains gradeable.
  * The suffix grammar was validated when the policy was installed. An
  * unlisted suffix or malformed fraction does not identify a quantity. */
 static SHELL_NONNULL(1) fact_truth_t
     decimal_quantity_test(const char *text, size_t length, size_t low,
                           size_t high, sg_effect_operand_bytes_t units,
-                          unsigned maximum_fraction_digits) {
+                          unsigned maximum_fraction_digits,
+                          sg_effect_operand_bytes_t unbounded) {
+  if (unbounded.length &&
+      setting_value_in_set((sg_effect_operand_bytes_t){text, length},
+                           unbounded))
+    return FACT_NO;
   if (!units.length && !maximum_fraction_digits)
     return decimal_interval(text, length, low, high);
   size_t end = 0, whole = 0;
@@ -5170,7 +5196,8 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
     if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
       proof = decimal_quantity_test(value, length, c->minimum_decimal,
                                     c->maximum_decimal, model->decimal_units,
-                                    model->maximum_fraction_digits);
+                                    model->maximum_fraction_digits,
+                                    model->decimal_unbounded_values);
     else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
       proof = octal_mode_test(value, length, c->required_mode_bits,
                               c->allowed_mode_bits);
@@ -5645,7 +5672,7 @@ typedef struct {
     sg_effect_operand_bytes_t bytes;
     struct {
       size_t low, high;
-      sg_effect_operand_bytes_t units;
+      sg_effect_operand_bytes_t units, unbounded;
       uint8_t maximum_fraction_digits;
     } decimal;
   };
@@ -5660,6 +5687,7 @@ static SHELL_NONNULL(1) setting_test_t
         .kind = SETTING_DECIMAL,
         .decimal = {clause->minimum_decimal, clause->maximum_decimal,
                     clause->operand_model->decimal_units,
+                    clause->operand_model->decimal_unbounded_values,
                     clause->operand_model->maximum_fraction_digits}};
   return (setting_test_t){
       .kind = (setting_set_kind(clause->kind) ||
@@ -5677,7 +5705,10 @@ static bool same_setting_test(setting_test_t left, setting_test_t right) {
                    left.decimal.high == right.decimal.high &&
                    left.decimal.maximum_fraction_digits ==
                        right.decimal.maximum_fraction_digits &&
-                   equal_operand_bytes(left.decimal.units, right.decimal.units)
+                   equal_operand_bytes(left.decimal.units,
+                                       right.decimal.units) &&
+                   equal_operand_bytes(left.decimal.unbounded,
+                                       right.decimal.unbounded)
              : equal_operand_bytes(left.bytes, right.bytes);
 }
 
@@ -6769,19 +6800,12 @@ static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
     return value.length ? decimal_quantity_test(
                               value.data, value.length, expected.decimal.low,
                               expected.decimal.high, expected.decimal.units,
-                              expected.decimal.maximum_fraction_digits)
+                              expected.decimal.maximum_fraction_digits,
+                              expected.decimal.unbounded)
                         : FACT_UNKNOWN;
   if (expected.kind == SETTING_LITERAL)
     return equal_operand_bytes(value, expected.bytes) ? FACT_YES : FACT_NO;
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, (const unsigned char *)expected.bytes.data,
-                            expected.bytes.length);
-  shell_netstring_view_t field;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    if (value.length == field.payload_length &&
-        !memcmp(value.data, field.payload, value.length))
-      return FACT_YES;
-  return FACT_NO;
+  return setting_value_in_set(value, expected.bytes) ? FACT_YES : FACT_NO;
 }
 
 static SHELL_NONNULL(1, 2) setting_evidence_t
@@ -7353,6 +7377,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .window_value_options = model->helper_data_value_options,
       .setting_empty_is_value = model->setting_empty_is_value,
       .decimal_units = model->decimal_units,
+      .decimal_unbounded_values = model->decimal_unbounded_values,
       .maximum_fraction_digits = model->maximum_fraction_digits,
       .setting_marker_values = model->setting_marker_values,
       .setting_equals_only = model->setting_equals_only,
@@ -7526,7 +7551,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     return decimal_quantity_test(
         value + prefix.length, field.payload_length - prefix.length,
         clause->minimum_decimal, clause->maximum_decimal, model->decimal_units,
-        model->maximum_fraction_digits);
+        model->maximum_fraction_digits, model->decimal_unbounded_values);
   }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(

@@ -26230,6 +26230,21 @@ static void test_declared_deadline_operand(void) {
         SG_VERDICT_DENY, 4892);
   check(gate, "deadline_fixture --seconds 0.099s build", SG_EFFECT_NO_MATCH, 0,
         0);
+  model.decimal_unbounded_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:0s,9:unlimited,");
+  rules[0].first.maximum_decimal = SIZE_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds 0s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds unlimited build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds 00s build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds unknown build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+  model.decimal_unbounded_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("0:,");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  model.decimal_unbounded_values = (sg_effect_operand_bytes_t){0};
   model.maximum_fraction_digits = 0;
   model.decimal_units = (sg_effect_operand_bytes_t){0};
   rules[0].first.minimum_decimal = 1;
@@ -26380,6 +26395,18 @@ static void test_declared_deadline_operand(void) {
         SG_VERDICT_DENY, 4892);
   check(gate, "TIMEOUT=2.00s deadline_fixture --seconds=2.001s build",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  model.decimal_unbounded_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:0,");
+  rules[0].first.minimum_decimal = 0;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT=0 deadline_fixture build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=0 deadline_fixture --seconds=00 build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=10 deadline_fixture --seconds=0 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  rules[0].first.minimum_decimal = 1;
+  model.decimal_unbounded_values = (sg_effect_operand_bytes_t){0};
   model.maximum_fraction_digits = 0;
   model.decimal_units = (sg_effect_operand_bytes_t){0};
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");

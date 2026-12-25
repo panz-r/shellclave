@@ -1490,6 +1490,12 @@ typedef struct {
    * is unknown unless separately mapped by setting_marker_values.
    * Incompatible with a short primary option or alias. */
   bool setting_equals_only;
+  /* Optional netstring set of exact nonempty values that a declared
+   * decimal operand/setting interprets as unbounded. For example, a
+   * model may declare "1:0," rather than treating zero as a finite
+   * request. These values never satisfy a finite bound, including
+   * SIZE_MAX. Other command forms inherit no sentinel semantics. */
+  sg_effect_operand_bytes_t decimal_unbounded_values;
 } sg_effect_operand_model_t;
 
 typedef enum {
