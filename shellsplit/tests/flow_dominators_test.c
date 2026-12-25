@@ -8270,6 +8270,59 @@ static void ordered_document_predicate_routes(void) {
   }
 }
 
+static void predicate_edge_result_masks(void) {
+  static const struct {
+    const char *source;
+    uint8_t statuses[2];
+    uint8_t count;
+  } cases[] = {
+      {"[[ -e path ]] && next",
+       {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE},
+       2},
+      {"! [[ -e path ]] && next",
+       {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE},
+       2},
+      {"[[ -e path ]]; next", {SHELL_STATUS_EITHER}, 1},
+      {"[[ -n ready ]] <input && next", {SHELL_STATUS_SUCCESS}, 1},
+      {"! [[ -n ready ]] <input && next", {SHELL_STATUS_FAILURE}, 1},
+      {"(( 0 )) || next", {SHELL_STATUS_FAILURE}, 1},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    unsigned matched = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->kind != SHELL_FLOW_PREDICATE)
+        continue;
+      ++matched;
+      CHECK(point->successor_count == cases[i].count);
+      for (uint8_t e = 0; e < point->successor_count; ++e)
+        CHECK(shell_flow_predicate_edge_status(point, e) ==
+              cases[i].statuses[e]);
+      if (point->successor_count == 2) {
+        shell_flow_point_set_t on_success, on_failure;
+        shell_flow_forward_index(&graph, point->successor[0], &on_success);
+        shell_flow_forward_index(&graph, point->successor[1], &on_failure);
+        unsigned invokes = 0;
+        for (uint16_t q = 0; q < graph.point_count; ++q) {
+          if (graph.points[q].kind != SHELL_FLOW_INVOKE)
+            continue;
+          CHECK(shell_flow_point_contains(&on_success, q));
+          CHECK(!shell_flow_point_contains(&on_failure, q));
+          ++invokes;
+        }
+        CHECK(invokes == 1);
+      }
+    }
+    CHECK(matched == 1);
+  }
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -12781,6 +12834,7 @@ int main(void) {
   first_point_overlap();
   literal_local_predicate();
   ordered_document_predicate_routes();
+  predicate_edge_result_masks();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();

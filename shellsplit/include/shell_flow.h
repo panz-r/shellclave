@@ -53,6 +53,19 @@ typedef struct {
   uint8_t returning_status;
 } shell_flow_point_t;
 
+/* Return the normalized Boolean result mask for one valid outgoing edge
+ * of a PREDICATE point. Includes the shell's status inversion. A shared
+ * successor exposes both results, never an arbitrarily chosen result.
+ * A FILE_SETUP edge, pipeline result, or raw command return is not a
+ * local predicate result. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_flow_predicate_edge_status(const shell_flow_point_t *point,
+                                     uint8_t edge) {
+  return point->successor_count == 1u ? point->returning_status
+         : edge == 0                  ? SHELL_STATUS_SUCCESS
+                                      : SHELL_STATUS_FAILURE;
+}
+
 typedef struct {
   uint16_t point_count;
   shell_flow_point_t points[SHELL_FLOW_MAX_POINTS];

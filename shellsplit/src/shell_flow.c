@@ -94,8 +94,9 @@ static SHELL_NONNULL(1) void control_pipeline_setup_links(
   setup->successor_count = SHELL_FLOW_PIPE_SETUP_EDGE_COUNT;
 }
 
-/* Status bits describe the completed observation, not the edge order.
- * The layout and the linker share the same normalized status vocabulary. */
+/* Success precedes failure when both are represented distinctly.
+ * shell_flow_predicate_edge_status uses this ordering and preserves the
+ * combined result when failure and success share a continuation. */
 static SHELL_NONNULL(1) void control_return_status(shell_flow_graph_t *out,
                                                    uint16_t stage,
                                                    uint16_t success,
