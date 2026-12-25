@@ -14032,6 +14032,35 @@ static void test_mixed_option_setting_precedence(void) {
   model.setting_stop_marker =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile=legacy");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_stop_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-p");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport_fixture --profile=legacy -pmodern", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "transport_fixture -p modern --profile=legacy", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "transport_fixture --profile -pmodern", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "transport_fixture -p legacy --profile=modern",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=modern transport_fixture -p", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "PROFILE=modern transport_fixture -- -plegacy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_stop_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-pstop");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_stop_marker = (sg_effect_operand_bytes_t){0};
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-pp");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-p");
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--timeout");
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  rule.first.minimum_decimal = 2;
+  rule.first.maximum_decimal = 5;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport_fixture --timeout=10 -p5", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture -p5 --timeout=10", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

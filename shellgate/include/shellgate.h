@@ -898,6 +898,11 @@ typedef struct {
     sg_effect_operand_bytes_t no_file;
     sg_effect_operand_bytes_t rejecting_marker;
     sg_effect_operand_bytes_t key_suffix; /* COMMAND_KEY only. */
+    /* LAST_OPTION_IN_SET or LAST_OPTION_DECIMAL_RANGE: an optional
+     * single-letter short alias for a declared long option. The alias
+     * admits separate or attached values in the same precedence scan.
+     * Shape policy still owns clustered-flag and data-operand grammar. */
+    sg_effect_operand_bytes_t setting_short_alias;
   };
   union {
     sg_effect_operand_bytes_t unresolved_prefix;

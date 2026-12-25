@@ -170,6 +170,11 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
 }
 
+static bool mixed_named_option_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+}
+
 static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
          kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT ||
@@ -711,6 +716,20 @@ static bool valid_effective_env_profile(const char *text, size_t length,
                  : value.length && valid_operand_bytes(value));
 }
 
+static bool valid_short_setting_option(sg_effect_operand_bytes_t option) {
+  return option.length == 2u && option.data[0] == '-' &&
+         ((option.data[1] >= 'a' && option.data[1] <= 'z') ||
+          (option.data[1] >= 'A' && option.data[1] <= 'Z'));
+}
+
+static SHELL_NONNULL(1) bool valid_setting_alias(
+    const sg_effect_operand_model_t *model) {
+  sg_effect_operand_bytes_t alias = model->setting_short_alias;
+  return !alias.length || (valid_short_setting_option(alias) &&
+                           model->setting_option.length > 2u &&
+                           !memcmp(model->setting_option.data, "--", 2u));
+}
+
 /* A delimiter is never simultaneously a setting token in the declared
  * layout. Distinguish exact markers, attached prefixes, and named options. */
 static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
@@ -719,7 +738,12 @@ static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
   sg_effect_operand_bytes_t option = model->operand_prefix;
   if (!stop.length)
     return true;
-  if (equal_operand_bytes(stop, option) ||
+  sg_effect_operand_bytes_t alias = mixed_named_option_kind(c->kind)
+                                        ? model->setting_short_alias
+                                        : (sg_effect_operand_bytes_t){0};
+  if ((alias.length && stop.length >= alias.length &&
+       !memcmp(stop.data, alias.data, alias.length)) ||
+      equal_operand_bytes(stop, option) ||
       (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS &&
        equal_operand_bytes(stop, model->rejecting_marker)))
     return false;
@@ -805,24 +829,23 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) {
     sg_effect_operand_bytes_t option = model->setting_option;
     return c->owner_policy && !model->from_end && option.length &&
-           !model->no_file.length && !memchr(option.data, '=', option.length) &&
+           valid_setting_alias(model) &&
+           !memchr(option.data, '=', option.length) &&
            c->minimum_decimal <= c->maximum_decimal;
   }
   if (setting_set_kind(c->kind)) {
     sg_effect_operand_bytes_t values = {c->setting_value,
                                         c->setting_value_length};
-    if (c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET) {
-      sg_effect_operand_bytes_t option = model->setting_option;
-      if (option.length != 2u || option.data[0] != '-' ||
-          !((option.data[1] >= 'a' && option.data[1] <= 'z') ||
-            (option.data[1] >= 'A' && option.data[1] <= 'Z')))
-        return false;
-    }
-    return c->owner_policy && !model->from_end &&
-           model->operand_prefix.length && !model->no_file.length &&
-           (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
-            !memchr(model->operand_prefix.data, '=',
-                    model->operand_prefix.length)) &&
+    if (!model->operand_prefix.length ||
+        (c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
+         !valid_short_setting_option(model->setting_option)))
+      return false;
+    bool option_model = c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET
+                            ? valid_setting_alias(model) &&
+                                  !memchr(model->operand_prefix.data, '=',
+                                          model->operand_prefix.length)
+                            : !model->no_file.length;
+    return c->owner_policy && !model->from_end && option_model &&
            valid_setting_set_with_empty(values, model->setting_empty_is_value);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
@@ -4820,14 +4843,17 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
-  bool hybrid = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
-                clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  bool hybrid = mixed_named_option_kind(clause->kind);
   bool short_value = clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET;
   bool separate_value = short_value || hybrid ||
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool expect_value = false;
   bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
+  sg_effect_operand_bytes_t short_option =
+      short_value ? prefix
+      : hybrid    ? clause->operand_model->setting_short_alias
+                  : (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
@@ -4854,12 +4880,16 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         last_length = field.payload_length;
         expect_value = false;
       } else if (same_operand_word(field.payload, field.payload_length,
-                                   prefix)) {
+                                   prefix) ||
+                 same_operand_word(field.payload, field.payload_length,
+                                   short_option)) {
         expect_value = true;
-      } else if (short_value && field.payload_length > prefix.length &&
-                 !memcmp(field.payload, prefix.data, prefix.length)) {
-        last_value = field.payload + prefix.length;
-        last_length = field.payload_length - prefix.length;
+      } else if (short_option.length &&
+                 field.payload_length > short_option.length &&
+                 !memcmp(field.payload, short_option.data,
+                         short_option.length)) {
+        last_value = field.payload + short_option.length;
+        last_length = field.payload_length - short_option.length;
       } else if (hybrid && field.payload_length > prefix.length &&
                  field.payload[prefix.length] == '=' &&
                  !memcmp(field.payload, prefix.data, prefix.length)) {
