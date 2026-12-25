@@ -12778,12 +12778,12 @@ typedef struct {
   bool nonzero;
   bool too_large;
   unsigned count;
-} dep_shift_decimal_t;
+} dep_bounded_decimal_t;
 
-/* A signed decimal with ASCII spacing. Magnitude is not needed. */
-static SHELL_NONNULL(2) bool dep_shift_decimal_byte(unsigned char byte,
-                                                    void *context) {
-  dep_shift_decimal_t *number = context;
+/* Shared signed decimal form with ASCII spacing and bounded magnitude. */
+static SHELL_NONNULL(2) bool dep_bounded_decimal_byte(unsigned char byte,
+                                                      void *context) {
+  dep_bounded_decimal_t *number = context;
   if (byte == ' ' || (byte >= '\t' && byte <= '\r')) {
     if (number->sign && !number->digit)
       return false;
@@ -12822,9 +12822,9 @@ static SHELL_NONNULL(1) uint8_t
       options_ended = true;
       continue;
     }
-    dep_shift_decimal_t number = {0};
-    if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_shift_decimal_byte, &number) ||
+    dep_bounded_decimal_t number = {0};
+    if (!shell_source_visit_static_argument(
+            word->start, word->len, dep_bounded_decimal_byte, &number) ||
         !number.digit || !dep_builtin_no_operands(tokens, i))
       return DEP_STATUS_EITHER;
     if (!number.nonzero)
@@ -13904,8 +13904,6 @@ static SHELL_NONNULL(1) uint8_t
                                             : SHELL_DEP_RETURN_SUCCESS;
 }
 
-static SHELL_NONNULL(1) bool dep_history_count(const dep_token_t *operand);
-
 /* A static display count is not a history mutation; no flags other than
  * the option terminator participate. Device output and history contents
  * are intentionally not part of this certificate. */
@@ -13922,7 +13920,10 @@ static SHELL_NONNULL(1) bool dep_history_report(const dep_token_list_t *tokens,
       terminated = true;
       continue;
     }
-    if (!dep_history_count(word))
+    dep_bounded_decimal_t count = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_bounded_decimal_byte, &count) ||
+        !count.digit || count.too_large || (count.negative && !terminated))
       return false;
     counted = true;
   }
@@ -31655,24 +31656,6 @@ static SHELL_NONNULL(1) bool dep_loop_help_report(
   if (!names)
     return !end_options || !flags;
   return flags && !(flags & (UINT32_C(1) << ('m' - 'a')));
-}
-
-static SHELL_NONNULL(2) bool dep_loop_history_count_byte(unsigned char byte,
-                                                         void *context) {
-  unsigned *digits = context;
-  if (!shell_ascii_digit(byte) || (!*digits && byte == '0') || *digits == 2u)
-    return false;
-  ++*digits;
-  return true;
-}
-
-/* A short positive decimal requests only display of the history tail. */
-static SHELL_NONNULL(1) bool dep_history_count(const dep_token_t *operand) {
-  unsigned digits = 0;
-  return shell_source_visit_static_argument(operand->start, operand->len,
-                                            dep_loop_history_count_byte,
-                                            &digits) &&
-         digits;
 }
 
 /* Pure string forms of test/[. Resolve data operands only; a runtime

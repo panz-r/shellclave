@@ -8588,6 +8588,12 @@ static void read_only_job_and_history_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("history", "( ! history 3 )", SHELL_DEP_RETURN_EITHER,
                         1, 0, true, true);
+  literal_builtin_route("history", "( builtin history -- '-0025' >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("history", "history '+100' | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  unproved_builtin_report("history -25");
+  unproved_builtin_report("history -- 999999999999999999");
 }
 
 static void read_only_directory_terminator_routes(void) {

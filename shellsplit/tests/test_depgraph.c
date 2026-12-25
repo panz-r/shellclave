@@ -21947,9 +21947,17 @@ TEST(lowered_loop_readonly_history_count) {
          SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do history 0; done", &graph) ==
+  ASSERT(parse("for i in x; do history 0; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do history 100; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do history -- '-0025' > tail; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "tail") >= 0);
+  ASSERT(parse("for i in x; do history -25; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in x; do history 100; done", &graph) ==
+  ASSERT(parse("for i in x; do history -- 999999999999999999; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do history 12 -c; done", &graph) ==
          SHELL_DEP_EUNMODELED);
