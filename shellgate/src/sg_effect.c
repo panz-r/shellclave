@@ -289,8 +289,9 @@ static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
 }
 
 static bool lexical_tail_window_kind(sg_effect_kind_t kind) {
-  return scoped_path_tail_kind(kind) || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-         env_workspace_tail_kind(kind);
+  return scoped_path_tail_kind(kind) ||
+         kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL || env_workspace_tail_kind(kind);
 }
 
 static bool marked_data_kind(sg_effect_kind_t kind) {
@@ -326,6 +327,7 @@ static bool operand_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_KEY ||
          kind == SG_EFFECT_COMMAND_HELPER_KEY ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
          kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
          env_workspace_tail_kind(kind) || argv_property_kind(kind);
 }
@@ -675,7 +677,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
   return (graph_file_kind(clause->kind) ||
           clause->kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
           authored_path_effect_kind(clause->kind) ||
-          clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
+          clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE ||
+          clause->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE)
              ? (sg_effect_path_match_t)clause->file_path_match
              : SG_EFFECT_PATH_EXACT;
 }
@@ -1272,9 +1275,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->peer_policy)
     return false;
   if (scoped_path_tail_kind(c->kind) ||
-      c->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+      c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+      c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) {
     bool path_ok =
-        c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
+        c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE
+            ? c->path && c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+                  valid_path_components(c->path, c->path_length,
+                                        c->file_path_match !=
+                                            SG_EFFECT_PATH_EXACT)
+        : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
             : !c->path && !c->path_length;
     return c->owner_policy && path_ok &&
@@ -1946,16 +1955,18 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
            !r->first.path_length;
-  bool declared_writer = ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                           r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-                          !r->first.path) ||
-                         launch_output_binding_kind(r->first.kind) ||
-                         auxiliary_access_role(&r->first, false);
-  bool declared_reader = ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                           r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-                          !r->second.path) ||
-                         launch_input_binding_kind(r->second.kind) ||
-                         auxiliary_access_role(&r->second, true);
+  bool declared_writer =
+      r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+      r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      launch_output_binding_kind(r->first.kind) ||
+      auxiliary_access_role(&r->first, false);
+  bool declared_reader =
+      r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+      r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      launch_input_binding_kind(r->second.kind) ||
+      auxiliary_access_role(&r->second, true);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
     return declared_writer && declared_reader &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
@@ -1978,6 +1989,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
            r->second.owner_policy && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE)
+    return false;
   if (r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
   if (r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
@@ -10789,7 +10803,9 @@ static SHELL_NONNULL(1,
            : route_binding_kind(a->kind)
                ? (!launch_output_binding_kind(a->kind) ||
                   a->output_descriptor == b->output_descriptor)
-               : equal_operand_model(a->operand_model, b->operand_model)));
+               : (a->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+                  scope_path_match(a) == scope_path_match(b)) &&
+                     equal_operand_model(a->operand_model, b->operand_model)));
 }
 
 typedef struct {
@@ -11105,7 +11121,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     return selected;
   }
   operand_storage_t storage;
-  if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL) {
+  bool scoped =
+      selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+  if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL && !scoped) {
     const shell_dep_doc_t *doc;
     fact_truth_t selected = selected_file_operand(
         graph, (uint8_t)owner, selector, &storage, &doc, error, subjects);
@@ -11121,6 +11139,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       select_file_tail(node, selector, &storage, subjects, argv, &tail, error);
   *unresolved = selected == FACT_UNKNOWN;
   if (selected == FACT_YES) {
+    bool any = false;
     shell_dep_doc_t doc;
     fact_truth_t field;
     while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
@@ -11128,14 +11147,30 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
         *error = SG_ERR_TRUNC;
         return FACT_UNKNOWN;
       }
-      fact_truth_t conflict =
-          field == FACT_YES
-              ? background_record_path(graph, &doc, owner, read, paths, memo)
-              : FACT_UNKNOWN;
+      fact_truth_t conflict = FACT_UNKNOWN;
+      if (field == FACT_YES) {
+        effect_file_key_t key;
+        key.length = FILE_KEY_UNREAD;
+        resolve_file_key(graph, &doc, &key);
+        fact_truth_t scope =
+            scoped ? test_file_identity(key.bytes, key.length,
+                                        key.has_parent_component, selector)
+                   : FACT_YES;
+        if (scope == FACT_NO)
+          continue;
+        if (scope == FACT_YES)
+          conflict = background_record_key(
+              (document_key_view_t){key.bytes, key.length,
+                                    key.has_parent_component},
+              owner, read, paths, memo);
+      }
+      any = true;
       if (conflict == FACT_YES)
         break;
       *unresolved |= conflict == FACT_UNKNOWN;
     }
+    if (!any)
+      return FACT_NO;
   }
   return selected;
 }

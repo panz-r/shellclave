@@ -1132,6 +1132,11 @@ typedef enum {
    * Uses HELPER_LAST_OPTION_IN_SET's separate declared option window.
    * Bounds a request, not the helper's runtime behavior. */
   SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE,
+  /* A declared background writer or reader's file suffix, filtered by
+   * path and file_path_match before it participates in independence.
+   * May start after path_window_marker. A possibly in-scope opaque
+   * field prevents independence proof; no async lifetime is inferred. */
+  SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE,
 } sg_effect_kind_t;
 
 typedef struct {

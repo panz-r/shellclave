@@ -21858,6 +21858,31 @@ static void test_background_declared_reader_and_writer_roles(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60175);
   check(gate, "assemble_fixture out token; inspect_fixture a out &",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+  rule.second.path = "/project/build";
+  rule.second.path_length = sizeof("/project/build") - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture out token & inspect_fixture a ./out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture build/out token & inspect_fixture a ./build/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60175);
+  check(
+      gate,
+      "assemble_fixture build/out token & inspect_fixture build/sub/../out a &",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60175);
+  rule.first.path = "/project/build/other";
+  rule.first.path_length = sizeof("/project/build/other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture build/out token & inspect_fixture a ./build/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.second.path = NULL;
+  rule.second.path_length = 0;
+  rule.second.file_path_match = SG_EFFECT_PATH_EXACT;
   /* Same-owner read and write are not a pair of background invocations. */
   reads = writes;
   reads.argument = 2;
