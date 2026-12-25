@@ -8885,8 +8885,12 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                : UINT16_MAX;
   }
   ensure_flow_schedule(flow, reached, schedule);
-  uint16_t observation = shell_flow_sparse_label_attempt_limit(
-      flow, &schedule->value, stream->offsets, stream->labels, limit);
+  uint16_t observation =
+      total || stream->keys.count == 1
+          ? shell_flow_sparse_total_attempt_limit(flow, &schedule->value,
+                                                  stream->offsets, limit)
+          : shell_flow_sparse_label_attempt_limit(
+                flow, &schedule->value, stream->offsets, stream->labels, limit);
   return observation == SHELL_FLOW_NO_POINT ? UINT16_MAX
                                             : stream->edges[observation];
 }

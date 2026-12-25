@@ -2488,6 +2488,55 @@ uint16_t shell_flow_sparse_label_attempt_limit(
   return flow_occurrences_wider(graph, schedule, labels, limit, NULL, offsets);
 }
 
+uint16_t
+shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
+                                      const shell_flow_schedule_t *schedule,
+                                      const uint16_t *offsets, uint8_t limit) {
+  if (offsets[graph->point_count] <= limit && schedule->acyclic)
+    return SHELL_FLOW_NO_POINT;
+  uint8_t longest[SHELL_FLOW_MAX_POINTS];
+  if (schedule->acyclic) {
+    const shell_flow_order_t *order = &schedule->order;
+    memset(longest, 0, graph->point_count);
+    for (uint16_t j = 0; j < order->count; ++j) {
+      uint16_t point = order->points[j];
+      unsigned count = longest[point] + offsets[point + 1u] - offsets[point];
+      if (count > limit)
+        return (uint16_t)(offsets[point] + limit - longest[point]);
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, point);
+      for (uint16_t e = 0; e < next.count; ++e)
+        if (longest[next.points[e]] < count)
+          longest[next.points[e]] = (uint8_t)count;
+    }
+  } else {
+    const shell_flow_components_t *index = &schedule->components;
+    memset(longest, 0, index->count);
+    for (uint16_t i = index->count; i; --i) {
+      uint16_t c = i - 1u;
+      unsigned count = longest[c];
+      bool cyclic = shell_flow_component_is_cyclic(index, c);
+      for (uint16_t j = index->offsets[c]; j < index->offsets[i]; ++j) {
+        uint16_t point = index->points[j];
+        unsigned weight = offsets[point + 1u] - offsets[point];
+        if (weight && cyclic)
+          return offsets[point]; /* This observation can recur indefinitely. */
+        if (weight > limit - count)
+          return (uint16_t)(offsets[point] + limit - count);
+        count += weight;
+        /* Cyclic components that reach this step have zero weight, so
+         * every exit receives their same maximum incoming count. */
+        shell_flow_adjacency_t next = shell_flow_outgoing(graph, point);
+        for (uint16_t e = 0; e < next.count; ++e) {
+          uint16_t to = index->component[next.points[e]];
+          if (to != c && longest[to] < count)
+            longest[to] = (uint8_t)count;
+        }
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
                                  const shell_flow_point_set_t *reached,
                                  const shell_flow_order_t *order,
