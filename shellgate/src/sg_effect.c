@@ -2674,6 +2674,23 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
   return (sg_effect_operand_bytes_t){path, strlen(path)};
 }
 
+/* A finite set covers alternatives, not multiple writes on one route.
+ * Compare every member to the selector and keep split verdicts unknown. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    retained_path_alternatives(const shell_dep_graph_t *graph,
+                               const sg_effect_clause_t *clause, uint16_t pair,
+                               document_key_context_t *keys) {
+  if (!pair || pair == UINT16_MAX)
+    return FACT_UNKNOWN;
+  fact_truth_t first =
+      retained_path_test(graph, clause, (uint8_t)pair - 1u, keys);
+  uint8_t second = (uint8_t)(pair >> 8);
+  if (!second || first == FACT_UNKNOWN)
+    return first;
+  fact_truth_t other = retained_path_test(graph, clause, second - 1u, keys);
+  return first == other ? first : FACT_UNKNOWN;
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner,
                                   document_key_context_t *keys) {
@@ -2715,7 +2732,9 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
     uint16_t file = cmd->launch_output_files[fd];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
       return FACT_NO;
-    return file ? retained_path_test(g, c, file - 1u, keys) : FACT_UNKNOWN;
+    return file ? retained_path_test(g, c, file - 1u, keys)
+                : retained_path_alternatives(
+                      g, c, cmd->launch_output_alternatives[fd], keys);
   }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;
