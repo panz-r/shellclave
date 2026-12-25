@@ -13551,7 +13551,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_amount_byte(unsigned char byte,
 
 typedef struct {
   unsigned modes, resource;
-  bool opened;
+  bool opened, all;
   dep_ulimit_amount_t attached;
 } dep_ulimit_selector_t;
 
@@ -13564,6 +13564,10 @@ static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
   }
   if (state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
     return dep_ulimit_amount_byte(byte, &state->attached);
+  if (byte == 'a') {
+    state->all = true;
+    return true;
+  }
   if (byte == 'S' || byte == 'H') {
     state->modes |= byte == 'S' ? DEP_ULIMIT_SOFT : DEP_ULIMIT_HARD;
     return true;
@@ -13584,7 +13588,8 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
       return i + 1u;
     dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
     if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
-                                            dep_ulimit_selector_byte, &word))
+                                            dep_ulimit_selector_byte, &word) ||
+        word.all)
       break;
     if (word.resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
       if (selector->resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
@@ -13602,27 +13607,47 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
 
 enum { DEP_ULIMIT_SET_WORDS = 4, DEP_ULIMIT_REPORT_WORDS = 8 };
 
-/* A report may list several resource selectors, but no selector may carry
- * an attached amount or consume a separate amount. Bash also accepts the
- * all-resources flag alongside soft/hard selectors, even within one word.
- * This classifies no mutation, not the report's bytes or exit status. */
+/* Bash parses the complete option list before -a selects reporting over
+ * every queued resource command. Preserve that precedence, including
+ * attached amounts and one option-owned separate field. A bare operand
+ * stops getopt; after that point only an already selected -a reports. */
 static SHELL_NONNULL(1) bool dep_ulimit_query_words(
     const dep_token_t *const *words, unsigned count) {
-  for (unsigned i = 0; i < count; ++i) {
-    if (dep_token_static_equals(words[i], "--"))
-      return i + 1u == count;
-    dep_short_options_t flags = {.allowed = "aSH"};
-    if (shell_source_visit_static_argument(words[i]->start, words[i]->len,
-                                           dep_short_option_byte, &flags) &&
-        flags.phase == 2 && !flags.bad)
+  bool all = false, setting = false, optional_amount = false;
+  unsigned i = 0;
+  for (; i < count; ++i) {
+    const dep_token_t *word = words[i];
+    if (dep_token_static_equals(word, "--")) {
+      ++i;
+      break;
+    }
+    dep_ulimit_selector_t option = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
+    if (shell_source_visit_static_argument(word->start, word->len,
+                                           dep_ulimit_selector_byte, &option) &&
+        (option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT || option.modes ||
+         option.all)) {
+      all |= option.all;
+      setting |= option.attached.length != 0;
+      optional_amount = option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
+                        !option.attached.length;
       continue;
-    dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-    if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
-                                            dep_ulimit_selector_byte, &word) ||
-        word.attached.length ||
-        (word.resource == SHELL_FLOW_SOFT_LIMIT_COUNT && !word.modes))
+    }
+    dep_shopt_query_name_t operand = {0};
+    if (!shell_source_visit_static_argument(
+            word->start, word->len, dep_shopt_query_name_byte, &operand) ||
+        (operand.dash && !dep_token_static_equals(word, "-")))
       return false;
+    if (!optional_amount)
+      break;
+    setting = true;
+    optional_amount = false;
   }
+  if (!all)
+    return !setting && i == count;
+  for (; i < count; ++i)
+    if (shell_source_argument_has_dynamic_syntax(words[i]->start,
+                                                 words[i]->len))
+      return false;
   return true;
 }
 

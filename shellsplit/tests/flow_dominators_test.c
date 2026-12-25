@@ -8999,6 +8999,14 @@ static void read_only_limit_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
   literal_builtin_route("ulimit", "ulimit '-HaS' | [[ x == x ]]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("ulimit", "ulimit -Sa -n1 >report",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("ulimit", "builtin ulimit -n 33 -a -- -n2",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("ulimit", "( ulimit -aHn9 -t )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  unproved_builtin_report("ulimit -a -- \"$dynamic\"");
+  unproved_builtin_report("ulimit 33 -a");
   literal_builtin_route("ulimit", "( ulimit -S )", SHELL_DEP_RETURN_EITHER, 1,
                         0, true, true);
   literal_builtin_route("ulimit", "( ulimit -H )", SHELL_DEP_RETURN_EITHER, 1,
@@ -9821,6 +9829,8 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -Sn32 && { ulimit -n1 -a -- 3; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
   expect_scoped_limit("ulimit -Sn32 && { ulimit -aH >report; worker; }",
                       SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
 
