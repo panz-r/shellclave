@@ -580,6 +580,12 @@ typedef enum {
    * DENY_IF observes only a proved excessive bound. On retained graphs,
    * request capture_output_opens; this is not the actual file size. */
   SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT,
+  /* The auxiliary FD predicates over a canonical absolute lexical tree,
+   * not one exact file. A known matching binding is a witness even if
+   * another slot is unresolved. To require the absence of all matches,
+   * use LACKS with REQUIRE; unresolved slots cannot establish absence. */
+  SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE,
+  SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

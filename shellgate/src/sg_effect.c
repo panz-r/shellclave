@@ -176,9 +176,14 @@ static bool cwd_kind(sg_effect_kind_t kind) {
          cwd_tree_kind(kind);
 }
 
+static bool launch_file_tree_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE ||
+         kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+}
+
 static bool launch_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_HAS_FILE ||
-         kind == SG_EFFECT_AUX_FD_LACKS_FILE;
+         kind == SG_EFFECT_AUX_FD_LACKS_FILE || launch_file_tree_kind(kind);
 }
 
 uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
@@ -267,7 +272,8 @@ static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
-      clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
+      clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+      launch_file_tree_kind(clause->kind))
     return SG_EFFECT_PATH_IN_TREE;
   return graph_file_kind(clause->kind)
              ? (sg_effect_path_match_t)clause->file_path_match
@@ -605,6 +611,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->maximum_file_size_kib <= SHELL_DEP_SOFT_LIMIT_MAX &&
            (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (cwd_tree_kind(c->kind))
+    return c->path && valid_path_components(c->path, c->path_length, true);
+  if (launch_file_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
@@ -2160,7 +2168,9 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
                                      const shell_dep_cmd_t *cmd,
                                      const sg_effect_clause_t *c) {
   bool unknown = false;
-  bool lacks = c->kind == SG_EFFECT_AUX_FD_LACKS_FILE;
+  bool lacks = c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
+               c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+  shell_flow_owner_set_t checked = {0};
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     uint16_t file = cmd->launch_files[slot];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
@@ -2169,7 +2179,11 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
       unknown = true;
       continue;
     }
-    fact_truth_t matches = path_test(g, &g->nodes[file - 1].doc, c);
+    uint8_t document = (uint8_t)(file - 1u);
+    if (shell_flow_owner_contains(&checked, document))
+      continue;
+    shell_flow_owner_insert(&checked, document);
+    fact_truth_t matches = path_test(g, &g->nodes[document].doc, c);
     if (matches == FACT_YES)
       return lacks ? FACT_NO : FACT_YES;
     unknown |= matches == FACT_UNKNOWN;

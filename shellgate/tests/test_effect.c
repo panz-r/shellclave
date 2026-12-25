@@ -12793,6 +12793,45 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_auxiliary_file_tree_handoff(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60126,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_AUX_FD_HAS_FILE_IN_TREE,
+                .owner_policy = commands,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  check_with_limits(gate, "worker_fixture 3<private/a 4<&3", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  check_with_limits(gate, "worker_fixture 4>private/sub/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  check_with_limits(gate, "worker_fixture 3<private-other/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 0<private/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.kind = SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<private/a 3<&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<private/../public", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60126);
+  check_with_limits(gate, "worker_fixture 3<private/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_output_setup_file_size_bound(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19728,6 +19767,7 @@ int main(void) {
   test_stdin_file_matches_declared_operand();
   test_truncation_of_effective_stdin();
   test_output_setup_file_size_bound();
+  test_auxiliary_file_tree_handoff();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
