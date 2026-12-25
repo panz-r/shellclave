@@ -10307,6 +10307,20 @@ static void hard_bounds_follow_soft_copy_and_child_restore(void) {
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 10);
 }
 
+static void hard_resource_updates_belong_to_their_child(void) {
+  expect_scoped_limit("( command -- ulimit -Ht7 && ulimit -St hard && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit(
+      "( builtin ulimit -t 7 && ulimit -St3 && ulimit -St hard && worker )",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit(
+      "ulimit -t 11 && { ( ulimit -t 7 ); ulimit -St hard && worker; }",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 12, 12);
+  expect_scoped_limit("ulimit -t 11 && { ( ulimit -Ht7 <fixture ); ulimit -St "
+                      "hard && worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 12, 12);
+}
+
 static void hard_cap_narrows_soft_limit_interval(void) {
   expect_scoped_limit("ulimit -Ht7 && worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, 8);
   expect_scoped_limit("ulimit -St3 && ulimit -Ht7 && worker",
@@ -10382,6 +10396,7 @@ static void numeric_umask_facts(void) {
   hard_copy_preserves_soft_limit_minimum();
   soft_infinity_preserves_inherited_minimum();
   hard_bounds_follow_soft_copy_and_child_restore();
+  hard_resource_updates_belong_to_their_child();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
@@ -10655,7 +10670,6 @@ static void umask_preserves_scope(void) {
   const char *const scripts[] = {
       "( umask \"$mode\"; create )",
       "( umask 077 | create )",
-      "( command -- ulimit -H -t 7; create )",
       "( builtin ulimit -S -t 7 <\"$config\"; create )",
       "( command -- ulimit -S -t 7 | create )",
       "( ulimit -H -n 64; create )",

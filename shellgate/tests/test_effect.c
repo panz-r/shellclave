@@ -9774,6 +9774,10 @@ static void test_inherited_cpu_soft_limit(void) {
         "ulimit -St hard && worker",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
 
+  check(gate, "( ulimit -Ht7 && ulimit -St hard && worker )",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t 9 && { ( ulimit -t 7 ); ulimit -St hard && worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
   const char *unproved[] = {
       "worker",
       "ulimit -S -t 7; worker",

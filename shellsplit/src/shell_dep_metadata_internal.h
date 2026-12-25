@@ -210,7 +210,8 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
 
 static inline bool
 shell_dep_soft_limit_scoped(shell_dep_soft_limit_transfer_t limit) {
-  return shell_dep_soft_limit_exact(limit) || limit.raises_soft;
+  return shell_dep_soft_limit_exact(limit) || limit.raises_soft ||
+         limit.caps_soft;
 }
 
 static inline uint16_t shell_dep_env_operation(uint16_t effect) {

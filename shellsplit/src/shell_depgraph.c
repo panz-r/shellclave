@@ -13690,7 +13690,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_amount(
  * invocation can partially mutate a resource, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     dep_ulimit_soft_limits(const dep_token_list_t *tokens, uint32_t command,
-                           bool soft_only) {
+                           bool child) {
   const shell_dep_soft_limit_transfer_t opaque = {
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
@@ -13709,12 +13709,14 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return (shell_dep_soft_limit_transfer_t){0};
   bool soft = selector.modes == DEP_ULIMIT_SOFT;
   bool hard = selector.modes == DEP_ULIMIT_HARD;
-  if (kind == DEP_ULIMIT_WRITABLE_UNKNOWN || (soft_only && !soft))
+  if (kind == DEP_ULIMIT_WRITABLE_UNKNOWN)
     return opaque;
   unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
                           ? SHELL_FLOW_SOFT_LIMIT_FSIZE
                           : selector.resource;
-  if (resource == DEP_ULIMIT_UNTRACKED)
+  bool modern = resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
+                resource != SHELL_FLOW_SOFT_LIMIT_NOFILE;
+  if (resource == DEP_ULIMIT_UNTRACKED || (child && !soft && !modern))
     return opaque;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
   bool from_soft = kind == DEP_ULIMIT_WRITABLE_SOFT;
@@ -13726,8 +13728,6 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
    * Keep Bash's legacy file-size and descriptor backends conservative. */
   if (from_soft)
     return (shell_dep_soft_limit_transfer_t){0};
-  bool modern = resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
-                resource != SHELL_FLOW_SOFT_LIMIT_NOFILE;
   if (hard && modern) {
     if (from_hard)
       return (shell_dep_soft_limit_transfer_t){0};
