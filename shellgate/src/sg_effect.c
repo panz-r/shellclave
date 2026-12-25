@@ -8613,19 +8613,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 }
 
 /* A finite alternative grade can establish a scope-wide upper bound even
- * without phase ordering. It does not choose a route or prove which key
- * repeats. The bounds consumer uses it only for positive distinct-count
- * proofs; keyed retry and narrower path-sensitive queries keep uncertainty. */
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
-    route_binding_budget_keys(const shell_dep_graph_t *graph, uint8_t owner,
-                              const sg_effect_clause_t *selector,
-                              route_keys_t *keys,
-                              command_subject_index_t *subjects,
-                              sg_error_t *error, bool *ambiguous) {
+ * without phase ordering. The low and high bytes are distinct lexical keys;
+ * zero means excluded and UINT16_MAX marks a genuinely opaque binding. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                          const sg_effect_clause_t *selector,
+                          route_keys_t *keys, command_subject_index_t *subjects,
+                          sg_error_t *error) {
   uint8_t key =
       bound_route_key(graph, owner, selector, keys, subjects, error, true);
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
-    return key;
+    return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   const shell_dep_node_t *node = &graph->nodes[owner];
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t pack =
@@ -8635,9 +8633,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   if (!pack || pack == UINT16_MAX ||
       memoized_command_test(subjects, node, selector->owner_policy, error) !=
           FACT_YES)
-    return ROUTE_KEY_UNRESOLVED;
+    return UINT16_MAX;
 
-  uint8_t first = 0;
+  uint16_t labels = 0;
   while (pack) {
     effect_file_key_t scratch;
     document_key_view_t view = retained_document_key(
@@ -8645,19 +8643,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
     fact_truth_t scope =
         test_file_identity(view.path, view.length, view.parent, selector);
     if (scope == FACT_UNKNOWN)
-      return ROUTE_KEY_UNRESOLVED;
+      return UINT16_MAX;
     if (scope == FACT_YES) {
       key = route_key_label(keys, view.path, (uint16_t)view.length);
       if (!key)
-        return ROUTE_KEY_UNRESOLVED;
-      if (!first)
-        first = key;
-      else if (key != first)
-        *ambiguous = true;
+        return UINT16_MAX;
+      if (key != (uint8_t)labels)
+        labels = labels ? labels | ((uint16_t)key << 8) : key;
     }
     pack >>= 8;
   }
-  return first;
+  return labels;
 }
 
 /* Without flow, only a finite binding set can discharge a nonvacuous
@@ -8691,8 +8687,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     uint8_t key;
     bool possible_alternatives = false;
     if (binding) {
-      key = route_binding_budget_keys(graph, owner, selector, &keys, subjects,
-                                      &error, &possible_alternatives);
+      uint16_t possible = possible_binding_keys(graph, owner, selector, &keys,
+                                                subjects, &error);
+      key = possible == UINT16_MAX ? ROUTE_KEY_UNRESOLVED : (uint8_t)possible;
+      possible_alternatives = possible != UINT16_MAX && (possible >> 8) != 0;
     } else if (flow && !one_key) {
       key = classified_route_key(graph, owner, selector, &keys, &storage,
                                  &error, subjects, true);
@@ -9454,47 +9452,68 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
-/* Project both roles into one lexical file or exact byte-key table. Exhaustion
- * becomes wildcard evidence, never evidence that a pair is disjoint. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+typedef struct {
+  uint64_t present[2][ROUTE_KEY_PLANES];
+  bool wildcard[2], opaque[2];
+  uint8_t first[2];
+} route_exclusion_summary_t;
+
+/* Both roles share one lexical key arena, even without phase ordering.
+ * A finite binding can rule out equality. The existing ordered solver
+ * may still treat multiple candidates as a wildcard once keys overlap. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     collect_key_exclusion(const shell_dep_graph_t *graph,
                           const sg_effect_rule_t *rule,
                           const shell_flow_graph_t *flow,
                           const shell_flow_command_index_t *commands,
                           command_subject_index_t *subjects, route_keys_t *keys,
                           uint8_t (*labels)[SHELL_FLOW_MAX_POINTS],
-                          bool *wildcard,
-                          uint64_t (*present)[ROUTE_KEY_PLANES]) {
+                          route_exclusion_summary_t *summary) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
   bool by_command = rule->action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES;
   operand_storage_t storage;
   sg_error_t error = SG_OK;
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t at = commands->invocation[j];
-    uint8_t owner = flow->points[at].owner;
+  summary->first[0] = summary->first[1] = SHELL_FLOW_NO_OWNER;
+  uint16_t count = flow ? commands->invocation_count : graph->node_count;
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t at = flow ? commands->invocation[j] : j;
+    uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
     for (unsigned r = 0; r < 2; ++r) {
-      /* A command class has no per-operand key. One label represents any
-       * possible member and uses the existing singleton cut fast path. */
-      uint8_t key =
-          by_command ? route_occurrence(graph, owner, role[r], &storage, &error,
-                                        subjects) != FACT_NO
-          : role[r]->kind == SG_EFFECT_COMMAND_FILE_OPERAND
-              ? classified_operand_route_key(graph, owner, role[r], keys,
-                                             &storage, &error, subjects, true,
-                                             true)
-              : classified_route_key(graph, owner, role[r], keys, &storage,
-                                     &error, subjects, true);
+      uint16_t possible;
+      if (route_binding_kind(role[r]->kind)) {
+        possible = possible_binding_keys(graph, owner, role[r], keys, subjects,
+                                         &error);
+      } else {
+        /* A command class has no per-operand key. One label represents any
+         * possible member and uses the existing singleton cut fast path. */
+        uint8_t key =
+            by_command ? route_occurrence(graph, owner, role[r], &storage,
+                                          &error, subjects) != FACT_NO
+            : role[r]->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+                ? classified_operand_route_key(graph, owner, role[r], keys,
+                                               &storage, &error, subjects, true,
+                                               true)
+                : classified_route_key(graph, owner, role[r], keys, &storage,
+                                       &error, subjects, true);
+        possible = key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
+      }
       if (error != SG_OK)
         return error;
-      if (!key)
+      if (!possible)
         continue;
-      labels[r][at] = key;
-      if (key != ROUTE_KEY_UNRESOLVED) {
+      if (summary->first[r] == SHELL_FLOW_NO_OWNER)
+        summary->first[r] = owner;
+      summary->opaque[r] |= possible == UINT16_MAX;
+      summary->wildcard[r] |= (possible >> 8) != 0;
+      labels[r][at] = possible >> 8 ? ROUTE_KEY_UNRESOLVED : (uint8_t)possible;
+      if (possible == UINT16_MAX)
+        continue;
+      do {
+        uint8_t key = (uint8_t)possible;
         unsigned lane = (key - 1u) / 64u;
-        present[r][lane] |= shell_flow_label_bit(key, 1u + 64u * lane);
-      } else {
-        wildcard[r] = true;
-      }
+        summary->present[r][lane] |= shell_flow_label_bit(key, 1u + 64u * lane);
+        possible >>= 8;
+      } while (possible);
     }
   }
   return SG_OK;
@@ -9608,28 +9627,39 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     return SG_ERR_TRUNC;
   *visits += 2u * scan;
   *owner_out = SHELL_FLOW_NO_OWNER;
-  if (!flow)
+  if (!flow && !(lexical_route_role(&step->rule.first) &&
+                 lexical_route_role(&step->rule.second)))
     return unmodeled_key_exclusion(graph, &step->rule, subjects, owner_out);
   route_keys_t keys;
   route_keys_init(&keys);
   uint8_t labels[2][SHELL_FLOW_MAX_POINTS] = {{0}};
-  bool wildcard[2] = {false, false};
-  uint64_t present[2][ROUTE_KEY_PLANES] = {{0}};
-  sg_error_t error =
-      collect_key_exclusion(graph, &step->rule, flow, commands, subjects, &keys,
-                            labels, wildcard, present);
+  route_exclusion_summary_t summary = {0};
+  sg_error_t error = collect_key_exclusion(graph, &step->rule, flow, commands,
+                                           subjects, &keys, labels, &summary);
   if (error != SG_OK)
     return error;
+  if (summary.first[0] == SHELL_FLOW_NO_OWNER ||
+      summary.first[1] == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
   uint64_t shared[ROUTE_KEY_PLANES];
-  for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
-    shared[lane] = present[0][lane] & present[1][lane];
+  bool overlap = summary.opaque[0] || summary.opaque[1];
+  for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane) {
+    shared[lane] = summary.present[0][lane] & summary.present[1][lane];
+    overlap |= shared[lane] != 0;
+  }
+  if (!overlap)
+    return SG_OK;
+  if (!flow) {
+    *owner_out = summary.first[1];
+    return SG_OK;
+  }
   for (unsigned r = 0; r < 2; ++r) {
     unsigned other = 1u - r;
     uint16_t witness = SHELL_FLOW_NO_POINT;
-    if (wildcard[r])
+    if (summary.wildcard[r])
       witness = shared_single_key(flow, commands, labels[r], labels[other],
                                   cache, ROUTE_KEY_UNRESOLVED, 0);
-    if (witness == SHELL_FLOW_NO_POINT && wildcard[other])
+    if (witness == SHELL_FLOW_NO_POINT && summary.wildcard[other])
       witness = shared_single_key(flow, commands, labels[r], labels[other],
                                   cache, 0, ROUTE_KEY_UNRESOLVED);
     if (witness == SHELL_FLOW_NO_POINT)

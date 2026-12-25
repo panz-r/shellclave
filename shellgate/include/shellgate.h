@@ -1074,7 +1074,9 @@ typedef enum {
    * the corresponding launch captures on retained graphs. Compare absolute
    * lexical identities from each occurrence's CWD. Unresolved paths,
    * including parent components, may coincide with the other role.
-   * This neither resolves aliases on disk nor tests file contents. */
+   * This neither resolves aliases on disk nor tests file contents.
+   * Finite binding sets can exclude any shared lexical key before checking
+   * route order; overlap does not by itself prove co-execution. */
   SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
   /* Two COMMAND_KEY clauses, no join: consumer first, producer second.
    * Each modeled route to a selected consumer must have a successful

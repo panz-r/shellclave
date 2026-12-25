@@ -13970,6 +13970,8 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   st_policy_t *commands = command_policy("inspect_fixture");
   add_command_pattern(commands, "use_fixture_path *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
   st_policy_t *inspect = command_policy("inspect_fixture");
   st_policy_t *use = command_policy("use_fixture_path *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -14013,6 +14015,16 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   check_with_limits(
       gate, "inspect_fixture <private/a <outside; use_fixture_path private/a",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    "inspect_fixture; use_fixture_path private/c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    "inspect_fixture; use_fixture_path private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60151);
   sg_effect_clause_t role = rule.first;
   rule.first = rule.second;
   rule.second = role;
