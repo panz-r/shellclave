@@ -1533,6 +1533,11 @@ typedef struct {
    * paths. */
   sg_effect_operand_bytes_t helper_data_marker;
   sg_effect_operand_bytes_t helper_data_value_options;
+  /* This independently declared helper grammar stops before the first
+   * positional field. It applies only to locating helper_data_marker for
+   * an operand or provenance selector, never to the wrapper's window.
+   * For last-setting helper clauses use setting_stop_at_operand instead. */
+  bool helper_data_stop_at_operand;
   /* Optional policy-authored unsigned quantity units for decimal operand
    * and last-option range clauses. The latter grade explicit, environment
    * and declared default values against the same units. Encode up to

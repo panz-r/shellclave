@@ -1607,6 +1607,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           scalar_window) &&
          model->helper_window_marker.length)))
     return false;
+  if (model->helper_data_stop_at_operand &&
+      (helper_last_setting_kind(c->kind) || !model->helper_data_marker.data ||
+       !setting_option_shaped(model->helper_data_marker.data,
+                              model->helper_data_marker.length)))
+    return false;
   if (!helper_last_setting_kind(c->kind) &&
       (model->helper_data_marker.length ||
        model->helper_data_value_options.length ||
@@ -3291,6 +3296,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
+          a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
           a->setting_allowed_prefixes == b->setting_allowed_prefixes &&
           a->setting_empty_is_value == b->setting_empty_is_value &&
           equal_operand_bytes(a->command, b->command) &&
@@ -7903,6 +7909,7 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
     return FACT_YES;
   sg_effect_operand_model_t inner = {
       .window_value_options = model->helper_data_value_options,
+      .setting_stop_at_operand = model->helper_data_stop_at_operand,
   };
   const unsigned char *end = head->record + length;
   fact_truth_t found =

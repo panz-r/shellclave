@@ -25280,6 +25280,7 @@ static void test_helper_selected_field_is_postmarker_data(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture * * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * *");
   st_policy_t *helper = command_policy("archive_fixture * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
@@ -25351,6 +25352,26 @@ static void test_helper_selected_field_is_postmarker_data(void) {
         "delegate_fixture -- archive_fixture --label --data --data \"$data\" "
         "other",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.helper_marked_field_argument = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -- archive_fixture first --data a b c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -- archive_fixture first --data a b c",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(gate, "delegate_fixture -- archive_fixture - --data a b c",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(gate, "delegate_fixture -- archive_fixture --label first --data a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture wrapper-data -- archive_fixture --label first "
+        "--data a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("data");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--data");
   rule.first.helper_marked_field_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
