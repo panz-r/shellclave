@@ -558,6 +558,12 @@ typedef enum {
    * file_path_match select a lexical scope. Retained graphs need
    * capture_input_opens. A compound owner cannot prove an argv match. */
   SG_EFFECT_INPUT_OPEN,
+  /* Unary REQUIRE. A selected external launch needs one proved common
+   * input document lexically under path (including the root). Opaque
+   * or mixed bindings, inherited descriptors, and unavailable capture
+   * do not discharge the requirement. Request capture_launch_stdin on
+   * retained graphs. This does not resolve filesystem aliases. */
+  SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

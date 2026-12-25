@@ -184,7 +184,8 @@ uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
 static bool stdin_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
          kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
-         kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
+         kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
 }
 
 /* These properties are checked on simple command occurrences. Use the
@@ -261,7 +262,8 @@ static bool file_kind(sg_effect_kind_t kind) {
 static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
-      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
+      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
   return graph_file_kind(clause->kind)
              ? (sg_effect_path_match_t)clause->file_path_match
@@ -605,6 +607,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path &&
            c->minimum_soft_limit <= c->maximum_soft_limit &&
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE)
+    return c->owner_policy && c->path &&
+           valid_path_components(c->path, c->path_length, true);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_ROUTES)
     return c->owner_policy && !c->path && !c->path_length &&
            c->allowed_stdin_routes &&
@@ -2219,6 +2224,14 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
+    if (cmd->launch_stdin_file)
+      return path_test(g, &g->nodes[cmd->launch_stdin_file - 1u].doc, c);
+    return launch_stdin_allowed(cmd->launch_stdin_routes,
+                                SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
+               ? FACT_NO
+               : FACT_UNKNOWN;
+  }
   if (stdin_requirement_kind(c->kind))
     return launch_stdin_allowed(cmd->launch_stdin_routes,
                                 c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT

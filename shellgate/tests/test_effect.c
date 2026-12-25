@@ -12793,6 +12793,48 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_stdin_launch_file_in_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_HERESTRING) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "exec");
+  st_policy_t *owner = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_rule_t rule = {
+      .id = 60122,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                .owner_policy = owner,
+                .path = "/project/incoming",
+                .path_length = sizeof("/project/incoming") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "inspect_fixture <incoming/data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 3<incoming/data && inspect_fixture <&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "inspect_fixture <incoming/data <public", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60122);
+  CHECK(graph.nodes[hit.first_owner].cmd.launch_stdin_file != 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(gate, "inspect_fixture </dev/stdin", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60122);
+  check_with_limits(gate, "inspect_fixture <incoming/../public", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60122);
+  check_with_limits(gate, "inspect_fixture <<<document", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60122);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_interleaved_open_directions(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19553,6 +19595,7 @@ int main(void) {
   test_fresh_input_open();
   test_input_open_cleanup();
   test_interleaved_open_directions();
+  test_stdin_launch_file_in_tree();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
