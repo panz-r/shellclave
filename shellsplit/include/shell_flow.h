@@ -337,8 +337,27 @@ void shell_flow_file_predicate_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Original FILE document owners indexed by [side][comparison node].
+ * Side zero is left, one is right. NO_OWNER means no literal operand. */
+typedef struct {
+  uint8_t doc[2][SHELL_DEP_MAX_NODES];
+} shell_flow_file_comparison_operands_t;
+
+/* As above, for a standalone passive binary file-metadata comparison with
+ * two source-literal nonempty path operands. edge[owner] is a FILE_COMPARE
+ * dependency edge to the comparison node, which has ordered FILE_LEFT and
+ * FILE_RIGHT operand relations. This reports the condition observed on the
+ * modeled route, not on-disk identity, timestamp, or continued validity. */
+void shell_flow_file_comparison_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out,
+    shell_flow_file_comparison_operands_t *operands)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* For an indexed owner and its PREDICATE point, return the original unary
- * file test's result on a valid outgoing edge, before both forms of !.
+ * file test or binary comparison result on a valid outgoing edge, before
+ * both forms of !.
  * EITHER means neither result is established by taking that edge. */
 uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
                                               const shell_flow_point_t *point,

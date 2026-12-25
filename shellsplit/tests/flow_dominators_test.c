@@ -8434,6 +8434,73 @@ static void predicate_success_edge_cuts(void) {
   }
 }
 
+static void indexed_file_comparison_order_and_polarity(void) {
+  static const struct {
+    const char *source;
+    uint8_t predicate, first_result;
+  } cases[] = {
+      {"[[ draft -nt archive ]] && next", SHELL_FILE_COMPARE_NEWER,
+       SHELL_STATUS_SUCCESS},
+      {"[[ ! draft -ot archive ]] && next", SHELL_FILE_COMPARE_OLDER,
+       SHELL_STATUS_FAILURE},
+      {"! [[ draft -ef archive ]] <guard && next", SHELL_FILE_COMPARE_SAME,
+       SHELL_STATUS_FAILURE},
+      {"[[ draft -nt archive ]]; next", SHELL_FILE_COMPARE_NEWER,
+       SHELL_STATUS_EITHER},
+      {"[[ draft -ef '' ]] && next", 0, 0},
+      {"[[ -e draft ]] && next", 0, 0},
+      {"[[ draft -nt archive || -f draft ]] && next", 0, 0},
+      {"test draft -nt archive && next", 0, 0},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_file_predicate_index_t index;
+    shell_flow_file_comparison_operands_t operands;
+    shell_flow_file_comparison_index_build(&dep, &flow, &reached, &index,
+                                           &operands);
+    unsigned matched = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      if (index.point[owner] == SHELL_FLOW_NO_POINT)
+        continue;
+      ++matched;
+      CHECK(index.edge[owner] < dep.edge_count);
+      const shell_dep_edge_t *comparison = &dep.edges[index.edge[owner]];
+      CHECK(comparison->from == owner &&
+            comparison->type == SHELL_EDGE_FILE_COMPARE);
+      CHECK(dep.nodes[comparison->to].file_comparison.predicates ==
+            cases[i].predicate);
+      unsigned sides = 0;
+      for (uint16_t e = 0; e < dep.edge_count; ++e) {
+        const shell_dep_edge_t *edge = &dep.edges[e];
+        if (edge->from != comparison->to)
+          continue;
+        CHECK(edge->type == SHELL_EDGE_FILE_LEFT ||
+              edge->type == SHELL_EDGE_FILE_RIGHT);
+        const bool right = edge->type == SHELL_EDGE_FILE_RIGHT;
+        CHECK(operands.doc[right][comparison->to] == edge->to);
+        char path[64];
+        shell_dep_file_identity_t identity;
+        CHECK(shell_dep_doc_file_identity_write(&dep, &dep.nodes[edge->to].doc,
+                                                path, sizeof path, &identity));
+        CHECK(!strcmp(path, right ? "/project/archive" : "/project/draft"));
+        sides |= 1u << right;
+      }
+      CHECK(sides == 3);
+      CHECK(shell_flow_file_predicate_edge_status(
+                &dep.nodes[owner].cmd, &flow.points[index.point[owner]], 0) ==
+            cases[i].first_result);
+    }
+    CHECK(matched == !!cases[i].predicate);
+  }
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -13083,6 +13150,7 @@ int main(void) {
   predicate_edge_result_masks();
   indexed_file_predicate_paths_and_polarity();
   predicate_success_edge_cuts();
+  indexed_file_comparison_order_and_polarity();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();

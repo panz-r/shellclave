@@ -232,10 +232,30 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
-void shell_flow_file_predicate_index_build(
+/* Keep the original ordered literal operands in the same pass used to
+ * certify the comparison. Consumers need no additional dependency walk. */
+static SHELL_NONNULL(1, 2) void flow_literal_comparison_operands(
+    const shell_dep_graph_t *dep, shell_flow_file_comparison_operands_t *out) {
+  memset(out->doc, SHELL_FLOW_NO_OWNER, sizeof out->doc);
+  for (uint16_t e = 0; e < dep->edge_count; ++e) {
+    const shell_dep_edge_t *edge = &dep->edges[e];
+    if (edge->type != SHELL_EDGE_FILE_LEFT &&
+        edge->type != SHELL_EDGE_FILE_RIGHT)
+      continue;
+    if (shell_flow_literal_test_document(&dep->nodes[edge->to]))
+      out->doc[edge->type == SHELL_EDGE_FILE_RIGHT][edge->from] =
+          (uint8_t)edge->to;
+  }
+}
+
+static inline SHELL_NONNULL(1, 2, 3, 5) void flow_file_observation_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,
+    shell_flow_file_comparison_operands_t *operands,
     shell_flow_file_predicate_index_t *out) {
+  bool comparison = operands != NULL;
+  if (operands)
+    flow_literal_comparison_operands(dep, operands);
   memset(out->point, 0xff, dep->node_count * sizeof out->point[0]);
   memset(out->edge, 0xff, dep->node_count * sizeof out->edge[0]);
   bool any = false;
@@ -246,27 +266,50 @@ void shell_flow_file_predicate_index_build(
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
     if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-        cmd->conditional_operand_count != 1 ||
-        !shell_conditional_file(cmd->conditional_predicate))
+        (comparison ? cmd->conditional_operand_count != 2 ||
+                          !shell_dep_conditional_file_comparison(
+                              cmd->conditional_predicate)
+                    : cmd->conditional_operand_count != 1 ||
+                          !shell_conditional_file(cmd->conditional_predicate)))
       continue;
     out->point[point->owner] = at;
     any = true;
   }
   if (!any)
     return;
+
   for (uint16_t e = 0; e < dep->edge_count; ++e) {
     const shell_dep_edge_t *test = &dep->edges[e];
-    if (test->type != SHELL_EDGE_FILE_TEST ||
+    if (test->type !=
+            (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST) ||
         out->point[test->from] == SHELL_FLOW_NO_POINT)
       continue;
-    const shell_dep_doc_t *doc = &dep->nodes[test->to].doc;
-    if (!(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-                        SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)))
+    const shell_dep_node_t *node = &dep->nodes[test->to];
+    if (comparison ? operands->doc[0][test->to] != SHELL_FLOW_NO_OWNER &&
+                         operands->doc[1][test->to] != SHELL_FLOW_NO_OWNER &&
+                         !node->file_comparison.empty_operands
+                   : !(node->doc.flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                          SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)))
       out->edge[test->from] = e;
   }
   for (uint32_t owner = 0; owner < dep->node_count; ++owner)
     if (out->edge[owner] == UINT16_MAX)
       out->point[owner] = SHELL_FLOW_NO_POINT;
+}
+
+void shell_flow_file_predicate_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out) {
+  flow_file_observation_index_build(dep, flow, reached, NULL, out);
+}
+
+void shell_flow_file_comparison_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out,
+    shell_flow_file_comparison_operands_t *operands) {
+  flow_file_observation_index_build(dep, flow, reached, operands, out);
 }
 
 uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
