@@ -32030,6 +32030,49 @@ static void test_prior_metadata_uses_selected_open_cwd(void) {
   st_policy_free(cwd);
 }
 
+static void test_prior_metadata_applies_to_each_open_in_tree(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 60308,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/drop",
+                .path_length = sizeof("/project/drop") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "[[ -f drop/a && -f drop/b ]] && worker <drop/a <drop/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker <drop/a <drop/b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60308);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker <drop/b <drop/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60308);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker <drop/a <other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker <drop/a <\"$source\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60308);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker <drop/a <./drop/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_OUTPUT_OPEN;
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker >drop/a >>drop/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f drop/a ]] && worker >drop/a >drop/b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60308);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32941,6 +32984,7 @@ int main(void) {
   test_file_observation_before_path_list();
   test_compound_metadata_prerequisite_requires_full_lane();
   test_prior_metadata_uses_selected_open_cwd();
+  test_prior_metadata_applies_to_each_open_in_tree();
   test_pipeline_metadata_group_keeps_body_and_setup_distinct();
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();

@@ -2560,7 +2560,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (!r->second.setup_path_at_open_cwd ||
             (direct_open_scope_kind(r->first.kind) &&
              r->first.setup_path_at_open_cwd)) &&
-           r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
+           r->join == SG_EFFECT_JOIN_FILE &&
+           (direct_open_scope_kind(r->first.kind)
+                ? r->first.path != NULL
+                : exact_open_scope(&r->first)) &&
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
@@ -11340,8 +11343,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     /* A relative selector can pick different absolute files on different
      * routes through an unknown CWD. A representative edge cannot stand
      * for those other paths, even when its own spelling is absolute. */
-    if (!doc->cwd_known || !doc->cwd_absolute || file.parent ||
-        file.length == FILE_KEY_UNKNOWN) {
+    if (((path->setup_path_at_open_cwd || test->setup_path_at_open_cwd) &&
+         (!doc->cwd_known || !doc->cwd_absolute)) ||
+        file.parent || file.length == FILE_KEY_UNKNOWN) {
       memo->uncovered = *reached;
       memo->test = NULL;
       return SG_OK;
@@ -11354,6 +11358,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     absolute.path = file.path;
     absolute.path_length = file.length;
     absolute.setup_path_at_open_cwd = false;
+    absolute.file_path_match = SG_EFFECT_PATH_EXACT;
     selected = &absolute;
     if (test->setup_path_at_open_cwd) {
       const char *cwd = graph->cwd_buf.data + doc->cwd_offset;
@@ -11554,48 +11559,50 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
-  setup_open_targets_t targets;
-  sg_error_t error = project_setup_open_targets(graph, target, phases, opens,
-                                                subjects, &targets);
-  if (error != SG_OK)
-    return error;
-  uint16_t edge = targets.unmodeled;
-  if (edge == UINT16_MAX && targets.any) {
-    bool relative = target->setup_path_at_open_cwd;
-    if (!relative) {
-      error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
-                                  memo, target, &step->rule.second,
-                                  prior_observation_outcomes(step->rule.action),
-                                  pipeline, visits, UINT32_MAX);
-      if (error != SG_OK)
-        return error;
-    }
+  bool by_occurrence = target->setup_path_at_open_cwd ||
+                       scope_path_match(target) != SG_EFFECT_PATH_EXACT;
+  setup_open_span_t span = setup_open_target_span(graph, target, phases, opens);
+  uint16_t setup_point[SHELL_DEP_MAX_NODES];
+  if (flow) {
+    /* Only a census entry with FACT_YES accesses its recorded point. */
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
-      uint8_t owner = flow->points[at].owner;
-      uint16_t candidate = targets.by_owner[owner];
-      if (candidate == UINT16_MAX)
-        continue;
-      if (relative) {
-        const shell_dep_edge_t *open = &graph->edges[candidate];
-        uint32_t document = input ? open->from : open->to;
-        error = prior_file_test_cut(
-            graph, flow, reached, subjects->document_keys, memo, target,
-            &step->rule.second, prior_observation_outcomes(step->rule.action),
-            pipeline, visits, document);
-        if (error != SG_OK)
-          return error;
-      }
-      if (shell_flow_point_contains(&memo->uncovered, at)) {
-        edge = candidate;
-        break;
-      }
+      setup_point[flow->points[at].owner] = at;
     }
   }
-  if (edge != UINT16_MAX)
-    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-             input ? graph->edges[edge].to : graph->edges[edge].from,
+  for (uint16_t slot = span.first; slot < span.end; ++slot) {
+    uint16_t edge = opens->edges[slot];
+    const shell_dep_edge_t *open = &graph->edges[edge];
+    uint32_t owner = input ? open->to : open->from;
+    uint32_t doc = input ? open->from : open->to;
+    if (!setup_open_target_selected(graph, target, opens, slot, input, doc))
+      continue;
+    if (target->owner_policy) {
+      sg_error_t error = SG_OK;
+      fact_truth_t subject = memoized_command_test(
+          subjects, &graph->nodes[owner], target->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+    }
+    if (opens->phase_truth[slot] == FACT_YES) {
+      /* Several selected opens can belong to the same setup phase.
+       * Each must have proof of its own lexical pathname, not just
+       * whichever path happens to appear first in the graph. */
+      sg_error_t error = prior_file_test_cut(
+          graph, flow, reached, subjects->document_keys, memo, target,
+          &step->rule.second, prior_observation_outcomes(step->rule.action),
+          pipeline, visits, by_occurrence ? doc : UINT32_MAX);
+      if (error != SG_OK)
+        return error;
+      if (!shell_flow_point_contains(&memo->uncovered, setup_point[owner]))
+        continue;
+    }
+    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX, owner,
              UINT32_MAX);
+    break;
+  }
   return SG_OK;
 }
 

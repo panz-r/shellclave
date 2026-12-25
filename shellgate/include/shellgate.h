@@ -1242,10 +1242,11 @@ typedef enum {
    * AUX_FD_FILES_IN_ENV_PATH_LIST. This does not resolve runtime links. */
   SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST,
   /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
-   * REQUIRE_PRIOR_RETURN, with JOIN_FILE and an exact pathname open or
+   * REQUIRE_PRIOR_RETURN, with JOIN_FILE and a scoped pathname open or
    * a declared exact file operand first role. Select one certified unary
    * metadata predicate by file_predicate_flag; bounded test/[ forms are
-   * included alongside passive [[ ]]. The pathname comes from the first role.
+   * included alongside passive [[ ]]. A tree scope checks each selected
+   * original open against that occurrence's exact lexical pathname.
    * A certified passive pipeline tail contributes only when its raw
    * body outcome proves the selected primary; failed setup and a
    * short-circuit path bypassing the primary are not credited. */
@@ -1330,7 +1331,7 @@ typedef enum {
    * Inherited/opaque routes cannot satisfy a non-file allowance.
    * This checks the surviving output, not earlier overridden opens. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES,
-  /* The same exact-path prior-open obligation, using a binary file
+  /* The same scoped prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value
    * in file_predicate_flag. For example, NEWER reports that Bash's test
