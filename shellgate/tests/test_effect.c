@@ -15657,6 +15657,24 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
                     "else exec <private/b || exit 1; fi; "
                     "inspect_fixture; use_fixture_path private/b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60151);
+  /* A globally overlapping use exits before the inspector. Its reached
+   * peer on the continuing route is disjoint from both candidates. */
+  const char *before_inspect =
+      "if probe; then use_fixture_path private/a; exit 1; fi; "
+      "if probe; then exec <private/a || exit 1; "
+      "else exec <private/b || exit 1; fi; ";
+  char continuing[256];
+  snprintf(continuing, sizeof continuing, "%s%s", before_inspect,
+           "inspect_fixture; use_fixture_path private/c");
+  check_with_limits(gate, continuing, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  snprintf(continuing, sizeof continuing, "%s%s", before_inspect,
+           "inspect_fixture; use_fixture_path private/b");
+  check_with_limits(gate, continuing, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60151);
+  snprintf(continuing, sizeof continuing, "%s%s", before_inspect,
+           "use_fixture_path private/b; inspect_fixture");
+  check_with_limits(gate, continuing, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60151);
   sg_effect_clause_t role = rule.first;
   rule.first = rule.second;
   rule.second = role;

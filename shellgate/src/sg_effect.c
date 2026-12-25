@@ -12514,13 +12514,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
 
 typedef struct {
   uint64_t present[2][ROUTE_KEY_PLANES];
-  bool wildcard[2], opaque[2];
+  bool multiple, opaque[2];
   uint8_t first[2];
 } route_exclusion_summary_t;
 
 /* Both roles share one lexical key arena, even without phase ordering.
- * A finite binding can rule out equality. The existing ordered solver
- * may still treat multiple candidates as a wildcard once keys overlap. */
+ * Use finite binding sets to exclude equality without a traversal.
+ * Preserve the sparse solver for an order-sensitive intersection. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     collect_key_exclusion(const shell_dep_graph_t *graph,
                           const sg_effect_rule_t *rule,
@@ -12564,7 +12564,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
       if (summary->first[r] == SHELL_FLOW_NO_OWNER)
         summary->first[r] = owner;
       summary->opaque[r] |= possible == UINT16_MAX;
-      summary->wildcard[r] |= (possible >> 8) != 0;
+      summary->multiple |= possible != UINT16_MAX && (possible >> 8) != 0;
       labels[r][at] = possible >> 8 ? ROUTE_KEY_UNRESOLVED : (uint8_t)possible;
       if (possible == UINT16_MAX)
         continue;
@@ -12913,13 +12913,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     *owner_out = summary.first[1];
     return SG_OK;
   }
+  if (summary.multiple)
+    return batch_exclusion_witness(step, graph, flow, commands, reached,
+                                   schedule, cache, visits, owner_out,
+                                   subjects);
   for (unsigned r = 0; r < 2; ++r) {
     unsigned other = 1u - r;
     uint16_t witness = SHELL_FLOW_NO_POINT;
-    if (summary.wildcard[r])
+    if (summary.opaque[r])
       witness = shared_single_key(flow, commands, labels[r], labels[other],
                                   cache, ROUTE_KEY_UNRESOLVED, 0);
-    if (witness == SHELL_FLOW_NO_POINT && summary.wildcard[other])
+    if (witness == SHELL_FLOW_NO_POINT && summary.opaque[other])
       witness = shared_single_key(flow, commands, labels[r], labels[other],
                                   cache, 0, ROUTE_KEY_UNRESOLVED);
     if (witness == SHELL_FLOW_NO_POINT)
