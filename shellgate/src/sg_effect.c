@@ -760,8 +760,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
       return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
-      return output_open_kind(r->first.kind) &&
-             r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+      return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
              (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
@@ -1203,7 +1202,9 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
 static SHELL_NONNULL(1) bool cleanup_shares_exact_path(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
-         output_open_kind(rule->first.kind) && exact_open_scope(&rule->first);
+         (output_open_kind(rule->first.kind) ||
+          rule->first.kind == SG_EFFECT_INPUT_OPEN) &&
+         exact_open_scope(&rule->first);
 }
 
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
@@ -7071,7 +7072,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
                       flow_schedule_cache_t *schedule, uint32_t *visits,
                       sg_effect_result_t *best, int *rank,
                       command_subject_index_t *subjects) {
-  if (!graph->output_opens_captured) {
+  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
+  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -7109,7 +7111,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   }
   if (edge != UINT16_MAX)
     consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-             graph->edges[edge].from, UINT32_MAX);
+             input ? graph->edges[edge].to : graph->edges[edge].from,
+             UINT32_MAX);
   return SG_OK;
 }
 
@@ -8686,7 +8689,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
             continue;
         }
       }
-      if (output_open_kind(step->rule.first.kind)) {
+      if (output_open_kind(step->rule.first.kind) ||
+          step->rule.first.kind == SG_EFFECT_INPUT_OPEN) {
         error = eval_open_cleanup(step, graph, modeled ? &flow : NULL,
                                   modeled ? &commands : NULL, &reached,
                                   &setup_opens, &open_attempts, &cleanup_index,

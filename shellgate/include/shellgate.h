@@ -550,8 +550,8 @@ typedef enum {
    * or unresolved winner does not prove a mismatch. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a target of
-   * REQUIRE_PRIOR_SUCCESS, FRESH_FILE_CAPTURED or a file target/attempt
-   * budget. An input-capable
+   * REQUIRE_PRIOR_SUCCESS, FRESH_FILE_CAPTURED, CLEANUP_ATTEMPT or a
+   * file target/attempt budget. An input-capable
    * pathname open
    * at a reached setup phase, including an open whose binding is later
    * replaced; not a claim that data was read. Optional path and
@@ -795,15 +795,17 @@ typedef enum {
    * contributes UNKNOWN and the configured outcome. This tests an attempt
    * for an exact lexical path, not deletion success, filesystem identity,
    * cleanup after a failed creator, or unmodeled runtime termination.
-   * With OUTPUT_OPEN[_NONAPPEND] first and COMMAND_FILE_OPERAND second,
+   * With INPUT_OPEN or OUTPUT_OPEN[_NONAPPEND] first and
+   * COMMAND_FILE_OPERAND second,
    * JOIN_FILE is required. Set the exact path on the open selector; the
    * cleanup role can omit it or repeat the identical path. For unscoped,
    * inside-tree or outside-tree selectors, omit the cleanup path so each
    * captured key has its own cleanup obligation. A possible open creates the
    * obligation at setup, including modeled setup failures: an earlier redirect
    * may have opened the file before failure. This does not prove opening,
-   * creation or removal. Missing retained output-open capture, an unmodeled
-   * candidate, or an unresolved selected key in a multi-path scope is UNKNOWN.
+   * creation or removal. Missing corresponding retained open capture, an
+   * unmodeled candidate, or an unresolved selected key in a multi-path scope
+   * is UNKNOWN.
    * Unresolved cleanup operands cannot discharge known keys. Alternatively both
    * clauses are COMMAND_KEY, with no join. Every modeled exit route after raw
    * creation success must pass a later cleanup invocation of the same declared

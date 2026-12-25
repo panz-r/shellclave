@@ -12793,6 +12793,63 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_input_open_cleanup(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "cleanup_path *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *cleanup = command_policy("cleanup_path *");
+  const sg_effect_operand_model_t cleanup_model = {
+      .shape_policy = cleanup,
+      .command = OPERAND_TEXT("cleanup_path"),
+      .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 60121,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/session",
+                .path_length = sizeof("/project/session") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = cleanup,
+                 .operand_model = &cleanup_model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(
+      gate,
+      "inspect_fixture <session/input <public; cleanup_path session/input",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check_with_limits(
+      gate, "inspect_fixture <session/input && cleanup_path session/input",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60121);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
+  check_with_limits(
+      gate, "inspect_fixture <session/input; cleanup_path session/other",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60121);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "inspect_fixture <session/input && cleanup_path session/input",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/session/input";
+  rule.first.path_length = sizeof("/project/session/input") - 1u;
+  rule.first.file_path_match = SG_EFFECT_PATH_EXACT;
+  rule.cleanup_exits = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "inspect_fixture <session/input; cleanup_path ./session/input",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(cleanup);
+  st_policy_free(commands);
+}
+
 static void test_fresh_input_open(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19450,6 +19507,7 @@ int main(void) {
   test_keyed_input_open_prior_success();
   test_input_open_route_budgets();
   test_fresh_input_open();
+  test_input_open_cleanup();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
