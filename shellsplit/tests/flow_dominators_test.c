@@ -11948,6 +11948,39 @@ static void sparse_cleanup_oracle(void) {
         (uint8_t)keys);
     CHECK(found == SHELL_FLOW_NO_POINT ? !any
                                        : found < offsets[n] && witness[found]);
+    /* Each multi-key mask is checked against an independent single-key
+     * path walk, including both sides of the 64-key boundary. */
+    for (unsigned base = 1; base <= keys; base += 64u) {
+      uint64_t masks[POINTS];
+      unsigned width = keys + 1u - base;
+      if (width > 64u)
+        width = 64u;
+      for (uint16_t p = 0; p < n; ++p) {
+        masks[p] = 0;
+        for (unsigned k = 0; k < 4; ++k)
+          masks[p] |= UINT64_C(1) << (next_random(&state) % width);
+      }
+      any = false;
+      memset(witness, 0, sizeof witness);
+      for (unsigned label = base; label < base + width; ++label) {
+        uint64_t bit = UINT64_C(1) << (label - base);
+        for (uint16_t p = 0; p < n; ++p)
+          stop[p] = masks[p] & bit ? (uint8_t)label : 0;
+        for (uint16_t p = 0; p < n; ++p)
+          if (shell_flow_point_contains(&reached, p))
+            for (uint16_t j = offsets[p]; j < offsets[p + 1u]; ++j)
+              if (observe[j] == label &&
+                  sparse_cleanup_reference(&graph, &exits, stop, (uint8_t)label,
+                                           p))
+                any = witness[j] = true;
+      }
+      found = shell_flow_sparse_mask_exit_bypass(
+          &graph, &schedule, reverse_input, &exits, offsets, observe, masks,
+          (uint8_t)base, (uint8_t)keys);
+      CHECK(found == SHELL_FLOW_NO_POINT
+                ? !any
+                : found < offsets[n] && witness[found]);
+    }
   }
   CHECK(dag >= 1500 && cyclic >= 100);
 }

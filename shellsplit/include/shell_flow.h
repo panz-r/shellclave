@@ -1244,6 +1244,16 @@ uint16_t shell_flow_sparse_label_exit_bypass(
     const uint16_t *offsets, const uint8_t *observe, const uint8_t *stop,
     uint8_t label_count) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
 
+/* Same sparse exit bypass restricted to one aligned plane. first_label is
+ * 1, 65, 129 or 193 and no greater than label_count. Bit k in stop[point]
+ * cuts label first_label+k at that point. Each point has one initialized
+ * mask, and observations in other planes do not participate. */
+uint16_t shell_flow_sparse_mask_exit_bypass(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint8_t label_count) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
+
 /* Forward form of the sparse observation query. Use the same seed planes,
  * barrier and first-label rules as shell_flow_label_barrier, with offsets
  * and observation layout as sparse_label_attempt_limit. The schedule covers

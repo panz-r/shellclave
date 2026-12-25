@@ -1979,17 +1979,28 @@ static inline SHELL_NONNULL(1) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
-static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+typedef struct {
+  const uint8_t *labels;
+  const uint64_t *masks;
+} flow_barrier_view_t;
+
+static inline uint64_t flow_stop_mask(flow_barrier_view_t stop, uint16_t point,
+                                      unsigned base) {
+  return stop.labels ? shell_flow_label_bit(stop.labels[point], base)
+                     : stop.masks[point];
+}
+
+static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
     flow_label_exit_ordered(const shell_flow_graph_t *graph,
                             const shell_flow_order_t *order,
                             const shell_flow_point_set_t *exits,
-                            const uint8_t *observe, const uint8_t *stop,
+                            const uint8_t *observe, flow_barrier_view_t stop,
                             uint8_t label_count, const uint16_t *offsets,
-                            bool after_stop) {
+                            bool after_stop, unsigned first) {
   uint64_t planes[FLOW_EXIT_PLANES];
   flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
                    observe, label_count, planes);
-  for (unsigned base = 1; base <= label_count; base += 64u) {
+  for (unsigned base = first; base <= label_count; base += 64u) {
     uint64_t exits_mask = planes[(base - 1u) / 64u];
     if (!exits_mask)
       continue;
@@ -2004,7 +2015,7 @@ static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
         for (uint16_t e = 0; e < next.count; ++e)
           routes |= before[next.points[e]];
       }
-      uint64_t before_stop = routes & ~shell_flow_label_bit(stop[id], base);
+      uint64_t before_stop = routes & ~flow_stop_mask(stop, id, base);
       uint16_t witness = flow_matching_observation(
           observe, offsets, id, after_stop ? routes : before_stop, base);
       if (witness != SHELL_FLOW_NO_POINT)
@@ -2019,22 +2030,23 @@ uint16_t shell_flow_label_exit_bypass_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const shell_flow_point_set_t *exits, const uint8_t *observe,
     const uint8_t *stop, uint8_t label_count) {
-  return flow_label_exit_ordered(graph, order, exits, observe, stop,
-                                 label_count, NULL, false);
+  return flow_label_exit_ordered(graph, order, exits, observe,
+                                 (flow_barrier_view_t){.labels = stop},
+                                 label_count, NULL, false, 1);
 }
 
 /* A scheduled reverse walk excludes predecessors outside the original
  * forward closure. Without a component index all graph points participate. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
+static SHELL_NONNULL(1, 2, 4, 5) uint16_t flow_label_exit_worklist(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
     const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
-    const uint8_t *observe, const uint8_t *stop, uint8_t label_count,
-    const uint16_t *offsets, bool after_stop) {
+    const uint8_t *observe, flow_barrier_view_t stop, uint8_t label_count,
+    const uint16_t *offsets, bool after_stop, unsigned first) {
   uint16_t n = graph->point_count;
   uint64_t planes[FLOW_EXIT_PLANES];
   flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
                    observe, label_count, planes);
-  for (unsigned base = 1; base <= label_count; base += 64u) {
+  for (unsigned base = first; base <= label_count; base += 64u) {
     uint64_t exits_mask = planes[(base - 1u) / 64u];
     if (!exits_mask)
       continue;
@@ -2057,7 +2069,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
           if (witness != SHELL_FLOW_NO_POINT)
             return witness;
         }
-        uint64_t seed = exits_mask & ~shell_flow_label_bit(stop[at], base);
+        uint64_t seed = exits_mask & ~flow_stop_mask(stop, (uint16_t)at, base);
         if (seed) {
           state[at] = seed;
           flow_scheduled_seed(&work, (uint16_t)at);
@@ -2085,7 +2097,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t flow_label_exit_worklist(
             return witness;
         }
         uint64_t added =
-            routes & ~state[from] & ~shell_flow_label_bit(stop[from], base);
+            routes & ~state[from] & ~flow_stop_mask(stop, from, base);
         if (added) {
           state[from] |= added;
           flow_scheduled_queue(&work, from);
@@ -2102,16 +2114,18 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
                                       const uint8_t *observe,
                                       const uint8_t *stop,
                                       uint8_t label_count) {
-  return flow_label_exit_worklist(graph, reverse, NULL, exits, observe, stop,
-                                  label_count, NULL, false);
+  return flow_label_exit_worklist(graph, reverse, NULL, exits, observe,
+                                  (flow_barrier_view_t){.labels = stop},
+                                  label_count, NULL, false, 1);
 }
 
 uint16_t shell_flow_label_exit_bypass_components(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
     const shell_flow_components_t *index, const shell_flow_point_set_t *exits,
     const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
-  return flow_label_exit_worklist(graph, reverse, index, exits, observe, stop,
-                                  label_count, NULL, false);
+  return flow_label_exit_worklist(graph, reverse, index, exits, observe,
+                                  (flow_barrier_view_t){.labels = stop},
+                                  label_count, NULL, false, 1);
 }
 
 uint16_t shell_flow_sparse_label_exit_bypass(
@@ -2121,10 +2135,31 @@ uint16_t shell_flow_sparse_label_exit_bypass(
     uint8_t label_count) {
   return schedule->acyclic
              ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
-                                       stop, label_count, offsets, false)
+                                       (flow_barrier_view_t){.labels = stop},
+                                       label_count, offsets, false, 1)
              : flow_label_exit_worklist(graph, reverse, &schedule->components,
-                                        exits, observe, stop, label_count,
-                                        offsets, false);
+                                        exits, observe,
+                                        (flow_barrier_view_t){.labels = stop},
+                                        label_count, offsets, false, 1);
+}
+
+uint16_t shell_flow_sparse_mask_exit_bypass(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint8_t label_count) {
+  /* Limit the existing sweep to this aligned plane, even when observations
+   * refer to labels in later planes. */
+  unsigned last = (unsigned)first_label + 63u;
+  uint8_t through = last < label_count ? (uint8_t)last : label_count;
+  flow_barrier_view_t view = {.masks = stop};
+  return schedule->acyclic
+             ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
+                                       view, through, offsets, false,
+                                       first_label)
+             : flow_label_exit_worklist(graph, reverse, &schedule->components,
+                                        exits, observe, view, through, offsets,
+                                        false, first_label);
 }
 
 uint16_t shell_flow_label_exit_after_stop(
@@ -2133,24 +2168,18 @@ uint16_t shell_flow_label_exit_after_stop(
     const uint8_t *observe, const uint8_t *stop, uint8_t label_count) {
   return schedule && schedule->acyclic
              ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
-                                       stop, label_count, NULL, true)
+                                       (flow_barrier_view_t){.labels = stop},
+                                       label_count, NULL, true, 1)
              : flow_label_exit_worklist(
                    graph, reverse, schedule ? &schedule->components : NULL,
-                   exits, observe, stop, label_count, NULL, true);
+                   exits, observe, (flow_barrier_view_t){.labels = stop},
+                   label_count, NULL, true, 1);
 }
-
-typedef struct {
-  const uint8_t *labels;
-  const uint64_t *masks;
-} flow_barrier_view_t;
 
 static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
                                            flow_barrier_view_t barrier,
                                            uint16_t at, uint8_t base) {
-  uint64_t cleared = barrier.labels
-                         ? shell_flow_label_bit(barrier.labels[at], base)
-                         : barrier.masks[at];
-  return (before | seed) & ~cleared;
+  return (before | seed) & ~flow_stop_mask(barrier, at, base);
 }
 
 static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
