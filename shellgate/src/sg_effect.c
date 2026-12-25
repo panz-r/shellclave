@@ -1619,6 +1619,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       (launch_output_file_kind(r->second.kind) && !origin_output_rule(r) &&
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+          r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
@@ -1814,10 +1815,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (r->first.kind == SG_EFFECT_COMMAND_KEY)
       return r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
              valid_clause(&r->second);
-    return r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-           r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND && !r->first.path &&
-           !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
-           valid_clause(&r->second);
+    return lexical_route_role(&r->first) && lexical_route_role(&r->second) &&
+           r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   }
   if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
       lexical_route_role(&r->first))
@@ -13036,8 +13035,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     for (unsigned r = 0; r < 2; ++r) {
       uint16_t possible;
       if (route_binding_kind(role[r]->kind)) {
-        possible = possible_binding_keys(graph, owner, role[r], keys, subjects,
-                                         &error, true);
+        if (proof_only) {
+          uint8_t exact = bound_route_key(graph, owner, role[r], keys, subjects,
+                                          &error, true);
+          possible = exact == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : exact;
+        } else {
+          possible = possible_binding_keys(graph, owner, role[r], keys,
+                                           subjects, &error, true);
+        }
       } else {
         /* A command class has no per-operand key. One label represents any
          * possible member and uses the existing singleton cut fast path. */

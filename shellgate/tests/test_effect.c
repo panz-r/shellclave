@@ -15850,6 +15850,41 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   check_with_limits(gate,
                     "use_fixture_path private/a; inspect_fixture >>private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture 2>>private/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60151);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; inspect_fixture >>private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "inspect_fixture <private/a; use_fixture_path private/./a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60151);
+  check_with_limits(gate,
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    "inspect_fixture; use_fixture_path private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Separate original opens belong to a single certified lexical class. */
+  rule.second.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>private/a || exit 1; "
+                    "else exec 2>>private/./a || exit 1; fi; "
+                    "inspect_fixture; use_fixture_path private/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60151);
+  uint32_t inspect_owner = graph.node_count;
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    if (graph.nodes[j].type == SHELL_NODE_CMD &&
+        graph.nodes[j].cmd.launch_output_files[1] &&
+        graph.nodes[j].cmd.launch_output_files[1] != SHELL_DEP_LAUNCH_FILE_NONE)
+      inspect_owner = j;
+  CHECK(inspect_owner < graph.node_count);
+  shell_flow_graph_t aliased;
+  CHECK(shell_flow_graph_build(&graph, &aliased));
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(inspect);

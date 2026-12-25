@@ -1848,9 +1848,10 @@ typedef enum {
   SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE,
 
   /* Proof-only same-route conflict for two declared COMMAND_KEY roles or
-   * two path-free COMMAND_FILE_OPERAND roles. A matching exact byte key
+   * two lexical file roles (a path-free COMMAND_FILE_OPERAND or one
+   * surviving stdin/output binding per role). A matching exact byte key
    * or canonical lexical pathname must be witnessed at two invocations
-   * on one modeled walk. Alternatives without one exact identity do not
+   * on one modeled walk. Alternatives without one common identity do not
    * certify a conflict. No filesystem identity is inferred. */
   SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
 
