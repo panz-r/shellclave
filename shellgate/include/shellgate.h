@@ -1595,6 +1595,12 @@ typedef enum {
    * idempotency, external effects or results are inferred. */
   SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
 
+  /* As for DECLARED_ACCESS, but second selects original shell read opens
+   * of a different background owner. Use COMMAND or BACKGROUND_OPEN_IN_SCOPE
+   * for an optional lexical read scope. Replaced opens still count, and
+   * missing input-open coverage does not prove independence. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

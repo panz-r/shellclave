@@ -19238,6 +19238,85 @@ static void test_background_declared_reader_and_writer_roles(void) {
   st_policy_free(reader);
 }
 
+static void test_background_declared_writes_against_setup_reads(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_fixture *");
+  add_command_pattern(commands, "inspect_fixture");
+  st_policy_t *writer = command_policy("assemble_fixture *");
+  st_policy_t *reader = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t writes = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60178,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = writer,
+                .operand_model = &writes},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = reader},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(gate,
+                    "inspect_fixture <./out <other & assemble_fixture out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60178);
+  check_with_limits(gate, "assemble_fixture out & inspect_fixture 3<>out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60178);
+  check_with_limits(gate, "assemble_fixture out & inspect_fixture >out &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture out & inspect_fixture <other &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture out & inspect_fixture <out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture unknown/../out & inspect_fixture <out &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60178);
+  check_with_limits(gate, "assemble_fixture unknown/../out & inspect_fixture &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char missing[] = "assemble_fixture out & inspect_fixture <out &";
+
+  limits.capture_input_opens = false;
+  CHECK(shell_dep_graph_parse(missing, sizeof missing - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 60178);
+  limits.capture_input_opens = true;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
+      .owner_policy = reader,
+      .path = "/project/shared",
+      .path_length = sizeof("/project/shared") - 1u,
+      .file_path_match = SG_EFFECT_PATH_IN_TREE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, missing, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble_fixture shared/out & inspect_fixture <shared/out &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60178);
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = writer};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture out <out &", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture out <out & assemble_fixture other <out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60178);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(writer);
+  st_policy_free(reader);
+}
+
 static void test_background_path_access_separates_readers_and_writers(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24144,6 +24223,7 @@ int main(void) {
   test_protected_launch_environment_output_scope();
   test_protected_export_report_name();
   test_background_declared_reader_and_writer_roles();
+  test_background_declared_writes_against_setup_reads();
   test_background_path_access_separates_readers_and_writers();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
