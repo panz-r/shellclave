@@ -21455,6 +21455,7 @@ static void test_helper_declared_absolute_path_tail(void) {
   st_policy_t *owner = command_policy("delegate_fixture --run * --emit *");
   add_command_pattern(owner, "delegate_fixture --run * --emit * *");
   add_command_pattern(owner, "delegate_fixture * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * *");
   add_command_pattern(owner, "delegate_fixture * * * * *");
   st_policy_t *helper = command_policy("publish_fixture --emit *");
   add_command_pattern(helper, "publish_fixture --emit * *");
@@ -21519,6 +21520,26 @@ static void test_helper_declared_absolute_path_tail(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--label");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.helper_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -l -- -- publish_fixture --emit "
+        "--file=/project/stage/a diagnostic-label",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -l -- -- publish_fixture --emit "
+        "--file=/outside diagnostic-label",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "delegate_fixture -l -- -- unknown_fixture --emit "
+        "--file=/project/stage/a diagnostic-label",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -l -- -- publish_fixture --emit "
+        "--file=/project/stage/a diagnostic-label",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60246);
   rule.first.helper_path_argument = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

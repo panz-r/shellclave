@@ -975,6 +975,10 @@ typedef enum {
    * helper_window_marker optionally locates helper argv after an exact
    * delimiter not consumed by a policy-declared value-taking option. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+  /* The same independently admitted helper and lexical root, but inspect
+   * only the declared helper_path_argument. Later helper fields may be
+   * non-path data if admitted by peer_policy. */
+  SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
