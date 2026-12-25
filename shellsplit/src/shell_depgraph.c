@@ -13788,6 +13788,33 @@ static SHELL_NONNULL(1) bool dep_is_export_declaration(
          dep_token_static_equals(target, "typeset");
 }
 
+/* An operand-free unset never changes a binding. The two mutually
+ * exclusive namespaces still produce Bash's usage failure with no names. */
+static SHELL_NONNULL(1) uint8_t
+    dep_empty_unset_return(const dep_token_list_t *tokens, uint32_t command) {
+  uint32_t modes = 0;
+  bool terminated = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    if (terminated)
+      return SHELL_DEP_RETURN_UNPROVED;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--")) {
+      terminated = true;
+      continue;
+    }
+    uint32_t flags = dep_static_short_flags(word, "fvn");
+    if (!flags)
+      return SHELL_DEP_RETURN_UNPROVED;
+    modes |= flags;
+  }
+  const uint32_t namespaces =
+      (UINT32_C(1) << ('f' - 'a')) | (UINT32_C(1) << ('v' - 'a'));
+  return (modes & namespaces) == namespaces ? SHELL_DEP_RETURN_FAILURE
+                                            : SHELL_DEP_RETURN_SUCCESS;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13866,6 +13893,8 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
+  if (dep_token_static_equals(target, "unset"))
+    return dep_empty_unset_return(tokens, command);
   /* Without names, export -n lists the current exported variables;
    * with a name it instead removes that variable's export attribute. */
   if (dep_token_static_equals(target, "export") &&
@@ -47224,6 +47253,7 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "dirs") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
+      dep_token_static_equals(&target, "unset") ||
       dep_is_export_declaration(&target) ||
       dep_token_static_equals(&target, "readonly")) {
     dep_token_list_t argv;

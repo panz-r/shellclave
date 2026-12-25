@@ -17859,7 +17859,25 @@ static void test_protected_export_report_name(void) {
   CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project",
                               &shallow, &graph) == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&graph).valid);
+  const char *report_argv[] = {
+      "export LEAF=fixture && unset -- && declare -xp >public",
+      "unset -fv || typeset -px -- >public",
+  };
+  sg_effect_status_t expected_reports[] = {SG_EFFECT_MATCH, SG_EFFECT_UNKNOWN};
   sg_effect_result_t borrowed;
+  for (size_t i = 0; i < sizeof(report_argv) / sizeof(*report_argv); ++i) {
+    CHECK(shell_dep_graph_parse(report_argv[i], strlen(report_argv[i]),
+                                "/project", &limits, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+          SG_OK);
+    if (borrowed.status != expected_reports[i])
+      fprintf(stderr, "unexpected listing result for %s: %d\n", report_argv[i],
+              borrowed.status);
+    CHECK(borrowed.status == expected_reports[i] && borrowed.rule_id == 60165);
+  }
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project",
+                              &shallow, &graph) == SHELL_DEP_OK);
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
         SG_OK);
   CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 60165);
@@ -21226,6 +21244,8 @@ static void test_inherited_environment_value_alternatives(void) {
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "unset * *");
+  add_command_pattern(commands, "unset");
+  add_command_pattern(commands, "unset *");
   add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -21241,6 +21261,17 @@ static void test_inherited_environment_value_alternatives(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
+  check_with_limits(gate, "export TOOL_PATH=/approved && unset && worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TOOL_PATH=/approved && unset -v -- && worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TOOL_PATH=/outside && unset -nv && worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
+  check_with_limits(gate, "export TOOL_PATH=/outside && unset -f -v && worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/outside && { unset -vf || worker; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60138);
   const char *allowed =
       "if probe; then export TOOL_PATH=/approved/a || exit 1; "
       "else export TOOL_PATH=/approved/b || exit 1; fi; worker";
