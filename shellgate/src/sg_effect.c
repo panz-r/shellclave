@@ -956,7 +956,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                   : !c->path_length;
     }
     if (!c->owner_policy || !c->peer_policy ||
-        (executable || origin
+        (origin ? c->helper_value_argument >= SHELL_DEP_MAX_TOKENS ||
+                      model->helper_value_prefix.length
+         : executable
              ? c->helper_path_argument || model->helper_path_prefix.length
              : !c->helper_path_argument) ||
         !valid_constraint)
@@ -5822,11 +5824,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     prepare_origin_model(subjects->source_references, model, subjects->graph);
     sg_effect_operand_model_t location = *model;
     location.from_end = false;
-    location.argument = (uint32_t)head_index;
+    location.argument = (uint32_t)head_index + clause->helper_value_argument;
     operand_selection_t selected = {0};
     select_certified_operand(node, &location, subjects->arguments,
                              storage->data, sizeof storage->data, &selected,
                              (sg_effect_operand_bytes_t){0}, true, 0);
+    if (clause->helper_value_argument)
+      return origin_word_proof(node, selected.source_token, clause, subjects,
+                               error);
     return origin_tail_proof(node, selected.source_token, clause, subjects,
                              error);
   }
@@ -6055,7 +6060,9 @@ static SHELL_NONNULL(1,
   if (literal_source_kind(a->kind))
     return true;
   if (protected_parameter_kind(a->kind))
-    return (!helper_origin_kind(a->kind) || a->peer_policy == b->peer_policy) &&
+    return (!helper_origin_kind(a->kind) ||
+            (a->peer_policy == b->peer_policy &&
+             a->helper_value_argument == b->helper_value_argument)) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->protected_parameter,
                                            a->protected_parameter_length},

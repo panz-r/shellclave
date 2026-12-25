@@ -21737,7 +21737,9 @@ static void test_helper_protected_origin(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture * * *");
   add_command_pattern(owner, "delegate_fixture * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * *");
   st_policy_t *helper = command_policy("worker_fixture *");
+  add_command_pattern(helper, "worker_fixture * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -21789,6 +21791,28 @@ static void test_helper_protected_origin(void) {
                       "for item in one; do TOKEN=hello; "
                       "delegate_fixture -- worker_fixture \"$TOKEN\"; done",
                       buffer, bytes, SG_EFFECT_MATCH, 60271);
+  rule.first.helper_value_argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *selected_role =
+      "for item in one; do TOKEN=hello; "
+      "delegate_fixture -- worker_fixture \"$TOKEN\" ordinary; done";
+  check_source_fields(gate, selected_role, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; "
+      "delegate_fixture -- worker_fixture ordinary \"$TOKEN\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[1].id = 60273;
+  both[1].first.helper_value_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_source_fields(gate, selected_role, buffer, bytes, SG_EFFECT_MATCH,
+                      60273);
+  rule.first.helper_value_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, selected_role, buffer, bytes, SG_EFFECT_MATCH,
+                      60271);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

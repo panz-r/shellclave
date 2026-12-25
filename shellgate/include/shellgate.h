@@ -1001,6 +1001,8 @@ typedef enum {
    * not include a field derived from the protected Bash parameter.
    * Fixed or marked helper location is certified on the wrapper's exact
    * logical argv. A wrapper-only option value is not part of this suffix.
+   * With helper_value_argument nonzero, protect only that exact logical
+   * field. Zero checks the entire helper argv, including its head.
    * No claim about runtime environment or helper output is implied. */
   SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE: the independently admitted helper's two path roles
