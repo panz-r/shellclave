@@ -1030,6 +1030,12 @@ typedef enum {
    * DENY_IF reports only a proved conflict with the selected helper or its
    * path constraint at a modeled invocation. No traversal is simulated. */
   SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT,
+  /* Unary REQUIRE or DENY_IF: selected auxiliary pathname capabilities
+   * must not alias the selected peer auxiliary fd (3–9). A zero
+   * auxiliary_descriptor selects every other tracked auxiliary fd.
+   * auxiliary_open_modes filters that side, not the peer. A known non-file
+   * side is disjoint. Retained graphs need capture_launch_fds. */
+  SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1192,7 +1198,7 @@ typedef struct {
    * The selected consumer endpoint is still stdin. */
   union {
     uint8_t pipe_producer_descriptor;
-    uint8_t auxiliary_peer_descriptor;
+    uint8_t auxiliary_peer_descriptor; /* For AUX_FD_*_FILES_DISTINCT. */
   };
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's

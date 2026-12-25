@@ -430,11 +430,16 @@ static SHELL_NONNULL(1) bool open_verifier_role(
          clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
 }
 
+static bool auxiliary_disjoint_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT ||
+         kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT;
+}
+
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
          kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
          kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT ||
-         kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT;
+         auxiliary_disjoint_kind(kind);
 }
 
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
@@ -1286,9 +1291,17 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
     return c->owner_policy && !c->path && !c->path_length &&
            (c->output_descriptor == 1 || c->output_descriptor == 2);
-  if (c->kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT)
-    return c->owner_policy && !c->path && !c->path_length &&
-           c->auxiliary_peer_descriptor <= 2u && valid_auxiliary_selector(c);
+  if (auxiliary_disjoint_kind(c->kind)) {
+    uint8_t fd = c->auxiliary_peer_descriptor;
+    bool valid_peer =
+        c->kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT
+            ? fd <= 2u
+            : fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
+                  fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT &&
+                  fd != c->auxiliary_descriptor;
+    return c->owner_policy && !c->path && !c->path_length && valid_peer &&
+           valid_auxiliary_selector(c);
+  }
   if (c->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
     return c->owner_policy && !c->path && !c->path_length &&
            !c->output_descriptor;
@@ -1593,7 +1606,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
           r->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES))) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       r->second.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT ||
-      r->second.kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT ||
+      auxiliary_disjoint_kind(r->second.kind) ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
@@ -2455,7 +2468,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_file_kind(step->rule.second.kind) ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
-    if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND)
+    if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
+        step->rule.first.kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT)
       plan->launch_captures |=
@@ -3612,20 +3626,26 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    auxiliary_stdio_distinct(const shell_dep_graph_t *graph,
-                             const shell_dep_cmd_t *cmd,
-                             const sg_effect_clause_t *clause,
-                             document_key_context_t *keys) {
+    auxiliary_peer_distinct(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause,
+                            document_key_context_t *keys) {
   unsigned fd = clause->auxiliary_peer_descriptor;
+  bool auxiliary = clause->kind == SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT;
+  unsigned peer_slot =
+      auxiliary ? fd - SHELL_DEP_LAUNCH_FD_FIRST : SHELL_DEP_LAUNCH_FD_COUNT;
   uint16_t peer =
-      fd ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
-                                    cmd->launch_output_alternatives[fd - 1u])
-         : launch_binding_documents(common_launch_input_document(cmd),
-                                    cmd->launch_stdin_alternatives);
+      auxiliary ? launch_binding_documents(cmd->launch_files[peer_slot], 0)
+      : fd      ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
+                                           cmd->launch_output_alternatives[fd - 1u])
+                : launch_binding_documents(common_launch_input_document(cmd),
+                                           cmd->launch_stdin_alternatives);
   if (!peer)
     return FACT_YES;
   fact_truth_t grade = FACT_YES;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    if (slot == peer_slot)
+      continue;
     uint16_t file = cmd->launch_files[slot];
     fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
     if (selected == FACT_NO)
@@ -3791,8 +3811,8 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       c->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
     return lexical_launch_files_distinct(g, cmd, c, keys);
-  if (c->kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT)
-    return auxiliary_stdio_distinct(g, cmd, c, keys);
+  if (auxiliary_disjoint_kind(c->kind))
+    return auxiliary_peer_distinct(g, cmd, c, keys);
   if (launch_output_file_kind(c->kind)) {
     unsigned fd = c->output_descriptor - 1u;
     if (c->kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES)

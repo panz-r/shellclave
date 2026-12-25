@@ -14501,6 +14501,26 @@ static void test_auxiliary_stdio_lexical_separation(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.auxiliary_peer_descriptor = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.auxiliary_peer_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<input 4>./input", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
+  check_with_limits(gate, "worker_fixture 3<input 4<&3", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
+  check_with_limits(gate, "worker_fixture 3<input 4>diagnostics", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3>input 4<input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<input 4<&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.auxiliary_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 4<input", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "worker_fixture 4<input 5<&4", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
