@@ -1219,7 +1219,9 @@ typedef enum {
   /* Second role of REQUIRE_PRIOR_SUCCESS, REQUIRE_PRIOR_FAILURE or
    * REQUIRE_PRIOR_RETURN, with no join. The borrowed owner policy selects
    * a command form in the verifier pipeline. Use that pipeline's effective
-   * normal result, not a member's raw return or later command recovery. */
+   * normal result, not a member's raw return or later command recovery.
+   * An optional pipeline_completion_phase additionally requires that the
+   * same completion edge prove that original member phase. */
   SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
   /* REQUIRE or DENY_IF: a policy-declared file operand must be
    * lexically outside each root of the effective protected path list.

@@ -29840,6 +29840,42 @@ static void test_require_prior_pipeline_completion(void) {
   st_policy_free(proceed);
 }
 
+static void test_prior_pipeline_original_phase(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *worker = command_policy("worker");
+  st_policy_t *proceed = command_policy("proceed");
+  sg_effect_rule_t rule = {
+      .id = 60703,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = proceed},
+      .second = {.kind = SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
+                 .owner_policy = worker},
+      .pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | worker && proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker <input | [[ a == a ]] && proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60703);
+  check(gate, "[[ a == a ]] | worker; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60703);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | worker || proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | worker; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60703);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | worker || proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60703);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+  st_policy_free(proceed);
+}
+
 static void test_pipeline_normal_completion_policy(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -30798,6 +30834,7 @@ int main(void) {
   test_file_predicate_before_exact_open();
   test_file_observation_before_declared_operand();
   test_ordered_file_comparison_before_open();
+  test_prior_pipeline_original_phase();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
   test_pipe_failure_not_byteflow();
