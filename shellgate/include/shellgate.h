@@ -253,12 +253,12 @@ typedef enum {
    * This observes launch state, not earlier shell redirects. */
   SG_EFFECT_COMMAND_UMASK,
   /* Unary REQUIRE or DENY_IF, with the same bit proofs as COMMAND_UMASK
-   * at a represented output pathname open before setup. Optional path selects
-   * an absolute lexical destination; optional owner_policy narrows command
-   * owners. Includes append and an open whose binding is later replaced.
-   * Excludes reads, descriptor copies and byte routes with no open. A compound
-   * owner has no argv and cannot prove an owner-policy match. No actual
-   * creation, filesystem identity or file mode is asserted. For retained
+   * at a represented output pathname open before setup. Optional path and
+   * setup_file_path_match selects the lexical scope; optional owner_policy
+   * narrows command owners. Includes append and an open whose binding is later
+   * replaced. Excludes reads, descriptor copies and byte routes with no open. A
+   * compound owner has no argv and cannot prove an owner-policy match. No
+   * actual creation, filesystem identity or file mode is asserted. For retained
    * graphs request capture_output_opens; byte-only evidence cannot prove
    * a DENY_IF finding or discharge a REQUIRE. */
   SG_EFFECT_FILE_SETUP_UMASK,
@@ -616,10 +616,10 @@ typedef enum {
   SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND,
   /* Unary REQUIRE or DENY_IF. At a represented output pathname open,
    * test the inherited file-size soft bound against the inclusive interval
-   * [minimum_setup_file_size_kib, maximum_file_size_kib]. Optional path is an
-   * exact lexical identity and optional owner_policy selects the setup owner.
-   * The owner's own ulimit cannot discharge setup. DENY_IF observes only
-   * a proved disjoint interval. On retained graphs, request
+   * [minimum_setup_file_size_kib, maximum_file_size_kib]. Optional path and
+   * setup_file_path_match selects the lexical scope; owner_policy selects the
+   * setup owner. The owner's own ulimit cannot discharge setup. DENY_IF
+   * observes only a proved disjoint interval. On retained graphs, request
    * capture_output_opens; this is not the actual file size. */
   SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT,
   /* The auxiliary FD predicates over a canonical absolute lexical tree,
@@ -922,6 +922,9 @@ typedef struct {
      * This is lexical membership, not on-disk containment. */
     uint16_t file_path_match;
   };
+  /* sg_effect_path_match_t for FSIZE and umask setup requirements.
+   * Separate from the tagged numeric bounds above. Zero is exact. */
+  uint8_t setup_file_path_match;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.

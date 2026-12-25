@@ -13868,6 +13868,14 @@ static void test_output_setup_file_size_bound(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "ulimit -S -f 2; emit_fixture >log", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60125);
+  rule.first.setup_file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -S -f 6 && emit_fixture >log/archive/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60125);
+  check_with_limits(gate, "ulimit -S -f 6 && emit_fixture >logger/archive/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -f 6 && emit_fixture >log/../elsewhere",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60125);
   rule.first.minimum_setup_file_size_kib = 6;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
@@ -15737,6 +15745,23 @@ static void test_proved_setup_umask(void) {
   CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
   CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4795);
+  sg_effect_rule_t scoped = rule;
+  scoped.first.setup_file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; emit row >vault/session/key >receipt",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; emit row >vault-other/key", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  scoped.first.setup_file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; emit row >vault/session/key", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >vault-other/key", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  scoped.first.path = NULL;
+  scoped.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
   const char source[] = "umask 000; emit row >vault";
   CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,

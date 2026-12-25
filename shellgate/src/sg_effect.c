@@ -414,10 +414,17 @@ static bool file_kind(sg_effect_kind_t kind) {
   return graph_file_kind(kind) || file_operand_kind(kind);
 }
 
+static bool setup_attribute_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_FILE_SETUP_UMASK ||
+         kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT;
+}
+
 static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
     return SG_EFFECT_PATH_OUTSIDE_TREE;
+  if (setup_attribute_kind(clause->kind))
+    return (sg_effect_path_match_t)clause->setup_file_path_match;
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
@@ -451,6 +458,16 @@ static bool valid_path_components(const char *p, size_t n, bool tree_root) {
 
 static bool valid_path(const char *p, size_t n) {
   return valid_path_components(p, n, false);
+}
+
+static SHELL_NONNULL(1) bool valid_setup_path_scope(
+    const sg_effect_clause_t *clause) {
+  sg_effect_path_match_t mode = scope_path_match(clause);
+  return mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+         (clause->path
+              ? valid_path_components(clause->path, clause->path_length,
+                                      mode != SG_EFFECT_PATH_EXACT)
+              : !clause->path_length && mode == SG_EFFECT_PATH_EXACT);
 }
 
 static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
@@ -887,13 +904,12 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       return false;
     return c->kind == SG_EFFECT_COMMAND_UMASK
                ? c->owner_policy && !c->path && !c->path_length
-               : (c->path ? valid_path(c->path, c->path_length)
-                          : !c->path_length);
+               : valid_setup_path_scope(c);
   }
   if (c->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
     return c->minimum_setup_file_size_kib <= c->maximum_file_size_kib &&
            c->maximum_file_size_kib <= SHELL_DEP_SOFT_LIMIT_MAX &&
-           (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
+           valid_setup_path_scope(c);
   if (c->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return c->owner_policy && c->path &&
            c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
