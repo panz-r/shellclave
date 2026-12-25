@@ -11275,25 +11275,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
-    eval_scoped_open_verification(
+/* Sparse observation stream shared by batch role policies and scalar
+ * policies whose selected launch binding has retained alternatives. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
+    scoped_verification_witness(
         const sg_effect_step_t *step, const shell_dep_graph_t *graph,
         const shell_flow_graph_t *flow,
         const shell_flow_command_index_t *commands,
         const shell_flow_point_set_t *reached, setup_open_index_t *opens,
         open_route_index_t *memo, flow_schedule_cache_t *schedule,
-        uint32_t *visits, sg_effect_result_t *best, int *rank,
-        command_subject_index_t *subjects) {
-  bool invocation = batch_invocation_verification(&step->rule);
-  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
+        uint32_t *visits, command_subject_index_t *subjects, uint16_t *edge_out,
+        bool invocation) {
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
-  if (!invocation &&
-      (!(input ? graph->input_opens_captured : graph->output_opens_captured) ||
-       (fresh && !graph->output_opens_captured))) {
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-             UINT32_MAX);
-    return SG_OK;
-  }
   uint32_t census_charge =
       invocation ? (flow ? commands->invocation_count : graph->node_count)
                  : graph->edge_count;
@@ -11344,6 +11337,35 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     }
     edge = memo->verifier_witness;
   }
+  *edge_out = edge;
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+    eval_scoped_open_verification(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, setup_open_index_t *opens,
+        open_route_index_t *memo, flow_schedule_cache_t *schedule,
+        uint32_t *visits, sg_effect_result_t *best, int *rank,
+        command_subject_index_t *subjects) {
+  bool invocation = batch_invocation_verification(&step->rule);
+  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
+  bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  if (!invocation &&
+      (!(input ? graph->input_opens_captured : graph->output_opens_captured) ||
+       (fresh && !graph->output_opens_captured))) {
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+             UINT32_MAX);
+    return SG_OK;
+  }
+  uint16_t edge;
+  sg_error_t error = scoped_verification_witness(
+      step, graph, flow, commands, reached, opens, memo, schedule, visits,
+      subjects, &edge, invocation);
+  if (error != SG_OK)
+    return error;
   if (edge != UINT16_MAX) {
     if (invocation)
       consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
@@ -11383,6 +11405,15 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 /* A finite alternative grade can establish a scope-wide upper bound even
  * without phase ordering. The low and high bytes are distinct lexical keys;
  * zero means excluded and UINT16_MAX marks a genuinely opaque binding. */
+static SHELL_NONNULL(1, 2) uint16_t
+    retained_binding_alternatives(const shell_dep_cmd_t *cmd,
+                                  const sg_effect_clause_t *selector) {
+  return launch_input_binding_kind(selector->kind)
+             ? cmd->launch_stdin_alternatives
+             : cmd->launch_output_alternatives[selector->output_descriptor -
+                                               1u];
+}
+
 static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
                           const sg_effect_clause_t *selector,
@@ -11394,10 +11425,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   const shell_dep_node_t *node = &graph->nodes[owner];
   const shell_dep_cmd_t *cmd = &node->cmd;
-  uint16_t pack =
-      launch_input_binding_kind(selector->kind)
-          ? cmd->launch_stdin_alternatives
-          : cmd->launch_output_alternatives[selector->output_descriptor - 1u];
+  uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!pack || pack == UINT16_MAX ||
       memoized_command_test(subjects, node, selector->owner_policy, error) !=
           FACT_YES)
@@ -12238,16 +12266,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
-    keyed_availability_witness(const sg_effect_step_t *step,
-                               const shell_dep_graph_t *graph,
-                               const shell_flow_graph_t *flow,
-                               const shell_flow_command_index_t *commands,
-                               const shell_flow_point_set_t *reached,
-                               flow_schedule_cache_t *schedule,
-                               forward_cut_memo_t *cache, uint32_t *visits,
-                               uint8_t *owner_out,
-                               command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+    keyed_availability_witness(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
+        forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
+        command_subject_index_t *subjects, setup_open_index_t *opens,
+        open_route_index_t *open_memo) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -12276,6 +12303,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
+      const sg_effect_clause_t *observer = &step->rule.first;
+      if (flow && route_binding_kind(observer->kind)) {
+        const shell_dep_node_t *node = &graph->nodes[owner];
+        if (node->type == SHELL_NODE_CMD) {
+          uint16_t alternatives =
+              retained_binding_alternatives(&node->cmd, observer);
+          if (alternatives && alternatives != UINT16_MAX) {
+            uint16_t edge;
+            sg_error_t status = scoped_verification_witness(
+                step, graph, flow, commands, reached, opens, open_memo,
+                schedule, visits, subjects, &edge, true);
+            if (status == SG_OK && edge != UINT16_MAX)
+              *owner_out = (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
+            return status;
+          }
+        }
+      }
       *owner_out = owner;
       return SG_OK;
     }
@@ -12813,7 +12857,7 @@ static SHELL_NONNULL(1,
          equal_optional_route_selector(a->invalidator, b->invalidator);
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     eval_keyed_route(const sg_effect_step_t *step,
                      const shell_dep_graph_t *graph,
                      const shell_flow_graph_t *flow,
@@ -12822,7 +12866,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      freshness_index_t *index, flow_schedule_cache_t *schedule,
                      keyed_route_memo_t *memo, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
-                     command_subject_index_t *subjects) {
+                     command_subject_index_t *subjects,
+                     setup_open_index_t *opens, open_route_index_t *open_memo) {
   uint8_t witness;
   /* A proof cache hit retains its logical charge, but not a rule result. */
   if (memo->rule && same_keyed_route_rule(memo->rule, &step->rule)) {
@@ -12862,7 +12907,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     default:
       error = keyed_availability_witness(step, graph, flow, commands, reached,
                                          schedule, &index->forward, visits,
-                                         &witness, subjects);
+                                         &witness, subjects, opens, open_memo);
       break;
     }
     if (error != SG_OK)
@@ -13325,7 +13370,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     if (queries & SG_FLOW_KEYED_PAIR) {
       error = eval_keyed_route(step, graph, modeled ? &flow : NULL, &commands,
                                &reached, &freshness, &schedule, &keyed_memo,
-                               &visits, &best, &rank, &subjects);
+                               &visits, &best, &rank, &subjects, &setup_opens,
+                               &open_attempts);
       if (error != SG_OK)
         return error;
       continue;

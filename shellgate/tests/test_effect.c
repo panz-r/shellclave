@@ -15326,6 +15326,36 @@ static void test_final_file_binding_requires_prior_verification(void) {
                     "rewrite_fixture -- private/b private/a; "
                     "verify_path private/a && transfer_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  check_with_limits(gate,
+                    "verify_path private/a || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <outside/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a && verify_path private/b || exit 1; "
+                    "if probe; then exec 2>private/a || exit 1; "
+                    "else exec 2>>private/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a || exit 1; "
+                    "if probe; then exec 2>private/a || exit 1; "
+                    "else exec 2>>private/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
   sg_gate_free(gate);
   st_policy_free(rewrite);
   st_policy_free(rewrite_tail_policy);
