@@ -1453,6 +1453,14 @@ typedef enum {
    * discharge the obligation. This does not measure runtime I/O. */
   SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
 
+  /* Proof-only compatibility check for explicit pipe endpoint settings.
+   * Accept either REQUIRE_PIPE_ENV_EQUAL's same-name prefix pair or
+   * REQUIRE_PIPE_ENV_PRECEDENCE's profiles and optional value classes.
+   * Only a proved incompatibility of the two known effective prefix
+   * values restricts the route. Inheritance and unresolved winners
+   * do not establish incompatibility. */
+  SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -1534,7 +1542,7 @@ typedef struct {
    * modeled completions. A normal-status-only rule intentionally does
    * not cover explicit termination; include TERMINATED to cover it. */
   uint8_t cleanup_exits;
-  /* Optional for REQUIRE_PIPE_ENV_PRECEDENCE. A sequence of up to four
+  /* Optional for a pipe precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.
    * Values cannot repeat across or within classes. Both explicitly
    * selected endpoint values must belong to the same declared class.

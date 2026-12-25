@@ -5356,6 +5356,12 @@ static void test_pipe_environment_literal(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
   check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=$locale join_rows",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
+  sg_effect_rule_t equality_proof = rule;
+  equality_proof.action = SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &equality_proof, 1) == SG_OK);
+  check(gate, "SORT_LOCALE=C sort_rows | join_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=POSIX join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 153);
   const sg_effect_rule_t combined[] = {
       {.id = 160,
        .outcome = SG_VERDICT_DENY,
@@ -5627,6 +5633,16 @@ static void test_pipe_environment_precedence(void) {
   CHECK(sg_gate_set_effect_rules(gate, classes, 2) == SG_OK);
   check(gate, "OUT_ALL=C sort_rows | IN_ALL=POSIX join_rows", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 165);
+  paired.action = SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=X join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 164);
+  check(gate, "OUT_ALL=C sort_rows | IN_ALL=$mode join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OUT_ALL=C sort_rows | IN_COLLATE=POSIX join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
   static const char repeated[] = "4:1:C,,4:1:C,,";
   paired.pipe_environment_classes =
       (sg_effect_operand_bytes_t){repeated, sizeof repeated - 1u};

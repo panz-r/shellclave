@@ -1054,6 +1054,13 @@ static bool pipe_env_literal_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH;
 }
 
+static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
+    const sg_effect_rule_t *rule) {
+  return rule->action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE ||
+         (rule->action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE &&
+          rule->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE);
+}
+
 static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
          kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
@@ -1085,7 +1092,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
-    if (r->action != SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE ||
+    if (!pipe_env_precedence_rule(r) ||
         !pipe_env_classes(classes, members, true))
       return false;
   } else if (classes.data) {
@@ -1363,7 +1370,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
+  if (pipe_env_precedence_rule(r)) {
     if (r->first.kind != SG_EFFECT_COMMAND_ENV_PRECEDENCE || r->join ||
         !r->second.owner_policy || r->second.required_umask ||
         !valid_clause(&r->second))
@@ -1383,7 +1390,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
       r->second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE)
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL)
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
+      r->action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE)
     return r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX && !r->join &&
            valid_clause(&r->second) &&
@@ -1888,7 +1896,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->env_cache_width = (uint8_t)n;
       for (size_t j = 0; j < n; ++j)
         step->env_profile_lengths[j] = (uint16_t)names[j].length;
-      if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE &&
+      if (pipe_env_precedence_rule(&step->rule) &&
           step->rule.second.kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE) {
         size_t right = split_env_profile(
             step->rule.second.environment_precedence,
@@ -6483,10 +6491,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                   env_prefix_index_t *index, pipe_endpoint_index_t *pipes,
                   command_subject_index_t *subjects, uint32_t *visits,
                   sg_effect_result_t *best, int *rank, bool *decided) {
-  bool precedence = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE;
+  bool precedence = pipe_env_precedence_rule(&step->rule);
   bool agreement = !pipe_env_literal_action(step->rule.action);
   bool proof_only =
-      step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH;
+      step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH ||
+      step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
   const char *name = step->rule.first.environment_name;
   size_t name_length = precedence ? 0 : step->env_name_length;
   sg_effect_operand_bytes_t literals[2];
@@ -10907,7 +10916,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     if (pipe_env_literal_action(step->rule.action) ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
-        step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
+        step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
+        pipe_env_precedence_rule(&step->rule)) {
       bool decided = false;
       error = eval_pipe_env(step, graph, &env_prefix, &pipes, &subjects,
                             &visits, &best, &rank, &decided);
