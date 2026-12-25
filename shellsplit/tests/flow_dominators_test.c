@@ -11726,6 +11726,62 @@ static void pipeline_passive_body_masking(void) {
   }
 }
 
+static void pipeline_phase_completions(void) {
+  const struct {
+    const char *source;
+    uint8_t mask[4];
+  } cases[] = {
+      {"[[ a == a ]] | true <input",
+       {SHELL_STATUS_SUCCESS, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE}},
+      {"! [[ a == a ]] | false <input",
+       {0, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS}},
+      {"! [[ a == a ]] | worker <input",
+       {SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS, SHELL_STATUS_EITHER,
+        SHELL_STATUS_SUCCESS}},
+      {"(( 1 )) <input | [[ -e probe ]]",
+       {0, 0, SHELL_STATUS_EITHER, SHELL_STATUS_EITHER}},
+      {"! [[ a == a ]] | [[ a == a ]] <input",
+       {0, 0, SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS}},
+      {"! [[ a == a ]] | >receipt",
+       {0, 0, SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS}},
+      {"false | [[ a != a ]] || true", {0, SHELL_STATUS_FAILURE, 0, 0}},
+      {"true <input; false", {0, 0, 0, 0}},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    if (!shell_flow_graph_build(&dep, &graph)) {
+      fprintf(stderr, "missing pipeline phase completion graph: %s\n", source);
+      CHECK(false);
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    for (unsigned k = 0; k < 4; ++k) {
+      shell_flow_pipeline_phase_status_t status;
+      memset(&status, 0xff, sizeof status);
+      shell_flow_pipeline_phase_status_build(&dep, &graph, &commands, k,
+                                             &status);
+      unsigned used = 0;
+      for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+        uint8_t mask = status.normal_return[owner];
+        if (!mask)
+          continue;
+        CHECK(dep.nodes[owner].type == SHELL_NODE_CMD &&
+              dep.nodes[owner].cmd.status_pipeline >=
+                  SHELL_DEP_PIPE_STATUS_HEAD);
+        CHECK(mask == cases[j].mask[k]);
+        ++used;
+      }
+      CHECK(used == !!cases[j].mask[k]);
+    }
+  }
+}
+
 static void pipeline_status_index(void) {
   const struct {
     const char *source;
@@ -12485,6 +12541,7 @@ int main(void) {
   pipeline_passive_setup_masking();
   pipeline_passive_body_masking();
   pipeline_status_index();
+  pipeline_phase_completions();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();
   pipeline_setup_masked_upstream();

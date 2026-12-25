@@ -592,6 +592,25 @@ typedef enum {
   SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
 } shell_flow_pipeline_phase_t;
 
+typedef struct {
+  uint8_t normal_return[SHELL_DEP_MAX_NODES];
+} shell_flow_pipeline_phase_status_t;
+
+/* Conditional normal pipeline completion masks by original phase owner.
+ * Select one reached raw return class or one outcome of a represented
+ * setup. Setup can belong to passive or invoked members; a successful setup
+ * is not a successful command return. A zero entry means no represented
+ * completion after the requested phase in this graph. No state is read
+ * from another stage or from post-pipeline recovery, and a nonzero mask is
+ * no proof the selected outcome occurs at runtime. dep/graph are the
+ * unchanged successful flow pair; commands is its entry-reached phase
+ * index, out is disjoint. O(selected phase span), with no heap allocation. */
+void shell_flow_pipeline_phase_status_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_pipeline_phase_t phase, shell_flow_pipeline_phase_status_t *out)
+    SHELL_NONNULL(1, 2, 3, 5);
+
 /* Demand-built membership and normal-completion status of certified
  * synchronous pipelines. head maps each represented member to its source
  * head; other owners have NO_OWNER. normal_return stores the union of

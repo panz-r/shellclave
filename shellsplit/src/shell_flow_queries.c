@@ -415,6 +415,20 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phase(
   }
 }
 
+void shell_flow_pipeline_phase_status_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_pipeline_phase_t phase,
+    shell_flow_pipeline_phase_status_t *out) {
+  memset(out->normal_return, 0, sizeof out->normal_return);
+  pipeline_phase_points_t span = flow_pipeline_phase_points(commands, phase);
+  for (uint16_t j = 0; j < span.count; ++j) {
+    const shell_flow_point_t *point = &graph->points[span.points[j]];
+    out->normal_return[point->owner] =
+        flow_pipeline_phase_result(dep, graph, point, phase, PIPE_MEMBER_ANY);
+  }
+}
+
 void shell_flow_pipeline_masked_failures(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
