@@ -24593,6 +24593,8 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(owner, "delegate_fixture * * * * *");
   st_policy_t *helper = command_policy("/opt/tools/release publish");
   add_command_pattern(helper, "release publish");
+  add_command_pattern(helper, "/opt/tools/inspect publish");
+  add_command_pattern(helper, "/opt//tools/./release publish");
   add_command_pattern(helper, "/opt/tools-old/release publish");
   add_command_pattern(helper, "/opt/tools/../release publish");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
@@ -24629,6 +24631,24 @@ static void test_helper_declared_executable_scope(void) {
         SG_VERDICT_DENY, 60269);
   check(gate, "delegate_fixture -- /opt/tools/release delete", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60269);
+  check(gate, "delegate_fixture -- /opt/tools/inspect publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t exact = rule;
+  exact.id = 60318;
+  exact.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS;
+  exact.first.path = "/opt/tools/release";
+  exact.first.path_length = sizeof("/opt/tools/release") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &exact, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt//tools/./release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt/tools/inspect publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60318);
+  check(gate, "delegate_fixture -- /opt/tools/../release publish",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60318);
+  check(gate, "delegate_fixture -- /opt/tools/release delete", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60318);
   rule.first.helper_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

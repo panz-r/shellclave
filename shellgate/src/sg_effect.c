@@ -326,11 +326,16 @@ static bool helper_proof_only_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
 
+static bool helper_executable_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS;
+}
+
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
-         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+         helper_executable_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
          kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS ||
@@ -1616,7 +1621,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (helper_argument_kind(c->kind)) {
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
     bool origin = helper_origin_kind(c->kind);
-    bool executable = c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
+    bool executable = helper_executable_kind(c->kind);
     bool valid_constraint =
         helper_literal_origin_kind(c->kind)
             ? !c->path && !c->path_length && c->helper_value_argument
@@ -7982,11 +7987,22 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     return origin_tail_proof(node, selected.source_token, clause, subjects,
                              error);
   }
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE) {
+  if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
     if (!length || path[0] != '/')
       return FACT_NO;
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS) {
+      effect_file_key_t key;
+      if (!absolute_lexical_operand_key(
+              subjects->graph, &node->cmd,
+              (sg_effect_operand_bytes_t){path, length}, &key))
+        return FACT_UNKNOWN;
+      return key.length == clause->path_length &&
+                     !memcmp(key.bytes, clause->path, key.length)
+                 ? FACT_YES
+                 : FACT_NO;
+    }
     if (!valid_path_components(path, length, true))
       return FACT_UNKNOWN;
     return path_in_lexical_tree(path, length, clause->path, clause->path_length)
@@ -8287,8 +8303,7 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->minimum_decimal == b->minimum_decimal &&
            a->maximum_decimal == b->maximum_decimal;
-  if (helper_path_kind(a->kind) ||
-      a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
+  if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
            (!helper_path_pair_kind(a->kind) ||

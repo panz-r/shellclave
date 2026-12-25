@@ -1379,6 +1379,11 @@ typedef enum {
    * peer_policy for the consuming command, not the producer. This records
    * a direct graph relation, not actual bytes or a capability grant. */
   SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY,
+  /* Select one absolute lexical helper executable request after the
+   * independent helper command policy admits its full argv. Unlike a
+   * tree selector, another entry in the same tool directory cannot
+   * satisfy it. This is not a PATH lookup, symlink or inode proof. */
+  SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS,
 } sg_effect_kind_t;
 
 typedef struct {
