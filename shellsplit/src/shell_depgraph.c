@@ -20383,10 +20383,66 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_launch_output_path(
     size_t size, shell_dep_file_identity_t *identity) {
   if (doc->kind != SHELL_DOC_FILE ||
       !dep_doc_file_identity_write(graph, doc, path, size, identity) ||
-      !identity->absolute || identity->has_parent_component)
+      !identity->absolute || identity->has_parent_component ||
+      identity->requires_directory)
     return false;
   return strcmp(path, "/dev") && strncmp(path, "/dev/", 5) &&
          strcmp(path, "/proc") && strncmp(path, "/proc/", 6);
+}
+
+/* Different opens are never the same occurrence. For a lexical output
+ * query, however, two ordinary pathname opens can represent the same
+ * target. Require two complete, alias-conservative normalizations. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    dep_launch_output_documents(const shell_dep_graph_t *graph,
+                                const shell_dep_doc_t *a,
+                                const shell_dep_doc_t *b) {
+  if (a == b)
+    return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
+  char lhs[4096], rhs[4096];
+  shell_dep_file_identity_t left, right;
+  if (!dep_launch_output_path(graph, a, lhs, sizeof(lhs), &left) ||
+      !dep_launch_output_path(graph, b, rhs, sizeof(rhs), &right))
+    return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
+  return left.length == right.length && !memcmp(lhs, rhs, left.length)
+             ? SHELL_DEP_LAUNCH_OUTPUT_SHARED
+             : SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
+}
+
+/* A representative preserves not just lexical identity but the opening
+ * mode requested by every retained alternative. Strict descriptor facts
+ * (such as auxiliary FD provenance) still require one common occurrence. */
+static SHELL_NONNULL(1) uint16_t
+    dep_merge_output_documents(const shell_dep_graph_t *graph, uint16_t left,
+                               uint16_t right) {
+  if (left == right)
+    return left;
+  if (!left || !right || left == SHELL_DEP_LAUNCH_FILE_NONE ||
+      right == SHELL_DEP_LAUNCH_FILE_NONE)
+    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  const shell_dep_doc_t *a = &graph->nodes[left - 1u].doc;
+  const shell_dep_doc_t *b = &graph->nodes[right - 1u].doc;
+  return a->path_open_mode == b->path_open_mode &&
+                 a->path_open_mode != SHELL_DEP_PATH_OPEN_NONE &&
+                 dep_launch_output_documents(graph, a, b) ==
+                     SHELL_DEP_LAUNCH_OUTPUT_SHARED
+             ? left
+             : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 4) uint16_t
+    dep_launch_output_direction(const shell_dep_graph_t *graph,
+                                const shell_dep_edge_t *edges, uint32_t count,
+                                const dep_route_set_t *routes) {
+  if (routes->truncated || !routes->count)
+    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  uint16_t result =
+      dep_launch_file_for_route(graph, edges, count, routes->routes[0]);
+  for (uint32_t j = 1; result && j < routes->count; ++j)
+    result = dep_merge_output_documents(
+        graph, result,
+        dep_launch_file_for_route(graph, edges, count, routes->routes[j]));
+  return result;
 }
 
 static SHELL_NONNULL(1, 2) uint8_t
@@ -20420,19 +20476,18 @@ static SHELL_NONNULL(1, 2) uint8_t
       right.kind == DEP_ROUTE_DOC
           ? dep_launch_route_document(graph, edges, count, right)
           : NULL;
-  if (lhs && lhs == rhs)
-    return SHELL_DEP_LAUNCH_OUTPUT_SHARED;
+  if (lhs && rhs)
+    return dep_launch_output_documents(graph, &lhs->doc, &rhs->doc);
   if ((!lhs && !left_pipe) || (!rhs && !right_pipe))
     return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
-  char a[4096], b[4096];
-  shell_dep_file_identity_t ai, bi;
-  if ((lhs && !dep_launch_output_path(graph, &lhs->doc, a, sizeof(a), &ai)) ||
-      (rhs && !dep_launch_output_path(graph, &rhs->doc, b, sizeof(b), &bi)))
-    return SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
-  return left_pipe || right_pipe || ai.length != bi.length ||
-                 memcmp(a, b, ai.length)
+  /* Distinct pipes were handled above. A pipe and a pathname are
+   * separate only when the pathname is not an opaque descriptor alias. */
+  char path[4096];
+  shell_dep_file_identity_t identity;
+  return dep_launch_output_path(graph, lhs ? &lhs->doc : &rhs->doc, path,
+                                sizeof(path), &identity)
              ? SHELL_DEP_LAUNCH_OUTPUT_SEPARATE
-             : SHELL_DEP_LAUNCH_OUTPUT_SHARED;
+             : SHELL_DEP_LAUNCH_OUTPUT_UNKNOWN;
 }
 
 /* Compare alternatives within the same post-setup root. A product within
@@ -20448,8 +20503,8 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
   dep_route_set_t diagnostics = dep_fd_raw_root_fact(
       root, journal, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE);
   if (files) {
-    files[0] = dep_launch_file_direction(graph, edges, count, &data);
-    files[1] = dep_launch_file_direction(graph, edges, count, &diagnostics);
+    files[0] = dep_launch_output_direction(graph, edges, count, &data);
+    files[1] = dep_launch_output_direction(graph, edges, count, &diagnostics);
   }
   if (!compare)
     return 0;
@@ -20521,8 +20576,9 @@ static void dep_publish_launch_bindings(
         for (unsigned i = 0; i < 2; ++i) {
           if (first_output)
             cmd->launch_output_files[i] = current[i];
-          else if (cmd->launch_output_files[i] != current[i])
-            cmd->launch_output_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+          else
+            cmd->launch_output_files[i] = dep_merge_output_documents(
+                graph, cmd->launch_output_files[i], current[i]);
         }
         output_files =
             cmd->launch_output_files[0] || cmd->launch_output_files[1];

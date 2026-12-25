@@ -12943,6 +12943,49 @@ static void test_launch_output_requires_append_binding(void) {
   st_policy_free(commands);
 }
 
+static void test_common_lexical_output_across_alternative_opens(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("audit_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
+  add_command_pattern(commands, "probe");
+  st_policy_t *owner = command_policy("audit_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_rule_t rule = {
+      .id = 60142,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_APPEND,
+                .output_descriptor = 2,
+                .owner_policy = owner,
+                .path = "/project/log",
+                .path_length = sizeof("/project/log") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate,
+                    "if probe; then exec 2>>log || exit 1; "
+                    "else exec 2>>./log || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>log || exit 1; "
+                    "else exec 2>./log || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60142);
+  check_with_limits(gate,
+                    "if probe; then exec 2>>log || exit 1; "
+                    "else exec 2>>./other || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60142);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_output_file_matches_declared_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -20487,6 +20530,7 @@ int main(void) {
   test_auxiliary_file_tree_handoff();
   test_launch_stdin_output_files_distinct();
   test_launch_output_requires_append_binding();
+  test_common_lexical_output_across_alternative_opens();
   test_output_file_matches_declared_operand();
   test_launch_output_file_in_tree();
   test_builtin_report_launch_output();
