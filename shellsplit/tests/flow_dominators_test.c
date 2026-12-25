@@ -11980,6 +11980,29 @@ static void sparse_cleanup_oracle(void) {
       CHECK(found == SHELL_FLOW_NO_POINT
                 ? !any
                 : found < offsets[n] && witness[found]);
+
+      uint8_t dense[POINTS];
+      bool after_any = false, after_witness[POINTS] = {false};
+      for (uint16_t p = 0; p < n; ++p) {
+        uint8_t label = (uint8_t)(base + next_random(&state) % width);
+        dense[p] = label;
+        if (!shell_flow_point_contains(&reached, p))
+          continue;
+        for (uint16_t j = 0; j < n; ++j)
+          stop[j] = masks[j] & (UINT64_C(1) << (label - base)) ? label : 0;
+        bool bypass = shell_flow_point_contains(&exits, p);
+        const shell_flow_point_t *point = &graph.points[p];
+        for (uint8_t e = 0; !bypass && e < point->successor_count; ++e)
+          bypass = sparse_cleanup_reference(&graph, &exits, stop, label,
+                                            point->successor[e]);
+        after_any |= bypass;
+        after_witness[p] = bypass;
+      }
+      found = shell_flow_mask_exit_after_stop(&graph, &schedule, reverse_input,
+                                              &exits, NULL, dense, masks,
+                                              (uint8_t)base, (uint8_t)keys);
+      CHECK(found == SHELL_FLOW_NO_POINT ? !after_any
+                                         : found < n && after_witness[found]);
     }
   }
   CHECK(dag >= 1500 && cyclic >= 100);

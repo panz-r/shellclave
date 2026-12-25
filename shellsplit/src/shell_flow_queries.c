@@ -2143,11 +2143,13 @@ uint16_t shell_flow_sparse_label_exit_bypass(
                                         label_count, offsets, false, 1);
 }
 
-uint16_t shell_flow_sparse_mask_exit_bypass(
-    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
-    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
-    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
-    uint8_t first_label, uint8_t label_count) {
+static SHELL_NONNULL(1, 2, 4, 6, 7) uint16_t
+    flow_mask_exit(const shell_flow_graph_t *graph,
+                   const shell_flow_schedule_t *schedule,
+                   const shell_flow_reverse_t *reverse,
+                   const shell_flow_point_set_t *exits, const uint16_t *offsets,
+                   const uint8_t *observe, const uint64_t *stop,
+                   uint8_t first_label, uint8_t label_count, bool after_stop) {
   /* Limit the existing sweep to this aligned plane, even when observations
    * refer to labels in later planes. */
   unsigned last = (unsigned)first_label + 63u;
@@ -2155,11 +2157,29 @@ uint16_t shell_flow_sparse_mask_exit_bypass(
   flow_barrier_view_t view = {.masks = stop};
   return schedule->acyclic
              ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
-                                       view, through, offsets, false,
+                                       view, through, offsets, after_stop,
                                        first_label)
              : flow_label_exit_worklist(graph, reverse, &schedule->components,
                                         exits, observe, view, through, offsets,
-                                        false, first_label);
+                                        after_stop, first_label);
+}
+
+uint16_t shell_flow_sparse_mask_exit_bypass(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint8_t label_count) {
+  return flow_mask_exit(graph, schedule, reverse, exits, offsets, observe, stop,
+                        first_label, label_count, false);
+}
+
+uint16_t shell_flow_mask_exit_after_stop(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint8_t label_count) {
+  return flow_mask_exit(graph, schedule, reverse, exits, offsets, observe, stop,
+                        first_label, label_count, true);
 }
 
 uint16_t shell_flow_label_exit_after_stop(
