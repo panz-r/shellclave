@@ -15389,6 +15389,59 @@ static void test_output_setup_file_size_bound(void) {
   st_policy_free(commands);
 }
 
+static void test_pathname_setup_descriptor_bound(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "ulimit -S -n *");
+  add_command_pattern(commands, "ulimit -S -f *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rules[] = {
+      {.id = 60263,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
+                 .maximum_open_descriptors = 24,
+                 .minimum_setup_open_descriptors = 12}},
+      {.id = 60264,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT,
+                 .maximum_file_size_kib = 5}},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -S -n 16 && emit_fixture <in >out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "ulimit -S -n 32 && emit_fixture <in", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60263);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
+  check_with_limits(gate, "ulimit -S -n 8 && emit_fixture >out", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60263);
+  check_with_limits(gate, "ulimit -S -n 16 <in", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 60263);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -S -n 16 && ulimit -S -f 5 && emit_fixture >out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -S -n 16 && ulimit -S -f 6 && emit_fixture >out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60264);
+  rules[0].first.setup_path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_output_opens = false;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -S -n 32 && emit_fixture >out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -n 32 && emit_fixture <in", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60263);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_truncation_of_effective_stdin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28240,6 +28293,7 @@ int main(void) {
   test_stdin_file_matches_declared_operand();
   test_truncation_of_effective_stdin();
   test_output_setup_file_size_bound();
+  test_pathname_setup_descriptor_bound();
   test_invocation_cwd_in_declared_workspace();
   test_declared_empty_option_values_are_not_fallbacks();
   test_mixed_option_setting_precedence();

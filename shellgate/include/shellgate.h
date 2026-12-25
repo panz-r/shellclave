@@ -1087,6 +1087,11 @@ typedef enum {
    * capability on the selected launch. Request capture_launch_fds for a
    * retained graph. This does not claim that the program uses the fd. */
   SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+  /* Unary REQUIRE or DENY_IF. At a selected pathname open, evaluate the
+   * inherited descriptor soft limit, not a count of open file descriptors.
+   * Set minimum_setup_open_descriptors and maximum_open_descriptors.
+   * Captures reads and writes according to setup_path_open_modes. */
+  SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1240,15 +1245,15 @@ typedef struct {
      * This is lexical membership, not on-disk containment. */
     uint16_t file_path_match;
   };
-  /* sg_effect_path_match_t for FSIZE and umask setup requirements.
+  /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
    * Separate from numeric bounds above. Zero is exact. */
   union {
     uint8_t setup_file_path_match;
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument; /* Positive helper-relative index. */
   };
-  /* Output mode bits for FSIZE and umask setup requirements: APPEND,
-   * TRUNCATE, READ_WRITE. Zero selects every original output mode. */
+  /* FSIZE and umask accept APPEND, TRUNCATE and READ_WRITE at setup.
+   * NOFILE also accepts READ. Zero selects all applicable modes. */
   union {
     uint8_t setup_path_open_modes;
     uint8_t maximum_auxiliary_files; /* Inclusive for auxiliary file counts. */
@@ -1265,7 +1270,7 @@ typedef struct {
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
    * parent components are not accepted as a directory declaration. */
   bool relative_environment_root;
-  /* FSIZE/umask setup scope only: path is a canonical relative selector
+  /* For FSIZE, NOFILE and umask, path is a canonical relative selector
    * anchored at the original open's proved absolute CWD. "." is the CWD
    * itself. Otherwise these selectors keep the absolute-path contract. */
   bool setup_path_at_open_cwd;
@@ -1341,6 +1346,7 @@ typedef struct {
   union {
     /* Inclusive lower bound for pathname setup limits. */
     uint32_t minimum_setup_file_size_kib;
+    uint32_t minimum_setup_open_descriptors;
     uint32_t minimum_setup_soft_limit;
     /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
     uint8_t auxiliary_descriptor;

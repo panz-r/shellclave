@@ -412,6 +412,8 @@ setup_limit_resource(sg_effect_kind_t kind) {
   switch (kind) {
   case SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT:
     return SHELL_FLOW_SOFT_LIMIT_FSIZE;
+  case SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT:
+    return SHELL_FLOW_SOFT_LIMIT_NOFILE;
   default:
     return SHELL_FLOW_SOFT_LIMIT_COUNT;
   }
@@ -606,7 +608,17 @@ static SHELL_NONNULL(1) uint8_t
     setup_limit_captures(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
     return SG_CAPTURE_OUTPUT_OPENS;
-  return 0;
+  if (clause->kind != SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT)
+    return 0;
+  uint8_t modes = clause->setup_path_open_modes;
+  if (!modes)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
+  return ((modes & (OPEN_BUDGET_READ | OPEN_BUDGET_RDWR))
+              ? SG_CAPTURE_INPUT_OPENS
+              : 0u) |
+         ((modes & (OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR))
+              ? SG_CAPTURE_OUTPUT_OPENS
+              : 0u);
 }
 
 static bool graph_file_kind(sg_effect_kind_t kind) {
@@ -674,7 +686,9 @@ static bool valid_path(const char *p, size_t n) {
 static SHELL_NONNULL(1) bool valid_setup_path_scope(
     const sg_effect_clause_t *clause) {
   sg_effect_path_match_t mode = scope_path_match(clause);
-  unsigned allowed = OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR;
+  unsigned allowed = clause->kind == SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT
+                         ? OPEN_BUDGET_MODES
+                         : OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR;
   if (mode > SG_EFFECT_PATH_OUTSIDE_TREE ||
       (clause->setup_path_open_modes & ~allowed))
     return false;
@@ -14332,7 +14346,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   uint8_t umask_clear_indexed = 0;
   uint16_t umask_clear[2];
   shell_flow_umask_index_t umask;
-  shell_flow_soft_limit_setup_index_t setup_limits;
+  shell_flow_soft_limit_setup_index_t setup_limits[2];
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
@@ -14695,7 +14709,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       if (modeled && resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
         if (plan->setup_limit_resources & bit)
-          setup_row = &setup_limits;
+          setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_NOFILE];
         if (!limit_seeds_checked) {
           if (commands.success_count > SG_EFFECT_MAX_VISITS - visits)
             return SG_ERR_TRUNC;
