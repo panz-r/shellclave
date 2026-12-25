@@ -183,6 +183,11 @@ static SHELL_NONNULL(1) bool layered_setting_rule(
           setting_env_fallback_kind(rule->second.kind));
 }
 
+static bool source_field_bounds(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
+         kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
@@ -192,13 +197,12 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
-         protected_parameter_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
+         protected_parameter_kind(kind) || source_field_bounds(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
 }
 
 static bool numeric_argv_bounds(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
+  return source_field_bounds(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
 }
@@ -761,10 +765,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
     return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
            !model->no_file.length;
-  if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
+  if (source_field_bounds(c->kind)) {
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
-           !model->no_file.length &&
-           (!model->literal_fallback.length || model->source_spelling.length);
+           (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS
+                ? plain_file_model(model)
+                : !model->no_file.length && (!model->literal_fallback.length ||
+                                             model->source_spelling.length));
   }
   if (literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) {
     bool valid_selector =
@@ -4258,8 +4264,10 @@ source_fields_requirement(const shell_dep_node_t *node,
   if (scope != FACT_YES)
     return scope == FACT_NO ? FACT_NO : FACT_UNKNOWN;
 
-  size_t token = operand_slot_for_width(model, node->cmd.token_count);
-  if (!token ||
+  bool tail = clause->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  size_t token = tail ? model->argument
+                      : operand_slot_for_width(model, node->cmd.token_count);
+  if (!token || token > node->cmd.token_count ||
       (model->source_spelling.length &&
        !same_operand_word(node->cmd.tokens[token], node->cmd.token_lens[token],
                           model->source_spelling)))
@@ -4277,9 +4285,19 @@ source_fields_requirement(const shell_dep_node_t *node,
     return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
                                          error, subjects);
 
-  const shell_dep_word_value_t *value =
-      shell_command_argument_value(node, subjects->arguments, (uint32_t)token);
-  size_t count = shell_command_certified_field_count(value);
+  const shell_dep_word_value_t *value = NULL;
+  size_t count = 0;
+  if (tail) {
+    /* The matched command policy already certified that this exact frame
+     * fits its bounded buffer, so its constituent field counts cannot wrap. */
+    for (size_t i = token; i < node->cmd.token_count; ++i)
+      count += shell_command_certified_field_count(
+          shell_command_argument_value(node, subjects->arguments, (uint32_t)i));
+  } else {
+    value = shell_command_argument_value(node, subjects->arguments,
+                                         (uint32_t)token);
+    count = shell_command_certified_field_count(value);
+  }
   fact_truth_t proved =
       count >= clause->minimum_fields && count <= clause->maximum_fields
           ? FACT_YES
@@ -5016,7 +5034,7 @@ static SHELL_NONNULL(1,
   if (a->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
     return a->minimum_decimal == b->minimum_decimal &&
            a->maximum_decimal == b->maximum_decimal;
-  if (a->kind == SG_EFFECT_COMMAND_WORD_FIELDS)
+  if (source_field_bounds(a->kind))
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields;
   return equal_operand_bytes(
@@ -5051,6 +5069,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       value = modeled_value_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
+    case SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS:
       value = source_fields_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL:

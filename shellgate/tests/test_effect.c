@@ -21873,6 +21873,58 @@ static void test_declared_source_fields(void) {
   st_policy_free(shape);
 }
 
+static void test_declared_source_tail_fields(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("catalog_fixture --");
+  add_command_pattern(shape, "catalog_fixture -- *");
+  add_command_pattern(shape, "catalog_fixture -- * *");
+  add_command_pattern(shape, "catalog_fixture -- * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("catalog_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60168,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
+                .minimum_fields = 1,
+                .maximum_fields = 2,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  static const char source[] = "catalog_fixture -- ./*.fixture ./*.fixture";
+  glob_fields_fixture_t fields = {0};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof source);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, 60168);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture fixed", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, 60168);
+  fields.unresolved = true;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN, 60168);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check(gate, "catalog_fixture --", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60168);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_guarded_glob_targets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -22887,6 +22939,7 @@ int main(void) {
   test_declared_marker_absence();
   test_declared_deadline_operand();
   test_declared_source_fields();
+  test_declared_source_tail_fields();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_expanded_code_literal_origin();

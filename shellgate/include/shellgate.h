@@ -810,6 +810,13 @@ typedef enum {
    * suffix passes; unresolved argv or unsupported shape is unknown. A shape
    * policy still owns the utility's actual option grammar. */
   SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX,
+  /* Unary REQUIRE or DENY_IF: grade the total number of exact fields
+   * contributed by all source words from a fixed parser word index onward.
+   * Useful for two optional patterns whose combined suffix must not be empty.
+   * The command shape sees final argv. This counts fields, including any
+   * retained literal glob spelling; use WORD_FIELDS for an individual
+   * pattern's ambiguity rule. An exact erased suffix contributes zero. */
+  SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
 } sg_effect_kind_t;
 
 typedef struct {
