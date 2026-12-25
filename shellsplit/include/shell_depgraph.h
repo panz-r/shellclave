@@ -929,10 +929,11 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
-  /* One-based FILE document supplying every modeled fd-0 read route.
-   * Zero means no exact common document, including unresolved inputs,
-   * distinct documents, non-file bindings and unavailable capture.
-   * Published with capture_launch_stdin, not a byte use or identity claim. */
+  /* One-based FILE representative of every modeled fd-0 read route.
+   * Distinct setup documents may supply the same ordinary absolute lexical
+   * path. Zero includes different paths, unresolved or non-file bindings,
+   * and unavailable capture. Published with capture_launch_stdin;
+   * neither a common open occurrence nor an assertion about bytes. */
   uint16_t launch_stdin_file;
   /* Two slots for fd 1 and fd 2, respectively. Values use the same
    * one-based document, NONE, and UNKNOWN encoding as launch_files.

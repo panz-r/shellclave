@@ -20346,30 +20346,6 @@ static SHELL_NONNULL(1) bool dep_builtin_output_command(
   return false;
 }
 
-static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
-                                        const shell_dep_edge_t *edges,
-                                        uint32_t edge_count,
-                                        const dep_route_journal_t *journal,
-                                        uint32_t root, uint8_t *documents,
-                                        uint16_t *file) {
-  dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
-                                               DEP_FD_ACCESS_READ);
-  uint8_t mask =
-      input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
-  uint16_t common = 0;
-  for (uint32_t i = 0; i < input.count; ++i) {
-    uint16_t candidate = 0;
-    mask |= dep_launch_stdin_for_route(graph, edges, edge_count,
-                                       input.routes[i], documents, &candidate);
-    if (!i)
-      common = candidate;
-    else if (common != candidate)
-      common = 0;
-  }
-  *file = mask == SHELL_DEP_LAUNCH_STDIN_FILE ? common : 0;
-  return mask;
-}
-
 static bool dep_route_no_write(dep_route_kind_t kind) {
   return kind == DEP_ROUTE_CLOSED || kind == DEP_ROUTE_ABSENT ||
          kind == DEP_ROUTE_UNAVAILABLE;
@@ -20409,12 +20385,12 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
              : SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
 }
 
-/* Only the lexical identity is represented by this document. Mode is
- * projected independently. Strict auxiliary FD provenance still requires
- * one common occurrence. */
+/* Only the lexical identity is represented by this document; stdin class
+ * and output mode are projected independently. Strict auxiliary FD
+ * provenance still requires one common occurrence. */
 static SHELL_NONNULL(1) uint16_t
-    dep_merge_output_documents(const shell_dep_graph_t *graph, uint16_t left,
-                               uint16_t right) {
+    dep_merge_lexical_file_documents(const shell_dep_graph_t *graph,
+                                     uint16_t left, uint16_t right) {
   if (left == right)
     return left;
   if (!left || !right || left == SHELL_DEP_LAUNCH_FILE_NONE ||
@@ -20426,6 +20402,30 @@ static SHELL_NONNULL(1) uint16_t
                  SHELL_DEP_LAUNCH_OUTPUT_SHARED
              ? left
              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+}
+
+static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
+                                        const shell_dep_edge_t *edges,
+                                        uint32_t edge_count,
+                                        const dep_route_journal_t *journal,
+                                        uint32_t root, uint8_t *documents,
+                                        uint16_t *file) {
+  dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
+                                               DEP_FD_ACCESS_READ);
+  uint8_t mask =
+      input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
+  uint16_t common = 0;
+  for (uint32_t i = 0; i < input.count; ++i) {
+    uint16_t candidate = 0;
+    mask |= dep_launch_stdin_for_route(graph, edges, edge_count,
+                                       input.routes[i], documents, &candidate);
+    if (!i)
+      common = candidate;
+    else
+      common = dep_merge_lexical_file_documents(graph, common, candidate);
+  }
+  *file = mask == SHELL_DEP_LAUNCH_STDIN_FILE ? common : 0;
+  return mask;
 }
 
 typedef struct {
@@ -20464,7 +20464,8 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
     uint16_t file =
         dep_launch_file_for_route(graph, edges, count, routes->routes[j]);
     result.document =
-        j ? dep_merge_output_documents(graph, result.document, file) : file;
+        j ? dep_merge_lexical_file_documents(graph, result.document, file)
+          : file;
     result.modes |= dep_launch_write_mode(graph, file);
   }
   return result;
@@ -20585,8 +20586,9 @@ static void dep_publish_launch_bindings(
           graph, edges, edge_count, journal, root, documents, &file);
       if (first_stdin)
         cmd->launch_stdin_file = file;
-      else if (cmd->launch_stdin_file != file)
-        cmd->launch_stdin_file = 0;
+      else
+        cmd->launch_stdin_file = dep_merge_lexical_file_documents(
+            graph, cmd->launch_stdin_file, file);
       first_stdin = false;
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
@@ -20602,7 +20604,7 @@ static void dep_publish_launch_bindings(
           if (first_output)
             cmd->launch_output_files[i] = current[i].document;
           else
-            cmd->launch_output_files[i] = dep_merge_output_documents(
+            cmd->launch_output_files[i] = dep_merge_lexical_file_documents(
                 graph, cmd->launch_output_files[i], current[i].document);
           cmd->launch_output_modes[i] |= current[i].modes;
         }
