@@ -759,6 +759,11 @@ typedef enum {
    * root. Capture launch env on retained graphs. A bare name is not an
    * explicit path, and no executable lookup or identity is inferred. */
   SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE,
+  /* Like LAST_OPTION_IN_SET for one declared short option: -xVALUE
+   * and -x VALUE supply the same setting. The shape owns positional roles
+   * and must exclude flag bundles whose other meaning competes with this
+   * attached spelling. No utility grammar is guessed. */
+  SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET,
 } sg_effect_kind_t;
 
 typedef struct {

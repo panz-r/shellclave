@@ -13605,6 +13605,21 @@ static void test_mixed_option_setting_precedence(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60128);
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile=");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-p");
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport_fixture -p legacy -pmodern", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport_fixture -pstrict -p legacy", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "transport_fixture -p -pstrict", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60128);
+  check(gate, "transport_fixture -p=strict", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60128);
+  check(gate, "PROFILE=modern transport_fixture -p", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60128);
+  check(gate, "PROFILE=modern transport_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-pp");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
