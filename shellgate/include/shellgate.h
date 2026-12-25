@@ -990,7 +990,9 @@ typedef enum {
    * A path-free COMMAND_FILE_OPERAND second clause with JOIN_FILE
    * includes declared command targets in the first clause's exact, tree,
    * outside-tree or unrestricted lexical scope. Its attempt is counted
-   * only if invoked. */
+   * only if invoked. A final stdin or output pathname clause instead
+   * counts uses of that binding. Its finite lexical alternatives can prove
+   * an upper bound without proving an execution order or runtime identity. */
   SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
   /* first consumes the declared file, second produces it on raw successful
    * return. Both are COMMAND_FILE_OPERAND and join is JOIN_FILE. Configure

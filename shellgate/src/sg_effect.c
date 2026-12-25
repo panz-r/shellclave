@@ -7545,7 +7545,7 @@ static SHELL_NONNULL(1) const shell_flow_order_t *cached_flow_order(
 typedef struct {
   route_label_memo_t memo;
   const sg_effect_clause_t *selector;
-  uint8_t selected_labels, unresolved_owner;
+  uint8_t selected_labels, unresolved_owner, ambiguous_owner;
   uint16_t only_occurrence; /* NO_POINT unless exactly one is selected. */
 } route_label_index_t;
 
@@ -8519,8 +8519,56 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
                                subjects);
 }
 
-/* A NULL flow uses retained occurrences, which can disprove presence of
- * any subject but cannot discharge a proof with a possible subject. */
+/* A finite alternative grade can establish a scope-wide upper bound even
+ * without phase ordering. It does not choose a route or prove which key
+ * repeats. The bounds consumer uses it only for positive distinct-count
+ * proofs; keyed retry and narrower path-sensitive queries keep uncertainty. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
+    route_binding_budget_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error, bool *ambiguous) {
+  uint8_t key =
+      bound_route_key(graph, owner, selector, keys, subjects, error, true);
+  if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
+    return key;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint16_t pack =
+      selector->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+          ? cmd->launch_stdin_alternatives
+          : cmd->launch_output_alternatives[selector->output_descriptor - 1u];
+  if (!pack || pack == UINT16_MAX ||
+      memoized_command_test(subjects, node, selector->owner_policy, error) !=
+          FACT_YES)
+    return ROUTE_KEY_UNRESOLVED;
+
+  uint8_t first = 0;
+  while (pack) {
+    effect_file_key_t scratch;
+    document_key_view_t view = retained_document_key(
+        graph, (uint8_t)pack - 1u, subjects->document_keys, &scratch);
+    fact_truth_t scope =
+        test_file_identity(view.path, view.length, view.parent, selector);
+    if (scope == FACT_UNKNOWN)
+      return ROUTE_KEY_UNRESOLVED;
+    if (scope == FACT_YES) {
+      key = route_key_label(keys, view.path, (uint16_t)view.length);
+      if (!key)
+        return ROUTE_KEY_UNRESOLVED;
+      if (!first)
+        first = key;
+      else if (key != first)
+        *ambiguous = true;
+    }
+    pack >>= 8;
+  }
+  return first;
+}
+
+/* Without flow, only a finite binding set can discharge a nonvacuous
+ * proof: it bounds distinct keys, but tells us nothing about repetition. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     collect_route_labels(const shell_dep_graph_t *graph,
                          const shell_flow_graph_t *flow,
@@ -8531,15 +8579,16 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   route_keys_t keys;
+  bool binding = route_binding_kind(selector->kind);
   bool one_key = selector->kind == SG_EFFECT_COMMAND ||
                  (selector->path && !route_binding_kind(selector->kind));
-  if (flow && !one_key)
+  if ((flow && !one_key) || binding)
     route_keys_init(&keys);
   else
     keys.count = 0;
   unsigned size = flow ? flow->point_count : graph->node_count;
   memset(labels, 0, size);
-  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  uint8_t witness = SHELL_FLOW_NO_OWNER, ambiguous = SHELL_FLOW_NO_OWNER;
   uint16_t only = SHELL_FLOW_NO_POINT;
   bool any = false;
   unsigned candidates = flow ? commands->invocation_count : size;
@@ -8547,7 +8596,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     uint8_t key;
-    if (flow && !one_key) {
+    bool possible_alternatives = false;
+    if (binding) {
+      key = route_binding_budget_keys(graph, owner, selector, &keys, subjects,
+                                      &error, &possible_alternatives);
+    } else if (flow && !one_key) {
       key = classified_route_key(graph, owner, selector, &keys, &storage,
                                  &error, subjects, true);
     } else {
@@ -8561,10 +8614,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       return error;
     if (!key)
       continue;
-    if (key == ROUTE_KEY_UNRESOLVED || !flow) {
+    if (key == ROUTE_KEY_UNRESOLVED || (!flow && !binding)) {
       witness = owner;
       break;
     }
+    if ((!flow || possible_alternatives) && ambiguous == SHELL_FLOW_NO_OWNER)
+      ambiguous = owner;
     only = any ? SHELL_FLOW_NO_POINT : i;
     any = true;
     if (one_key)
@@ -8574,6 +8629,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   index->only_occurrence = only;
   index->selected_labels = keys.count;
   index->unresolved_owner = witness;
+  index->ambiguous_owner = ambiguous;
   index->selector = selector;
   if (keys.count && witness == SHELL_FLOW_NO_OWNER)
     prepare_route_labels(&index->memo, labels, size);
@@ -8604,12 +8660,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       return error;
   }
   uint8_t witness = index->unresolved_owner;
-  if (flow && witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
+  if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
-    if (step->route_query >= ROUTE_LABEL_REPEAT)
+    bool retries = step->route_query >= ROUTE_LABEL_REPEAT;
+    bool above_cap =
+        index->selected_labels > distinct_target_cap(step->rule.action);
+    if (!flow) {
+      if (retries || above_cap)
+        witness = index->ambiguous_owner;
+    } else if (index->ambiguous_owner != SHELL_FLOW_NO_OWNER &&
+               (retries || above_cap))
+      witness = index->ambiguous_owner;
+    else if (retries)
       conflict = memoized_route_repeat(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
-    else if (index->selected_labels > distinct_target_cap(step->rule.action))
+    else if (above_cap)
       conflict = memoized_route_budget(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)

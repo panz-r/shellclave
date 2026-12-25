@@ -13975,6 +13975,8 @@ static void test_live_file_binding_route_budgets(void) {
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("audit_fixture");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
   st_policy_t *owner = command_policy("audit_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -14012,6 +14014,28 @@ static void test_live_file_binding_route_budgets(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <unrelated",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char *alternatives = "if probe; then exec <logs/a || exit 1; "
+                             "else exec <logs/b || exit 1; fi; audit_fixture";
+  check_with_limits(gate,
+                    "if probe; then exec <logs/a || exit 1; "
+                    "else exec <outside || exit 1; fi; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, alternatives, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <logs/a || exit 1; "
+                    "else exec <logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture <logs/c",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  shell_dep_limits_t missing_capture = limits;
+  missing_capture.capture_launch_stdin = false;
+  CHECK(shell_dep_graph_parse(alternatives, strlen(alternatives), "/project",
+                              &missing_capture, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t uncaptured;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncaptured) ==
+        SG_OK);
+  CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60152);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
