@@ -1942,6 +1942,12 @@ typedef enum {
    * optional completion selector limits which modeled walks count. */
   SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED,
 
+  /* Act on a modeled walk with more proven pathname argument attempts
+   * than the cap. Accepts a unary declared file operand or file suffix.
+   * Unresolved operands are not counted. Repetitions count separately;
+   * this is a bound on represented invocation requests, not filesystem I/O. */
+  SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

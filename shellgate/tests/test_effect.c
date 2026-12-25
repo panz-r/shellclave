@@ -17534,6 +17534,20 @@ static void test_attempt_budget_filters_modeled_completions(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "publish_fixture a | publish_fixture b", SG_EFFECT_NO_MATCH, 0,
         0);
+  limits[0].action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  limits[0].first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  limits[0].first.operand_model = &file;
+  limits[0].first.path = "/project/a";
+  limits[0].first.path_length = sizeof("/project/a") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "publish_fixture a; publish_fixture ./a; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60189);
+  check(gate, "publish_fixture a; publish_fixture b; true", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "publish_fixture a; publish_fixture \"$dynamic\"; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture a; publish_fixture ./a; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

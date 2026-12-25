@@ -528,6 +528,7 @@ static bool total_command_budget_action(sg_effect_action_t action) {
 
 static bool total_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
+         action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
          total_command_budget_action(action);
 }
 
@@ -1723,6 +1724,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
            unary_effect_rule(r);
+  if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED)
+    return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           unary_effect_rule(r) && !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -2285,6 +2290,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (total_command_budget_action(rule->action) ||
+      rule->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
       pathname_budget_kind(rule->first.kind) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
@@ -11219,7 +11225,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                             &doc, &error, subjects);
       if (error != SG_OK)
         return error;
-      if (match == FACT_NO)
+      if (match == FACT_NO || (proof_only && match != FACT_YES))
         continue;
       invocation_start[owner] = (uint8_t)stream->count;
       if (multiple && match != FACT_YES) {
@@ -11243,8 +11249,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           }
           doc = &field;
         }
-        if (!binding && (!aggregate || clause->path || cwd_scope ||
-                         distinct_invocation_paths)) {
+        if (!binding && (!aggregate || proof_only || clause->path ||
+                         cwd_scope || distinct_invocation_paths)) {
           scratch.length = FILE_KEY_UNREAD;
           resolve_file_key(graph, match == FACT_YES ? doc : NULL, &scratch);
           view = (document_key_view_t){scratch.bytes, scratch.length,
@@ -11254,9 +11260,14 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         }
         uint8_t label =
             aggregate && flow
-                ? (!scope || !scope->path ||
-                   test_file_identity(view.path, view.length, view.parent,
-                                      scope) != FACT_NO)
+                ? (proof_only
+                       ? (view.length != FILE_KEY_UNKNOWN && !view.parent &&
+                          (!scope || !scope->path ||
+                           test_file_identity(view.path, view.length,
+                                              view.parent, scope) == FACT_YES))
+                       : (!scope || !scope->path ||
+                          test_file_identity(view.path, view.length,
+                                             view.parent, scope) != FACT_NO))
             : scope ? open_operand_label(scope, view, &stream->keys,
                                          &fixed_label, exact, flow != NULL)
                     : ROUTE_KEY_UNRESOLVED;
@@ -11490,7 +11501,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      command_subject_index_t *subjects,
                      const shell_flow_point_set_t *completion_live) {
   bool proof_only =
-      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
+      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED ||
+      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   if (proof_only && !flow)
     return SG_OK;
   uint8_t captures = open_budget_captures(&step->rule.first);
