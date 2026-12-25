@@ -21587,6 +21587,70 @@ static void test_literal_origin_on_selected_input_file(void) {
   st_policy_free(other);
 }
 
+static void test_direct_origin_offset_in_data_window(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("interpret_fixture * * *");
+  add_command_pattern(owner, "interpret_fixture * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .data_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("6:--note,"),
+      .argument = 1,
+      .data_window_offset = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60350,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "interpret_fixture -- file literal", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "interpret_fixture -- file \"$CODE\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60350);
+  check(gate, "interpret_fixture --note -- -- file literal", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "interpret_fixture --note -- -- file \"$CODE\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60350);
+  check(gate, "interpret_fixture -- -- --", SG_EFFECT_NO_MATCH, 0, 0);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "interpret_fixture -- \"$CODE\" literal; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "interpret_fixture -- literal \"$CODE\"; done",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 60350);
+  sg_effect_operand_model_t first = model;
+  first.data_window_offset = 0;
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].first.operand_model = &first;
+  both[0].id = 60351;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "interpret_fixture -- literal \"$CODE\"; done",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 60350);
+  free(buffer);
+  model.data_window_offset = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "interpret_fixture -- file literal", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60350);
+  model.data_window_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_expanded_code_literal_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29807,6 +29871,7 @@ int main(void) {
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();
   test_literal_origin_on_selected_input_file();
+  test_direct_origin_offset_in_data_window();
   test_expanded_code_literal_origin();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();

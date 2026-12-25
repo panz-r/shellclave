@@ -1162,6 +1162,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       file_requirement_kind(c->kind) ||
       ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
        !helper_origin_kind(c->kind));
+  if (model->data_window_offset &&
+      (!scalar_window || !model->data_window_marker.length ||
+       model->data_window_offset >= SHELL_DEP_MAX_TOKENS))
+    return false;
   if (model->helper_window_marker.length) {
     if (scalar_window) {
       sg_effect_operand_model_t layout = *model;
@@ -2604,6 +2608,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
   return a == b ||
          (a->shape_policy == b->shape_policy && a->argument == b->argument &&
           a->from_end == b->from_end &&
+          a->data_window_offset == b->data_window_offset &&
           a->strip_key_suffix == b->strip_key_suffix &&
           a->setting_empty_is_value == b->setting_empty_is_value &&
           equal_operand_bytes(a->command, b->command) &&
@@ -9449,6 +9454,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   if (option_window_tail(&layout, argv, &cursor, &field,
                          model->data_window_marker, &index) != FACT_YES)
     return true;
+  size_t offset = model->data_window_offset;
+  if (offset) {
+    if (offset >= cursor.fields - index ||
+        !framed_operand_view((const char *)field.record,
+                             cursor.used - (size_t)(field.record - argv),
+                             offset, &field, NULL))
+      return true;
+    index += offset;
+  }
   if (source_only) {
     layout.argument = (uint32_t)index;
     select_certified_operand(node, &layout, subjects->arguments, storage->data,

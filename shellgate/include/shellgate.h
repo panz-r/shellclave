@@ -1282,8 +1282,9 @@ typedef struct {
     /* Optional delimiter for lexical path-tail selectors. */
     sg_effect_operand_bytes_t path_window_marker;
     /* COMMAND_KEY, scalar COMMAND_FILE, and direct origin selectors:
-     * locate the operand or start of the origin tail in the first logical
-     * field after this independent delimiter, scanning from argument. A value
+     * locate the operand or start of the origin tail after this independent
+     * delimiter, scanning from argument. data_window_offset selects the
+     * zero-based logical field inside that data window. A value
      * consumed by window_value_options cannot delimit the data. Incompatible
      * with from_end; missing delimiter/field leaves the operand unproved. */
     sg_effect_operand_bytes_t data_window_marker;
@@ -1297,6 +1298,9 @@ typedef struct {
    * consulting fallback. A zero-length required literal or a 0:, set
    * member can admit it. A missing separate value stays unknown. */
   bool setting_empty_is_value;
+  /* Scalar data-window selectors only; zero selects the first field.
+   * Delimiter-looking fields inside the data window do not restart it. */
+  uint8_t data_window_offset;
   union {
     /* Optional distinct prefix for helper_second_path_argument in a paired
      * path clause. If absent, both fields use helper_path_prefix. */
