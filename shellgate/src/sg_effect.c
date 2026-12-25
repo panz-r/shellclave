@@ -726,7 +726,8 @@ static SHELL_NONNULL(1) bool valid_operand_model(
          valid_operand_bytes(m->no_file) &&
          valid_operand_bytes(m->unresolved_prefix) &&
          valid_operand_bytes(m->helper_window_marker) &&
-         valid_operand_bytes(m->helper_second_path_prefix);
+         valid_operand_bytes(m->helper_second_path_prefix) &&
+         valid_operand_bytes(m->helper_data_marker);
 }
 
 static bool env_name_byte(unsigned char c) {
@@ -1088,6 +1089,19 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind)) &&
          model->helper_window_marker.length)))
     return false;
+  if ((model->helper_data_marker.length ||
+       model->helper_data_value_options.length ||
+       model->helper_data_value_options.data)) {
+    sg_effect_operand_model_t inner = {
+        .window_value_options = model->helper_data_value_options,
+    };
+    if ((c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
+        !model->helper_data_marker.length ||
+        c->helper_path_argument >= SHELL_DEP_MAX_TOKENS ||
+        !valid_tail_marker_option(&inner, model->helper_data_marker))
+      return false;
+  }
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
   if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
@@ -2321,7 +2335,8 @@ _Static_assert(_Alignof(sg_effect_operand_model_t) >=
 static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
          m->unresolved_prefix.length + m->helper_window_marker.length +
-         m->helper_second_path_prefix.length + m->window_value_options.length;
+         m->helper_second_path_prefix.length + m->window_value_options.length +
+         m->helper_data_marker.length + m->helper_data_value_options.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -2340,7 +2355,10 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->helper_second_path_prefix,
                               b->helper_second_path_prefix) &&
           equal_operand_bytes(a->window_value_options,
-                              b->window_value_options));
+                              b->window_value_options) &&
+          equal_operand_bytes(a->helper_data_marker, b->helper_data_marker) &&
+          equal_operand_bytes(a->helper_data_value_options,
+                              b->helper_data_value_options));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -2588,6 +2606,8 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->helper_window_marker, next_text);
     copy_operand_bytes(&model->helper_second_path_prefix, next_text);
     copy_operand_bytes(&model->window_value_options, next_text);
+    copy_operand_bytes(&model->helper_data_marker, next_text);
+    copy_operand_bytes(&model->helper_data_value_options, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -6148,23 +6168,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   return (setting_projection_t){evidence, subject};
 }
 
-/* The admitted argv is exact. Whole fields, not source tokens, delimit
- * the declared option window and its nonempty data tail. */
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    option_window_tail(const sg_effect_operand_model_t *model,
-                       const unsigned char *argv,
-                       const effect_argv_cursor_t *cursor,
+/* Start at one exact framed field. The wrapper and its admitted helper
+ * can declare independent option windows over the same logical argv. */
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    scan_option_window(const sg_effect_operand_model_t *model,
+                       const unsigned char *data, size_t length, size_t start,
                        shell_netstring_view_t *first,
                        sg_effect_operand_bytes_t marker, size_t *field_index) {
   shell_netstring_view_t field;
-  size_t start = model->argument;
-  if (start >= cursor->fields)
-    return start == cursor->fields ? FACT_NO : FACT_UNKNOWN;
-  if (!framed_modeled_tail(model, argv, cursor, &field, NULL))
-    return FACT_UNKNOWN;
   shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, field.record,
-                            cursor->used - (size_t)(field.record - argv));
+  shell_netstring_iter_init(&iter, data, length);
   sg_effect_operand_bytes_t extra[EFFECT_SETTING_SET_LIMIT];
   size_t extra_count = 0;
   if (model->window_value_options.length) {
@@ -6201,6 +6214,25 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     }
   }
   return expect_value ? FACT_UNKNOWN : FACT_NO;
+}
+
+/* The admitted argv is exact. Whole fields, not source tokens, delimit
+ * the declared option window and its nonempty data tail. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    option_window_tail(const sg_effect_operand_model_t *model,
+                       const unsigned char *argv,
+                       const effect_argv_cursor_t *cursor,
+                       shell_netstring_view_t *first,
+                       sg_effect_operand_bytes_t marker, size_t *field_index) {
+  shell_netstring_view_t field;
+  size_t start = model->argument;
+  if (start >= cursor->fields)
+    return start == cursor->fields ? FACT_NO : FACT_UNKNOWN;
+  if (!framed_modeled_tail(model, argv, cursor, &field, NULL))
+    return FACT_UNKNOWN;
+  return scan_option_window(model, field.record,
+                            cursor->used - (size_t)(field.record - argv), start,
+                            first, marker, field_index);
 }
 
 /* Only the fully framed logical fields participate, so quote removal
@@ -6341,6 +6373,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (!framed_operand_view((const char *)head->record, tail_length,
                            clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
+  if (clause->operand_model->helper_data_marker.length) {
+    const sg_effect_operand_model_t *model = clause->operand_model;
+    sg_effect_operand_model_t inner = {
+        .window_value_options = model->helper_data_value_options,
+    };
+    fact_truth_t window = scan_option_window(
+        &inner, field.record,
+        tail_length - (size_t)(field.record - head->record),
+        clause->helper_path_argument, &field, model->helper_data_marker, NULL);
+    if (window != FACT_YES)
+      return window;
+  }
   if (helper_path_pair_kind(clause->kind)) {
     shell_netstring_view_t other;
     if (!framed_operand_view((const char *)head->record, tail_length,

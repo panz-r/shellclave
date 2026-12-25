@@ -22492,6 +22492,10 @@ static void test_helper_declared_absolute_path_tail(void) {
   add_command_pattern(owner, "delegate_fixture * * * * *");
   st_policy_t *helper = command_policy("publish_fixture --emit *");
   add_command_pattern(helper, "publish_fixture --emit * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * * *");
+  add_command_pattern(helper, "publish_fixture --label * * *");
+  add_command_pattern(helper, "publish_fixture --label * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -22596,6 +22600,28 @@ static void test_helper_declared_absolute_path_tail(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.window_value_options = (sg_effect_operand_bytes_t){0};
   rule.first.helper_path_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.helper_path_argument = 1;
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--title,");
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--emit");
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture --title -- -- publish_fixture --label --emit "
+        "--emit --file=/project/stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture --title -- -- publish_fixture --label --emit "
+        "--emit --file=/project/stage/a --file=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "delegate_fixture --title -- -- publish_fixture --label --emit "
+        "--file=/project/stage/a --file=/project/stage/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--emit,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
