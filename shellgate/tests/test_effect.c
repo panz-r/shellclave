@@ -28276,6 +28276,56 @@ static sg_effect_rule_t pipeline_setup_failure_rule(const st_policy_t *selector,
   return rule;
 }
 
+static void test_pipe_passive_setup_path_scope(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(NULL, SG_VERDICT_DENY, 60294);
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
+                           .path = "/project/input",
+                           .path_length = sizeof("/project/input") - 1u};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got =
+      check_with_limits(gate, "(( 1 )) <input | [[ a == a ]]", &limits,
+                        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60294);
+  CHECK(got.first_edge < graph.edge_count);
+  check_with_limits(gate, "(( 1 )) <other | [[ a == a ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "true <input | [[ a == a ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "(( 1 )) <input | [[ a == a ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  check_with_limits(gate, "(( 1 )) <input | [[ -e probe ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ a == a ]] | [[ -e probe ]] <input", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  rule.first.kind = SG_EFFECT_OUTPUT_OPEN;
+  rule.first.path = "/project/receipt";
+  rule.first.path_length = sizeof("/project/receipt") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >receipt", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60294);
+  check_with_limits(gate, "[[ a == a ]] | >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >>receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ a == a ]] | >receipt", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60294);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipe_setup_failure_preservation(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -28885,6 +28935,7 @@ int main(void) {
   test_pipe_setup_failure_unsupported_direct();
   test_pipe_setup_failure_scope_separation();
   test_pipe_setup_failure_preservation();
+  test_pipe_passive_setup_path_scope();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();

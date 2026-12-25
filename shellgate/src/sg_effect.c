@@ -27,6 +27,7 @@ enum {
   SG_FLOW_SCOPED_ORIGIN = 1u << 12,
   SG_FLOW_INPUT_OPEN = 1u << 13,
   SG_FLOW_SETUP_LIMIT = 1u << 14,
+  SG_FLOW_PASSIVE_PIPE_OPEN = 1u << 15,
 };
 
 typedef enum {
@@ -536,6 +537,18 @@ static bool output_open_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_OUTPUT_OPEN ||
          kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND ||
          kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
+}
+
+static bool pipeline_setup_masking_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
+         action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+}
+
+static SHELL_NONNULL(1) bool passive_pipeline_open_rule(
+    const sg_effect_rule_t *rule) {
+  return pipeline_setup_masking_action(rule->action) &&
+         (rule->first.kind == SG_EFFECT_INPUT_OPEN ||
+          output_open_kind(rule->first.kind));
 }
 
 static uint8_t distinct_target_cap(sg_effect_action_t action) {
@@ -2060,6 +2073,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
+  if (passive_pipeline_open_rule(r))
+    return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -2527,6 +2542,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (passive_pipeline_open_rule(rule))
+    return SG_FLOW_PASSIVE_PIPE_OPEN;
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
@@ -14688,6 +14705,77 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
   return SG_OK;
 }
 
+/* The passive witness belongs to the stage's setup, not to an invocation
+ * or to any one failed open. Join its possible/proved status with the
+ * selected original pathname using the normal setup census. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
+    eval_passive_pipe_open(const sg_effect_step_t *step,
+                           const shell_dep_graph_t *graph,
+                           const shell_flow_command_index_t *phases,
+                           const shell_flow_owner_set_t *owners,
+                           setup_open_index_t *opens, uint32_t *visits,
+                           sg_effect_result_t *best, int *rank) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  bool proof_only =
+      step->rule.action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+  uint8_t first = shell_flow_owner_next(owners, 0);
+  if (first == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
+  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
+    if (!proof_only)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
+               UINT32_MAX);
+    return SG_OK;
+  }
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  if (input)
+    index_input_opens(graph, phases, opens);
+  else
+    index_setup_opens(graph, phases, opens);
+  prepare_open_scope(opens, clause);
+  uint16_t start = input ? opens->count : 0;
+  uint16_t end = input ? start + opens->input_count : opens->count;
+  for (uint16_t slot = start; slot < end; ++slot) {
+    uint16_t i = opens->edges[slot];
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    uint8_t owner = (uint8_t)(input ? edge->to : edge->from);
+    if (!shell_flow_owner_contains(owners, owner))
+      continue;
+    fact_truth_t match =
+        input ? cached_open_document(graph, opens, clause, edge->from, NULL)
+              : setup_open_matches(graph, opens, clause, slot, NULL);
+    if (clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE) {
+      fact_truth_t truncation = output_truncation(graph, edge);
+      if (truncation < match)
+        match = truncation;
+    }
+    if (match == FACT_NO ||
+        (proof_only &&
+         (match != FACT_YES || opens->phase_truth[slot] != FACT_YES)))
+      continue;
+    consider(best, rank, step, proof_only ? FACT_YES : FACT_UNKNOWN, i,
+             UINT32_MAX, owner, UINT32_MAX);
+    break;
+  }
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2) void passive_pipe_open_candidates(
+    const shell_dep_graph_t *graph, shell_flow_pipeline_masking_t *out) {
+  *out = (shell_flow_pipeline_masking_t){0};
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type == SHELL_NODE_CMD && node->cmd.has_redirections &&
+        node->cmd.status_pipeline != SHELL_DEP_PIPE_STATUS_NONE &&
+        (node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+         node->cmd.status_redirect_only))
+      shell_flow_owner_insert(&out->possible, (uint8_t)i);
+  }
+}
+
 /* Without a successful CFG, do not treat a missing raw failure as a
  * proof. Membership is retained by dependency lowering even for a run
  * whose status is not certified. A null command has no policy subject. */
@@ -14831,6 +14919,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_pipeline_masking_t
       pipe_failures[SHELL_FLOW_PIPELINE_FAILURE_PHASE_COUNT];
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
+  shell_flow_pipeline_masking_t passive_pipe_open;
+  bool passive_pipe_open_ready = false;
   bool umask_indexed = false;
   uint8_t umask_clear_indexed = 0;
   uint16_t umask_clear[2];
@@ -14937,6 +15027,27 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
           eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
                              &best, &rank, &traces, &results, &subjects,
                              commands_indexed ? &commands : NULL, &setup_opens);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (queries & SG_FLOW_PASSIVE_PIPE_OPEN) {
+      bool proof_only =
+          step->rule.action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+      if (!modeled && proof_only)
+        continue;
+      if (!passive_pipe_open_ready) {
+        if (modeled)
+          shell_flow_pipeline_passive_setup_masking_build(
+              graph, &flow, &commands, &passive_pipe_open);
+        else
+          passive_pipe_open_candidates(graph, &passive_pipe_open);
+        passive_pipe_open_ready = true;
+      }
+      error = eval_passive_pipe_open(step, graph, modeled ? &commands : NULL,
+                                     proof_only ? &passive_pipe_open.proved
+                                                : &passive_pipe_open.possible,
+                                     &setup_opens, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
