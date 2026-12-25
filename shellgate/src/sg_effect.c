@@ -1089,9 +1089,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if ((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-       r->action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN) &&
-      route_binding_kind(r->first.kind))
+  if (((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+        r->action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN) &&
+       route_binding_kind(r->first.kind)) ||
+      (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+       r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE))
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
@@ -1637,7 +1639,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       /* A fixed freshness consumer provides an exact path. A pre-open
        * verifier's first clause instead scopes a set of lexical paths: the
        * invalidator must keep its own path-free operand projection. */
-      if (fresh_file_action(step->rule.action)) {
+      if (fresh_file_action(step->rule.action) &&
+          step->rule.first.kind != SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
         extra->path = step->rule.first.path;
         extra->path_length = step->rule.first.path_length;
       }
@@ -7189,14 +7192,6 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
                 : route_key_lookup(keys, path, n);
 }
 
-static SHELL_NONNULL(1, 2, 3) uint8_t
-    projected_file_target(const shell_dep_graph_t *graph,
-                          const shell_dep_doc_t *doc, route_keys_t *keys,
-                          bool create) {
-  uint8_t key = classified_file_target(graph, doc, keys, create, false);
-  return key == ROUTE_KEY_UNRESOLVED ? 0 : key;
-}
-
 typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
   uint16_t witness[ROUTE_LABEL_QUERY_COUNT];
@@ -8525,7 +8520,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
 /* Without a certified CFG, any possible creator leaves keyed cleanup
  * unproved. Retained operands do not establish exit coverage. */
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
-    unmodeled_key_cleanup(const shell_dep_graph_t *graph,
+    unmodeled_key_subject(const shell_dep_graph_t *graph,
                           const sg_effect_clause_t *creator,
                           command_subject_index_t *subjects,
                           uint8_t *owner_out) {
@@ -8641,7 +8636,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   *visits += size;
   *owner_out = SHELL_FLOW_NO_OWNER;
   if (!flow)
-    return unmodeled_key_cleanup(graph, &step->rule.first, subjects, owner_out);
+    return unmodeled_key_subject(graph, &step->rule.first, subjects, owner_out);
   route_keys_t keys;
   route_keys_init(&keys);
   operand_storage_t storage;
@@ -8951,18 +8946,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j];
     uint8_t owner = flow->points[at].owner;
-    const shell_dep_doc_t *doc;
-    fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.first, &storage, &doc, &error, subjects);
+    uint8_t key = classified_route_key(graph, owner, &step->rule.first, &keys,
+                                       &storage, &error, subjects, true);
     if (error != SG_OK)
       return error;
-    if (match == FACT_NO)
+    if (!key)
       continue;
-    if (match != FACT_YES ||
-        !(observe[at] = projected_file_target(graph, doc, &keys, true))) {
+    if (key == ROUTE_KEY_UNRESOLVED) {
       witness = owner;
       goto done;
     }
+    observe[at] = key;
     if (first == SHELL_FLOW_NO_OWNER)
       first = owner;
   }
@@ -9429,9 +9423,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       break;
     case SG_EFFECT_REQUIRE_FRESH_FILE:
     case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
-      if (!flow || step->rule.first.path ||
-          (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-           !graph->output_opens_captured))
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
+        witness = SHELL_FLOW_NO_OWNER;
+        if (!flow || !graph->output_opens_captured)
+          error = unmodeled_key_subject(graph, &step->rule.first, subjects,
+                                        &witness);
+        else
+          error =
+              keyed_fresh_witness(step, graph, flow, commands, reached, index,
+                                  schedule, visits, &witness, subjects);
+      } else if (!flow || step->rule.first.path ||
+                 (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+                  !graph->output_opens_captured))
         error = fresh_file_witness(step, graph, flow, commands, index, visits,
                                    &witness, subjects);
       else

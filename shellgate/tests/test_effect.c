@@ -13704,6 +13704,29 @@ static void test_final_file_binding_requires_prior_verification(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
   check_with_limits(gate, "transfer_fixture <public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a && transfer_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a && { : >private/a >public; "
+                    "transfer_fixture <private/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  check_with_limits(gate,
+                    "verify_path private/a && { : >private/b >public; "
+                    "transfer_fixture <private/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_path private/a && transfer_fixture <private/a >private/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  check_with_limits(gate,
+                    "verify_path private/a && invalidate_path private/a && "
+                    "transfer_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
+  limits.capture_output_opens = false;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
   rule.first.output_descriptor = 1;
   sg_effect_rule_t paired[] = {rule, rule};

@@ -1142,7 +1142,11 @@ typedef enum {
    * Output setup at the same modeled phase is conservatively a possible
    * clobber. A failed producer attempt may also invalidate the key.
    * No selected consumer needs no proof. This does not
-   * establish actual file contents, open success or filesystem identity. */
+   * establish actual file contents, open success or filesystem identity.
+   * With COMMAND_STDIN_FILE_IN_TREE first, the selected invocation's final
+   * read binding supplies the lexical key instead. Capture launch stdin
+   * and output opens on retained graphs. The proof observes invocation,
+   * not the time of any earlier open or the runtime file object. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
   /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand;
