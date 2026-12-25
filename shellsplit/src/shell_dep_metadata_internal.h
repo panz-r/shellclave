@@ -112,11 +112,10 @@ shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
  * and optional argv framing bits; cached length bits are ignored. */
 static inline SHELL_NONNULL(1) uint32_t
     shell_dep_env_operand_index(const shell_dep_cmd_t *cmd, uint16_t form) {
-  return cmd->effective_command_token +
-         (((form & ~SHELL_DEP_ENV_NAME_BITS) == SHELL_DEP_ENV_EXPORT ||
-           (form & SHELL_DEP_ENV_BARE))
-              ? 1u
-              : 2u) +
+  bool bare = (form & ~SHELL_DEP_ENV_NAME_BITS) == SHELL_DEP_ENV_EXPORT
+                  ? !(form & SHELL_DEP_ENV_EXPORT_MODE)
+                  : (form & SHELL_DEP_ENV_BARE) != 0;
+  return cmd->effective_command_token + (bare ? 1u : 2u) +
          ((form & SHELL_DEP_ENV_END_OPTIONS) != 0);
 }
 

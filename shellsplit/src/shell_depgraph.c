@@ -13780,8 +13780,7 @@ static SHELL_NONNULL(1) bool dep_declaration_report(
   return true;
 }
 
-/* These two spellings are the same Bash declaration builtin. The
- * EITHER certificate is reserved for its operand-free export report. */
+/* These two spellings are the same Bash declaration builtin. */
 static SHELL_NONNULL(1) bool dep_is_export_declaration(
     const dep_token_t *target) {
   return dep_token_static_equals(target, "declare") ||
@@ -14979,6 +14978,16 @@ static SHELL_NONNULL(1) uint16_t
                                 cmd->token_lens[head + 1u]};
     if (export_target && dep_token_static_equals(&option, "-n"))
       return dep_environment_operands(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+    /* Attribute-only declarations and scalar -x initializations use the
+     * existing transfer path. +x assignments would also change the scalar;
+     * its ordinary-name operand contract deliberately excludes them. */
+    if (dep_is_export_declaration(&target)) {
+      if (dep_token_static_equals(&option, "-x"))
+        return dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT |
+                                                 SHELL_DEP_ENV_EXPORT_MODE);
+      if (dep_token_static_equals(&option, "+x"))
+        return dep_environment_operands(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+    }
     if (unset_target && dep_token_static_equals(&option, "-v"))
       return dep_environment_operands(cmd, SHELL_DEP_ENV_UNSET);
   }
