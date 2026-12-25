@@ -17984,6 +17984,18 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
   check_with_limits(gate,
                     "cd ./job && { worker_fixture >>a; publish_fixture b; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && publish_fixture b >>a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60184);
+  check_with_limits(gate,
+                    "cd ./job && { worker_fixture >>a; publish_fixture b; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60184);
+  check_with_limits(
+      gate, "cd ./job && { worker_fixture >>a; publish_fixture /project/b; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && publish_fixture b >a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

@@ -1951,7 +1951,8 @@ typedef enum {
    * that the child opened or used the file. Also accepts a unary captured
    * open selector; count original opens upon reaching their owning
    * invocation, not merely when setup begins. Setup-only owners do not
-   * contribute to this lower bound. */
+   * contribute to this lower bound. A path-free declared operand or suffix
+   * can share the captured selector's scope and budget with its openings. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
   /* Act on a modeled walk exceeding the cap for one proved lexical key.

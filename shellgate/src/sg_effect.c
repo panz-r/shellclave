@@ -1726,12 +1726,20 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
             r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED)
+  if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) {
+    if (r->invalidator)
+      return false;
+    if (combined_open_budget(r))
+      return unary_effect_rule(r) ||
+             ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+               r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+              !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+              valid_clause(&r->second));
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            route_binding_kind(r->first.kind) ||
-            open_budget_captures(&r->first)) &&
-           unary_effect_rule(r) && !r->invalidator;
+            route_binding_kind(r->first.kind)) &&
+           unary_effect_rule(r);
+  }
   if (r->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED)
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
@@ -11290,6 +11298,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         uint8_t label;
         if (proof_only) {
           if (view.length == FILE_KEY_UNKNOWN || view.parent ||
+              (cwd_scope && !scope) ||
               (scope && scope->path &&
                test_file_identity(view.path, view.length, view.parent, scope) !=
                    FACT_YES)) {
