@@ -891,6 +891,43 @@ bool shell_flow_pipeline_continuation_cuts(
                                             return_mask, NULL, out);
 }
 
+bool shell_flow_pipeline_passive_tail_cuts(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *owners, uint8_t body_status,
+    shell_flow_edge_cuts_t *out) {
+  bool any = false;
+  for (uint8_t owner = shell_flow_owner_next(owners, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(owners, owner + 1u)) {
+    uint8_t head = index->head[owner];
+    if (head == SHELL_FLOW_NO_OWNER)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (!shell_dep_pipeline_tail(cmd->status_pipeline) ||
+        !flow_pipeline_passive_body_status(cmd, index->normal_return[head],
+                                           body_status))
+      continue;
+    uint8_t effective =
+        cmd->pipeline_negated ? shell_status_invert(body_status) : body_status;
+    for (uint16_t at = index->first_completion[head]; at < graph->point_count;
+         ++at) {
+      const shell_flow_point_t *point = &graph->points[at];
+      if (point->kind != SHELL_FLOW_PIPELINE_STATUS || point->owner != head)
+        break;
+      if (shell_flow_point_contains(reached, at))
+        any |= flow_pipeline_add_completion_cuts(point, at, effective, out);
+      /* A passive tail's own fallible setup has exactly one body port:
+       * the first one. The second completes without evaluating its body.
+       * Setup on a sibling does not suppress this tail's local result. */
+      if (cmd->status_file_redirections)
+        break;
+    }
+  }
+  return any;
+}
+
 static inline SHELL_NONNULL(1, 2, 5) void flow_forward_filtered_index(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *roots,
     const shell_flow_point_set_t *cuts, const shell_flow_edge_cuts_t *edge_cuts,

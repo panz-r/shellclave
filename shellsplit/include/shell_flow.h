@@ -1118,6 +1118,23 @@ bool shell_flow_pipeline_phase_continuation_cuts(
     shell_flow_pipeline_phase_t phase, uint8_t return_mask,
     shell_flow_edge_cuts_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 8);
 
+/* Add completion edges proving the requested raw body result of selected
+ * passive tails. The first body port is separate from failure of that
+ * tail's own setup; other members' phases do not affect the tail under
+ * the modeled non-pipefail executor. This does not select upstream
+ * bodies, invoked commands, or redirect-only members. body_status is one
+ * raw SUCCESS or FAILURE, before whole-pipeline inversion. dep, graph,
+ * reached and index are the unchanged inputs and result of the entry
+ * status census. owners contains original dependency owner IDs; out is
+ * initialized, disjoint, and augmented. Only selected ports are examined.
+ * Returns whether at least one edge was selected. */
+bool shell_flow_pipeline_passive_tail_cuts(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *owners, uint8_t body_status,
+    shell_flow_edge_cuts_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
