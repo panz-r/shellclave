@@ -97,6 +97,7 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
 static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH;
 }
 
@@ -8267,6 +8268,17 @@ static SHELL_NONNULL(1) fact_truth_t
                ? FACT_UNKNOWN
                : match;
   }
+  if (kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST) {
+    launch_environment_root_list_t roots;
+    if (project_environment_root_list(bytes, cwd,
+                                      clause->relative_environment_root, true,
+                                      &roots) != FACT_YES)
+      return FACT_UNKNOWN;
+    fact_truth_t membership = path_in_environment_root_list(path, &roots);
+    return membership == FACT_YES  ? FACT_NO
+           : membership == FACT_NO ? FACT_YES
+                                   : FACT_UNKNOWN;
+  }
   bool list = env_workspace_single_path_list_kind(kind);
   if (other || list)
     return launch_paths_in_environment_roots(
@@ -8291,7 +8303,11 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                  document_key_view_t path,
                                  const document_key_view_t *other,
                                  const char *wanted, size_t wanted_length) {
-  unsigned grades = (actual->may_be_absent ? 1u << FACT_NO : 0u) |
+  fact_truth_t absence =
+      clause->kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST
+          ? FACT_UNKNOWN
+          : FACT_NO;
+  unsigned grades = (actual->may_be_absent ? 1u << absence : 0u) |
                     (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
   for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
        ++j) {
@@ -8363,9 +8379,12 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9) fact_truth_t
       test.other = &other;
     }
   }
-  return effective_env_winners_test(ctx, index, owner, visits, error,
-                                    test_workspace_winner, &test, true, FACT_NO,
-                                    NULL);
+  return effective_env_winners_test(
+      ctx, index, owner, visits, error, test_workspace_winner, &test, true,
+      clause->kind == SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST
+          ? FACT_UNKNOWN
+          : FACT_NO,
+      NULL);
 }
 
 /* Keep complete root alternatives separate. One root list may reject

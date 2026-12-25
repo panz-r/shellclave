@@ -1212,6 +1212,11 @@ typedef enum {
    * a command form in the verifier pipeline. Use that pipeline's effective
    * normal result, not a member's raw return or later command recovery. */
   SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
+  /* REQUIRE or DENY_IF: a policy-declared file operand must be
+   * lexically outside each root of the effective protected path list.
+   * Incomplete target or root proofs stay unknown. Same grammar and
+   * precedence as FILE_IN_ENV_PATH_LIST; no utility or link semantics. */
+  SG_EFFECT_COMMAND_FILE_OUTSIDE_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
