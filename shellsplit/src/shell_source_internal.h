@@ -9226,7 +9226,10 @@ typedef enum {
 typedef struct {
   shell_source_builtin_kind_t kind;
   bool named, ended, print;
-  uint8_t history_positions;
+  union {
+    uint8_t history_positions; /* fc */
+    uint8_t trap_modes;        /* trap */
+  };
 } shell_builtin_registry_query_t;
 
 static inline bool
@@ -9239,11 +9242,19 @@ shell_source_registry_builtin(shell_source_builtin_kind_t kind) {
          kind == SHELL_SOURCE_BUILTIN_FC;
 }
 
+enum {
+  SHELL_REGISTRY_TRAP_SIGNAL_NAMES = 1u,
+  SHELL_REGISTRY_TRAP_COMMANDS = 2u,
+  SHELL_REGISTRY_TRAP_ACTIONS = 4u,
+};
+
 typedef struct {
   unsigned char first[2];
   size_t length;
   bool name, enable_flags, compopt_flags;
   bool fc_flags, fc_listing, fc_ordinal;
+  bool trap_options;
+  uint8_t trap_modes;
 } shell_registry_word_t;
 
 static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
@@ -9260,6 +9271,24 @@ static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
   word->fc_flags &= word->length ? shell_ascii_in("lnr", byte) : byte == '-';
   word->fc_listing |= word->length && byte == 'l';
   word->fc_ordinal &= shell_ascii_digit(byte) || (!word->length && byte == '-');
+  if (!word->length)
+    word->trap_options = byte == '-';
+  else if (word->trap_options) {
+    switch (byte) {
+    case 'l':
+      word->trap_modes |= SHELL_REGISTRY_TRAP_SIGNAL_NAMES;
+      break;
+    case 'p':
+      word->trap_modes |= SHELL_REGISTRY_TRAP_COMMANDS;
+      break;
+    case 'P':
+      word->trap_modes |= SHELL_REGISTRY_TRAP_ACTIONS;
+      break;
+    default:
+      word->trap_options = false;
+      break;
+    }
+  }
   ++word->length;
   return true;
 }
@@ -9290,16 +9319,21 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
     return query->print && query->history_positions++ < 2u &&
            (word.name || (word.length > 1u && word.fc_ordinal));
   }
+  if (query->kind == SHELL_SOURCE_BUILTIN_TRAP && !query->ended &&
+      !query->named && word.trap_options && word.trap_modes) {
+    query->trap_modes |= word.trap_modes;
+    query->print = true;
+    const unsigned displays =
+        SHELL_REGISTRY_TRAP_COMMANDS | SHELL_REGISTRY_TRAP_ACTIONS;
+    return (query->trap_modes & displays) != displays;
+  }
   if (!query->ended && !query->named && word.length == 2 &&
       word.first[0] == '-') {
     if (word.first[1] == '-') {
       query->ended = true;
       return true;
     }
-    /* Trap's two report modes differ in content, not whether they can
-     * install an action; the shared proof tracks only the latter. */
-    if ((word.first[1] == 'p' && query->kind != SHELL_SOURCE_BUILTIN_COMPOPT) ||
-        (word.first[1] == 'l' && query->kind == SHELL_SOURCE_BUILTIN_TRAP)) {
+    if (word.first[1] == 'p' && query->kind != SHELL_SOURCE_BUILTIN_COMPOPT) {
       query->print = true;
       return true;
     }
@@ -9325,6 +9359,11 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
  * an explicit listing flag selects the side-effect-free report lane. */
 static inline SHELL_NONNULL(1) bool shell_builtin_registry_query_complete(
     const shell_builtin_registry_query_t *query) {
+  /* Action-only reporting requires an explicit signal; do not admit
+   * the missing-argument usage error as a valid report. */
+  if (query->kind == SHELL_SOURCE_BUILTIN_TRAP &&
+      (query->trap_modes & SHELL_REGISTRY_TRAP_ACTIONS))
+    return query->named;
   return query->kind != SHELL_SOURCE_BUILTIN_FC || query->print;
 }
 
