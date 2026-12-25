@@ -295,10 +295,15 @@ static bool launch_cwd_file_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
 }
 
+static bool launch_output_append_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OUTPUT_APPEND ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE;
+}
+
 static bool launch_output_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND ||
+         launch_output_append_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
 
@@ -429,7 +434,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
       launch_file_tree_kind(clause->kind) ||
-      clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
+      clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE)
     return SG_EFFECT_PATH_IN_TREE;
   return (graph_file_kind(clause->kind) ||
           clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
@@ -956,10 +962,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->allowed_output_routes &&
            !(c->allowed_output_routes & ~(SHELL_DEP_LAUNCH_WRITE_EXPLICIT |
                                           SHELL_DEP_LAUNCH_WRITE_INHERITED));
-  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
+  if (launch_output_append_kind(c->kind))
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
-           (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
+           (c->path ? valid_path_components(
+                          c->path, c->path_length,
+                          c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE)
+                    : !c->path_length);
   if (launch_cwd_file_kind(c->kind))
     return c->owner_policy && !c->path && !c->path_length &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
@@ -1352,7 +1361,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if (launch_route_class_kind(r->first.kind))
+  if (launch_route_class_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
@@ -1573,6 +1583,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
       launch_cwd_file_kind(rule->first.kind) ||
       launch_route_class_kind(rule->first.kind) ||
+      rule->first.kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE ||
       (rule->action == SG_EFFECT_DENY_IF &&
        route_binding_kind(rule->first.kind)))
     return SG_FLOW_UNARY_COMMAND;
@@ -3056,7 +3067,9 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   bool input = clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
                clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
   unsigned fd = input ? 0u : clause->output_descriptor - 1u;
-  bool cwd_root = launch_cwd_file_kind(clause->kind);
+  bool cwd_root = launch_cwd_file_kind(clause->kind) ||
+                  (clause->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE &&
+                   !clause->path);
   sg_effect_clause_t lexical;
   if (cwd_root) {
     if (!launch_cwd_tree(graph, cmd, &lexical))
@@ -3094,7 +3107,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
       return launch_routes_allowed(cmd->launch_output_modes[fd],
                                    (uint8_t)c->allowed_output_routes,
                                    SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND) {
+    if (launch_output_append_kind(c->kind)) {
       uint8_t modes = cmd->launch_output_modes[fd];
       if (!modes || (modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN))
         return FACT_UNKNOWN;
@@ -3102,7 +3115,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
         return FACT_NO;
       if (modes != SHELL_DEP_LAUNCH_WRITE_APPEND)
         return FACT_UNKNOWN;
-      if (!c->path)
+      if (!c->path && c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
         return FACT_YES;
     }
     return launch_binding_tree_test(g, cmd, c, false, keys);

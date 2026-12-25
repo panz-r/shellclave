@@ -819,6 +819,13 @@ typedef enum {
    * retained literal glob spelling; use WORD_FIELDS for an individual
    * pattern's ambiguity rule. An exact erased suffix contributes zero. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
+  /* Unary REQUIRE or DENY_IF: a surviving append-only output binding on
+   * output_descriptor (1 or 2), with every represented pathname in path.
+   * If path is omitted, use the invocation's canonical lexical CWD.
+   * REQUIRE needs a file and proves both mode and scope; DENY_IF needs
+   * a proved violation. Request capture_launch_output_files. This does
+   * not establish runtime file identity or any bytes written. */
+  SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
