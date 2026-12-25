@@ -6698,6 +6698,40 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1) fact_truth_t
+    launch_value_predicate(const sg_effect_clause_t *clause,
+                           sg_effect_operand_bytes_t bytes,
+                           document_key_view_t path,
+                           const document_key_view_t *other, const char *wanted,
+                           size_t wanted_length) {
+  return clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST
+             ? executable_in_environment_roots(
+                   path, bytes,
+                   (sg_effect_operand_bytes_t){wanted, wanted_length},
+                   clause->relative_environment_root)
+         : (other || env_workspace_single_path_list_kind(clause->kind))
+             ? launch_paths_in_environment_roots(
+                   path, other, bytes,
+                   (sg_effect_operand_bytes_t){wanted, wanted_length},
+                   clause->relative_environment_root,
+                   env_workspace_single_path_list_kind(clause->kind))
+         : env_workspace_kind(clause->kind)
+             ? launch_path_in_env_tree(
+                   path,
+                   project_environment_root(
+                       bytes,
+                       (sg_effect_operand_bytes_t){wanted, wanted_length},
+                       clause->relative_environment_root),
+                   clause->kind ==
+                       SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
+         : env_path_list_kind(clause->kind)
+             ? env_path_list_test(bytes, clause, wanted, wanted_length)
+         : equal_operand_bytes(
+               bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
+             ? FACT_YES
+             : FACT_NO;
+}
+
 /* Universal proof and a known mismatch are dual here. If a join retains
  * both passing and failing values, report uncertainty, not either verdict. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -6712,32 +6746,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
        ++j) {
     shell_flow_env_literal_t value = actual->literals[j];
     sg_effect_operand_bytes_t bytes = {value.data, value.length};
-    fact_truth_t predicate =
-        clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST
-            ? executable_in_environment_roots(
-                  path, bytes,
-                  (sg_effect_operand_bytes_t){wanted, wanted_length},
-                  clause->relative_environment_root)
-        : (other || env_workspace_single_path_list_kind(clause->kind))
-            ? launch_paths_in_environment_roots(
-                  path, other, bytes,
-                  (sg_effect_operand_bytes_t){wanted, wanted_length},
-                  clause->relative_environment_root,
-                  env_workspace_single_path_list_kind(clause->kind))
-        : env_workspace_kind(clause->kind)
-            ? launch_path_in_env_tree(
-                  path,
-                  project_environment_root(
-                      bytes, (sg_effect_operand_bytes_t){wanted, wanted_length},
-                      clause->relative_environment_root),
-                  clause->kind ==
-                      SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
-        : env_path_list_kind(clause->kind)
-            ? env_path_list_test(bytes, clause, wanted, wanted_length)
-        : equal_operand_bytes(
-              bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
-            ? FACT_YES
-            : FACT_NO;
+    fact_truth_t predicate = launch_value_predicate(clause, bytes, path, other,
+                                                    wanted, wanted_length);
     grades |= 1u << predicate;
   }
   return grades == (1u << FACT_YES)  ? FACT_YES
