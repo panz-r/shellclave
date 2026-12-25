@@ -331,14 +331,17 @@ static bool helper_executable_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS;
 }
 
+static bool helper_typed_value_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
+         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
+}
+
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
-         helper_executable_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
-         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
-         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS ||
+         helper_executable_kind(kind) || helper_typed_value_kind(kind) ||
          helper_last_setting_kind(kind);
 }
 
@@ -1562,7 +1565,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : scalar_window
             ? model->data_window_marker.length != 0
             : (helper_origin_kind(c->kind) ||
-               c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX) &&
+               c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
+               helper_typed_value_kind(c->kind)) &&
                   model->helper_data_marker.length != 0;
     if (!marker || model->data_window_offset >= SHELL_DEP_MAX_TOKENS)
       return false;
@@ -1684,7 +1688,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (model->helper_data_positional &&
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
-        !helper_path_kind(c->kind) && !helper_origin_kind(c->kind)) ||
+        !helper_path_kind(c->kind) && !helper_origin_kind(c->kind) &&
+        !helper_typed_value_kind(c->kind)) ||
        !model->helper_data_stop_at_operand))
     return false;
   if ((model->helper_data_stop_at_operand ||
@@ -1712,9 +1717,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if ((!target && !key && !helper_origin_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
-         c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
-         c->kind != SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK &&
-         c->kind != SG_EFFECT_COMMAND_HELPER_DESTINATION_IS &&
+         !helper_typed_value_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||
@@ -8383,9 +8386,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                ? FACT_YES
                : FACT_NO;
   }
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
-      clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
-      clause->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS) {
+  if (helper_typed_value_kind(clause->kind)) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_value_prefix;
     const char *value = (const char *)field.payload;
