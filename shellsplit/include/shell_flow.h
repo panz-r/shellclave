@@ -341,7 +341,7 @@ void shell_flow_file_predicate_index_build(
 
 /* Index literal unary file observations from passive [[ ]] and bounded
  * standalone test/[. Includes covered Boolean conditionals whose outcome
- * is uniquely determined by the one observed file test. Invoked test/[
+ * establishes an outcome of the one observed file test. Invoked test/[
  * use raw-return successors; all rows reference retained FILE_TEST edges.
  * The arguments and complexity are as for the passive-only index. */
 void shell_flow_file_test_index_build(const shell_dep_graph_t *dep,
@@ -352,7 +352,9 @@ void shell_flow_file_test_index_build(const shell_dep_graph_t *dep,
 
 /* Interpret a valid outgoing edge of an indexed unary test or binary
  * comparison. The metadata primary's truth is before argv or shell negation.
- * Setup failure is not an edge of the indexed body or invocation. */
+ * Setup failure is not an edge of the indexed body or invocation. Zero
+ * means the edge does not establish how the primary completed, or may
+ * bypass it entirely; EITHER requires the primary to run. */
 uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
                                          const shell_flow_graph_t *flow,
                                          uint16_t at, uint8_t edge)

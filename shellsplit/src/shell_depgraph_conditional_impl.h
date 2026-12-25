@@ -49,7 +49,28 @@ static SHELL_NONNULL(1, 3) void dep_condition_reference(const char *name,
 typedef struct {
   bool observed;
   int8_t polarity;
+  uint8_t outcomes;
 } dep_condition_metadata_t;
+
+static int8_t
+dep_condition_metadata_certificate(dep_condition_metadata_t observation) {
+  if (!observation.outcomes)
+    return 0;
+  int offset = observation.outcomes == DEP_STATUS_MAY_SUCCEED
+                   ? SHELL_DEP_TEST_FILE_SUCCESS_ONLY
+               : observation.outcomes == DEP_STATUS_MAY_FAIL
+                   ? SHELL_DEP_TEST_FILE_FAILURE_ONLY
+                   : 0;
+  return observation.polarity < 0 ? observation.polarity - offset
+                                  : observation.polarity + offset;
+}
+
+static dep_condition_metadata_t
+dep_condition_metadata_negate(dep_condition_metadata_t observation) {
+  observation.polarity = -observation.polarity;
+  observation.outcomes = shell_status_invert(observation.outcomes);
+  return observation;
+}
 
 static dep_condition_metadata_t
 dep_condition_metadata_primary(const shell_conditional_primary_t *primary,
@@ -62,9 +83,9 @@ dep_condition_metadata_primary(const shell_conditional_primary_t *primary,
                 : comparison ? SHELL_DEP_TEST_FILE_COMPARISON
                              : 0;
   return (dep_condition_metadata_t){.observed = kind != 0,
-                                    .polarity = known              ? 0
-                                                : primary->negated ? -kind
-                                                                   : kind};
+                                    .polarity = primary->negated ? -kind : kind,
+                                    .outcomes =
+                                        !known && kind ? DEP_STATUS_EITHER : 0};
 }
 
 static dep_condition_metadata_t
@@ -75,15 +96,19 @@ dep_condition_metadata_join(dep_condition_metadata_t left,
     return left;
   if (left.observed && right.observed)
     return (dep_condition_metadata_t){.observed = true};
-  if (left.observed)
-    return (dep_condition_metadata_t){
-        .observed = true,
-        .polarity = right_status == enter ? left.polarity : 0};
-  if (right.observed)
-    return (dep_condition_metadata_t){
-        .observed = true,
-        .polarity = left_status == enter ? right.polarity : 0};
-  return (dep_condition_metadata_t){0};
+  uint8_t skip = shell_status_invert(enter);
+  if (left.observed) {
+    /* The enter outcome must come through that same left outcome. The
+     * skipped outcome can also come from the right, which would generally
+     * establish the opposite metadata fact, so do not credit it then. */
+    left.outcomes &= ((right_status & enter) ? enter : 0) |
+                     ((right_status & skip) ? 0 : skip);
+    return left;
+  }
+  /* If the left can short-circuit, the skip lane has a path on which the
+   * right metadata operation never occurs. */
+  right.outcomes &= (left_status & skip) ? enter : DEP_STATUS_EITHER;
+  return right;
 }
 
 /* Completion follows the last primary in this subtree, including skipped
@@ -412,8 +437,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       dep_condition_frame_t *top = operation->top;
       shell_condition_operation_t node_operation = top->node->operation;
       if (node_operation == SHELL_CONDITION_NOT) {
-        operation->result.metadata.polarity =
-            -operation->result.metadata.polarity;
+        operation->result.metadata =
+            dep_condition_metadata_negate(operation->result.metadata);
         uint8_t status = operation->result.status;
         operation->result.status =
             ((status & DEP_STATUS_MAY_SUCCEED) ? DEP_STATUS_MAY_FAIL : 0) |
@@ -498,7 +523,8 @@ static SHELL_NONNULL(1) void dep_condition_publish_flow(
       !ctx->depth && !cmd->conditional_operand_count && !cmd->backgrounded &&
       operation->result.covered;
   if (cmd->conditional_status_covered)
-    cmd->status_file_test_polarity = operation->result.metadata.polarity;
+    cmd->status_file_test_polarity =
+        dep_condition_metadata_certificate(operation->result.metadata);
 }
 
 static SHELL_NONNULL(1) void dep_condition_operation_end(

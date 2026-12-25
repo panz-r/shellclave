@@ -269,10 +269,9 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_file_observation_index_build(
     if (include_certified && (point->kind == SHELL_FLOW_INVOKE ||
                               (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
                                !cmd->conditional_operand_count))) {
-      int kind = comparison ? SHELL_DEP_TEST_FILE_COMPARISON
-                            : SHELL_DEP_TEST_FILE_UNARY;
-      if (cmd->status_file_test_polarity != kind &&
-          cmd->status_file_test_polarity != -kind)
+      unsigned kind = comparison ? SHELL_DEP_TEST_FILE_COMPARISON
+                                 : SHELL_DEP_TEST_FILE_UNARY;
+      if (shell_dep_test_file_kind(cmd->status_file_test_polarity) != kind)
         continue;
     } else if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
                (comparison
@@ -356,9 +355,16 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
     if (cmd->conditional_operand_count)
       return shell_flow_file_predicate_edge_status(cmd, point, edge);
     uint8_t status = shell_flow_predicate_edge_status(point, edge);
-    return cmd->pipeline_negated != (cmd->status_file_test_polarity < 0)
-               ? shell_status_invert(status)
-               : status;
+    if (cmd->pipeline_negated)
+      status = shell_status_invert(status);
+    unsigned lane = shell_dep_test_file_lane(cmd->status_file_test_polarity);
+    if ((lane == SHELL_DEP_TEST_FILE_SUCCESS_ONLY &&
+         status != SHELL_STATUS_SUCCESS) ||
+        (lane == SHELL_DEP_TEST_FILE_FAILURE_ONLY &&
+         status != SHELL_STATUS_FAILURE))
+      return 0;
+    return cmd->status_file_test_polarity < 0 ? shell_status_invert(status)
+                                              : status;
   }
   bool raw_success =
       flow->points[point->successor[edge]].kind == SHELL_FLOW_RETURN_SUCCESS;

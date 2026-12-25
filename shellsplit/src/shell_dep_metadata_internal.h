@@ -6,6 +6,18 @@
 
 #include <string.h>
 
+/* Extract the metadata kind and optional raw-result restriction from
+ * one signed, validated file-test certificate. Zero means no observation. */
+static inline unsigned shell_dep_test_file_kind(int polarity) {
+  unsigned magnitude = polarity < 0 ? (unsigned)-polarity : (unsigned)polarity;
+  return magnitude ? ((magnitude - 1u) % 2u) + 1u : 0;
+}
+
+static inline unsigned shell_dep_test_file_lane(int polarity) {
+  unsigned magnitude = polarity < 0 ? (unsigned)-polarity : (unsigned)polarity;
+  return magnitude - shell_dep_test_file_kind(polarity);
+}
+
 /* Project the value-domain category without losing the separate exclusion. */
 static inline shell_dep_scalar_fact_kind_t
 shell_dep_scalar_fact_category(shell_dep_scalar_fact_kind_t kind) {

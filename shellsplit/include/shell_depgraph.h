@@ -682,6 +682,10 @@ typedef enum {
 enum {
   SHELL_DEP_TEST_FILE_UNARY = 1,
   SHELL_DEP_TEST_FILE_COMPARISON = 2,
+  /* A covered conditional can prove the metadata result on just one of
+   * its body outcomes. Add one of these to the unsigned primary kind. */
+  SHELL_DEP_TEST_FILE_SUCCESS_ONLY = 2,
+  SHELL_DEP_TEST_FILE_FAILURE_ONLY = 4,
 };
 
 /* Current-shell umask effect of a certified reached builtin invocation.
@@ -887,8 +891,8 @@ typedef struct {
   /* A single literal file-metadata primary determines a certified test/[
    * raw result, including in an admitted pipeline, or a covered compound
    * [[ ]] body result. Signed SHELL_DEP_TEST_FILE_* denotes same/opposite
-   * truth before leading !. Inversion of the primary or an enclosing
-   * Boolean group is retained; this is not an on-disk fact. */
+   * truth before leading !. An added *_ONLY offset restricts the evidence
+   * to that raw outcome. This is not an on-disk fact. */
   int8_t status_file_test_polarity;
   /* A foreground stage made solely of certified pathname and descriptor setup.
    * There is no assignment, argument evaluation, or command invocation.

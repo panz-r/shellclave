@@ -48486,7 +48486,7 @@ static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
       bool decisive = conjunction ? !value : value;
       if (operation == SHELL_CONDITION_NOT) {
         value = !value;
-        observed.polarity = -observed.polarity;
+        observed = dep_condition_metadata_negate(observed);
       } else if (top->right) {
         if (metadata)
           observed = dep_condition_metadata_join(
@@ -48628,7 +48628,8 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
   shell_source_operation_restore(&previous);
   if (cmd->conditional_status_covered &&
       (!complete || !total || known ||
-       cmd->status_file_test_polarity != metadata.polarity))
+       cmd->status_file_test_polarity !=
+           dep_condition_metadata_certificate(metadata)))
     return false;
   return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
                                                     : SHELL_CONDITIONAL_FALSE);
