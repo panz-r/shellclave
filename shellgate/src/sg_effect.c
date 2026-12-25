@@ -162,6 +162,7 @@ static bool file_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IS ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
+         kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
          env_workspace_operand_kind(kind) || file_tree_requirement_kind(kind);
 }
 
@@ -1112,6 +1113,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE)
     return c->owner_policy && !model->no_file.length && !c->path &&
            !c->path_length;
+  if (c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !model->no_file.length && c->auxiliary_descriptor &&
+           valid_auxiliary_selector(c);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
     return c->owner_policy && !c->path && !c->path_length &&
            !model->no_file.length &&
@@ -1547,7 +1552,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
-        r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
+        r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
+        r->first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
@@ -2392,6 +2398,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind) ||
         step->rule.first.kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
+    if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT)
       plan->launch_captures |=
@@ -4126,6 +4134,16 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                  node->cmd.launch_stdin_alternatives);
     path = launch_file_matches_operand(g, docs, &projected,
                                        subjects->document_keys, NULL, NULL);
+  } else if (c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND) {
+    unsigned slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = node->cmd.launch_files[slot];
+    fact_truth_t selected = select_auxiliary_file(g, file, c, slot);
+    path = selected;
+    if (selected == FACT_YES) {
+      uint16_t docs = launch_binding_documents(file, 0);
+      path = launch_file_matches_operand(g, docs, &projected,
+                                         subjects->document_keys, NULL, NULL);
+    }
   } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
     unsigned fd = c->output_descriptor - 1u;
     uint16_t docs =

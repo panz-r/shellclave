@@ -14200,6 +14200,24 @@ static void test_output_file_matches_declared_operand(void) {
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60132);
   rule.first.output_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
+  rule.first.auxiliary_descriptor = 3;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>>./logs/run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>./logs/run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>>logs/run 3>>other",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(gate, "emit_fixture --output=logs/run 4>>logs/run", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60132);
+  check_with_limits(
+      gate, "exec 3>>logs/run && cd ./logs && emit_fixture --output=run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.auxiliary_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

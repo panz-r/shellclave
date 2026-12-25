@@ -1011,6 +1011,12 @@ typedef enum {
    * An optional path also bounds the declared root. No actual traversal
    * or interpretation of runtime links is inferred. */
   SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT,
+  /* Unary REQUIRE: the selected auxiliary_descriptor must retain a
+   * pathname capability matching the command's declared file operand.
+   * auxiliary_open_modes may additionally restrict the original mode.
+   * Binding identity uses the original open CWD, and the operand uses
+   * the invocation CWD. Retained graphs need capture_launch_fds. */
+  SG_EFFECT_AUX_FD_FILE_IS_OPERAND,
 } sg_effect_kind_t;
 
 typedef struct {
