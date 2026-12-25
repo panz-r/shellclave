@@ -5500,6 +5500,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* A known append/read-write open cannot witness truncation. Older
+ * unclassified nonappend captures only establish a possible truncation. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    output_truncation(const shell_dep_graph_t *graph,
+                      const shell_dep_edge_t *edge) {
+  uint8_t mode = graph->nodes[edge->to].doc.path_open_mode;
+  return mode == SHELL_DEP_PATH_OPEN_TRUNCATE ? FACT_YES
+         : mode == SHELL_DEP_PATH_OPEN_NONE && !output_edge_appends(edge)
+             ? FACT_UNKNOWN
+             : FACT_NO;
+}
+
 /* A setup point and an explicit open are joint evidence. The conditional
  * finding is about that modeled setup, not guaranteed kernel execution. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -5546,12 +5558,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
       if (seen[edge->to])
         continue;
       seen[edge->to] = 1;
-      uint8_t mode = graph->nodes[edge->to].doc.path_open_mode;
-      if (mode != SHELL_DEP_PATH_OPEN_TRUNCATE) {
-        if (mode != SHELL_DEP_PATH_OPEN_NONE || output_edge_appends(edge))
-          continue;
-        phase = FACT_UNKNOWN;
-      }
+      fact_truth_t truncation = output_truncation(graph, edge);
+      if (truncation == FACT_NO)
+        continue;
+      if (truncation < phase)
+        phase = truncation;
     }
     effect_file_key_t open_key;
     open_key.length = FILE_KEY_UNREAD;
