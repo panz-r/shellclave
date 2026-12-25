@@ -6714,9 +6714,25 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
   literal_builtin_route("shopt", "shopt -p | [[ a == a ]]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("shopt",
+                        "shopt -u failglob nullglob nocasematch && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("shopt",
+                        "command -- shopt -uq nullglob <config || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt", "( shopt -u -o pipefail ) && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -uo -- -junk pipefail || next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("shopt", "builtin shopt -pou -- -junk <cfg || next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt", "! shopt -oqs -- -junk braceexpand",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -qo -- -junk braceexpand && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt", "( shopt -up nullglob failglob ) || next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shopt", "shopt -u nullglob -junk && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "! [[ a == a ]] | shopt -p",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
@@ -7196,7 +7212,7 @@ static void quiet_option_admission(void) {
     shell_dep_error_t status;
   } blocked[] = {
       {"shopt -s nullglob", SHELL_DEP_EUNMODELED},
-      {"command -- shopt -u failglob", SHELL_DEP_EUNMODELED},
+      {"command -- shopt -s failglob", SHELL_DEP_EUNMODELED},
       {"shopt -q \"$OPTION\"", SHELL_DEP_EPARSE},
       {"shopt -q n*", SHELL_DEP_EPARSE},
   };

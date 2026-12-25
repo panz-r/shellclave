@@ -13151,12 +13151,13 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 }
 
 /* A usage failure has no option transfer. A mutating flag with names
- * is not a report; only proved hyphenated non-names remain harmless. */
+ * certifies a result only when the fixed state is preserved or a proved
+ * hyphenated non-name cannot mutate it. */
 static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true;
   unsigned flags = 0;
-  bool any_unknown = false, any_failing = false;
+  bool any_unknown = false, any_failing = false, any_setting = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -13181,18 +13182,28 @@ static SHELL_NONNULL(1) uint8_t
     unsigned mutation = flags & SHELL_SHOPT_MUTATE;
     if (mutation == SHELL_SHOPT_MUTATE)
       return SHELL_DEP_RETURN_FAILURE;
-    if (mutation && (!word.length || word.name[0] != '-'))
-      return SHELL_DEP_RETURN_UNPROVED;
     shell_bash_option_state_t state = shell_shopt_operand_state(
         &word, flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
-    any_failing |=
-        state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
-    any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
+    if (mutation) {
+      if (shell_shopt_setting_preserves_clean(state, flags))
+        any_setting = true;
+      else if (!word.length || word.name[0] != '-')
+        return SHELL_DEP_RETURN_UNPROVED;
+      else
+        any_failing = true;
+    } else {
+      any_failing |=
+          state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
+      any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
+    }
   }
-  /* With -o, Bash diagnoses invalid names but the mutation succeeds. */
-  if ((flags & SHELL_SHOPT_MUTATE) && any_failing &&
-      (flags & SHELL_SHOPT_SET_NAMESPACE))
-    return SHELL_DEP_RETURN_SUCCESS;
+  /* A named mutation does not print an option report, including under
+   * -p. In the set -o namespace, invalid-name diagnostics also do not
+   * force a failing return; in the ordinary namespace they do. */
+  if ((flags & SHELL_SHOPT_MUTATE) && (any_setting || any_failing))
+    return any_failing && !(flags & SHELL_SHOPT_SET_NAMESPACE)
+               ? SHELL_DEP_RETURN_FAILURE
+               : SHELL_DEP_RETURN_SUCCESS;
   if ((flags & SHELL_SHOPT_MUTATE) == SHELL_SHOPT_MUTATE || any_failing)
     return SHELL_DEP_RETURN_FAILURE;
   if (!(flags & SHELL_SHOPT_QUIET) || any_unknown)

@@ -117,4 +117,13 @@ static inline SHELL_NONNULL(1) shell_bash_option_state_t
                                        domain);
 }
 
+/* Known no-change setting, not a read-only query or a conflicting mode. */
+static inline bool
+shell_shopt_setting_preserves_clean(shell_bash_option_state_t state,
+                                    unsigned flags) {
+  unsigned mutation = flags & SHELL_SHOPT_MUTATE;
+  return (mutation == SHELL_SHOPT_UNSET && state == SHELL_BASH_OPTION_OFF) ||
+         (mutation == SHELL_SHOPT_SET && state == SHELL_BASH_OPTION_ON);
+}
+
 #endif /* SHELL_BASH_OPTIONS_INTERNAL_H */

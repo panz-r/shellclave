@@ -7345,6 +7345,9 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
    * command lookup. Quote removal, prefixes, and wrappers do not hide that
    * role. */
   static const char *const unmodeled[] = {
+      "shopt -s nocasematch",
+      "shopt -s -o braceexpand pipefail",
+      "shopt -u nullglob globstar",
       "shopt -s expand_aliases",
       "shopt -u expand_aliases",
       "shopt -s extglob",
@@ -7523,6 +7526,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
   }
 
   static const char *const supported[] = {
+      "shopt -u nullglob failglob nocasematch",
+      "builtin shopt -u -o pipefail",
       "printf eval . source",
       "printf 'eval' '.' source",
       "printf '$\\0b'",

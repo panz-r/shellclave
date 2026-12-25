@@ -1962,7 +1962,11 @@ semantic_command_step(semantic_command_task_t *command,
          * catalog's absence to admit a possible mutation. */
         if (!builtin.shopt_usage && mutation &&
             mutation != SHELL_SHOPT_MUTATE &&
-            (!word.length || word.name[0] != '-'))
+            (!word.length || word.name[0] != '-') &&
+            !shell_shopt_setting_preserves_clean(
+                shell_shopt_operand_state(&word, builtin.shopt_flags,
+                                          SHELL_BASH_OPTION_CLEAN_DEPENDENCY),
+                builtin.shopt_flags))
           return SEMANTIC_TASK_UNMODELED;
         break;
       }
