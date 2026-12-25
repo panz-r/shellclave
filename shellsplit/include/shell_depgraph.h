@@ -677,7 +677,8 @@ enum {
  * Zero leaves inherited-export facts unproved across invocation. With an
  * operation tag, nonzero length bits cache a single operand's name length;
  * zero length bits certify a bounded list. BARE marks an ordinary unset
- * without an option word; other operations retain their original framing. */
+ * without a mode option. END_OPTIONS records one consumed -- delimiter
+ * between the builtin's mode and its bounded scalar operands. */
 enum {
   SHELL_DEP_ENV_OPAQUE = 0,
   SHELL_DEP_ENV_PRESERVE,
@@ -686,7 +687,8 @@ enum {
   SHELL_DEP_ENV_CWD,
   SHELL_DEP_ENV_NAME_BITS = (1u << 14) - 1u,
   SHELL_DEP_ENV_BARE = 1u << 13,
-  SHELL_DEP_ENV_LENGTH_BITS = SHELL_DEP_ENV_BARE - 1u,
+  SHELL_DEP_ENV_END_OPTIONS = 1u << 12,
+  SHELL_DEP_ENV_LENGTH_BITS = SHELL_DEP_ENV_END_OPTIONS - 1u,
   SHELL_DEP_ENV_EXPORT = 1u << 14,
   SHELL_DEP_ENV_REMOVE_EXPORT = 2u << 14,
   SHELL_DEP_ENV_UNSET = 3u << 14,

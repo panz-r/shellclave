@@ -10216,7 +10216,9 @@ static void wrapped_env_bounded_forms(void) {
         SHELL_DEP_ENV_EXPORT);
   CHECK(wrapper_env_fact("builtin unset -v TRACK OTHER", true) ==
         SHELL_DEP_ENV_UNSET);
-  CHECK(wrapper_env_fact("command unset -- TRACK", true) == 0);
+  CHECK(wrapper_env_fact("command unset -- TRACK", true) ==
+        SHELL_DEP_ENV_UNSET);
+  CHECK(wrapper_env_fact("command unset -- -v TRACK", true) == 0);
   CHECK(wrapper_env_fact("command export PATH=bin", true) == 0);
   CHECK(wrapper_env_fact("export A=x B=x C=x D=x", true) ==
         SHELL_DEP_ENV_EXPORT);

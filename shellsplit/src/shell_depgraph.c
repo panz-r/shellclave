@@ -14806,20 +14806,27 @@ static SHELL_NONNULL(1) uint16_t
 static SHELL_NONNULL(1) uint16_t
     dep_environment_operands(const shell_dep_cmd_t *cmd, uint16_t operation) {
   uint32_t first = shell_dep_env_operand_index(cmd, operation);
+  if (first < cmd->token_count &&
+      dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "--")) {
+    ++first;
+    operation |= SHELL_DEP_ENV_END_OPTIONS;
+  }
   uint32_t count = cmd->token_count - first;
   if (!count || count > SHELL_DEP_ENV_MAX_OPERANDS)
     return SHELL_DEP_ENV_OPAQUE;
+  bool export_value =
+      shell_dep_env_operation(operation) == SHELL_DEP_ENV_EXPORT;
   uint16_t operand = 0;
   for (uint32_t i = first; i < cmd->token_count; ++i) {
-    operand = operation == SHELL_DEP_ENV_EXPORT
-                  ? dep_environment_assignment(cmd, i)
-                  : dep_environment_removal(cmd, i, operation);
-    if (!operand && operation == SHELL_DEP_ENV_EXPORT)
+    operand = export_value ? dep_environment_assignment(cmd, i)
+                           : dep_environment_removal(cmd, i, operation);
+    if (!operand && export_value)
       operand = dep_environment_removal(cmd, i, operation);
     if (!operand)
       return SHELL_DEP_ENV_OPAQUE;
   }
-  return count == 1u ? operand : operation;
+  return count == 1u ? (operand | operation) : operation;
 }
 
 static SHELL_NONNULL(1) uint16_t

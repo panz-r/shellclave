@@ -109,14 +109,15 @@ shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
 
 /* A certified scalar export operation names its operands relative to the
  * resolved builtin, not the outer argv head. form carries the operation
- * and optional BARE framing bit; cached length bits are ignored. */
+ * and optional argv framing bits; cached length bits are ignored. */
 static inline SHELL_NONNULL(1) uint32_t
     shell_dep_env_operand_index(const shell_dep_cmd_t *cmd, uint16_t form) {
   return cmd->effective_command_token +
          (((form & ~SHELL_DEP_ENV_NAME_BITS) == SHELL_DEP_ENV_EXPORT ||
            (form & SHELL_DEP_ENV_BARE))
               ? 1u
-              : 2u);
+              : 2u) +
+         ((form & SHELL_DEP_ENV_END_OPTIONS) != 0);
 }
 
 /* Keep membership scans bounded independently of argv size. */
@@ -158,7 +159,7 @@ static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
     const shell_dep_cmd_t *cmd, const char *name, size_t length) {
   if ((cmd->status_env & ~SHELL_DEP_ENV_NAME_BITS) != SHELL_DEP_ENV_EXPORT)
     return false;
-  uint32_t first = shell_dep_env_operand_index(cmd, SHELL_DEP_ENV_EXPORT);
+  uint32_t first = shell_dep_env_operand_index(cmd, cmd->status_env);
   for (uint32_t i = first; i < cmd->token_count; ++i)
     if (cmd->tokens[i] == name && cmd->token_lens[i] > length &&
         name[length] == '=')
