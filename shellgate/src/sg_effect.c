@@ -11463,13 +11463,14 @@ enum {
   METADATA_LINK_PRESENT = 1u << 14,
   METADATA_LINK_GROUP = 1u << 15,
 };
-_Static_assert(SHELL_DEP_MAX_EDGES <= METADATA_LINK_ID, "metadata edge link");
+_Static_assert(2u * SHELL_DEP_MAX_EDGES <= METADATA_LINK_ID,
+               "metadata edge link");
 
 typedef struct {
   shell_flow_file_predicate_index_t index;
   shell_flow_file_comparison_operands_t operands;
   uint16_t pipeline_edges[SHELL_DEP_MAX_NODES];
-  uint16_t buckets[METADATA_PATH_BUCKETS], link[SHELL_DEP_MAX_EDGES];
+  uint16_t buckets[METADATA_PATH_BUCKETS], link[2u * SHELL_DEP_MAX_EDGES];
   shell_flow_point_set_t uncovered;
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test, *invalidator;
@@ -11493,22 +11494,26 @@ static SHELL_NONNULL(1) unsigned metadata_bucket(const char *path,
 static SHELL_NONNULL(1, 2, 3) void metadata_bucket_edge(
     const shell_dep_graph_t *graph, document_key_context_t *keys,
     prior_file_test_memo_t *memo, uint16_t id, unsigned flags) {
-  if (memo->link[id] & METADATA_LINK_PRESENT) {
-    memo->link[id] |= (uint16_t)flags;
-    return;
-  }
   const shell_dep_edge_t *edge = &graph->edges[id];
-  uint32_t doc = edge->type == SHELL_EDGE_FILE_COMPARE
-                     ? memo->operands.doc[0][edge->to]
-                     : edge->to;
-  effect_file_key_t scratch;
-  document_key_view_t key = retained_document_key(graph, doc, keys, &scratch);
-  if (key.length == FILE_KEY_UNKNOWN)
-    return;
-  unsigned bucket = metadata_bucket(key.path, key.length);
-  memo->link[id] =
-      (uint16_t)(memo->buckets[bucket] | METADATA_LINK_PRESENT | flags);
-  memo->buckets[bucket] = id + 1u;
+  bool comparison = edge->type == SHELL_EDGE_FILE_COMPARE;
+  /* Each ordered comparison can answer two subject-oriented queries.
+   * Keep two links to the same observation, not two copies of its facts. */
+  for (unsigned side = 0; side <= (unsigned)comparison; ++side) {
+    unsigned link = id + side * graph->edge_count;
+    if (memo->link[link] & METADATA_LINK_PRESENT) {
+      memo->link[link] |= (uint16_t)flags;
+      continue;
+    }
+    uint32_t doc = comparison ? memo->operands.doc[side][edge->to] : edge->to;
+    effect_file_key_t scratch;
+    document_key_view_t key = retained_document_key(graph, doc, keys, &scratch);
+    if (key.length == FILE_KEY_UNKNOWN)
+      continue;
+    unsigned bucket = metadata_bucket(key.path, key.length);
+    memo->link[link] =
+        (uint16_t)(memo->buckets[bucket] | METADATA_LINK_PRESENT | flags);
+    memo->buckets[bucket] = (uint16_t)(link + 1u);
+  }
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void metadata_path_index_build(
@@ -11524,7 +11529,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void metadata_path_index_build(
   shell_flow_metadata_group_index_build(graph, &memo->index, pipeline,
                                         &memo->operands, &groups);
   memset(memo->buckets, 0, sizeof memo->buckets);
-  memset(memo->link, 0, graph->edge_count * sizeof memo->link[0]);
+  memset(memo->link, 0, 2u * graph->edge_count * sizeof memo->link[0]);
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     uint16_t edge = memo->index.edge[owner];
     if (edge != UINT16_MAX)
@@ -11549,7 +11554,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
     const shell_dep_graph_t *graph, document_key_context_t *keys,
     const shell_flow_file_comparison_operands_t *operands,
     const shell_dep_edge_t *edge, const sg_effect_clause_t *path,
-    const sg_effect_clause_t *test, bool comparison) {
+    const sg_effect_clause_t *test, bool comparison, bool swapped) {
   if (edge->type !=
       (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST))
     return false;
@@ -11557,15 +11562,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
   uint32_t left = edge->to;
   effect_file_key_t scratch;
   if (comparison) {
-    if (graph->nodes[edge->to].file_comparison.predicates != flag)
+    uint32_t expected =
+        swapped ? shell_dep_file_comparison_swapped(flag) : flag;
+    if (graph->nodes[edge->to].file_comparison.predicates != expected)
       return false;
-    uint8_t right = operands->doc[1][edge->to];
+    uint8_t right = operands->doc[!swapped][edge->to];
     document_key_view_t baseline =
         retained_document_key(graph, right, keys, &scratch);
     if (test_file_identity(baseline.path, baseline.length, baseline.parent,
                            test) != FACT_YES)
       return false;
-    left = operands->doc[0][edge->to];
+    left = operands->doc[swapped][edge->to];
   } else if (edge->flags != flag) {
     return false;
   }
@@ -11853,7 +11860,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
   if (!memo->index_ready) {
     /* Bound the shared comparison, standalone, and pipeline census walks.
      * Policies with no possible selected operation never start this work. */
-    unsigned charge = 5u * graph->edge_count + 3u * graph->node_count;
+    unsigned charge = 6u * graph->edge_count + 3u * graph->node_count;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -11878,12 +11885,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     if (*visits == SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     ++*visits;
-    uint16_t id = slot - 1u;
-    unsigned link = memo->link[id];
+    uint16_t entry = slot - 1u;
+    unsigned link = memo->link[entry];
     slot = (uint16_t)(link & METADATA_LINK_ID);
+    bool swapped = entry >= graph->edge_count;
+    uint16_t id = swapped ? entry - graph->edge_count : entry;
     const shell_dep_edge_t *edge = &graph->edges[id];
     if (!prior_file_test_matches(graph, keys, &memo->operands, edge, selected,
-                                 observation, comparison))
+                                 observation, comparison, swapped))
       continue;
     uint8_t owner = (uint8_t)edge->from;
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;

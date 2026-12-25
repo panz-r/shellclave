@@ -1320,6 +1320,23 @@ typedef enum {
   SHELL_FILE_COMPARE_SAME = 4u,
 } shell_dep_file_comparison_kind_t;
 
+/* The equivalent predicate after swapping the two Bash operands. The
+ * caller supplies one comparison kind, not a set of alternatives. This
+ * preserves the missing-file semantics of -nt/-ot, not just timestamp
+ * order; it does not resolve either operand. */
+static inline shell_dep_file_comparison_kind_t
+shell_dep_file_comparison_swapped(shell_dep_file_comparison_kind_t kind) {
+  switch (kind) {
+  case SHELL_FILE_COMPARE_NEWER:
+    return SHELL_FILE_COMPARE_OLDER;
+  case SHELL_FILE_COMPARE_OLDER:
+    return SHELL_FILE_COMPARE_NEWER;
+  case SHELL_FILE_COMPARE_SAME:
+    return SHELL_FILE_COMPARE_SAME;
+  }
+  return kind;
+}
+
 /* One possible binary metadata observation. FILE_COMPARE connects its CMD
  * owner; FILE_LEFT and FILE_RIGHT connect distinct FILE operand occurrences
  * in order, even when both path spellings are equal. Empty operand

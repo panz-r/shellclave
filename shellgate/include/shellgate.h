@@ -1335,7 +1335,9 @@ typedef enum {
   /* The same scoped prior-open obligation, using a binary file
    * comparison with the opened lexical path on the left and this
    * clause's path on the right. Select one SHELL_FILE_COMPARE_* value
-   * in file_predicate_flag. For example, NEWER reports that Bash's test
+   * in file_predicate_flag. An equivalent comparison with reversed
+   * operands qualifies (-nt versus -ot, or either order of -ef). For
+   * example, NEWER reports that Bash's test
    * was true on the modeled route, not that both files existed, nor
    * stable timestamps or same-run artifact production. */
   SG_EFFECT_FILE_COMPARISON_RESULT,
