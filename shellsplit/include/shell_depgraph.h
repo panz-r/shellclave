@@ -687,8 +687,10 @@ enum {
   SHELL_DEP_TEST_FILE_SUCCESS_ONLY = 2,
   SHELL_DEP_TEST_FILE_FAILURE_ONLY = 4,
   /* Standalone compound body: the indicated raw outcome requires every
-   * retained literal metadata primary to have run and returned true. */
+   * retained literal metadata primary to have run and returned the
+   * selected truth. The signed value selects the body's raw lane. */
   SHELL_DEP_TEST_FILE_ALL_TRUE = 7,
+  SHELL_DEP_TEST_FILE_ALL_FALSE = 8,
 };
 
 /* Current-shell umask effect of a certified reached builtin invocation.
@@ -896,8 +898,8 @@ typedef struct {
    * raw result, including in an admitted pipeline, or a covered compound
    * [[ ]] body result. Signed SHELL_DEP_TEST_FILE_* denotes same/opposite
    * truth before leading !. An added *_ONLY offset restricts the evidence
-   * to that raw outcome. Signed ALL_TRUE uses a positive success or
-   * negative failure body outcome instead of naming a single primary.
+   * to that raw outcome. Signed ALL_TRUE and ALL_FALSE use a positive
+   * success or negative failure body outcome instead of a single primary.
    * Neither certificate is an on-disk fact. */
   int8_t status_file_test_polarity;
   /* A foreground stage made solely of certified pathname and descriptor setup.

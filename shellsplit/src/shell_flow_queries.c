@@ -293,7 +293,7 @@ enum { FLOW_FILE_METADATA_GROUP = 1u << 2 };
 static inline SHELL_NONNULL(1) bool flow_file_metadata_group(
     const shell_dep_cmd_t *cmd, unsigned kinds) {
   return (kinds & FLOW_FILE_METADATA_GROUP) &&
-         shell_dep_test_file_all_true(cmd->status_file_test_polarity);
+         shell_dep_test_file_group(cmd->status_file_test_polarity);
 }
 
 static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
@@ -426,10 +426,14 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
     uint8_t status = shell_flow_predicate_edge_status(point, edge);
     if (cmd->pipeline_negated)
       status = shell_status_invert(status);
-    if (shell_dep_test_file_all_true(cmd->status_file_test_polarity)) {
+    unsigned group = shell_dep_test_file_group(cmd->status_file_test_polarity);
+    if (group) {
       uint8_t body = cmd->status_file_test_polarity > 0 ? SHELL_STATUS_SUCCESS
                                                         : SHELL_STATUS_FAILURE;
-      return status == body ? SHELL_STATUS_SUCCESS : 0;
+      if (status != body)
+        return 0;
+      return group == SHELL_DEP_TEST_FILE_ALL_TRUE ? SHELL_STATUS_SUCCESS
+                                                   : SHELL_STATUS_FAILURE;
     }
     if (status & ~flow_file_metadata_body_coverage(cmd))
       return 0;

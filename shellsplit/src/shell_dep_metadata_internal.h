@@ -20,9 +20,9 @@ static inline unsigned shell_dep_test_file_lane(int polarity) {
   return magnitude - shell_dep_test_file_kind(polarity);
 }
 
-static inline bool shell_dep_test_file_all_true(int polarity) {
-  return polarity == SHELL_DEP_TEST_FILE_ALL_TRUE ||
-         polarity == -SHELL_DEP_TEST_FILE_ALL_TRUE;
+static inline unsigned shell_dep_test_file_group(int polarity) {
+  unsigned magnitude = polarity < 0 ? (unsigned)-polarity : (unsigned)polarity;
+  return magnitude >= SHELL_DEP_TEST_FILE_ALL_TRUE ? magnitude : 0;
 }
 
 /* Project the value-domain category without losing the separate exclusion. */

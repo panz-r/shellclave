@@ -394,7 +394,7 @@ void shell_flow_file_test_comparison_index_build(
  * row by its retained edge type; ordered comparison operands
  * are written only in the common comparison table. No per-rule rebuild
  * or additional point/edge table is needed when alternating rule kinds.
- * For a multi-primary all-true certificate, point is valid and edge is
+ * For a multi-primary joint truth certificate, point is valid and edge is
  * UINT16_MAX: inspect literal observation edges of that same owner and
  * use shell_flow_file_test_edge_status for the selected CFG edge. */
 void shell_flow_file_metadata_index_build(
