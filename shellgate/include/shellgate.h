@@ -573,7 +573,10 @@ typedef enum {
    * input document lexically under path (including the root). Opaque
    * or mixed bindings, inherited descriptors, and unavailable capture
    * do not discharge the requirement. Request capture_launch_stdin on
-   * retained graphs. This does not resolve filesystem aliases. */
+   * retained graphs. This does not resolve filesystem aliases.
+   * For file-target or attempt budgets, each matching final binding counts
+   * at invocation, per concrete lexical key inside the configured tree.
+   * This is separate from budgeting pathname open attempts. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
   /* Unary REQUIRE. Compare the common fd-0 file binding with one
    * policy-declared file operand. The shape identifies that operand;
@@ -599,7 +602,9 @@ typedef enum {
    * must have a common represented post-setup write document in path's
    * canonical lexical tree. A setup open alone is not a write binding.
    * Request capture_launch_output_files on a retained graph. No output,
-   * runtime file identity, or containment through symlinks is established. */
+   * runtime file identity, or containment through symlinks is established.
+   * For file-target or attempt budgets, count matching final bindings at
+   * invocation, keyed by lexical pathname as for the stdin selector. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
   /* Unary REQUIRE, or explicit half of a setting-with-environment
    * fallback. In the admitted shape, both an exact setting_option followed

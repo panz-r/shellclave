@@ -1097,6 +1097,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
+  if (route_binding_kind(r->first.kind) &&
+      (open_budget_action(r->action) ||
+       r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY ||
+       r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS))
+    return unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       launch_output_file_kind(r->first.kind) ||
@@ -8428,7 +8433,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   route_keys_t keys;
-  bool one_key = selector->kind == SG_EFFECT_COMMAND || selector->path != NULL;
+  bool one_key = selector->kind == SG_EFFECT_COMMAND ||
+                 (selector->path && !route_binding_kind(selector->kind));
   if (flow && !one_key)
     route_keys_init(&keys);
   else

@@ -13861,6 +13861,56 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   st_policy_free(use);
 }
 
+static void test_live_file_binding_route_budgets(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("audit_fixture");
+  add_command_pattern(commands, "probe");
+  st_policy_t *owner = command_policy("audit_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60152,
+      .action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                .output_descriptor = 2,
+                .path = "/project/logs",
+                .path_length = sizeof("/project/logs") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "audit_fixture 2>>logs/a; audit_fixture 2>>logs/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "audit_fixture 2>>logs/a; audit_fixture 2>>logs/./a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  check_with_limits(gate, "audit_fixture 2>>logs/a 2>>logs/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then audit_fixture 2>>logs/a; "
+                    "else audit_fixture 2>>logs/a; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.first.output_descriptor = 0;
+  rule.action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <logs/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <logs/./a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "audit_fixture <logs/a; audit_fixture <unrelated",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_input_open_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -21017,6 +21067,7 @@ int main(void) {
   test_final_file_binding_requires_prior_verification();
   test_cleanup_of_selected_launch_binding();
   test_lexical_route_exclusion_uses_final_file_bindings();
+  test_live_file_binding_route_budgets();
   test_input_open_cleanup();
   test_interleaved_open_directions();
   test_workspace_input_across_alternative_opens();
