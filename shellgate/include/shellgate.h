@@ -804,6 +804,12 @@ typedef enum {
    * Like COMMAND_CPU_SOFT_LIMIT, check the inclusive configured interval;
    * this is a bound, not a count of pages actually locked. */
   SG_EFFECT_COMMAND_MEMLOCK_SOFT_LIMIT,
+  /* Unary REQUIRE or DENY_IF: no final logical field from the declared fixed
+   * index may begin with the supplied nonempty operand_prefix. This supports
+   * data positions in shapes without an option terminator. An exact empty
+   * suffix passes; unresolved argv or unsupported shape is unknown. A shape
+   * policy still owns the utility's actual option grammar. */
+  SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX,
 } sg_effect_kind_t;
 
 typedef struct {

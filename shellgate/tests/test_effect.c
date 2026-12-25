@@ -17258,6 +17258,39 @@ static void test_declared_data_tail(void) {
   check(gate, "collect_items -- \"$payload\"", SG_EFFECT_NO_MATCH, 0, 0);
   model.from_end = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.from_end = false;
+  model.argument = 2;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-");
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX;
+  rule.first.argument_marker = NULL;
+  rule.first.argument_marker_length = 0;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --mode ./-payload plain", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "collect_items --mode", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --mode plain '-payload'", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7313);
+  check(gate, "collect_items --mode \"$payload\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 7313);
+  fields = (field_resolution_t){.argv = "5:plain,2:-x,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1, buffer, size,
+                         &result) == SG_OK);
+  CHECK(fields.calls == 1 && result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == 7313);
+  free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --mode \"$payload\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --mode -literal", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7313);
+  check(gate, "false && collect_items --mode -literal", SG_EFFECT_NO_MATCH, 0,
+        0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

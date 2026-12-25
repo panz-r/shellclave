@@ -187,6 +187,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
          declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
@@ -777,6 +778,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->no_file.length && !model->unresolved_prefix.length &&
            !model->source_spelling.length && !model->literal_fallback.length;
   }
+  if (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
+    return c->owner_policy && !c->path && !c->path_length && !model->from_end &&
+           model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length;
+  }
   if (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
       c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER) {
     sg_effect_operand_bytes_t marker = {c->argument_marker,
@@ -1272,7 +1278,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER)
+      r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+      r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (soft_limit_kind(r->first.kind))
@@ -1528,6 +1535,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (file_tree_requirement_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+      rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       numeric_argv_bounds(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
@@ -4887,6 +4895,28 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return FACT_NO;
 }
 
+/* Only the fully framed logical fields participate, so quote removal
+ * and split expansion cannot hide a prohibited initial byte sequence. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    tail_prefix_test(const sg_effect_operand_model_t *model,
+                     const unsigned char *argv,
+                     const effect_argv_cursor_t *cursor) {
+  if (model->argument == cursor->fields)
+    return FACT_YES;
+  shell_netstring_view_t field;
+  if (!framed_modeled_tail(model, argv, cursor, &field, NULL))
+    return FACT_UNKNOWN;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, field.record,
+                            cursor->used - (size_t)(field.record - argv));
+  sg_effect_operand_bytes_t prefix = model->operand_prefix;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    if (field.payload_length >= prefix.length &&
+        !memcmp(field.payload, prefix.data, prefix.length))
+      return FACT_NO;
+  return FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -4912,6 +4942,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (shape == FACT_YES &&
       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER) {
     proof = option_window_tail(clause, argv, &cursor);
+  } else if (shape == FACT_YES &&
+             clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
+    proof = tail_prefix_test(model, argv, &cursor);
   } else if (shape == FACT_YES) {
     shell_netstring_view_t field, root;
     bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
@@ -5011,6 +5044,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
     case SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER:
+    case SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX:
       value = framed_argv_requirement(node, clause, storage, error, subjects);
       break;
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
