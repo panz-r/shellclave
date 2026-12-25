@@ -1431,7 +1431,8 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
-           (!fresh && launch_output_binding_kind(r->first.kind))));
+           (!fresh && (launch_output_binding_kind(r->first.kind) ||
+                       auxiliary_route_binding_kind(r->first.kind)))));
 }
 
 static SHELL_NONNULL(1) bool exact_open_scope(
@@ -1734,7 +1735,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             launch_output_binding_kind(r->second.kind) ||
             (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-             launch_input_binding_kind(r->second.kind))) &&
+             (launch_input_binding_kind(r->second.kind) ||
+              auxiliary_route_binding_kind(r->second.kind)))) &&
            valid_clause(&r->second);
   if ((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
        r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) &&

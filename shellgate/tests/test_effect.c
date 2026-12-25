@@ -12492,6 +12492,35 @@ static void test_prior_success_for_declared_batch_invocations(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "verify_fixture a && verify_fixture b && publish_fixture b a",
         SG_EFFECT_NO_MATCH, 0, 0);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  sg_effect_clause_t original_target = rule.first;
+  sg_effect_clause_t original_verifier = rule.second;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+                                    .owner_policy = publish,
+                                    .path = "/project",
+                                    .path_length = sizeof("/project") - 1u,
+                                    .auxiliary_descriptor = 3,
+                                    .auxiliary_open_modes =
+                                        1u << SHELL_DEP_PATH_OPEN_READ};
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "verify_fixture a b && publish_fixture run 3<b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_fixture a b && publish_fixture run 3<c",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  check_with_limits(gate,
+                    "verify_fixture a b && revise_fixture a c && "
+                    "publish_fixture run 3<a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  rule.second = rule.first;
+  rule.second.owner_policy = original_verifier.owner_policy;
+  rule.first = original_target;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "verify_fixture run 3<a && publish_fixture a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_fixture run 3<a && publish_fixture a b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(verify);

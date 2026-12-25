@@ -1403,8 +1403,10 @@ typedef enum {
    * for an identity; known members remain usable on that success route.
    * For same-path invocation verification, either role can declare a
    * COMMAND_FILE_TAIL. The observer needs earlier raw success for each
-   * named member. A path-free declared batch invalidator resets all its
-   * possible members, while ordinary captured shell writes do not. */
+   * named member. A selected auxiliary launch binding can supply the
+   * exact lexical path instead of a declared member on either side.
+   * A path-free declared batch invalidator resets all its possible
+   * members, while ordinary captured shell writes do not. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   /* first describes creation, second cleanup. For COMMAND_FILE_OPERAND,
    * join must be JOIN_FILE. After a matched creator's successful return,
