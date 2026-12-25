@@ -11180,6 +11180,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
 typedef struct {
   shell_flow_file_predicate_index_t index;
   shell_flow_file_comparison_operands_t operands;
+  uint16_t pipeline_edges[SHELL_DEP_MAX_NODES];
   shell_flow_point_set_t uncovered;
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test;
@@ -11187,6 +11188,8 @@ typedef struct {
   bool index_ready;
 } prior_file_test_memo_t;
 
+/* Both observation domains select the original metadata operation by
+ * its kind and lexical operands, not by normal pipeline status. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
     const shell_dep_graph_t *graph, document_key_context_t *keys,
     const shell_flow_file_comparison_operands_t *operands,
@@ -11216,14 +11219,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
          FACT_YES;
 }
 
-/* A lexical test is a fact on a modeled outcome edge. Cutting the point
- * would incorrectly credit the opposite edge, including paths that
- * continue after a denied or inverted result. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
+/* Each cut proves that the original operation returned its selected
+ * result. A tail body may yield the same normal continuation as failed
+ * setup, but only Shellsplit's body-qualified edge supplies that proof. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) void prior_file_test_cut(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached, document_key_context_t *keys,
     prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
-    const sg_effect_clause_t *test, uint8_t outcomes) {
+    const sg_effect_clause_t *test, uint8_t outcomes,
+    const shell_flow_pipeline_status_index_t *pipeline) {
   bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
   uint32_t flag = test->file_predicate_flag;
   if (memo->test && memo->test->kind == test->kind &&
@@ -11234,25 +11238,46 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
   if (!memo->index_ready) {
     shell_flow_file_metadata_index_build(graph, flow, reached, &memo->index,
                                          &memo->operands);
+    shell_flow_pipeline_file_metadata_index_build(
+        graph, pipeline, memo->pipeline_edges, &memo->operands);
     memo->index_ready = true;
   }
   shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     uint16_t at = memo->index.point[owner];
-    if (at == SHELL_FLOW_NO_POINT)
-      continue;
-    const shell_dep_edge_t *edge = &graph->edges[memo->index.edge[owner]];
-    if (!prior_file_test_matches(graph, keys, &memo->operands, edge, path, test,
-                                 comparison))
-      continue;
-    const shell_flow_point_t *point = &flow->points[at];
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint8_t status = shell_flow_file_test_edge_status(
-          &graph->nodes[owner].cmd, flow, at, e);
-      if (status && !(status & ~outcomes))
-        shell_flow_point_insert(&cuts.edge[e], at);
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    if (at != SHELL_FLOW_NO_POINT &&
+        prior_file_test_matches(graph, keys, &memo->operands,
+                                &graph->edges[memo->index.edge[owner]], path,
+                                test, comparison)) {
+      const shell_flow_point_t *point = &flow->points[at];
+      for (uint8_t e = 0; e < point->successor_count; ++e) {
+        uint8_t status = shell_flow_file_test_edge_status(cmd, flow, at, e);
+        if (status && !(status & ~outcomes))
+          shell_flow_point_insert(&cuts.edge[e], at);
+      }
+    }
+    uint16_t tail_edge = memo->pipeline_edges[owner];
+    if (tail_edge != UINT16_MAX &&
+        prior_file_test_matches(graph, keys, &memo->operands,
+                                &graph->edges[tail_edge], path, test,
+                                comparison)) {
+      uint8_t result = shell_flow_file_metadata_body_results(cmd, outcomes);
+      if (result & SHELL_STATUS_SUCCESS)
+        shell_flow_owner_insert(&raw_success, (uint8_t)owner);
+      if (result & SHELL_STATUS_FAILURE)
+        shell_flow_owner_insert(&raw_failure, (uint8_t)owner);
     }
   }
+  if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)
+    shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
+                                          &raw_success, SHELL_STATUS_SUCCESS,
+                                          &cuts);
+  if (shell_flow_owner_next(&raw_failure, 0) != SHELL_FLOW_NO_OWNER)
+    shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
+                                          &raw_failure, SHELL_STATUS_FAILURE,
+                                          &cuts);
   shell_flow_point_set_t roots = {0};
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
@@ -11281,7 +11306,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
     sg_effect_result_t *best, int *rank, const shell_flow_point_set_t *reached,
-    uint32_t *visits) {
+    uint32_t *visits, const shell_flow_pipeline_status_index_t *pipeline) {
   const sg_effect_clause_t *target = &step->rule.first;
   uint16_t count = flow ? phases->invocation_count : graph->node_count;
   bool cut_ready = false;
@@ -11312,7 +11337,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     if (flow && !cut_ready) {
       prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
                           target, &step->rule.second,
-                          prior_observation_outcomes(step->rule.action));
+                          prior_observation_outcomes(step->rule.action),
+                          pipeline);
       cut_ready = true;
       if (!shell_flow_point_contains(&memo->uncovered, at))
         continue;
@@ -11329,8 +11355,16 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     const shell_flow_command_index_t *phases, setup_open_index_t *opens,
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
-    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+    uint32_t *visits, sg_effect_result_t *best, int *rank,
+    const shell_flow_pipeline_status_index_t *pipeline) {
   const sg_effect_clause_t *target = &step->rule.first;
+  if (flow && !memo->index_ready) {
+    unsigned charge = 2u * graph->edge_count + graph->node_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+  }
+
   if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       target->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     unsigned charge = graph->node_count + (flow ? 3u * flow->point_count : 0u);
@@ -11338,7 +11372,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
       return SG_ERR_TRUNC;
     *visits += charge;
     return eval_prior_operand_test(step, graph, flow, phases, subjects, memo,
-                                   best, rank, reached, visits);
+                                   best, rank, reached, visits, pipeline);
   }
   bool input = target->kind == SG_EFFECT_INPUT_OPEN;
   if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
@@ -11360,7 +11394,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
   if (edge == UINT16_MAX && targets.any) {
     prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
                         target, &step->rule.second,
-                        prior_observation_outcomes(step->rule.action));
+                        prior_observation_outcomes(step->rule.action),
+                        pipeline);
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       uint8_t owner = flow->points[at].owner;
@@ -16877,25 +16912,28 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
+    if (modeled && !pipeline_status_ready &&
+        (predicate_guard || pipeline_guard ||
+         ((queries & SG_FLOW_PIPE_FAILURE) &&
+          (step->pipeline_query & SG_PIPE_COMPLETION)))) {
+      unsigned charge = graph->node_count + flow.point_count;
+      if (charge > SG_EFFECT_MAX_VISITS - visits)
+        return SG_ERR_TRUNC;
+      visits += charge;
+      shell_flow_pipeline_status_index_build(graph, &flow, &reached,
+                                             &pipeline_status);
+      pipeline_status_ready = true;
+    }
     if (predicate_guard) {
       error = eval_prior_file_test(
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
-          &visits, &best, &rank);
+          &visits, &best, &rank, modeled ? &pipeline_status : NULL);
       if (error != SG_OK)
         return error;
       continue;
     }
     if (queries & SG_FLOW_PRIOR) {
-      if (pipeline_guard && modeled && !pipeline_status_ready) {
-        unsigned charge = graph->node_count + flow.point_count;
-        if (charge > SG_EFFECT_MAX_VISITS - visits)
-          return SG_ERR_TRUNC;
-        visits += charge;
-        shell_flow_pipeline_status_index_build(graph, &flow, &reached,
-                                               &pipeline_status);
-        pipeline_status_ready = true;
-      }
       const shell_flow_reverse_t *pipeline_reverse = NULL;
       if (pipeline_guard && modeled && step->rule.pipeline_completion_phase) {
         if (!cleanup_index.reverse_ready) {
@@ -16944,15 +16982,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       if (!modeled && proved)
         continue;
       if (query & SG_PIPE_COMPLETION) {
-        if (modeled && !pipeline_status_ready) {
-          unsigned charge = graph->node_count + flow.point_count;
-          if (charge > SG_EFFECT_MAX_VISITS - visits)
-            return SG_ERR_TRUNC;
-          visits += charge;
-          shell_flow_pipeline_status_index_build(graph, &flow, &reached,
-                                                 &pipeline_status);
-          pipeline_status_ready = true;
-        }
         const shell_flow_pipeline_phase_status_t *selected_phase = NULL;
         if (modeled && step->rule.pipeline_completion_phase) {
           unsigned raw = step->rule.pipeline_completion_phase - 1u;

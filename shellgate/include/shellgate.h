@@ -1246,7 +1246,9 @@ typedef enum {
    * a declared exact file operand first role. Select one certified unary
    * metadata predicate by file_predicate_flag; bounded test/[ forms are
    * included alongside passive [[ ]]. The pathname comes from the first role.
-   */
+   * A certified passive pipeline tail contributes only when its raw
+   * body outcome proves the selected primary; failed setup and a
+   * short-circuit path bypassing the primary are not credited. */
   SG_EFFECT_FILE_PREDICATE_RESULT,
   /* A setting fallback profile with a policy-authored default that applies
    * only when every named variable is proved absent. An empty present value
