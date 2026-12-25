@@ -735,18 +735,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
-  if (r->first.kind == SG_EFFECT_INPUT_OPEN) {
-    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-        r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
-      return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
-             valid_clause(&r->second);
-    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS)
-      return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
-             !r->join && valid_clause(&r->second);
-    return (r->action == SG_EFFECT_DENY_IF ||
-            r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
-           unary_effect_rule(r);
-  }
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -754,7 +742,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
-  if (output_open_kind(r->first.kind)) {
+  if (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+      output_open_kind(r->first.kind)) {
     if ((r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
          r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
          r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS) &&
@@ -766,7 +755,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
       return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
-      return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+      return output_open_kind(r->first.kind) &&
+             r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
              (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
@@ -1001,15 +991,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->first.kind == SG_EFFECT_INPUT_OPEN &&
-      rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-      rule->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
-    return SG_FLOW_OPEN_KEY_PRIOR;
-  if (rule->first.kind == SG_EFFECT_INPUT_OPEN)
-    return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
-               ? SG_FLOW_INPUT_OPEN | SG_FLOW_PRIOR
-               : SG_FLOW_INPUT_OPEN;
-  if (output_open_kind(rule->first.kind)) {
+  bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
+  if (input_open || output_open_kind(rule->first.kind)) {
     if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         rule->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
         rule->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
@@ -1019,9 +1002,10 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     if (rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
         rule->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
       return SG_FLOW_OPEN_KEY_PRIOR;
+    uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
-               ? SG_FLOW_OUTPUT_OPEN | SG_FLOW_PRIOR
-               : SG_FLOW_OUTPUT_OPEN;
+               ? query | SG_FLOW_PRIOR
+               : query;
   }
   if (umask_kind(rule->first.kind))
     return SG_FLOW_UMASK;
@@ -6842,7 +6826,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      flow_schedule_cache_t *schedule, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
-  if (!graph->output_opens_captured) {
+  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
+  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -6897,8 +6882,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   }
   if (edge != UINT16_MAX) {
     bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
-    uint32_t owner =
-        invoked ? edge & ~OPEN_STREAM_INVOKE : graph->edges[edge].from;
+    uint32_t owner = invoked ? edge & ~OPEN_STREAM_INVOKE
+                     : input ? graph->edges[edge].to
+                             : graph->edges[edge].from;
     consider(best, rank, step, FACT_UNKNOWN, invoked ? UINT32_MAX : edge,
              UINT32_MAX, owner, UINT32_MAX);
   }

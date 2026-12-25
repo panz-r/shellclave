@@ -550,7 +550,8 @@ typedef enum {
    * or unresolved winner does not prove a mismatch. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
   /* Unary DENY_IF or RESTRICT_ON_MATCH, or a target of
-   * REQUIRE_PRIOR_SUCCESS. An input-capable pathname open
+   * REQUIRE_PRIOR_SUCCESS or a file target/attempt budget. An input-capable
+   * pathname open
    * at a reached setup phase, including an open whose binding is later
    * replaced; not a claim that data was read. Optional path and
    * file_path_match select a lexical scope. Retained graphs need
@@ -817,7 +818,7 @@ typedef enum {
    * unsupported flow with a possible subject yields UNKNOWN and the
    * configured outcome. This neither proves deletion nor resolves aliases.
    * A bounded lexical identity workspace can also leave the result unknown.
-   * For OUTPUT_OPEN[_NONAPPEND], use a unary lexical scope instead:
+   * For INPUT_OPEN or OUTPUT_OPEN[_NONAPPEND], use a unary lexical scope:
    * count distinct captured pathname identities at their setup points.
    * Repeated opens of one path count once and alternative routes do not
    * spend each other's budget. This includes possible opens before a later
@@ -965,7 +966,8 @@ typedef enum {
    * output capture or a possible open without modeled setup is UNKNOWN.
    * Source evaluation requests capture. This bounds modeled attempts,
    * not runtime open success or actual file identity.
-   * For OUTPUT_OPEN[_NONAPPEND], an optional path-free COMMAND_FILE_OPERAND
+   * For INPUT_OPEN or OUTPUT_OPEN[_NONAPPEND], an optional path-free
+   * COMMAND_FILE_OPERAND
    * second clause with JOIN_FILE includes declared command attempts in
    * the open selector's lexical scope, grouped by that same path. A
    * possible command match with an unknown multi-path key cannot pass.
