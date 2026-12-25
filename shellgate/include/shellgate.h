@@ -913,6 +913,11 @@ typedef struct {
   uint32_t argument;
   bool from_end;
   bool strip_key_suffix; /* COMMAND_KEY only; requires nonempty key_suffix. */
+  /* For byte-valued LAST_SETTING and LAST_OPTION clauses only. Grade an
+   * explicitly present empty value without treating it as missing or
+   * consulting fallback. A zero-length required literal or a 0:, set
+   * member can admit it. A missing separate value stays unknown. */
+  bool setting_empty_is_value;
 } sg_effect_operand_model_t;
 
 typedef enum {
@@ -986,7 +991,7 @@ typedef struct {
     const char *environment_precedence;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;
-    /* Exact nonempty required value for COMMAND_LAST_SETTING_IS. */
+    /* Exact required value for COMMAND_LAST_SETTING_IS; normally nonempty. */
     const char *setting_value;
     /* Exact preceding argv field for ARG_IS_DATA; otherwise set
      * operand_prefix on the model for its attached-value form. */

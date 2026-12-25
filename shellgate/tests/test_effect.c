@@ -13854,6 +13854,71 @@ static void test_auxiliary_file_tree_handoff(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_empty_option_values_are_not_fallbacks(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("transport_fixture");
+  add_command_pattern(commands, "transport_fixture *");
+  add_command_pattern(commands, "transport_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("transport_fixture"),
+      .setting_option = OPERAND_TEXT("--profile"),
+      .argument = 1,
+      .setting_empty_is_value = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60183,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = commands,
+                .operand_model = &model,
+                .setting_value = "6:modern,",
+                .setting_value_length = sizeof("6:modern,") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY,
+                 .owner_policy = commands,
+                 .environment_precedence = "PROFILE:DEFAULT_PROFILE",
+                 .environment_precedence_length =
+                     sizeof("PROFILE:DEFAULT_PROFILE") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=modern transport_fixture --profile=", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60183);
+  check(gate, "PROFILE=modern transport_fixture --profile ''", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60183);
+  check(gate, "PROFILE=modern transport_fixture --profile", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60183);
+  check(gate, "PROFILE=modern transport_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.setting_value = "0:,6:modern,";
+  rule.first.setting_value_length = sizeof("0:,6:modern,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=legacy transport_fixture --profile=", SG_EFFECT_NO_MATCH,
+        0, 0);
+  model.setting_empty_is_value = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_empty_is_value = true;
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
+  rule.first.setting_value = NULL;
+  rule.first.setting_value_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=legacy transport_fixture --profile ''",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE='' transport_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=modern transport_fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60183);
+  rule.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=modern transport_fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60183);
+  check(gate, "PROFILE='' DEFAULT_PROFILE='' transport_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60183);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_mixed_option_setting_precedence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23647,6 +23712,7 @@ int main(void) {
   test_truncation_of_effective_stdin();
   test_output_setup_file_size_bound();
   test_invocation_cwd_in_declared_workspace();
+  test_declared_empty_option_values_are_not_fallbacks();
   test_mixed_option_setting_precedence();
   test_auxiliary_descriptor_scope_and_mode();
   test_auxiliary_file_tree_handoff();

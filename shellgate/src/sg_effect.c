@@ -605,7 +605,8 @@ static SHELL_NONNULL(1) bool plain_file_model(
 
 enum { EFFECT_SETTING_SET_LIMIT = 8 };
 
-static bool valid_setting_set(sg_effect_operand_bytes_t frames) {
+static bool valid_setting_set_with_empty(sg_effect_operand_bytes_t frames,
+                                         bool accepts_empty) {
   if (!frames.data || !frames.length ||
       frames.length >
           EFFECT_SETTING_SET_LIMIT * (SG_EFFECT_MAX_OPERAND_TEXT + 5u))
@@ -620,11 +621,15 @@ static bool valid_setting_set(sg_effect_operand_bytes_t frames) {
     if (status == SHELL_NETSTRING_DONE)
       return count != 0;
     if (status != SHELL_NETSTRING_OK || ++count > EFFECT_SETTING_SET_LIMIT ||
-        !field.payload_length ||
+        (!accepts_empty && !field.payload_length) ||
         field.payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
         memchr(field.payload, 0, field.payload_length))
       return false;
   }
+}
+
+static bool valid_setting_set(sg_effect_operand_bytes_t frames) {
+  return valid_setting_set_with_empty(frames, false);
 }
 
 /* The first '=' separates names from a literal or a framed value set. */
@@ -763,6 +768,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
+  if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_LAST_SETTING_IS &&
+      c->kind != SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS)
+    return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
@@ -814,7 +823,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
             !memchr(model->operand_prefix.data, '=',
                     model->operand_prefix.length)) &&
-           valid_setting_set(values);
+           valid_setting_set_with_empty(values, model->setting_empty_is_value);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS) {
@@ -822,7 +831,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                        c->setting_value_length};
     return c->owner_policy && !model->from_end &&
            model->operand_prefix.length && !model->no_file.length &&
-           value.length && valid_operand_bytes(value);
+           (value.length || model->setting_empty_is_value) &&
+           valid_operand_bytes(value);
   }
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
       c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE)
@@ -1370,7 +1380,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return declared_setting_kind(r->first.kind) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            (r->first.kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
-            r->first.setting_value_length) &&
+            r->first.setting_value_length ||
+            r->first.operand_model->setting_empty_is_value) &&
            setting_env_fallback_kind(r->second.kind) &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
@@ -1610,6 +1621,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
          (a->shape_policy == b->shape_policy && a->argument == b->argument &&
           a->from_end == b->from_end &&
           a->strip_key_suffix == b->strip_key_suffix &&
+          a->setting_empty_is_value == b->setting_empty_is_value &&
           equal_operand_bytes(a->command, b->command) &&
           equal_operand_bytes(a->file_prefix, b->file_prefix) &&
           equal_operand_bytes(a->no_file, b->no_file) &&
@@ -3786,7 +3798,7 @@ typedef struct {
   /* An active profile can share the last expected comparison across rules.
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   setting_test_t expected_profile;
-  bool profile_keeps_empty;
+  bool profile_keeps_empty, profile_test_ready;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
@@ -3863,8 +3875,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   index->pipe_class_spec = (sg_effect_operand_bytes_t){0};
   index->pipe_class_count = 0;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
-  index->profile_keeps_empty = false;
-  index->profile_fallback_grade = FACT_UNKNOWN;
+  index->profile_test_ready = false;
   index->presence_ready = false;
   index->agreement_ready = false;
   index->expected_profile = (setting_test_t){0};
@@ -4814,6 +4825,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   bool separate_value = short_value || hybrid ||
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool expect_value = false;
+  bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   shell_netstring_iter_t iter;
@@ -4835,7 +4847,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       return SETTING_UNPROVED;
     if (separate_value) {
       if (expect_value) {
-        if (!field.payload_length)
+        if (!field.payload_length && !empty_is_value)
           return SETTING_UNPROVED;
         last_value = field.payload;
         last_length = field.payload_length;
@@ -4851,7 +4863,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                  field.payload[prefix.length] == '=' &&
                  !memcmp(field.payload, prefix.data, prefix.length)) {
         size_t start = prefix.length + 1u;
-        if (field.payload_length == start)
+        if (field.payload_length == start && !empty_is_value)
           return SETTING_UNPROVED;
         last_value = field.payload + start;
         last_length = field.payload_length - start;
@@ -4875,7 +4887,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                         prefix))
       continue;
     size_t value_length = field.payload_length - prefix.length;
-    if (!value_length)
+    if (!value_length && !empty_is_value)
       return SETTING_UNPROVED;
     last_value = field.payload + prefix.length;
     last_length = value_length;
@@ -5811,9 +5823,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
     return error;
-  if (index->profile_keeps_empty != keep_empty ||
+  if (!index->profile_test_ready || index->profile_keeps_empty != keep_empty ||
       index->profile_fallback_grade != fallback_grade ||
       !same_setting_test(index->expected_profile, expected)) {
+    index->profile_test_ready = true;
     index->profile_keeps_empty = keep_empty;
     index->profile_fallback_grade = (uint8_t)fallback_grade;
     index->expected_profile = expected;
