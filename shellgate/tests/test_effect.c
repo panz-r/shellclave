@@ -14554,6 +14554,18 @@ static void test_auxiliary_slots_count_as_route_capabilities(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60192);
   limits[0].action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
+  limits[1].action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<&3", &capture,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60192);
+  check_with_limits(gate, "worker_fixture 3<private/a 4<./private/../b",
+                    &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<private/a 4>private/b", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then worker_fixture 3<private/a; "
+                    "else worker_fixture 4<private/b; fi",
+                    &capture, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);

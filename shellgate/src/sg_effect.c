@@ -1722,7 +1722,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return false;
   if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
-    return r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+    return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
+            r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED)
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -11155,11 +11156,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           return error;
         if (subject == FACT_NO || (proof_only && subject != FACT_YES))
           continue;
-        uint8_t slots = aux_slots
-                            ? launch_file_slot_span(graph, &node->cmd, operand,
-                                                    subjects->document_keys)
-                                  .upper
-                            : 1;
+        uint8_t slots = 1;
+        if (aux_slots) {
+          launch_file_slot_span_t span = launch_file_slot_span(
+              graph, &node->cmd, operand, subjects->document_keys);
+          slots = proof_only ? span.lower : span.upper;
+        }
         if (!slots)
           continue;
         if (!flow || slots > SHELL_DEP_MAX_NODES - stream->count) {
