@@ -362,6 +362,12 @@ static SHELL_NONNULL(1) bool lexical_route_role(
          (clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND && !clause->path);
 }
 
+static SHELL_NONNULL(1) bool open_verifier_role(
+    const sg_effect_clause_t *clause) {
+  return lexical_route_role(clause) ||
+         clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+}
+
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
          kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
@@ -1264,7 +1270,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
                    route_binding_kind(r->first.kind)) &&
                   (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-                   route_binding_kind(r->second.kind))));
+                   route_binding_kind(r->second.kind) ||
+                   ((r->first.kind == SG_EFFECT_INPUT_OPEN ||
+                     output_open_kind(r->first.kind)) &&
+                    r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
@@ -1280,7 +1289,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                 ((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
                   (r->first.kind == SG_EFFECT_INPUT_OPEN ||
                    output_open_kind(r->first.kind)) &&
-                  lexical_route_role(&r->second)) ||
+                  open_verifier_role(&r->second)) ||
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   r->first.kind == SG_EFFECT_INPUT_OPEN));
     if ((!file && !key && !output && !tail) ||
@@ -1344,7 +1353,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       !combined_open_budget(r) &&
-      r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
+      r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+      !(r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+        (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+         output_open_kind(r->first.kind))))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (background_output_action(r->action) || open_budget_action(r->action))
@@ -1408,7 +1420,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                                   same_required_path(&r->first, &r->second)));
     }
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
-      if (lexical_route_role(&r->second))
+      if (open_verifier_role(&r->second))
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
              !r->join && valid_clause(&r->second);
@@ -1735,7 +1747,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
     if (rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-        lexical_route_role(&rule->second))
+        open_verifier_role(&rule->second))
       return SG_FLOW_OPEN_KEY_PRIOR;
     uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
     return rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS
@@ -9511,20 +9523,19 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
-/* Project the complete invalidating argument set once. Only already
- * interned observer identities matter; an opaque selected field may
- * invalidate any of them. Affected keys share the existing label planes. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t project_tail_invalidators(
+/* Only already interned observer identities matter. A verified known
+ * member clears its own lane, whereas an opaque invalidator may set all.
+ * The same projection and argv layout apply at either command phase. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-    const shell_flow_command_index_t *commands,
-    const sg_effect_clause_t *selector, route_keys_t *keys,
-    command_subject_index_t *subjects,
-    uint64_t resets[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES]) {
-  memset(resets, 0, sizeof(*resets) * ROUTE_KEY_PLANES);
+    const uint16_t *points, uint16_t count, const sg_effect_clause_t *selector,
+    route_keys_t *keys, command_subject_index_t *subjects,
+    uint64_t planes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES], bool invalidating) {
+  memset(planes, 0, sizeof(*planes) * ROUTE_KEY_PLANES);
   operand_storage_t storage;
   unsigned fields = 0;
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint8_t owner = flow->points[commands->invocation[j]].owner;
+  for (uint16_t j = 0; j < count; ++j) {
+    uint8_t owner = flow->points[points[j]].owner;
     const shell_dep_node_t *node = &graph->nodes[owner];
     unsigned char argv[EFFECT_ARGV_CAPACITY];
     path_tail_t tail;
@@ -9536,7 +9547,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t project_tail_invalidators(
     if (subject == FACT_NO)
       continue;
     bool unknown = subject != FACT_YES;
-    while (!unknown) {
+    while (subject == FACT_YES && !(invalidating && unknown)) {
       shell_dep_doc_t doc;
       fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
       if (field == FACT_NO)
@@ -9551,12 +9562,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t project_tail_invalidators(
         unknown = true;
       else if (label) {
         unsigned bit = label - 1u;
-        resets[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
+        planes[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
       }
     }
-    if (unknown)
+    if (invalidating && unknown)
       for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
-        resets[lane][owner] = UINT64_MAX;
+        planes[lane][owner] = UINT64_MAX;
   }
   return SG_OK;
 }
@@ -9703,18 +9714,33 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         open_route_stream_t *stream, command_subject_index_t *subjects,
         uint16_t *edge_out, const sg_effect_clause_t *invalidator,
         setup_open_index_t *freshness_outputs) {
-  uint8_t barrier[SHELL_FLOW_MAX_POINTS];
-  sg_error_t error = project_open_key_phases(
-      graph, flow, commands->success, commands->success_count, verifier,
-      &stream->keys, subjects, barrier, false);
+  bool multiple_barriers = verifier->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  union {
+    uint8_t single[SHELL_FLOW_MAX_POINTS];
+    uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+  } barrier;
+  sg_error_t error =
+      multiple_barriers
+          ? project_open_tail_keys(graph, flow, commands->success,
+                                   commands->success_count, verifier,
+                                   &stream->keys, subjects, barrier.tail, false)
+          : project_open_key_phases(
+                graph, flow, commands->success, commands->success_count,
+                verifier, &stream->keys, subjects, barrier.single, false);
   if (error != SG_OK)
     return error;
   uint64_t available[ROUTE_KEY_PLANES] = {0};
   for (uint16_t j = 0; j < commands->success_count; ++j) {
-    unsigned label = barrier[commands->success[j]];
-    if (label) {
-      unsigned bit = label - 1u;
-      available[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+    uint16_t point = commands->success[j];
+    if (multiple_barriers) {
+      for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
+        available[lane] |= barrier.tail[lane][flow->points[point].owner];
+    } else {
+      unsigned label = barrier.single[point];
+      if (label) {
+        unsigned bit = label - 1u;
+        available[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+      }
     }
   }
   /* The stream already excludes unreachable setups. If no success
@@ -9732,13 +9758,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   } reset;
   bool multi = invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   if (invalidator) {
-    error = multi
-                ? project_tail_invalidators(graph, flow, commands, invalidator,
-                                            &stream->keys, subjects, reset.tail)
-                : project_open_key_phases(graph, flow, commands->invocation,
-                                          commands->invocation_count,
-                                          invalidator, &stream->keys, subjects,
-                                          reset.single, true);
+    error = multi ? project_open_tail_keys(graph, flow, commands->invocation,
+                                           commands->invocation_count,
+                                           invalidator, &stream->keys, subjects,
+                                           reset.tail, true)
+                  : project_open_key_phases(graph, flow, commands->invocation,
+                                            commands->invocation_count,
+                                            invalidator, &stream->keys,
+                                            subjects, reset.single, true);
     if (error != SG_OK)
       return error;
   }
@@ -9787,9 +9814,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       }
     }
     seeds[SHELL_FLOW_ENTRY_ID] |= all;
-    uint16_t j = shell_flow_sparse_label_barrier(
-        flow, &schedule->value, seeds, stream->offsets, stream->labels, barrier,
-        (uint8_t)base);
+    uint16_t j;
+    if (multiple_barriers) {
+      uint64_t masks[SHELL_FLOW_MAX_POINTS];
+      unsigned lane = (base - 1u) / 64u;
+      memset(masks, 0, flow->point_count * sizeof(*masks));
+      for (uint16_t k = 0; k < commands->success_count; ++k) {
+        uint16_t point = commands->success[k];
+        masks[point] = barrier.tail[lane][flow->points[point].owner];
+      }
+      j = shell_flow_sparse_mask_barrier(flow, &schedule->value, seeds,
+                                         stream->offsets, stream->labels, masks,
+                                         (uint8_t)base);
+    } else {
+      j = shell_flow_sparse_label_barrier(flow, &schedule->value, seeds,
+                                          stream->offsets, stream->labels,
+                                          barrier.single, (uint8_t)base);
+    }
     if (j != SHELL_FLOW_NO_POINT) {
       *edge_out = stream->edges[j];
       return SG_OK;
@@ -9829,6 +9870,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     const sg_effect_clause_t *verifier = &step->rule.second;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
     uint32_t charge = flow->point_count;
+    if (verifier->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+      charge += SHELL_DEP_MAX_NODES;
     if (invalidator) {
       charge += commands->invocation_count;
       if (invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL)

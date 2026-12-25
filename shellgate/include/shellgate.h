@@ -1179,7 +1179,11 @@ typedef enum {
    * successful return and common binding, not what the verifier read or
    * wrote. An optional invalidator remains a path-free declared operand.
    * Request the corresponding launch capture on retained graphs. This
-   * is separate from checking verification before an earlier open. */
+   * is separate from checking verification before an earlier open.
+   * For an INPUT_OPEN or OUTPUT_OPEN selector, a path-free verifier
+   * COMMAND_FILE_TAIL declares that raw success verifies every exact
+   * member of the admitted suffix. An unknown member supplies no proof
+   * for an identity; known members remain usable on that success route. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   /* first describes creation, second cleanup. For COMMAND_FILE_OPERAND,
    * join must be JOIN_FILE. After a matched creator's successful return,

@@ -16252,10 +16252,12 @@ static void test_keyed_input_open_prior_success(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("inspect_fixture");
   add_command_pattern(commands, "verify_path *");
+  add_command_pattern(commands, "verify_path * *");
   add_command_pattern(commands, "update_path *");
   add_command_pattern(commands, "update_path * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *verify = command_policy("verify_path *");
+  add_command_pattern(verify, "verify_path * *");
   st_policy_t *update = command_policy("update_path *");
   add_command_pattern(update, "update_path * *");
   const sg_effect_operand_model_t verifier = {.shape_policy = verify,
@@ -16333,6 +16335,34 @@ static void test_keyed_input_open_prior_success(void) {
                     "update_path private/c private/b && inspect_fixture "
                     "<private/a <private/b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a private/b && "
+                    "inspect_fixture <private/a <private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a private/b || "
+                    "inspect_fixture <private/a <private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  check_with_limits(gate,
+                    "verify_path private/a other/../b && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a other/../b && "
+                    "inspect_fixture <private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
+  check_with_limits(
+      gate,
+      "verify_path private/a private/b && update_path outside private/b && "
+      "inspect_fixture <private/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "verify_path private/a private/b && update_path outside private/b && "
+      "inspect_fixture <private/a <private/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60117);
   rule.invalidator = &invalidator;
   st_policy_t *verify_binding = command_policy("verify_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, verify_binding, SG_VERDICT_ALLOW) ==
