@@ -1380,7 +1380,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         (r->first.kind == SG_EFFECT_INPUT_OPEN ||
          output_open_kind(r->first.kind))) &&
       !(r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-        r->first.kind == SG_EFFECT_INPUT_OPEN))
+        r->first.kind == SG_EFFECT_INPUT_OPEN) &&
+      !(r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
+        (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+         output_open_kind(r->first.kind))))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (background_output_action(r->action) || open_budget_action(r->action))
@@ -1437,7 +1440,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (open_budget_action(r->action))
       return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
-      if (route_binding_kind(r->second.kind))
+      if (route_binding_kind(r->second.kind) ||
+          r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
@@ -9781,10 +9785,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         const sg_effect_clause_t *clean, cleanup_flow_index_t *exits,
         flow_schedule_cache_t *schedule, open_route_stream_t *stream,
         command_subject_index_t *subjects, uint16_t *edge_out) {
-  uint8_t stops[SHELL_FLOW_MAX_POINTS];
+  bool multiple = clean->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  union {
+    uint8_t single[SHELL_FLOW_MAX_POINTS];
+    uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+  } stops;
   sg_error_t error =
-      project_open_key_phases(graph, flow, stop.points, stop.count, clean,
-                              &stream->keys, subjects, stops, false);
+      multiple
+          ? project_open_tail_keys(graph, flow, stop.points, stop.count, clean,
+                                   &stream->keys, subjects, stops.tail, NULL)
+          : project_open_key_phases(graph, flow, stop.points, stop.count, clean,
+                                    &stream->keys, subjects, stops.single,
+                                    false);
   if (error != SG_OK)
     return error;
   ensure_flow_schedule(flow, reached, schedule);
@@ -9795,9 +9807,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     ensure_cleanup_reverse(flow, exits);
     reverse = &exits->reverse;
   }
-  uint16_t at = shell_flow_sparse_label_exit_bypass(
-      flow, &schedule->value, reverse, &exits->exit_points, stream->offsets,
-      stream->labels, stops, stream->keys.count);
+  uint16_t at = SHELL_FLOW_NO_POINT;
+  if (multiple) {
+    uint64_t masks[SHELL_FLOW_MAX_POINTS];
+    for (unsigned base = 1; base <= stream->keys.count; base += 64u) {
+      unsigned lane = (base - 1u) / 64u;
+      memset(masks, 0, flow->point_count * sizeof(*masks));
+      for (uint16_t j = 0; j < stop.count; ++j) {
+        uint16_t point = stop.points[j];
+        masks[point] = stops.tail[lane][flow->points[point].owner];
+      }
+      at = shell_flow_sparse_mask_exit_bypass(
+          flow, &schedule->value, reverse, &exits->exit_points, stream->offsets,
+          stream->labels, masks, (uint8_t)base, stream->keys.count);
+      if (at != SHELL_FLOW_NO_POINT)
+        break;
+    }
+  } else
+    at = shell_flow_sparse_label_exit_bypass(
+        flow, &schedule->value, reverse, &exits->exit_points, stream->offsets,
+        stream->labels, stops.single, stream->keys.count);
   *edge_out = at == SHELL_FLOW_NO_POINT ? UINT16_MAX : stream->edges[at];
   return SG_OK;
 }
@@ -9868,10 +9897,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
     return error;
   uint16_t edge = memo->stream.unproved;
   if (flow && edge == UINT16_MAX && memo->stream.count) {
-    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += flow->point_count;
     const sg_effect_clause_t *clean = &step->rule.second;
+    unsigned charge = flow->point_count;
+    if (clean->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+      charge += SHELL_DEP_MAX_NODES;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
     bool requires_success = step->rule.cleanup_requires_success;
     if (!memo->cleanup || requires_success != memo->cleanup_requires_success ||
         !equal_route_selector(memo->cleanup, clean)) {

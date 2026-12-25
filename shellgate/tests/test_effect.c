@@ -15621,6 +15621,65 @@ static void test_input_open_cleanup(void) {
   st_policy_free(commands);
 }
 
+static void test_batch_cleanup_of_captured_paths(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("cleanup_fixture * *");
+  add_command_pattern(commands, "inspect_fixture");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, ":");
+  st_policy_t *clean = command_policy("cleanup_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t cleanup = {
+      .shape_policy = clean,
+      .command = OPERAND_TEXT("cleanup_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60182,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = clean,
+                 .operand_model = &cleanup},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  const char both[] = ": >a >b; cleanup_fixture ./a b";
+  check_with_limits(gate, both, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a >b; cleanup_fixture a odd/../b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60182);
+  check_with_limits(gate, ": >a >b && cleanup_fixture a b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60182);
+  check_with_limits(gate, "cleanup_fixture a b; : >a >b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60182);
+  check_with_limits(gate,
+                    "if probe; then : >a; else : >b; fi; cleanup_fixture a b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.cleanup_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    60182);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_output_opens = false;
+  limits.capture_input_opens = true;
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  rule.cleanup_exits = 0;
+  rule.cleanup_requires_success = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "inspect_fixture <a <b; cleanup_fixture b a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(clean);
+}
+
 static void test_fresh_input_open(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24508,6 +24567,7 @@ int main(void) {
   test_declared_path_tail_route_budgets();
   test_pathname_budget_uses_each_occurrence_workspace();
   test_combined_pathname_open_budget();
+  test_batch_cleanup_of_captured_paths();
   test_fresh_input_open();
   test_fresh_input_opens_from_batch_producer();
   test_final_file_binding_requires_prior_verification();

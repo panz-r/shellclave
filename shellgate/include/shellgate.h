@@ -1221,7 +1221,10 @@ typedef enum {
    * With JOIN_FILE, a cleanup command can name its key by a common final
    * stdin/output file-in-tree binding instead of a declared argv operand.
    * For cleanup after successful creation, the creator may also name its
-   * key by a final binding, distinct from its original pathname opens. */
+   * key by a final binding, distinct from its original pathname opens.
+   * For captured opens, a path-free COMMAND_FILE_TAIL cleanup can discharge
+   * the corresponding obligation for every known member at the chosen
+   * invocation or raw-success phase. Unknown members do not prove cleanup. */
   SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
   /* One COMMAND_FILE_OPERAND clause, no path, second clause, or join.
    * On each modeled route, selected invocations may name at most one
