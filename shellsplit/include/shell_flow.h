@@ -686,6 +686,8 @@ typedef enum {
   SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
   SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS,
   SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+  /* Either ordinary invocation result, excluding setup-only routes. */
+  SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN,
 } shell_flow_pipeline_phase_t;
 
 typedef struct {

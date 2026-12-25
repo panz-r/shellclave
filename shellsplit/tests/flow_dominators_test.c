@@ -12254,11 +12254,14 @@ static void pipeline_phase_completions(void) {
     shell_flow_command_index_t commands;
     shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_command_index_build(&graph, &reached, &commands);
-    for (unsigned k = 0; k < 4; ++k) {
+    for (unsigned k = 0; k <= SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN; ++k) {
       shell_flow_pipeline_phase_status_t status;
       memset(&status, 0xff, sizeof status);
       shell_flow_pipeline_phase_status_build(&dep, &graph, &commands, k,
                                              &status);
+      uint8_t expected = k == SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN
+                             ? cases[j].mask[0] | cases[j].mask[1]
+                             : cases[j].mask[k];
       unsigned used = 0;
       for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
         uint8_t mask = status.normal_return[owner];
@@ -12267,10 +12270,10 @@ static void pipeline_phase_completions(void) {
         CHECK(dep.nodes[owner].type == SHELL_NODE_CMD &&
               dep.nodes[owner].cmd.status_pipeline >=
                   SHELL_DEP_PIPE_STATUS_HEAD);
-        CHECK(mask == cases[j].mask[k]);
+        CHECK(mask == expected);
         ++used;
       }
-      CHECK(used == !!cases[j].mask[k]);
+      CHECK(used == !!expected);
     }
   }
 }
@@ -12627,6 +12630,41 @@ static void pipeline_phase_continuation_cuts(void) {
         }
       }
     }
+  }
+}
+
+static void pipeline_any_raw_return_cuts(void) {
+  static const char *const scripts[] = {
+      "worker | [[ a == a ]]; deploy",
+      "worker <input | [[ a == a ]]; deploy",
+      "[[ a == a ]] | worker; deploy",
+      "[[ a == a ]] | worker <input; deploy",
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
+    const char *source = scripts[j];
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached, entry = {0}, uncovered;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_point_insert(&entry, SHELL_FLOW_ENTRY_ID);
+    shell_flow_command_index_t commands;
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    CHECK(commands.invocation_count == 2);
+    shell_flow_reverse_t reverse;
+    shell_flow_reverse_build(&graph, &reverse);
+    shell_flow_owner_set_t owners = {0};
+    shell_flow_owner_insert(&owners,
+                            graph.points[commands.invocation[0]].owner);
+    shell_flow_edge_cuts_t cuts = {0};
+    CHECK(shell_flow_pipeline_phase_continuation_cuts(
+        &dep, &graph, &commands, &reverse, &owners,
+        SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN, SHELL_STATUS_EITHER, &cuts));
+    shell_flow_forward_edge_cut_index(&graph, &entry, &cuts, &uncovered);
+    CHECK(shell_flow_point_contains(&uncovered, commands.invocation[1]) ==
+          (j % 2u != 0));
   }
 }
 
@@ -13573,6 +13611,7 @@ int main(void) {
   pipeline_passive_body_phase_status();
   pipeline_phase_continuation_roots();
   pipeline_phase_continuation_cuts();
+  pipeline_any_raw_return_cuts();
   pipeline_phase_completions();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();

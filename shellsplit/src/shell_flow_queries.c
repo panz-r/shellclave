@@ -480,6 +480,9 @@ static SHELL_NONNULL(1) pipeline_phase_points_t
   case SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE:
     return (pipeline_phase_points_t){commands->failure,
                                      commands->failure_count};
+  case SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN:
+    return (pipeline_phase_points_t){commands->invocation,
+                                     commands->invocation_count};
   default:
     return (pipeline_phase_points_t){commands->setup, commands->setup_count};
   }
@@ -519,24 +522,29 @@ static SHELL_NONNULL(1, 2, 3) pipeline_completion_ports_t
   if (member == PIPE_MEMBER_INVOKED ? !invoked
                                     : member == PIPE_MEMBER_PASSIVE && invoked)
     return (pipeline_completion_ports_t){0};
-  unsigned edge =
-      phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE &&
-              point->successor_count == SHELL_FLOW_PIPE_SETUP_EDGE_COUNT
-          ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
-          : 0u;
-  uint16_t next = point->successor[edge];
-  if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked) {
-    bool shared_setup = (phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS ||
-                         phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE) &&
-                        point->successor_count == 1;
-    uint16_t origin =
-        shared_setup ? SHELL_FLOW_NO_POINT : (uint16_t)(point - graph->points);
-    return (pipeline_completion_ports_t){
-        .at = {next}, .from = {origin}, .count = 1};
+  const shell_flow_point_t *invocation;
+  if (phase == SHELL_FLOW_PIPELINE_PHASE_RAW_RETURN) {
+    invocation = point;
+  } else {
+    unsigned edge =
+        phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE &&
+                point->successor_count == SHELL_FLOW_PIPE_SETUP_EDGE_COUNT
+            ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
+            : 0u;
+    uint16_t next = point->successor[edge];
+    if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked) {
+      bool shared_setup = (phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS ||
+                           phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE) &&
+                          point->successor_count == 1;
+      uint16_t origin = shared_setup ? SHELL_FLOW_NO_POINT
+                                     : (uint16_t)(point - graph->points);
+      return (pipeline_completion_ports_t){
+          .at = {next}, .from = {origin}, .count = 1};
+    }
+    invocation = &graph->points[next];
   }
-  /* Successful setup enters invocation, then up to two raw returns.
-   * Their direct successors carry the normalized pipeline status. */
-  const shell_flow_point_t *invocation = &graph->points[next];
+  /* Both selected phases converge on an invocation, then up to two
+   * raw returns. Their immediate successors carry the effective mask. */
   pipeline_completion_ports_t ports = {0};
   for (uint8_t j = 0; j < invocation->successor_count; ++j) {
     uint16_t raw = invocation->successor[j];
