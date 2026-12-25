@@ -3136,7 +3136,57 @@ static unsigned literal_test_lookup(const char *name, size_t length,
   return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
 }
 
-unsigned shell_test_literal_return(const shell_test_program_t *program) {
+/* A unique nonempty metadata primary may be surrounded by negations
+ * and Boolean siblings that are neutral on every modeled outcome. All
+ * original operations still run; never erase a sibling metadata role.
+ * Reuse the per-node truth from the raw-return evaluation. */
+static SHELL_NONNULL(1, 2) int8_t
+    test_literal_file_polarity(const shell_test_program_t *p,
+                               const unsigned *results) {
+  unsigned primary = p->count;
+  int8_t kind = 0;
+  for (unsigned i = 0; i < p->count; ++i) {
+    shell_test_node_t n = p->nodes[i];
+    bool unary = n.operation >= TEST_FILE_EXISTS &&
+                 n.operation < TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT;
+    bool binary =
+        n.operation >= TEST_FILE_NEWER && n.operation <= TEST_FILE_SAME;
+    if (!unary && !binary)
+      continue;
+    if (kind || !p->words[n.left].value_length ||
+        (binary && !p->words[n.right].value_length))
+      return 0;
+    primary = i;
+    kind = unary ? SHELL_DEP_TEST_FILE_UNARY : SHELL_DEP_TEST_FILE_COMPARISON;
+  }
+  if (!kind)
+    return 0;
+  unsigned i = p->root;
+  while (i != primary) {
+    shell_test_node_t n = p->nodes[i];
+    if (n.operation == TEST_NOT) {
+      kind = -kind;
+      i = n.left;
+      continue;
+    }
+    unsigned neutral = n.operation == TEST_AND  ? SHELL_TEST_TRUE
+                       : n.operation == TEST_OR ? SHELL_TEST_FALSE
+                                                : 0;
+    if (!neutral)
+      return 0;
+    if (results[n.right] == neutral)
+      i = n.left;
+    else if (results[n.left] == neutral)
+      i = n.right;
+    else
+      return 0;
+  }
+  return kind;
+}
+
+unsigned shell_test_literal_return(const shell_test_program_t *program,
+                                   int8_t *file_polarity) {
+  *file_polarity = 0;
   if (program->uncertain || program->proven_error ||
       program->word_count > SHELL_TEST_STATIC_RETURN_WORDS)
     return 0;
@@ -3181,27 +3231,13 @@ unsigned shell_test_literal_return(const shell_test_program_t *program) {
     }
   }
   unsigned unused = 0;
-  unsigned outcome = shell_test_evaluate(program, literal_test_lookup, &unused);
-  return outcome && !(outcome & ~(SHELL_TEST_FALSE | SHELL_TEST_TRUE)) ? outcome
-                                                                       : 0;
-}
-
-int8_t shell_test_literal_file_polarity(const shell_test_program_t *program) {
-  shell_test_node_t node = program->nodes[program->root];
-  int8_t polarity = 1;
-  while (node.operation == TEST_NOT) {
-    polarity = -polarity;
-    node = program->nodes[node.left];
-  }
-  if (node.operation >= TEST_FILE_EXISTS &&
-      node.operation < TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT &&
-      program->words[node.left].value_length)
-    return polarity * SHELL_DEP_TEST_FILE_UNARY;
-  if (node.operation >= TEST_FILE_NEWER && node.operation <= TEST_FILE_SAME &&
-      program->words[node.left].value_length &&
-      program->words[node.right].value_length)
-    return polarity * SHELL_DEP_TEST_FILE_COMPARISON;
-  return 0;
+  unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
+  unsigned outcome =
+      evaluate(program, literal_test_lookup, &unused, results, 0, NULL, NULL);
+  if (!outcome || (outcome & ~(SHELL_TEST_FALSE | SHELL_TEST_TRUE)))
+    return 0;
+  *file_polarity = test_literal_file_polarity(program, results);
+  return outcome;
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,

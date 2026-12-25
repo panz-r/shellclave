@@ -36782,10 +36782,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       builtin_test =
           dep_test_program(&route_workspace->tests, effective_builtin->start);
       locals->command_resume.builtin_return =
-          dep_test_builtin_return(shell_test_literal_return(builtin_test));
-      if (locals->command_resume.builtin_return)
-        locals->command_resume.builtin_file_test_polarity =
-            shell_test_literal_file_polarity(builtin_test);
+          dep_test_builtin_return(shell_test_literal_return(
+              builtin_test,
+              &locals->command_resume.builtin_file_test_polarity));
     }
     locals->command_resume.search_external =
         effective_builtin &&
@@ -48094,11 +48093,9 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
                                      inventory);
       shell_test_observe_files(&program, dep_index_test_file, inventory);
     }
-    if (test_result) {
-      test_result->outcomes = shell_test_literal_return(&program);
-      if (test_result->outcomes)
-        test_result->file_polarity = shell_test_literal_file_polarity(&program);
-    }
+    if (test_result)
+      test_result->outcomes =
+          shell_test_literal_return(&program, &test_result->file_polarity);
   } else {
     prepared = false;
   }

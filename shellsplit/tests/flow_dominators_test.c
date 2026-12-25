@@ -8298,6 +8298,12 @@ static void single_literal_builtin_file_polarity(void) {
       {"test draft -nt archive -o -n fallback", 0},
       {"test draft -ef ''", 0},
       {"test -e ''", 0},
+      {"test -e artifact -a -n yes", 1},
+      {"test -e artifact -o -z no", 1},
+      {"test -n no -a ! -e artifact", -1},
+      {"test -e artifact -a -n ''", 0},
+      {"test -e artifact -a -t 0", 0},
+      {"test draft -nt archive -a -n yes", SHELL_DEP_TEST_FILE_COMPARISON},
       {"test -e artifact -o -n fallback", 0},
       {"test \"$op\" artifact", 0},
       {"[[ -f artifact ]]", 0},
@@ -8571,6 +8577,8 @@ static void indexed_file_comparison_order_and_polarity(void) {
       {"! builtin test draft -ef archive <guard && next",
        SHELL_FILE_COMPARE_SAME, SHELL_STATUS_SUCCESS, true},
       {"test draft -ef '' && next", 0, 0, false},
+      {"test draft -nt archive -a -n yes && next", SHELL_FILE_COMPARE_NEWER,
+       SHELL_STATUS_SUCCESS, true},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
