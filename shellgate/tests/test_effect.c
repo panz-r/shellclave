@@ -9164,6 +9164,21 @@ static void test_inherited_cpu_soft_limit(void) {
   check(gate, "ulimit -S -t 7 && ulimit -H -t hard -n hard && worker",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
 
+  check(gate, "ulimit -St 7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( ulimit -St 7 && worker )", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -Ht 12 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -SHt 12 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -SHt unlimited && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4847);
+  check(gate, "ulimit -S -t 7 && { ulimit -S -H -t; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 && { ulimit -St 12 || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 && { ulimit -St 12 -n 16; worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
+
   sg_effect_rule_t limits[] = {rule, rule};
   limits[0].id = 4848;
   limits[0].first.maximum_cpu_seconds = 12;

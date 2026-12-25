@@ -13472,19 +13472,6 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
 
 /* Keep the exact resource spelling distinct from clustered flags:
  * Bash can interpret bytes after the resource letter as its amount. */
-static SHELL_NONNULL(2) bool dep_ulimit_resource_byte(unsigned char byte,
-                                                      void *context) {
-  unsigned char *selector = context;
-  if (!*selector) {
-    *selector = '-';
-    return byte == '-';
-  }
-  if (*selector != '-' || byte < 'a' || byte > 'z')
-    return false;
-  *selector = byte;
-  return true;
-}
-
 static unsigned dep_ulimit_resource_code(unsigned char selector) {
   static const uint8_t resources[26] = {
       ['t' - 'a'] = SHELL_FLOW_SOFT_LIMIT_CPU + 1,
@@ -13502,44 +13489,62 @@ static unsigned dep_ulimit_resource_code(unsigned char selector) {
   return resource ? resource - 1u : SHELL_FLOW_SOFT_LIMIT_COUNT;
 }
 
-static SHELL_NONNULL(1) unsigned dep_ulimit_resource(const dep_token_t *word) {
-  unsigned char selector = 0;
-  if (!shell_source_visit_static_argument(
-          word->start, word->len, dep_ulimit_resource_byte, &selector) ||
-      selector < 'a')
-    return SHELL_FLOW_SOFT_LIMIT_COUNT;
-  return dep_ulimit_resource_code(selector);
+enum { DEP_ULIMIT_SOFT = 1u, DEP_ULIMIT_HARD = 2u };
+
+typedef struct {
+  unsigned modes, resource;
+  bool opened;
+} dep_ulimit_selector_t;
+
+static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
+                                                      void *context) {
+  dep_ulimit_selector_t *state = context;
+  if (!state->opened) {
+    state->opened = true;
+    return byte == '-';
+  }
+  if (state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
+    return false;
+  if (byte == 'S' || byte == 'H') {
+    state->modes |= byte == 'S' ? DEP_ULIMIT_SOFT : DEP_ULIMIT_HARD;
+    return true;
+  }
+  state->resource = dep_ulimit_resource_code(byte);
+  return state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT;
+}
+
+/* Mode flags before the one resource letter share a parser whether they
+ * are separate arguments or packed with that letter. An attached amount
+ * or another option after a resource letter is not this form. */
+static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
+    const dep_token_t *const *words, unsigned count,
+    dep_ulimit_selector_t *selector) {
+  unsigned i = 0;
+  while (i < count && selector->resource == SHELL_FLOW_SOFT_LIMIT_COUNT) {
+    dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
+    if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
+                                            dep_ulimit_selector_byte, &word) ||
+        (!word.modes && word.resource == SHELL_FLOW_SOFT_LIMIT_COUNT))
+      break;
+    selector->modes |= word.modes;
+    selector->resource = word.resource;
+    ++i;
+  }
+  return i;
 }
 
 /* Read-only classification is separate from target-dependent output and
- * status. A resource letter with following bytes can own an amount, so
- * certify only complete literal selectors without any operand. */
+ * status. Use the same literal selector prefix as the setter, but require
+ * that it consumes the entire argument list. */
 static SHELL_NONNULL(1) bool dep_ulimit_query_words(
     const dep_token_t *const *words, unsigned count) {
   if (!count)
     return true;
-  if (count > 2)
-    return false;
-  const dep_token_t *first = words[0];
-  bool separate_mode = dep_token_static_equals(first, "-S") ||
-                       dep_token_static_equals(first, "-H");
-  if (count == 2)
-    return separate_mode &&
-           dep_ulimit_resource(words[1]) != SHELL_FLOW_SOFT_LIMIT_COUNT;
-  if (separate_mode || dep_token_static_equals(first, "-a") ||
-      dep_token_static_equals(first, "--"))
+  if (count == 1 && (dep_token_static_equals(words[0], "-a") ||
+                     dep_token_static_equals(words[0], "--")))
     return true;
-  dep_option_query_word_t option = {0};
-  if (!shell_source_visit_static_argument(first->start, first->len,
-                                          dep_option_query_byte, &option) ||
-      option.head[0] != '-')
-    return false;
-  size_t index = option.length == 2 ? 1u : 2u;
-  return (option.length == 2 ||
-          (option.length == 3 &&
-           (option.head[1] == 'S' || option.head[1] == 'H'))) &&
-         dep_ulimit_resource_code((unsigned char)option.head[index]) !=
-             SHELL_FLOW_SOFT_LIMIT_COUNT;
+  dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
+  return dep_ulimit_selector(words, count, &selector) == count;
 }
 
 /* Return the number of literal spans retained, or capacity + 1 when
@@ -13560,9 +13565,9 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
 
 static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
                                               uint32_t command) {
-  const dep_token_t *words[2];
-  return dep_ulimit_query_words(words,
-                                dep_ulimit_words(tokens, command, words, 2));
+  const dep_token_t *words[4];
+  unsigned count = dep_ulimit_words(tokens, command, words, 4);
+  return count <= 4 && dep_ulimit_query_words(words, count);
 }
 
 /* Only exact single-resource forms get a typed transfer. An opaque
@@ -13577,25 +13582,21 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   unsigned count = dep_ulimit_words(tokens, command, words, 4);
   if (count > 4)
     return opaque;
-  if (dep_ulimit_query_words(words, count))
+  dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
+  unsigned next = dep_ulimit_selector(words, count, &selector);
+  if (next == count ||
+      (count == 1 && (dep_token_static_equals(words[0], "-a") ||
+                      dep_token_static_equals(words[0], "--"))))
     return (shell_dep_soft_limit_transfer_t){0};
-  bool soft = dep_token_static_equals(words[0], "-S");
-  bool hard = dep_token_static_equals(words[0], "-H");
-  if (soft_only && !soft)
+  bool soft = selector.modes == DEP_ULIMIT_SOFT;
+  bool hard = selector.modes == DEP_ULIMIT_HARD;
+  if (selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT || count != next + 1u ||
+      (soft_only && !soft))
     return opaque;
-  unsigned mode = soft || hard ? 1u : 0u;
-  if (mode == count)
-    return opaque;
-  unsigned resource = dep_ulimit_resource(words[mode]);
-  if (resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
-    return opaque;
+  unsigned resource = selector.resource;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
-  if (count == mode + 1u)
-    return (shell_dep_soft_limit_transfer_t){0};
-  if (count != mode + 2u)
-    return opaque;
   dep_ulimit_numeric_t amount = {0};
-  const dep_token_t *value = words[mode + 1u];
+  const dep_token_t *value = words[next];
   bool from_soft = dep_token_static_equals(value, "soft");
   bool from_hard = dep_token_static_equals(value, "hard");
   bool unlimited = dep_token_static_equals(value, "unlimited");
