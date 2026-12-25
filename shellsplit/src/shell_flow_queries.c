@@ -704,11 +704,13 @@ bool shell_flow_pipeline_phase_continuation_roots(
   return any;
 }
 
-bool shell_flow_pipeline_continuation_roots(
+/* Roots use intersection: they select possible continuations. Cuts use
+ * inclusion: their edge must prove the selected result. */
+static SHELL_NONNULL(1, 2, 3, 4) bool flow_pipeline_select_continuations(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_pipeline_status_index_t *index,
     const shell_flow_owner_set_t *heads, uint8_t return_mask,
-    shell_flow_point_set_t *out) {
+    shell_flow_point_set_t *roots, shell_flow_edge_cuts_t *cuts) {
   bool any = false;
   for (uint8_t head = shell_flow_owner_next(heads, 0);
        head != SHELL_FLOW_NO_OWNER;
@@ -720,11 +722,39 @@ bool shell_flow_pipeline_continuation_roots(
       const shell_flow_point_t *point = &graph->points[at];
       if (point->kind != SHELL_FLOW_PIPELINE_STATUS || point->owner != head)
         break;
-      if (shell_flow_point_contains(reached, at))
-        any |= flow_pipeline_add_continuation(point, return_mask, out);
+      if (!shell_flow_point_contains(reached, at))
+        continue;
+      if (roots)
+        any |= flow_pipeline_add_continuation(point, return_mask, roots);
+      else
+        for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+          uint8_t status = shell_flow_returning_edge_status(point, edge);
+          if (!(status & (uint8_t)~return_mask)) {
+            shell_flow_point_insert(&cuts->edge[edge], at);
+            any = true;
+          }
+        }
     }
   }
   return any;
+}
+
+bool shell_flow_pipeline_continuation_roots(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *heads, uint8_t return_mask,
+    shell_flow_point_set_t *out) {
+  return flow_pipeline_select_continuations(graph, reached, index, heads,
+                                            return_mask, out, NULL);
+}
+
+bool shell_flow_pipeline_continuation_cuts(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *heads, uint8_t return_mask,
+    shell_flow_edge_cuts_t *out) {
+  return flow_pipeline_select_continuations(graph, reached, index, heads,
+                                            return_mask, NULL, out);
 }
 
 static inline SHELL_NONNULL(1, 2, 5) void flow_forward_filtered_index(

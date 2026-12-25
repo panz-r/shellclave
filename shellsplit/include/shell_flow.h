@@ -1046,6 +1046,19 @@ typedef struct {
   shell_flow_point_set_t edge[2];
 } shell_flow_edge_cuts_t;
 
+/* Add reached completion edges that establish the selected normal result
+ * mask, for the supplied pipeline heads. Unlike continuation_roots, a
+ * shared success/failure edge cannot prove one of the outcomes alone.
+ * Graph, reached, status index, and heads have the same contract as
+ * shell_flow_pipeline_continuation_roots. out is initialized and disjoint;
+ * return true when an eligible edge matched, even if it was already set.
+ * Only selected indexed completion ports are enumerated. */
+bool shell_flow_pipeline_continuation_cuts(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_pipeline_status_index_t *index,
+    const shell_flow_owner_set_t *heads, uint8_t return_mask,
+    shell_flow_edge_cuts_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,

@@ -12113,6 +12113,61 @@ static void pipeline_status_continuation_roots(void) {
   }
 }
 
+static void pipeline_status_continuation_cuts(void) {
+  const struct {
+    const char *source;
+    bool success_cut, failure_cut;
+  } cases[] = {
+      {"if (( 1 )) | [[ -e probe ]]; then only_yes; else only_no; fi", true,
+       true},
+      {"(( 1 )) | [[ -e probe ]]; later", false, false},
+      {"(( 1 )) | worker <input; later", true, true},
+      {"(( 1 )) | [[ a == a ]]; later", true, false},
+      {"false && (( 0 )) | (( 1 )); later", false, false},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached, entry = {0};
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_point_insert(&entry, SHELL_FLOW_ENTRY_ID);
+    shell_flow_pipeline_status_index_t status;
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &status);
+    shell_flow_owner_set_t heads = {0};
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner)
+      if (status.head[owner] == owner)
+        shell_flow_owner_insert(&heads, owner);
+    CHECK(shell_flow_owner_next(&heads, 0) != SHELL_FLOW_NO_OWNER);
+    shell_flow_edge_cuts_t cuts = {0};
+    CHECK(shell_flow_pipeline_continuation_cuts(&graph, &reached, &status,
+                                                &heads, SHELL_STATUS_SUCCESS,
+                                                &cuts) == cases[j].success_cut);
+    shell_flow_point_set_t uncovered;
+    shell_flow_forward_edge_cut_index(&graph, &entry, &cuts, &uncovered);
+    if (j == 0) {
+      shell_flow_command_index_t phases;
+      shell_flow_command_index_build(&graph, &uncovered, &phases);
+      CHECK(phases.invocation_count == 1);
+      const shell_dep_cmd_t *survives =
+          &dep.nodes[graph.points[phases.invocation[0]].owner].cmd;
+      CHECK(!strncmp(survives->tokens[0], "only_no", sizeof "only_no" - 1u));
+    }
+    CHECK(shell_flow_pipeline_continuation_cuts(&graph, &reached, &status,
+                                                &heads, SHELL_STATUS_FAILURE,
+                                                &cuts) == cases[j].failure_cut);
+    CHECK(shell_flow_pipeline_continuation_cuts(&graph, &reached, &status,
+                                                &heads, SHELL_STATUS_EITHER,
+                                                &cuts) == (j != 4));
+    shell_flow_forward_edge_cut_index(&graph, &entry, &cuts, &uncovered);
+    CHECK(shell_flow_point_contains(&uncovered, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+          (j == 4));
+  }
+}
+
 static void pipeline_phase_continuation_roots(void) {
   static const char source[] =
       "if ! (( 1 )) | worker <input; then only_yes; else only_no; fi";
@@ -13050,6 +13105,7 @@ int main(void) {
   skipped_compound_literal_condition_keeps_pipeline_coverage();
   skipped_numeric_conditions_keep_pipeline_coverage();
   pipeline_status_continuation_roots();
+  pipeline_status_continuation_cuts();
   pipeline_phase_continuation_roots();
   pipeline_phase_completions();
   pipeline_setup_conditional_owner();
