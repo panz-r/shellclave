@@ -1035,8 +1035,10 @@ static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
   case SG_EFFECT_COMMAND_LAST_SETTING_IN_SET:
   case SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET:
     return false;
-  case SG_EFFECT_COMMAND_LAST_OPTION_IN_SET:
   case SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE:
+    return !valid_short_setting_option(option) &&
+           stop.data[option.length] != '=';
+  case SG_EFFECT_COMMAND_LAST_OPTION_IN_SET:
     return stop.data[option.length] != '=';
   default:
     return true;
@@ -1266,7 +1268,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       if (last_decimal)
         setting.kind = SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
       valid_constraint =
-          option.length > 2u && !memcmp(option.data, "--", 2) &&
+          ((option.length > 2u && !memcmp(option.data, "--", 2)) ||
+           (last_decimal && valid_short_setting_option(option))) &&
           !memchr(option.data, '=', option.length) &&
           valid_setting_alias(&inner) && valid_setting_stop(&setting) &&
           valid_window_value_options(values, option) &&
@@ -6226,7 +6229,10 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   bool hybrid = mixed_named_option_kind(clause->kind);
-  bool short_value = clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET;
+  bool short_value =
+      clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
+      (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
+       valid_short_setting_option(prefix));
   bool separate_value = short_value || hybrid ||
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool skip_value = false;

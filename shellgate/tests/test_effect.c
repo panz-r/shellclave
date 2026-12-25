@@ -24626,7 +24626,19 @@ static void test_declared_deadline_operand(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
   check(gate, "TIMEOUT='' MAX_WAIT='' deadline_fixture build",
         SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
+  st_policy_t *short_shape = command_policy("deadline_fixture * build");
+  add_command_pattern(short_shape, "deadline_fixture * * build");
+  model.shape_policy = short_shape;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT=90 deadline_fixture -t20 build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "TIMEOUT=20 deadline_fixture -t 90 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=20 deadline_fixture -t=20 build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
   sg_gate_free(gate);
+  st_policy_free(short_shape);
   st_policy_free(commands);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -25100,6 +25112,19 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture --deadline=bad",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  deadline.helper_value_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "DEADLINE=90 launcher_fixture -- inspect_fixture -t20",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture -t 90",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture -t",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate, "DEADLINE=90 launcher_fixture -- inspect_fixture -- -t20",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  deadline.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("-tdata");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_effect_operand_model_t verification = model;
   verification.helper_accepting_marker =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--verify");

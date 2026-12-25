@@ -825,10 +825,12 @@ typedef enum {
   SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
   /* Unary REQUIRE or DENY_IF for the last declared option in an admitted
    * direct invocation. Both --option VALUE and --option=VALUE are allowed.
-   * Check exact decimal bytes against the inclusive bounds, not a guessed
-   * tool default, and do not treat a consumed value as another option.
-   * May select a declared environment/default fallback when no explicit
-   * option is present. The same interval grades that value. */
+   * A primary one-letter short option instead admits -x VALUE and -xVALUE
+   * without declaring a long name or short alias. The admitted shape owns
+   * option clustering and placement. Check exact decimal bytes against the
+   * inclusive bounds, not a guessed tool default, and do not treat a consumed
+   * value as another option. May select a declared environment/default fallback
+   * when no explicit option is present. The same interval grades that value. */
   SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE,
   /* Unary REQUIRE or DENY_IF: all selected surviving auxiliary pathname
    * capabilities must be in path, or in the invocation's proved canonical
@@ -1137,7 +1139,9 @@ typedef enum {
   /* Unary REQUIRE: the last explicit named option in the admitted helper
    * must have a decimal value within [minimum_decimal, maximum_decimal].
    * Uses HELPER_LAST_OPTION_IN_SET's separate declared option window.
-   * Bounds a request, not the helper's runtime behavior. */
+   * A primary one-letter short option admits -x VALUE and -xVALUE without
+   * a long name or additional alias. Bounds a request, not the helper's
+   * runtime behavior. */
   SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE,
   /* A declared background writer or reader's file suffix, filtered by
    * path and file_path_match before it participates in independence.
