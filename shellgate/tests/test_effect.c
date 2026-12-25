@@ -12695,12 +12695,14 @@ static void test_declared_input_truncation(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("inspect_path *");
+  add_command_pattern(commands, "inspect_path * *");
   add_command_pattern(commands, "emit_path");
   add_command_pattern(commands, "true");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, ":");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *reader = command_policy("inspect_path *");
+  add_command_pattern(reader, "inspect_path * *");
   const sg_effect_operand_model_t input = {.shape_policy = reader,
                                            .command =
                                                OPERAND_TEXT("inspect_path"),
@@ -12774,6 +12776,21 @@ static void test_declared_input_truncation(void) {
   check_with_limits(gate, "inspect_path tmp2/f >tmp2/f", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_rule_t tail = rule;
+  tail.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  CHECK(sg_gate_set_effect_rules(gate, &tail, 1) == SG_OK);
+  check_with_limits(gate, "inspect_path a ./b >b >receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4844);
+  check_with_limits(gate, "inspect_path a b >>b", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "inspect_path a b >c", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  tail.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &tail, 1) == SG_OK);
+  check_with_limits(gate, "inspect_path dir/../a b >b", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4844);
+  check_with_limits(gate, "inspect_path dir/../a b >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 4844);
   sg_effect_rule_t invalid = rule;
   invalid.join = SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);

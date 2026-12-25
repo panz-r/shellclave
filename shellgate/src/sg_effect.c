@@ -1112,7 +1112,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
-  if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL && !combined_open_budget(r))
+  if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+      !combined_open_budget(r) &&
+      r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (background_output_action(r->action) || open_budget_action(r->action))
@@ -1135,6 +1137,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            (unary_effect_rule(r) ||
             ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+              r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
               truncation_stdin_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
@@ -3956,11 +3959,12 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   return index->scope_proved_classes;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     output_input_join(const shell_dep_graph_t *graph,
                       const sg_effect_rule_t *rule,
                       const shell_dep_edge_t *edge, effect_file_key_t *open_key,
-                      command_subject_index_t *subjects, sg_error_t *error);
+                      command_subject_index_t *subjects, uint32_t *visits,
+                      sg_error_t *error);
 
 /* A projected input open can be unreachable, covered, or unmodeled.
  * Both recognition and precedence use exactly this interpretation. */
@@ -4129,8 +4133,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (step->rule.join && truth != FACT_NO &&
         (!proof_only || truth == FACT_YES)) {
       sg_error_t error = SG_OK;
-      fact_truth_t input = output_input_join(graph, &step->rule, edge,
-                                             &open_key, subjects, &error);
+      fact_truth_t input = output_input_join(
+          graph, &step->rule, edge, &open_key, subjects, visits, &error);
       if (error != SG_OK)
         return error;
       if (input < truth)
@@ -7114,15 +7118,62 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   return subject < path ? subject : path;
 }
 
+/* An admitted suffix is a union of declared input fields, not alternative
+ * invocations. One exact member can establish the join; an unknown candidate
+ * cannot suppress that positive witness. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) fact_truth_t
+    output_input_tail_join(const shell_dep_graph_t *graph,
+                           const shell_dep_edge_t *edge,
+                           const sg_effect_clause_t *input,
+                           operand_storage_t *storage,
+                           effect_file_key_t *open_key,
+                           command_subject_index_t *subjects, uint32_t *visits,
+                           sg_error_t *error) {
+  const shell_dep_node_t *node = &graph->nodes[edge->from];
+  if (node->type != SHELL_NODE_CMD)
+    return FACT_UNKNOWN;
+  path_tail_t tail;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  fact_truth_t selected =
+      select_file_tail(node, input, storage, subjects, argv, &tail, error);
+  if (selected != FACT_YES)
+    return selected;
+  resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);
+  if (open_key->length == FILE_KEY_UNKNOWN || open_key->has_parent_component)
+    return FACT_UNKNOWN;
+  fact_truth_t result = FACT_NO, field;
+  shell_dep_doc_t doc;
+  while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+    if (*visits == SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    ++*visits;
+    effect_file_key_t key;
+    key.length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
+    if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
+      result = FACT_UNKNOWN;
+    else if (key.length == open_key->length &&
+             !memcmp(key.bytes, open_key->bytes, key.length))
+      return FACT_YES;
+  }
+  return result;
+}
+
 /* The open fixes the owner before operand selection. This is the same
  * lexical FILE join used elsewhere, not a byte-route or filesystem test. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     output_input_join(const shell_dep_graph_t *graph,
                       const sg_effect_rule_t *rule,
                       const shell_dep_edge_t *edge, effect_file_key_t *open_key,
-                      command_subject_index_t *subjects, sg_error_t *error) {
+                      command_subject_index_t *subjects, uint32_t *visits,
+                      sg_error_t *error) {
   operand_storage_t storage;
   const sg_effect_clause_t *input = &rule->second;
+  if (input->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    return output_input_tail_join(graph, edge, input, &storage, open_key,
+                                  subjects, visits, error);
   const shell_dep_node_t *node = &graph->nodes[edge->from];
   const shell_dep_doc_t *operand = NULL;
   fact_truth_t selected;
