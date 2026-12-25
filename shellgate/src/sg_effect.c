@@ -32,6 +32,7 @@ enum {
 typedef enum {
   ROUTE_LABEL_DISTINCT,
   ROUTE_LABEL_DISTINCT_TWO,
+  ROUTE_LABEL_DISTINCT_THREE,
   ROUTE_LABEL_REPEAT,
   ROUTE_LABEL_REPEAT_TWO,
   ROUTE_LABEL_QUERY_COUNT = ROUTE_LABEL_REPEAT + SHELL_FLOW_MAX_ATTEMPT_LIMIT,
@@ -270,10 +271,22 @@ static bool output_open_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
 }
 
+static uint8_t distinct_target_cap(sg_effect_action_t action) {
+  switch (action) {
+  case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
+    return 1;
+  case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
+    return 2;
+  case SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS:
+    return 3;
+  default:
+    return 0;
+  }
+}
+
 static bool open_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-         action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
-         action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+         distinct_target_cap(action);
 }
 
 static bool graph_file_kind(sg_effect_kind_t kind) {
@@ -835,9 +848,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (r->first.kind == SG_EFFECT_INPUT_OPEN ||
       output_open_kind(r->first.kind)) {
-    if ((r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-         r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
-         r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS) &&
+    if (open_budget_action(r->action) &&
         r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
       return !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
              valid_clause(&r->second);
@@ -846,9 +857,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
              valid_clause(&r->second);
-    if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-        r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
-        r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
+    if (open_budget_action(r->action))
       return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
@@ -978,8 +987,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (background_output_action(r->action))
     return first_operand && !r->first.path && unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
-      r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
+  if (distinct_target_cap(r->action))
     return (first_operand || r->first.kind == SG_EFFECT_COMMAND_KEY) &&
            !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS ||
@@ -1139,6 +1147,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
+  case SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS:
   case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
   case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
@@ -1230,6 +1239,8 @@ static SHELL_NONNULL(1) route_query_t
     return ROUTE_LABEL_DISTINCT;
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
     return ROUTE_LABEL_DISTINCT_TWO;
+  case SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS:
+    return ROUTE_LABEL_DISTINCT_THREE;
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
     return ROUTE_LABEL_REPEAT_TWO;
   case SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS:
@@ -6973,6 +6984,10 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
       else
         witness =
             shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
+    } else if (query == ROUTE_LABEL_DISTINCT_THREE) {
+      ensure_flow_schedule(flow, reached, schedule);
+      witness = shell_flow_label_fourth_distinct(
+          flow, &schedule->value, SHELL_FLOW_ENTRY_ID, memo->labels);
     } else if (cached_flow_order(schedule))
       witness = shell_flow_label_third_distinct_ordered(
           flow, &schedule->value.order, memo->labels);
@@ -7243,7 +7258,7 @@ typedef struct {
   uint8_t tightest_proved, known, distinct_known;
   uint16_t cleanup_witness, verifier_witness;
   bool cleanup_requires_success, verifier_fresh;
-  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[2];
+  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[3];
 } open_route_index_t;
 
 /* Rules that select the same immutable open scope share
@@ -7334,8 +7349,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   bool any = flow && memo->stream.count != 0;
   if (edge == UINT16_MAX && any &&
       step->rule.action != SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) {
-    uint8_t cap =
-        step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ? 1u : 2u;
+    uint8_t cap = distinct_target_cap(step->rule.action);
     if (memo->stream.keys.count > cap) {
       unsigned slot = cap - 1u, bit = 1u << slot;
       if (!(memo->distinct_known & bit)) {
@@ -7862,8 +7876,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     if (step->route_query >= ROUTE_LABEL_REPEAT)
       conflict = memoized_route_repeat(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
-    else if (index->selected_labels >
-             (step->route_query == ROUTE_LABEL_DISTINCT ? 1u : 2u))
+    else if (index->selected_labels > distinct_target_cap(step->rule.action))
       conflict = memoized_route_budget(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)

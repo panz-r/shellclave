@@ -1169,6 +1169,11 @@ typedef enum {
    * this does not prove a rename, file type, actual identity or atomicity. */
   SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS,
 
+  /* Three distinct identities per modeled walk, with the same selectors
+   * and proof requirements as AT_MOST_TWO_FILE_TARGETS. This includes
+   * captured setup opens and their optional declared filename role. */
+  SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

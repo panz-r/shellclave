@@ -2105,6 +2105,19 @@ static void test_two_file_budget(void) {
         405);
   check(gate, "discard_item a | discard_item b", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 405);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then discard_item a; discard_item b; "
+        "else discard_item c; discard_item d; fi; discard_item e",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "if probe; then discard_item a; discard_item b; "
+      "else discard_item c; discard_item d; fi; discard_item a; discard_item b",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   rule.first.path = "/project/a";
   rule.first.path_length = sizeof("/project/a") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -13554,6 +13567,19 @@ static void test_combined_pathname_open_budget(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60129);
   check_with_limits(gate, "worker_fixture <private/a >private/b", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_THREE_FILE_TARGETS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "worker_fixture <private/a >private/b <>private/c >private/./c",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "worker_fixture <private/a >private/b <>private/c >private/d",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "if probe; then worker_fixture <private/a >private/b; else "
+      "worker_fixture <private/c >private/d; fi; worker_fixture <>private/e",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
