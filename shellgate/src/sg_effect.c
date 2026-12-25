@@ -7440,7 +7440,7 @@ typedef struct {
   const sg_effect_clause_t *selector;
   fact_truth_t conflict;
   uint32_t first, second;
-  bool captured;
+  uint8_t captures;
 } background_output_memo_t;
 
 typedef struct {
@@ -7448,23 +7448,21 @@ typedef struct {
   uint8_t owner_for_label[SHELL_DEP_MAX_NODES];
 } background_paths_t;
 
-/* A label already inserted by this owner is not a cross-owner conflict.
- * Uninternable (including over-capacity) identities remain unresolved. */
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
-    background_record_path(const shell_dep_graph_t *graph,
-                           const shell_dep_doc_t *doc, uint32_t owner,
-                           background_paths_t *paths,
-                           background_output_memo_t *memo) {
-  char path[SG_EFFECT_MAX_PATH + 1u];
-  shell_dep_file_identity_t identity;
-  if (!resolved_effect_path(graph, doc, path, &identity) ||
-      identity.has_parent_component)
+/* Writers populate the arena first. A read can then look up its key
+ * without inserting or retaining readers. Multiple writers to the
+ * same key already conflict, so one writer witness per key suffices. */
+static SHELL_NONNULL(4, 5) fact_truth_t
+    background_record_key(document_key_view_t view, uint32_t owner, bool read,
+                          background_paths_t *paths,
+                          background_output_memo_t *memo) {
+  if (view.length == FILE_KEY_UNKNOWN || view.parent)
     return FACT_UNKNOWN;
   uint8_t before = paths->keys.count;
   uint8_t label =
-      route_key_label(&paths->keys, path, (uint16_t)identity.length);
+      read ? route_key_lookup(&paths->keys, view.path, (uint16_t)view.length)
+           : route_key_label(&paths->keys, view.path, (uint16_t)view.length);
   if (!label)
-    return FACT_UNKNOWN;
+    return read ? FACT_NO : FACT_UNKNOWN;
   if (label > before) {
     paths->owner_for_label[label - 1u] = (uint8_t)owner;
     return FACT_NO;
@@ -7476,6 +7474,20 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   memo->second = owner;
   memo->conflict = FACT_YES;
   return FACT_YES;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    background_record_path(const shell_dep_graph_t *graph,
+                           const shell_dep_doc_t *doc, uint32_t owner,
+                           background_paths_t *paths,
+                           background_output_memo_t *memo) {
+  effect_file_key_t scratch;
+  scratch.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, doc, &scratch);
+  return background_record_key(
+      (document_key_view_t){scratch.bytes, scratch.length,
+                            scratch.has_parent_component},
+      owner, false, paths, memo);
 }
 
 /* YES initializes a nonempty tail borrowing argv. NO excludes the owner;
@@ -7523,17 +7535,17 @@ static SHELL_NONNULL(1) void background_open_unproved(
   }
 }
 
-/* Inspect captured setup bindings directly, not stdout/stderr use after
- * setup. No foreground phase is needed for a represented background
- * overlap. The per-owner certificate makes a filtered/missing capture
- * distinguishable from a known complete output set. */
-static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t
+/* Inspect captured setup in directional order: all visible write
+ * owners are indexed before reads query them. Edges remain observations
+ * of pathname setup, including opens replaced before invocation. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t
     background_open_conflict(const shell_dep_graph_t *graph,
                              const shell_flow_owner_set_t *selected,
                              uint32_t first, uint32_t second,
                              background_paths_t *paths, uint32_t *visits,
-                             background_output_memo_t *memo) {
-  if (!graph->output_opens_captured) {
+                             background_output_memo_t *memo, bool read,
+                             document_key_context_t *keys) {
+  if (!(read ? graph->input_opens_captured : graph->output_opens_captured)) {
     background_open_unproved(memo, second, first);
     return SG_OK;
   }
@@ -7543,28 +7555,33 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t
   uint16_t seen[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
-    effect_fact_t fact;
+    uint32_t owner = read ? edge->to : edge->from;
+    uint32_t doc = read ? edge->from : edge->to;
     if (edge->type != SHELL_EDGE_FD_OPEN ||
-        !shell_flow_owner_contains(selected, (uint8_t)edge->from) ||
-        !project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
+        !shell_flow_owner_contains(selected, (uint8_t)owner) ||
+        graph->nodes[doc].type != SHELL_NODE_DOC ||
+        graph->nodes[doc].doc.kind != SHELL_DOC_FILE)
       continue;
-    ++seen[fact.owner];
+    ++seen[owner];
+    effect_file_key_t scratch;
+    document_key_view_t view =
+        retained_document_key(graph, doc, keys, &scratch);
     fact_truth_t conflict =
-        background_record_path(graph, fact.document, fact.owner, paths, memo);
+        background_record_key(view, owner, read, paths, memo);
     if (conflict == FACT_YES)
       return SG_OK;
     if (conflict == FACT_UNKNOWN)
-      background_open_unproved(memo, fact.owner,
-                               fact.owner == first ? second : first);
+      background_open_unproved(memo, owner, owner == first ? second : first);
   }
   for (uint32_t owner = 0;
        memo->conflict == FACT_NO && owner < graph->node_count; ++owner) {
     if (!shell_flow_owner_contains(selected, (uint8_t)owner))
       continue;
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    uint16_t coverage = read ? cmd->status_background_path_reads
+                             : cmd->status_background_path_opens;
     if (cmd->group_depth ||
-        (cmd->has_redirections &&
-         cmd->status_background_path_opens != 1u + seen[owner]))
+        (cmd->has_redirections && coverage != 1u + seen[owner]))
       background_open_unproved(memo, owner, owner == first ? second : first);
   }
   return SG_OK;
@@ -7573,13 +7590,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
-    background_output_conflict(const shell_dep_graph_t *graph,
-                               const sg_effect_clause_t *selector,
-                               bool captured, command_subject_index_t *subjects,
-                               uint32_t *visits,
-                               background_output_memo_t *memo) {
-  if (memo->selector && memo->captured == captured &&
+static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t background_output_conflict(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
+    uint8_t captures, command_subject_index_t *subjects, uint32_t *visits,
+    background_output_memo_t *memo) {
+  if (memo->selector && memo->captures == captures &&
       equal_route_selector(memo->selector, selector))
     return SG_OK;
   background_paths_t paths;
@@ -7590,7 +7605,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
   uint32_t first_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
   *memo =
-      (background_output_memo_t){.selector = selector, .captured = captured};
+      (background_output_memo_t){.selector = selector, .captures = captures};
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -7647,7 +7662,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
     }
     if (selection == FACT_NO)
       continue;
-    if (captured && selection == FACT_YES)
+    if (captures && selection == FACT_YES)
       shell_flow_owner_insert(&selected, (uint8_t)owner);
     if (first_owner != UINT32_MAX &&
         (unresolved || first_unknown != UINT32_MAX))
@@ -7660,9 +7675,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
     if (unresolved && first_unknown == UINT32_MAX)
       first_unknown = owner;
   }
-  if (captured && second_owner != UINT32_MAX)
-    return background_open_conflict(graph, &selected, first_owner, second_owner,
-                                    &paths, visits, memo);
+  if (captures && second_owner != UINT32_MAX) {
+    error = background_open_conflict(graph, &selected, first_owner,
+                                     second_owner, &paths, visits, memo, false,
+                                     subjects->document_keys);
+    if (error == SG_OK && memo->conflict != FACT_YES &&
+        (captures & SG_CAPTURE_INPUT_OPENS))
+      error = background_open_conflict(graph, &selected, first_owner,
+                                       second_owner, &paths, visits, memo, true,
+                                       subjects->document_keys);
+    return error;
+  }
   return SG_OK;
 }
 
@@ -10317,10 +10340,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
       continue;
     }
     if (background_output_action(step->rule.action)) {
-      bool captured = step->rule.action ==
-                      SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED;
+      uint8_t captures =
+          step->rule.action ==
+                  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED
+              ? SG_CAPTURE_OUTPUT_OPENS
+              : 0;
       error =
-          background_output_conflict(graph, &step->rule.first, captured,
+          background_output_conflict(graph, &step->rule.first, captures,
                                      &subjects, &visits, &background_outputs);
       if (error != SG_OK)
         return error;
