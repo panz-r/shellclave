@@ -11282,19 +11282,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool prior_file_test_matches(
 /* Each cut proves that the original operation returned its selected
  * result. A tail body may yield the same normal continuation as failed
  * setup, but only Shellsplit's body-qualified edge supplies that proof. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) void prior_file_test_cut(
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached, document_key_context_t *keys,
     prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
     const sg_effect_clause_t *test, uint8_t outcomes,
-    const shell_flow_pipeline_status_index_t *pipeline) {
+    const shell_flow_pipeline_status_index_t *pipeline, uint32_t *visits) {
   bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
   uint32_t flag = test->file_predicate_flag;
   if (memo->test && memo->test->kind == test->kind &&
       memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
       same_required_path(memo->path, path) &&
       (!comparison || same_required_path(memo->test, test)))
-    return;
+    return SG_OK;
   if (!memo->index_ready) {
     shell_flow_file_metadata_index_build(graph, flow, reached, &memo->index,
                                          &memo->operands);
@@ -11303,11 +11303,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) void prior_file_test_cut(
     memo->index_ready = true;
   }
   shell_flow_edge_cuts_t cuts = {0};
+  bool group = false;
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     uint16_t at = memo->index.point[owner];
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-    if (at != SHELL_FLOW_NO_POINT &&
+    if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] == UINT16_MAX)
+      group = true;
+    if (at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
                                 &graph->edges[memo->index.edge[owner]], path,
                                 test, comparison)) {
@@ -11330,6 +11333,33 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) void prior_file_test_cut(
         shell_flow_owner_insert(&raw_failure, (uint8_t)owner);
     }
   }
+  /* A group certificate allows each matching original observation to
+   * qualify the same success lane. Do not select only the first test or
+   * any result reached by short-circuiting the group. */
+  if (group && (outcomes & SHELL_STATUS_SUCCESS)) {
+    if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->edge_count;
+    for (uint16_t i = 0; i < graph->edge_count; ++i) {
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      uint32_t owner = edge->from;
+      uint16_t at = memo->index.point[owner];
+      if (at == SHELL_FLOW_NO_POINT || memo->index.edge[owner] != UINT16_MAX ||
+          edge->type !=
+              (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST) ||
+          !shell_flow_file_metadata_literal_edge(graph, edge, &memo->operands,
+                                                 true) ||
+          !prior_file_test_matches(graph, keys, &memo->operands, edge, path,
+                                   test, comparison))
+        continue;
+      const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+      const shell_flow_point_t *point = &flow->points[at];
+      for (uint8_t e = 0; e < point->successor_count; ++e)
+        if (shell_flow_file_test_edge_status(cmd, flow, at, e) ==
+            SHELL_STATUS_SUCCESS)
+          shell_flow_point_insert(&cuts.edge[e], at);
+    }
+  }
   if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)
     shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
                                           &raw_success, SHELL_STATUS_SUCCESS,
@@ -11344,6 +11374,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) void prior_file_test_cut(
   memo->path = path;
   memo->test = test;
   memo->outcomes = outcomes;
+  return SG_OK;
 }
 
 static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
@@ -11395,10 +11426,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t eval_prior_operand_test(
     if (selected == FACT_NO)
       continue;
     if (flow && !cut_ready) {
-      prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
-                          target, &step->rule.second,
-                          prior_observation_outcomes(step->rule.action),
-                          pipeline);
+      error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
+                                  memo, target, &step->rule.second,
+                                  prior_observation_outcomes(step->rule.action),
+                                  pipeline, visits);
+      if (error != SG_OK)
+        return error;
       cut_ready = true;
       if (!shell_flow_point_contains(&memo->uncovered, at))
         continue;
@@ -11452,10 +11485,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     return error;
   uint16_t edge = targets.unmodeled;
   if (edge == UINT16_MAX && targets.any) {
-    prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
-                        target, &step->rule.second,
-                        prior_observation_outcomes(step->rule.action),
-                        pipeline);
+    error = prior_file_test_cut(graph, flow, reached, subjects->document_keys,
+                                memo, target, &step->rule.second,
+                                prior_observation_outcomes(step->rule.action),
+                                pipeline, visits);
+    if (error != SG_OK)
+      return error;
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       uint8_t owner = flow->points[at].owner;
