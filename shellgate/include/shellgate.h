@@ -989,6 +989,11 @@ typedef enum {
    * a fixed helper offset or helper_window_marker. This does not resolve
    * the executable or allow search-based requests. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
+  /* Unary REQUIRE or DENY_IF: no selected auxiliary pathname capability
+   * names the same lexical file as fd auxiliary_peer_descriptor (0–2).
+   * Auxiliary slot and mode selectors apply. A known non-file side is
+   * disjoint. Retained graphs need both relevant launch captures. */
+  SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1139,7 +1144,10 @@ typedef struct {
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.
    * The selected consumer endpoint is still stdin. */
-  uint8_t pipe_producer_descriptor;
+  union {
+    uint8_t pipe_producer_descriptor;
+    uint8_t auxiliary_peer_descriptor;
+  };
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
