@@ -95,8 +95,13 @@ static bool exact_env_kind(sg_effect_kind_t kind) {
          env_workspace_kind(kind);
 }
 
+static bool env_absence_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+         kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT;
+}
+
 static bool unary_env_kind(sg_effect_kind_t kind) {
-  return env_literal_kind(kind) || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+  return env_literal_kind(kind) || env_absence_kind(kind) ||
          effective_env_profile_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
          env_workspace_kind(kind);
@@ -778,8 +783,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_env_assignment(c->environment_assignment,
                                 c->environment_assignment_length);
-  if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
-      c->kind == SG_EFFECT_COMMAND_ENV_ABSENT || env_workspace_kind(c->kind))
+  if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX || env_absence_kind(c->kind) ||
+      env_workspace_kind(c->kind))
     return valid_environment_selector(c);
   if (umask_kind(c->kind)) {
     if (!c->required_umask || c->required_umask > SHELL_DEP_UMASK_BITS)
@@ -1517,7 +1522,7 @@ static SHELL_NONNULL(1) uint16_t
     return (uint16_t)(equals - name);
   }
   return clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX ||
-                 clause->kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+                 env_absence_kind(clause->kind) ||
                  env_workspace_kind(clause->kind)
              ? (uint16_t)clause->environment_name_length
              : 0;
@@ -1656,7 +1661,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
     bool exact_env = layered || exact_env_kind(step->rule.first.kind);
     plan->exact_environment |= exact_env;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT || exact_env)
+    if (env_absence_kind(step->rule.first.kind) || exact_env)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
@@ -5179,16 +5184,22 @@ static SHELL_NONNULL(1, 2, 4) sg_error_t
   return error;
 }
 
-static inline SHELL_NONNULL(1) uint8_t
-    launch_env_state(const env_prefix_index_t *index,
-                     const env_inherited_entry_t *inherited, uint32_t owner) {
-  if (index->latest[0][owner])
-    return SHELL_FLOW_ENV_PRESENT;
+static SHELL_NONNULL(1) uint8_t
+    inherited_env_state(const env_prefix_index_t *index,
+                        const env_inherited_entry_t *inherited,
+                        uint32_t owner) {
   if (!inherited)
     return SHELL_FLOW_ENV_UNKNOWN;
   return index->exact_environment
              ? shell_flow_env_value_presence(inherited->values, (uint8_t)owner)
              : inherited->presence->launch[owner];
+}
+
+static SHELL_NONNULL(1) uint8_t
+    launch_env_state(const env_prefix_index_t *index,
+                     const env_inherited_entry_t *inherited, uint32_t owner) {
+  return index->latest[0][owner] ? SHELL_FLOW_ENV_PRESENT
+                                 : inherited_env_state(index, inherited, owner);
 }
 
 /* Presence uses the same predicate as REQUIRE, projected once for the
@@ -5494,7 +5505,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   const shell_flow_graph_t *flow = ctx->flow;
   const shell_flow_command_index_t *reachable = ctx->reachable;
   const sg_effect_clause_t *c = &step->rule.first;
-  bool need_absence = c->kind == SG_EFFECT_COMMAND_ENV_ABSENT;
+  bool report = c->kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT;
+  bool need_absence = env_absence_kind(c->kind);
   bool workspace = env_workspace_kind(c->kind);
   bool has_operand = c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
   operand_storage_t operands;
@@ -5527,7 +5539,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     return error;
   const env_inherited_entry_t *inherited = NULL;
   bool effective = exact_env_kind(c->kind) && !profile;
-  bool presence_only = need_absence && proof_only;
+  bool presence_only = need_absence && proof_only && !report;
   if (presence_only && flow) {
     error = prepare_env_row(ctx, index, 0, visits);
     if (error != SG_OK)
@@ -5550,7 +5562,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       return SG_OK;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        (report && node->cmd.status_env != SHELL_DEP_ENV_EXPORT_REPORT))
       continue;
     if (c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE) {
       fact_truth_t violation = workspace_tail_violation(
@@ -5568,7 +5581,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     fact_truth_t subject = FACT_UNKNOWN;
     bool need_row = !presence_only && (need_absence || effective) && flow &&
-                    !inherited && !index->latest[0][i];
+                    !inherited && (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     effect_file_key_t scratch;
     if (has_operand) {
@@ -5638,7 +5651,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     } else if (presence_only) {
       predicate = FACT_NO;
     } else if (need_absence) {
-      uint8_t state = launch_env_state(index, inherited, i);
+      uint8_t state = report ? inherited_env_state(index, inherited, i)
+                             : launch_env_state(index, inherited, i);
       predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;

@@ -715,6 +715,13 @@ typedef enum {
    * valid as the unary subject of a captured background disjointness
    * requirement; outside-scope opens are not compared. */
   SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
+  /* Unary REQUIRE or DENY_IF at a certified operand-free Bash export
+   * listing selected by owner_policy. Require that environment_name be
+   * absent from the inherited export state. A temporary prefix is not
+   * itself an inherited export. REQUIRE restricts an unresolved state;
+   * DENY_IF needs proved presence. No assertion about emitted bytes,
+   * output destinations or other forms of environment reporting. */
+  SG_EFFECT_EXPORT_REPORT_ENV_ABSENT,
 } sg_effect_kind_t;
 
 typedef struct {
