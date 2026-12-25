@@ -10243,7 +10243,11 @@ static void joined_umask_facts(void) {
       {"umask 077; umask u=rwx,go=,; create", 0077, 0700},
       {"umask 077; umask u=rwx,go=$mode; create", 0, 0},
       {"umask 077; ./umask 'go='; create", 0077, 0700},
-      {"umask 077; umask 077 extra; create", 0, 0},
+      {"umask 077; umask 027 extra; create", 0027, 0750},
+      {"umask 077; umask -- 027 -S; create", 0027, 0750},
+      {"umask 022; command -- umask 'u=rwx,go=' -p; create", 0077, 0700},
+      {"umask 077; umask -p 027 --help; create", 0027, 0750},
+      {"umask 077; umask 027 \"$extra\"; create", 0, 0},
       {"umask 077; umask \"$mode\"; create", 0, 0},
       {"umask \"$mode\"; umask 027; create", 027, 0750},
   };
@@ -10260,6 +10264,8 @@ static void umask_setup_outcomes(void) {
   } cases[] = {
       {"umask 000; umask 077 <config && create", 077, 0700},
       {"umask 000; umask 077 <config || create", 000, 0777},
+      {"umask 000; umask 077 -S <config && create", 077, 0700},
+      {"umask 000; umask 077 extra <config || create", 000, 0777},
       {"umask 000; umask 077 <config; create", 000, 0700},
       {"umask 000; ! umask 077 <config || create", 077, 0700},
       {"umask 000; ! umask 077 <config && create", 000, 0777},

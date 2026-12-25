@@ -12446,6 +12446,9 @@ typedef struct {
   bool bad_operand, query;
 } dep_umask_mode_t;
 
+static SHELL_NONNULL(1) bool dep_static_argv_tail(
+    const dep_token_list_t *tokens, uint32_t first);
+
 /* The same operand scan drives syntax error detection and the transition
  * certificate. Query forms with no mask preserve state. Plain numeric and
  * restricted literal symbolic operands share the same transfer. The -S flag
@@ -12484,9 +12487,10 @@ static SHELL_NONNULL(1) dep_umask_mode_t
     if (presentation || operand.value > SHELL_DEP_UMASK_BITS ||
         operand.symbolic.opaque)
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
-    for (uint32_t j = i + 1; j < tokens->count; ++j)
-      if (!dep_skip_nonargument(tokens, &j))
-        return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    /* The first mask ends option parsing. Bash ignores later argv
+     * fields, but a dynamic expansion is not an inert suffix. */
+    if (!dep_static_argv_tail(tokens, i))
+      return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
     if (operand.numeric)
       return (dep_umask_mode_t){
           .transition = dep_umask_transfer(operand.value, SHELL_DEP_UMASK_BITS ^
