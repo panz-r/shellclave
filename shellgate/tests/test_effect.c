@@ -293,10 +293,9 @@ static void test_explicit_launch_stdin(void) {
   check_with_limits(gate,
                     "if [[ a == a ]] | command worker --batch; then probe; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
-  /* A skipped pipeline whose recipe is absent is still outside the
-   * complete control-flow projection. Do not infer proof of absence. */
+  /* The skipped pipeline is certified, but has no reachable child. */
   check_with_limits(gate, "exit 0; command worker --batch | [[ a == a ]]",
-                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "producer | command worker --batch <<<params",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "producer | command worker --batch <<<params 0<&-",
@@ -28532,12 +28531,11 @@ static void test_pipe_failure_list_and_reachability(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "false | [[ a != a ]] || proceed", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false; [[ a == a ]] | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
-  /* The current producer does not certify these unreachable run
-   * shapes. An uncertified member remains unproved at the gate. */
-  check(gate, "exit 0; false | [[ a == a ]]", SG_EFFECT_UNKNOWN,
-        SG_VERDICT_DENY, 1902);
+  /* A skipped literal member retains its certified run, but does not
+   * add an entry-reached completion. */
+  check(gate, "exit 0; false | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "if [[ a != a ]]; then false | [[ a == a ]]; fi",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 1902);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "if false | [[ a == a ]]; then proceed; fi", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 1902);
   sg_gate_free(gate);

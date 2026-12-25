@@ -222,10 +222,28 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           &operation->operands[0].source, operation->operands[0].value,
           primary->predicate);
   }
+  /* A wholly skipped simple literal string test still has an intrinsic
+   * result. Preserve it for CFG admission without resolving a word,
+   * creating dependency observations, or treating a skipped branch of
+   * an active compound condition as evaluated. */
+  const shell_dep_cmd_t *cmd = &ctx->graph->nodes[ctx->owner].cmd;
+  bool literal_only =
+      !operation->active && !ctx->depth && cmd->conditional_operand_count &&
+      !cmd->has_redirections &&
+      (primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
+       primary->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
+       primary->predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
+       primary->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
+       primary->predicate == SHELL_CONDITIONAL_PATTERN_MATCH ||
+       primary->predicate == SHELL_CONDITIONAL_PATTERN_NOT_MATCH);
+  for (unsigned i = 0; i < primary->operand_count && literal_only; ++i)
+    literal_only = !shell_conditional_word_dynamic(
+        operation->operands[i].source.start, operation->operands[i].source.len);
   bool truth = false;
-  bool known = qualified && shell_conditional_evaluate(
-                                ctx->context->cmd, primary, operation->values,
-                                &truth, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  bool known =
+      (qualified || literal_only) &&
+      shell_conditional_evaluate(ctx->context->cmd, primary, operation->values,
+                                 &truth, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
   result->covered = qualified && !operation->operands[0].dynamic &&
                     !operation->operands[1].dynamic &&
                     dep_condition_flow_primary(primary->predicate, known);
@@ -402,6 +420,13 @@ static SHELL_NONNULL(1) void dep_condition_publish_flow(
     const dep_condition_operation_t *operation) {
   const dep_condition_context_t *ctx = &operation->context;
   shell_dep_cmd_t *cmd = &ctx->graph->nodes[ctx->owner].cmd;
+  if (!operation->active && cmd->conditional_operand_count) {
+    uint8_t status = operation->result.status;
+    if (status == DEP_STATUS_MAY_SUCCEED || status == DEP_STATUS_MAY_FAIL)
+      cmd->conditional_truth = status == DEP_STATUS_MAY_SUCCEED
+                                   ? SHELL_CONDITIONAL_TRUE
+                                   : SHELL_CONDITIONAL_FALSE;
+  }
   cmd->conditional_status_covered =
       !ctx->depth && !cmd->conditional_operand_count && !cmd->backgrounded &&
       operation->result.covered;
