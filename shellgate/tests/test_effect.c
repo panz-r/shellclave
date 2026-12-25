@@ -23444,6 +23444,71 @@ static void test_helper_protected_origin(void) {
   st_policy_free(helper);
 }
 
+static void test_scoped_helper_diagnostic_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * *");
+  st_policy_t *helper = command_policy("worker_fixture *");
+  st_policy_t *sink = command_policy("record_diagnostics");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, sink, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60343,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_PIPE_STDERR_TO_STDIN, .peer_policy = sink},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char routed[] = "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\" "
+                        "|& record_diagnostics";
+  check(gate, routed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60343);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, routed, buffer, bytes, SG_EFFECT_MATCH, 60343);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  check_source_fields(gate,
+                      "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\" | "
+                      "record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "delegate_fixture -- worker_fixture literal |& record_diagnostics",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_STDERR_FILE_ROUTE,
+                                     .path = "/project/log",
+                                     .path_length = sizeof("/project/log") - 1};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate, "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\" 2>log",
+      buffer, bytes, SG_EFFECT_MATCH, 60343);
+  check_source_fields(
+      gate, "delegate_fixture -- worker_fixture \"$PRIVATE_LABEL\" 2>other",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+  st_policy_free(sink);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29126,6 +29191,7 @@ int main(void) {
   test_helper_declared_last_option();
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
+  test_scoped_helper_diagnostic_origin();
   test_helper_declared_staged_replacement();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();

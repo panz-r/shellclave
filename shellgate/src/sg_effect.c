@@ -1812,9 +1812,9 @@ static bool origin_output_rule(const sg_effect_rule_t *rule) {
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
-         !helper_origin_kind(rule->first.kind) &&
          (rule->action == SG_EFFECT_REQUIRE ||
-          rule->action == SG_EFFECT_DENY_IF) &&
+          (rule->action == SG_EFFECT_DENY_IF &&
+           !helper_origin_kind(rule->first.kind))) &&
          (environment_pipe_kind(rule->second.kind) ||
           stderr_nonpipe_kind(rule->second.kind)) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
