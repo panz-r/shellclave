@@ -238,9 +238,14 @@ static bool source_field_bounds(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
 }
 
+static bool helper_root_target_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT ||
+         kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+}
+
 static bool helper_path_pair_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES ||
-         kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+         helper_root_target_kind(kind);
 }
 
 static bool helper_path_kind(sg_effect_kind_t kind) {
@@ -984,7 +989,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             : c->minimum_decimal <= c->maximum_decimal;
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
-          c->helper_path_argument == c->helper_second_path_argument)
+          c->helper_path_argument == c->helper_second_path_argument ||
+          (c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+           c->helper_path_argument > c->helper_second_path_argument))
         return false;
       valid_constraint =
           c->path ? valid_path_components(c->path, c->path_length, true)
@@ -5859,6 +5866,42 @@ static SHELL_NONNULL(1) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
+/* An admitted path pair and target suffix use one lexical relation. A
+ * definite out-of-root target is still a violation when a different target
+ * is unproved; the latter cannot make the suffix safe. */
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
+    helper_targets_below_root(const sg_effect_clause_t *clause,
+                              sg_effect_operand_bytes_t root,
+                              const shell_netstring_view_t *first,
+                              const unsigned char *end,
+                              sg_effect_operand_bytes_t prefix) {
+  if (!root.data)
+    return FACT_UNKNOWN;
+  if (clause->path &&
+      !path_in_lexical_tree(root.data, root.length, clause->path,
+                            clause->path_length) &&
+      !equal_operand_bytes(
+          root, (sg_effect_operand_bytes_t){clause->path, clause->path_length}))
+    return FACT_NO;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, first->record,
+                            (size_t)(end - first->record));
+  fact_truth_t result = FACT_YES;
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    sg_effect_operand_bytes_t target = helper_absolute_field(&field, prefix);
+    if (!target.data)
+      result = FACT_UNKNOWN;
+    else if (target.length <= root.length ||
+             !path_in_lexical_tree(target.data, target.length, root.data,
+                                   root.length))
+      return FACT_NO;
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT)
+      break;
+  }
+  return result;
+}
+
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
@@ -5915,23 +5958,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     sg_effect_operand_bytes_t second =
         clause->operand_model->helper_second_path_prefix;
     sg_effect_operand_bytes_t left = helper_absolute_field(&field, prefix);
-    sg_effect_operand_bytes_t right =
-        helper_absolute_field(&other, second.length ? second : prefix);
+    if (!second.length)
+      second = prefix;
+    if (helper_root_target_kind(clause->kind))
+      return helper_targets_below_root(clause, left, &other,
+                                       head->record + tail_length, second);
+    sg_effect_operand_bytes_t right = helper_absolute_field(&other, second);
     if (!left.data || !right.data)
       return FACT_UNKNOWN;
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT) {
-      bool allowed_root =
-          !clause->path ||
-          path_in_lexical_tree(left.data, left.length, clause->path,
-                               clause->path_length) ||
-          equal_operand_bytes(left, (sg_effect_operand_bytes_t){
-                                        clause->path, clause->path_length});
-      return allowed_root && right.length > left.length &&
-                     path_in_lexical_tree(right.data, right.length, left.data,
-                                          left.length)
-                 ? FACT_YES
-                 : FACT_NO;
-    }
     size_t parent = lexical_parent_span(left.data, left.length);
     return parent && parent == lexical_parent_span(right.data, right.length) &&
                    !memcmp(left.data, right.data, parent) &&
@@ -6163,6 +6197,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER:
     case SG_EFFECT_COMMAND_HELPER_SIBLING_FILES:
     case SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT:
+    case SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:

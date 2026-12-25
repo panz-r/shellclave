@@ -21847,6 +21847,8 @@ static void test_helper_declared_staged_replacement(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture * * * *");
   st_policy_t *helper = command_policy("publish_fixture * *");
+  add_command_pattern(owner, "delegate_fixture * * * * *");
+  add_command_pattern(helper, "publish_fixture * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -21930,6 +21932,24 @@ static void test_helper_declared_staged_replacement(void) {
         "--root=/project/stage/sub/item",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  second_prefix[2] = 't';
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=/project/stage/sub/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=relative --target=/project/stage-old/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=relative",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  rule.first.helper_path_argument = 2;
+  rule.first.helper_second_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
