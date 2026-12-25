@@ -267,8 +267,10 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_file_observation_index_build(
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
     if (point->kind == SHELL_FLOW_INVOKE) {
-      if (cmd->status_file_test_polarity != SHELL_DEP_TEST_FILE_UNARY &&
-          cmd->status_file_test_polarity != -SHELL_DEP_TEST_FILE_UNARY)
+      int kind = comparison ? SHELL_DEP_TEST_FILE_COMPARISON
+                            : SHELL_DEP_TEST_FILE_UNARY;
+      if (cmd->status_file_test_polarity != kind &&
+          cmd->status_file_test_polarity != -kind)
         continue;
     } else if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
                (comparison
@@ -325,6 +327,14 @@ void shell_flow_file_comparison_index_build(
     shell_flow_file_predicate_index_t *out,
     shell_flow_file_comparison_operands_t *operands) {
   flow_file_observation_index_build(dep, flow, reached, operands, false, out);
+}
+
+void shell_flow_file_test_comparison_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out,
+    shell_flow_file_comparison_operands_t *operands) {
+  flow_file_observation_index_build(dep, flow, reached, operands, true, out);
 }
 
 uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,

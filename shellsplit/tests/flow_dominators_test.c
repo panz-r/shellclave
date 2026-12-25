@@ -8543,19 +8543,26 @@ static void indexed_file_comparison_order_and_polarity(void) {
   static const struct {
     const char *source;
     uint8_t predicate, first_result;
+    bool builtin;
   } cases[] = {
       {"[[ draft -nt archive ]] && next", SHELL_FILE_COMPARE_NEWER,
-       SHELL_STATUS_SUCCESS},
+       SHELL_STATUS_SUCCESS, false},
       {"[[ ! draft -ot archive ]] && next", SHELL_FILE_COMPARE_OLDER,
-       SHELL_STATUS_FAILURE},
+       SHELL_STATUS_FAILURE, false},
       {"! [[ draft -ef archive ]] <guard && next", SHELL_FILE_COMPARE_SAME,
-       SHELL_STATUS_FAILURE},
+       SHELL_STATUS_FAILURE, false},
       {"[[ draft -nt archive ]]; next", SHELL_FILE_COMPARE_NEWER,
-       SHELL_STATUS_EITHER},
-      {"[[ draft -ef '' ]] && next", 0, 0},
-      {"[[ -e draft ]] && next", 0, 0},
-      {"[[ draft -nt archive || -f draft ]] && next", 0, 0},
-      {"test draft -nt archive && next", 0, 0},
+       SHELL_STATUS_EITHER, false},
+      {"[[ draft -ef '' ]] && next", 0, 0, false},
+      {"[[ -e draft ]] && next", 0, 0, false},
+      {"[[ draft -nt archive || -f draft ]] && next", 0, 0, false},
+      {"test draft -nt archive && next", SHELL_FILE_COMPARE_NEWER,
+       SHELL_STATUS_SUCCESS, true},
+      {"command -- [ ! draft -ot archive ] || next", SHELL_FILE_COMPARE_OLDER,
+       SHELL_STATUS_FAILURE, true},
+      {"! builtin test draft -ef archive <guard && next",
+       SHELL_FILE_COMPARE_SAME, SHELL_STATUS_SUCCESS, true},
+      {"test draft -ef '' && next", 0, 0, false},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
@@ -8568,8 +8575,8 @@ static void indexed_file_comparison_order_and_polarity(void) {
     shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_file_predicate_index_t index;
     shell_flow_file_comparison_operands_t operands;
-    shell_flow_file_comparison_index_build(&dep, &flow, &reached, &index,
-                                           &operands);
+    shell_flow_file_test_comparison_index_build(&dep, &flow, &reached, &index,
+                                                &operands);
     unsigned matched = 0;
     for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
       if (index.point[owner] == SHELL_FLOW_NO_POINT)
@@ -8598,9 +8605,11 @@ static void indexed_file_comparison_order_and_polarity(void) {
         sides |= 1u << right;
       }
       CHECK(sides == 3);
-      CHECK(shell_flow_file_predicate_edge_status(
-                &dep.nodes[owner].cmd, &flow.points[index.point[owner]], 0) ==
-            cases[i].first_result);
+      CHECK((flow.points[index.point[owner]].kind == SHELL_FLOW_INVOKE) ==
+            cases[i].builtin);
+      CHECK(shell_flow_file_test_edge_status(&dep.nodes[owner].cmd, &flow,
+                                             index.point[owner],
+                                             0) == cases[i].first_result);
     }
     CHECK(matched == !!cases[i].predicate);
   }

@@ -349,8 +349,8 @@ void shell_flow_file_test_index_build(const shell_dep_graph_t *dep,
                                       shell_flow_file_predicate_index_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
-/* Interpret a valid outgoing edge of a point in the combined unary index.
- * The original file test's truth is before any argv or shell negation.
+/* Interpret a valid outgoing edge of an indexed unary test or binary
+ * comparison. The metadata primary's truth is before argv or shell negation.
  * Setup failure is not an edge of the indexed body or invocation. */
 uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
                                          const shell_flow_graph_t *flow,
@@ -369,6 +369,16 @@ typedef struct {
  * FILE_RIGHT operand relations. This reports the condition observed on the
  * modeled route, not on-disk identity, timestamp, or continued validity. */
 void shell_flow_file_comparison_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out,
+    shell_flow_file_comparison_operands_t *operands)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
+/* Include reached standalone test/[ invocations with a certified literal
+ * binary comparison in the same FILE_COMPARE and ordered operand index.
+ * Use shell_flow_file_test_edge_status for either source form. */
+void shell_flow_file_test_comparison_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,
     shell_flow_file_predicate_index_t *out,
