@@ -160,6 +160,20 @@ static inline SHELL_NONNULL(1) uint8_t
   return shell_flow_scalar_read_flag(cmd->conditional_predicate);
 }
 
+/* Read the modeled raw truth of an admitted arithmetic or conditional
+ * body without rechecking expression spelling or effect coverage. A
+ * scalar state test remains unknown in the initial graph. */
+static inline SHELL_NONNULL(1) shell_conditional_truth_t
+    shell_flow_certified_local_truth(const shell_dep_cmd_t *cmd) {
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC)
+    return cmd->arithmetic_truth == SHELL_ARITHMETIC_NONZERO
+               ? SHELL_CONDITIONAL_TRUE
+               : SHELL_CONDITIONAL_FALSE;
+  return shell_flow_scalar_read_flag(cmd->conditional_predicate)
+             ? SHELL_CONDITIONAL_UNKNOWN
+             : cmd->conditional_truth;
+}
+
 /* A zero mask is unsupported. Return a single typed status fact that both
  * certifies the body and describes its accepted dependency observation.
  * Internal conditional negation is already part of truth. */
@@ -172,17 +186,14 @@ static inline SHELL_NONNULL(1) uint8_t
   if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
     if (!shell_flow_is_pure_arithmetic(cmd))
       return 0;
-    return shell_flow_predicate_flags(cmd->arithmetic_truth ==
-                                              SHELL_ARITHMETIC_NONZERO
-                                          ? SHELL_CONDITIONAL_TRUE
-                                          : SHELL_CONDITIONAL_FALSE,
+    return shell_flow_predicate_flags(shell_flow_certified_local_truth(cmd),
                                       negated);
   }
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL || cmd->conditional_unresolved ||
       cmd->conditional_arithmetic_unresolved)
     return 0;
   const shell_conditional_predicate_t predicate = cmd->conditional_predicate;
-  const shell_conditional_truth_t truth = cmd->conditional_truth;
+  const shell_conditional_truth_t truth = shell_flow_certified_local_truth(cmd);
   if (shell_conditional_numeric(predicate))
     return truth == SHELL_CONDITIONAL_UNKNOWN
                ? 0
@@ -213,7 +224,7 @@ static inline SHELL_NONNULL(1) uint8_t
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
     return shell_flow_scalar_read_flag(predicate) |
-           shell_flow_predicate_flags(SHELL_CONDITIONAL_UNKNOWN, negated);
+           shell_flow_predicate_flags(truth, negated);
   case SHELL_CONDITIONAL_OPTION_SET:
   case SHELL_CONDITIONAL_POSITIONAL_SET:
   case SHELL_CONDITIONAL_STRING_LESS:

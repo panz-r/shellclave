@@ -355,10 +355,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
             body == SHELL_STATUS_EITHER) {
           /* A passive tail's failed setup has one status. Its successful
            * setup retains the body's already parsed truth. */
-          uint8_t raw = node->cmd.status_redirect_only
-                            ? SHELL_STATUS_SUCCESS
-                            : shell_flow_returning_mask(
-                                  shell_flow_local_status(&node->cmd));
+          uint8_t raw = SHELL_STATUS_SUCCESS;
+          if (!node->cmd.status_redirect_only) {
+            uint8_t flags = shell_flow_predicate_flags(
+                shell_flow_certified_local_truth(&node->cmd), false);
+            raw = shell_flow_returning_mask(flags);
+          }
           if (raw & SHELL_STATUS_SUCCESS) {
             head->flags |= CONTROL_PIPE_SPLIT_TAIL_SETUP;
             if (node->cmd.pipeline_negated) {
