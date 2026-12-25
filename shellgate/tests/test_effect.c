@@ -15677,6 +15677,66 @@ static void test_declared_path_tail_route_budgets(void) {
   st_policy_free(owner);
 }
 
+static void test_pathname_budget_uses_each_occurrence_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *writer = command_policy("publish_fixture *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60184,
+      .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .first = {.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && worker_fixture >>a >>/project/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && worker_fixture >>a >>b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  check_with_limits(gate, "cd ./job && worker_fixture >>a >>maybe/../b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  check_with_limits(gate, "cd ./job && worker_fixture >>a >b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = SG_EFFECT_JOIN_FILE;
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = writer,
+                                     .operand_model = &model};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd ./job && { worker_fixture >>a; publish_fixture /project/b; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { worker_fixture >>a; publish_fixture b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { worker_fixture >>a; publish_fixture b; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { worker_fixture >>a; publish_fixture ./a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  rule.first.path = "/project";
+  rule.first.path_length = sizeof("/project") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(writer);
+}
+
 static void test_combined_pathname_open_budget(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23738,6 +23798,7 @@ int main(void) {
   test_common_attempt_budget_across_command_roles();
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
+  test_pathname_budget_uses_each_occurrence_workspace();
   test_combined_pathname_open_budget();
   test_fresh_input_open();
   test_final_file_binding_requires_prior_verification();

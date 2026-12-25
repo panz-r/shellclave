@@ -398,6 +398,11 @@ static bool open_budget_action(sg_effect_action_t action) {
   return attempt_budget_action(action) || distinct_target_cap(action);
 }
 
+static bool pathname_budget_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+         kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
+}
+
 enum {
   OPEN_BUDGET_READ = 1u << SHELL_DEP_PATH_OPEN_READ,
   OPEN_BUDGET_WRITE =
@@ -414,7 +419,7 @@ static SHELL_NONNULL(1) uint8_t
     return SG_CAPTURE_INPUT_OPENS;
   if (output_open_kind(clause->kind))
     return SG_CAPTURE_OUTPUT_OPENS;
-  if (clause->kind != SG_EFFECT_PATHNAME_OPEN_BUDGET)
+  if (!pathname_budget_kind(clause->kind))
     return 0;
   uint16_t modes =
       clause->path_open_modes ? clause->path_open_modes : OPEN_BUDGET_MODES;
@@ -428,8 +433,7 @@ static SHELL_NONNULL(1) uint8_t
 
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_INPUT_OPEN ||
-         kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
-         kind == SG_EFFECT_FILE_OUTPUT ||
+         pathname_budget_kind(kind) || kind == SG_EFFECT_FILE_OUTPUT ||
          kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND ||
          kind == SG_EFFECT_STDERR_FILE_ROUTE || output_open_kind(kind);
 }
@@ -775,9 +779,11 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
     return false;
-  if (c->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET &&
+  if (pathname_budget_kind(c->kind) &&
       (c->path_open_modes & ~OPEN_BUDGET_MODES))
     return false;
+  if (c->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE)
+    return !c->path && !c->path_length && !c->file_path_match;
   sg_effect_path_match_t match = scope_path_match(c);
   if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
     return false;
@@ -1180,7 +1186,7 @@ static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
 
 static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
   return open_budget_action(r->action) &&
-         (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+         (pathname_budget_kind(r->first.kind) ||
           r->first.kind == SG_EFFECT_INPUT_OPEN ||
           r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
           r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND);
@@ -1251,7 +1257,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       file_requirement_kind(r->second.kind) ||
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
-      r->second.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+      pathname_budget_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
       (launch_output_file_kind(r->second.kind) &&
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
@@ -1316,7 +1322,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
               launch_input_binding_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
-  if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET) {
+  if (pathname_budget_kind(r->first.kind)) {
     if (!open_budget_action(r->action))
       return false;
     if (route_binding_kind(r->second.kind))
@@ -1664,7 +1670,7 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (rule->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
-      rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+      pathname_budget_kind(rule->first.kind) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
       (rule->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
@@ -7090,7 +7096,7 @@ static SHELL_NONNULL(1,
                      2) bool same_phase_selector(const sg_effect_clause_t *a,
                                                  const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (a->kind != SG_EFFECT_PATHNAME_OPEN_BUDGET ||
+         (!pathname_budget_kind(a->kind) ||
           a->path_open_modes == b->path_open_modes) &&
          scope_path_match(a) == scope_path_match(b) &&
          a->path_length == b->path_length &&
@@ -8810,9 +8816,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint8_t captures = open_budget_captures(clause);
   bool input = (captures & SG_CAPTURE_INPUT_OPENS) != 0;
   bool output = (captures & SG_CAPTURE_OUTPUT_OPENS) != 0;
-  uint16_t modes = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET
-                       ? clause->path_open_modes
-                       : 0;
+  uint16_t modes =
+      pathname_budget_kind(clause->kind) ? clause->path_open_modes : 0;
+  bool cwd_scope = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
   if (input)
     index_input_opens(graph, phases, opens);
   else if (output)
@@ -8844,9 +8850,20 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
-    fact_truth_t path =
-        read ? cached_open_document(graph, opens, clause, document, &key)
-             : setup_open_matches(graph, opens, clause, slot, &key);
+    fact_truth_t path = FACT_UNKNOWN;
+    if (cwd_scope) {
+      const shell_dep_node_t *owner = &graph->nodes[owner_id];
+      sg_effect_clause_t lexical;
+      if (owner->type == SHELL_NODE_CMD &&
+          launch_cwd_tree(graph, &owner->cmd, &lexical)) {
+        resolve_file_key(graph, &graph->nodes[document].doc, &key);
+        path = test_file_identity(key.bytes, key.length,
+                                  key.has_parent_component, &lexical);
+      }
+    } else {
+      path = read ? cached_open_document(graph, opens, clause, document, &key)
+                  : setup_open_matches(graph, opens, clause, slot, &key);
+    }
     if (path == FACT_NO)
       continue;
     fact_truth_t owner = memoized_command_test(
@@ -8945,6 +8962,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
+      sg_effect_clause_t lexical;
+      const sg_effect_clause_t *scope = clause;
+      if (cwd_scope)
+        scope = launch_cwd_tree(graph, &node->cmd, &lexical) ? &lexical : NULL;
       for (;;) {
         shell_dep_doc_t field;
         if (multiple) {
@@ -8957,7 +8978,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           }
           doc = &field;
         }
-        if (!binding && (!aggregate || clause->path)) {
+        if (!binding && (!aggregate || clause->path || cwd_scope)) {
           scratch.length = FILE_KEY_UNREAD;
           resolve_file_key(graph, match == FACT_YES ? doc : NULL, &scratch);
           view = (document_key_view_t){scratch.bytes, scratch.length,
@@ -8967,11 +8988,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         }
         uint8_t label =
             aggregate && flow
-                ? (!clause->path ||
+                ? (!scope || !scope->path ||
                    test_file_identity(view.path, view.length, view.parent,
-                                      clause) != FACT_NO)
-                : open_operand_label(clause, view, &stream->keys, &fixed_label,
-                                     exact, flow != NULL);
+                                      scope) != FACT_NO)
+            : scope ? open_operand_label(scope, view, &stream->keys,
+                                         &fixed_label, exact, flow != NULL)
+                    : ROUTE_KEY_UNRESOLVED;
         if (label) {
           if (label == ROUTE_KEY_UNRESOLVED ||
               stream->count == SHELL_DEP_MAX_NODES) {

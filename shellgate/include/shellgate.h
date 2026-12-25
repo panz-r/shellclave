@@ -844,6 +844,12 @@ typedef enum {
    * queue space or observed kernel state. */
   SG_EFFECT_COMMAND_MSGQUEUE_SOFT_LIMIT,
   SG_EFFECT_COMMAND_SIGPENDING_SOFT_LIMIT,
+  /* PATHNAME_OPEN_BUDGET, scoped to each represented setup owner's lexical
+   * working tree. A declared operand joins in its own invocation's lexical
+   * working tree; a retained binding keeps the identity of the original
+   * open. Omit path and file_path_match. Unknown CWD cannot prove an event
+   * outside the scope; aggregate budgets can count bounded possible members. */
+  SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1043,7 +1049,8 @@ typedef struct {
     uint32_t minimum_setup_file_size_kib;
     /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
     uint8_t auxiliary_descriptor;
-    /* PATHNAME_OPEN_BUDGET only. Zero selects every original mode;
+    /* PATHNAME_OPEN_BUDGET and its CWD-tree variant only. Zero selects
+     * every original mode;
      * otherwise use bits 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,
      * TRUNCATE,READ_WRITE}. Declared argv roles are separate attempts
      * and are not filtered by shell redirect modes. */
