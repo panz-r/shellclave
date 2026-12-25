@@ -1564,11 +1564,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
   bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
                               c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
-  if (model->setting_stop_at_operand && !named_setting_window &&
-      !direct_marker_window &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) {
+  if ((model->window_short_option_clusters ||
+       (model->setting_stop_at_operand && !named_setting_window &&
+        !direct_marker_window && !helper_last_setting_kind(c->kind)))) {
     sg_effect_operand_bytes_t marker;
     if (scalar_window)
       marker = model->data_window_marker;
@@ -1580,7 +1578,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                            c->argument_marker_length};
     else
       return false;
-    if (!marker.data || !setting_option_shaped(marker.data, marker.length))
+    if (!marker.data || !setting_option_shaped(marker.data, marker.length) ||
+        (model->window_short_option_clusters && memcmp(marker.data, "--", 2)))
       return false;
   }
   if (named_setting_window || direct_marker_window) {
@@ -3298,6 +3297,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
+          a->window_short_option_clusters == b->window_short_option_clusters &&
           a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
           a->setting_allowed_prefixes == b->setting_allowed_prefixes &&
           a->setting_empty_is_value == b->setting_empty_is_value &&
@@ -7723,6 +7723,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   return (setting_projection_t){evidence, subject};
 }
 
+static SHELL_NONNULL(1) void add_window_short_option(
+    uint64_t *bits, sg_effect_operand_bytes_t option) {
+  if (option.length == 2u && option.data[0] == '-' && option.data[1] != '-') {
+    unsigned code = (unsigned char)option.data[1];
+    bits[code / 64u] |= UINT64_C(1) << (code % 64u);
+  }
+}
+
+/* The admitted invocation decides whether the first byte denotes a
+ * short-option cluster. A value-taking member owns the remaining bytes,
+ * so letters in that suffix cannot introduce another option. */
+static SHELL_NONNULL(1, 2) bool window_short_cluster_takes_next(
+    const uint64_t *values, const shell_netstring_view_t *field) {
+  size_t len = field->payload_length;
+  const unsigned char *text = field->payload;
+  if (len < 3u || text[0] != '-' || text[1] == '-')
+    return false;
+  for (size_t j = 1; j < len; ++j) {
+    unsigned code = text[j];
+    if (values[code / 64u] & (UINT64_C(1) << (code % 64u)))
+      return j + 1u == len;
+  }
+  return false;
+}
+
 /* Start at one exact framed field. The wrapper and its admitted helper
  * can declare independent option windows over the same logical argv. */
 static SHELL_NONNULL(1, 2, 5) fact_truth_t
@@ -7735,6 +7760,13 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   shell_netstring_iter_init(&iter, data, length);
   window_option_view_t extra;
   window_option_view(model->window_value_options, &extra);
+  uint64_t short_values[4] = {0};
+  if (model->window_short_option_clusters) {
+    for (size_t i = 0; i < extra.count; ++i)
+      add_window_short_option(short_values, extra.options[i]);
+    add_window_short_option(short_values, model->setting_option);
+    add_window_short_option(short_values, model->setting_short_alias);
+  }
   bool expect_value = false;
   size_t index = start;
   for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
@@ -7748,7 +7780,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       return FACT_NO;
     expect_value = option_takes_next_value(&field, model->setting_option,
                                            model->setting_short_alias) ||
-                   window_takes_value(&extra, &field);
+                   window_takes_value(&extra, &field) ||
+                   (model->window_short_option_clusters &&
+                    window_short_cluster_takes_next(short_values, &field));
     if (expect_value)
       continue;
     if (same_operand_word(field.payload, field.payload_length, marker)) {

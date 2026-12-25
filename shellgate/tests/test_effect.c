@@ -21854,6 +21854,27 @@ static void test_data_tail_marker_after_separate_option_values(void) {
   check(gate, "collect_items --label -- --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         7314);
   check(gate, "collect_items -- --label", SG_EFFECT_NO_MATCH, 0, 0);
+  model.window_short_option_clusters = true;
+  model.window_value_options = (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-7,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -x7 -- value", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items -x7 -- -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -xL -- value", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7314);
+  check(gate, "collect_items -xL -- -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -xLraw -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -xLZ -- value", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -xL", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 7314);
+  rule.first.argument_marker = "-xyz";
+  rule.first.argument_marker_length = sizeof("-xyz") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.argument_marker = "--";
+  rule.first.argument_marker_length = 2;
+  model.window_short_option_clusters = false;
+  model.window_value_options = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -xL -- value", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "collect_items first -- value", SG_EFFECT_NO_MATCH, 0, 0);
   model.setting_stop_at_operand = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
