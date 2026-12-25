@@ -1064,9 +1064,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->workspace_root_precedence &&
-      (!env_workspace_kind(c->kind) ||
-       c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST))
+  if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind))
     return false;
@@ -6650,59 +6648,85 @@ static fact_truth_t launch_paths_in_environment_roots(
   return proof;
 }
 
-/* Each effective setting is checked independently. The selected fd set
- * is shared with the static tree/count policies. An unknown binding or
- * mode cannot be promoted to a definite out-of-workspace capability. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    workspace_auxiliary_predicate(const shell_dep_graph_t *graph,
+typedef struct {
+  const shell_dep_graph_t *graph;
+  const shell_dep_cmd_t *cmd;
+  const sg_effect_clause_t *clause;
+  document_key_context_t *keys;
+  sg_effect_operand_bytes_t cwd;
+  fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
+  fact_truth_t no_roots;
+} workspace_aux_test_t;
+
+/* A single winning root value sees the same book of surviving slots.
+ * A possible fd or open mode cannot prove an outside capability. */
+static SHELL_NONNULL(2) fact_truth_t
+    test_workspace_auxiliary_value(sg_effect_operand_bytes_t value,
+                                   const void *data) {
+  const workspace_aux_test_t *test = data;
+  launch_environment_root_list_t roots;
+  fact_truth_t member = project_environment_root_list(
+      value, test->cwd, test->clause->relative_environment_root, true, &roots);
+  if (member != FACT_YES)
+    return member == FACT_NO ? test->no_roots : member;
+  effect_file_key_t scratch;
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && member; ++slot) {
+    if (test->selected[slot] == FACT_NO)
+      continue;
+    uint16_t file = test->cmd->launch_files[slot];
+    fact_truth_t one = file == SHELL_DEP_LAUNCH_FILE_UNKNOWN
+                           ? FACT_UNKNOWN
+                           : path_in_environment_root_list(
+                                 retained_document_key(test->graph, file - 1u,
+                                                       test->keys, &scratch),
+                                 &roots);
+    if (one == FACT_NO && test->selected[slot] == FACT_UNKNOWN)
+      one = FACT_UNKNOWN;
+    if (one < member)
+      member = one;
+  }
+  return member;
+}
+
+/* Both naming forms use one selection of live slots and one root grammar.
+ * Check the vacuous case before a precedence walk can request an env row. */
+static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9) fact_truth_t
+    workspace_auxiliary_predicate(const env_flow_context_t *ctx,
+                                  env_prefix_index_t *index,
                                   const shell_dep_cmd_t *cmd,
                                   const sg_effect_clause_t *clause,
                                   const shell_flow_env_alternatives_t *actual,
-                                  document_key_context_t *keys,
+                                  document_key_context_t *keys, uint8_t owner,
+                                  uint32_t *visits, sg_error_t *error,
                                   sg_effect_operand_bytes_t cwd) {
-  fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
+  workspace_aux_test_t test = {.graph = ctx->graph,
+                               .cmd = cmd,
+                               .clause = clause,
+                               .keys = keys,
+                               .cwd = cwd};
   fact_truth_t any = FACT_NO;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    selected[slot] =
-        select_auxiliary_file(graph, cmd->launch_files[slot], clause, slot);
-    if (selected[slot] > any)
-      any = selected[slot];
+    test.selected[slot] = select_auxiliary_file(
+        ctx->graph, cmd->launch_files[slot], clause, slot);
+    if (test.selected[slot] > any)
+      any = test.selected[slot];
   }
   if (any == FACT_NO)
     return FACT_YES;
+  test.no_roots = any == FACT_YES ? FACT_NO : FACT_UNKNOWN;
+  /* Only the precedence branch passes a null alternatives argument. */
+  if (!actual)
+    return effective_env_winners_test(ctx, index, owner, visits, error,
+                                      test_workspace_auxiliary_value, &test,
+                                      true, test.no_roots, NULL);
   if (actual->opaque_value)
     return FACT_UNKNOWN;
-  fact_truth_t no_roots = any == FACT_YES ? FACT_NO : FACT_UNKNOWN;
-  unsigned grades = actual->may_be_absent ? 1u << no_roots : 0u;
+  unsigned grades = actual->may_be_absent ? 1u << test.no_roots : 0u;
   for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
        ++j) {
     shell_flow_env_literal_t value = actual->literals[j];
-    launch_environment_root_list_t roots;
-    fact_truth_t member = project_environment_root_list(
-        (sg_effect_operand_bytes_t){value.data, value.length}, cwd,
-        clause->relative_environment_root, true, &roots);
-    if (member == FACT_NO)
-      member = no_roots;
-    else if (member == FACT_YES) {
-      effect_file_key_t scratch;
-      for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && member;
-           ++slot) {
-        if (selected[slot] == FACT_NO)
-          continue;
-        uint16_t file = cmd->launch_files[slot];
-        fact_truth_t one =
-            file == SHELL_DEP_LAUNCH_FILE_UNKNOWN
-                ? FACT_UNKNOWN
-                : path_in_environment_root_list(
-                      retained_document_key(graph, file - 1u, keys, &scratch),
-                      &roots);
-        if (one == FACT_NO && selected[slot] == FACT_UNKNOWN)
-          one = FACT_UNKNOWN;
-        if (one < member)
-          member = one;
-      }
-    }
-    grades |= 1u << member;
+    grades |= 1u << test_workspace_auxiliary_value(
+                  (sg_effect_operand_bytes_t){value.data, value.length}, &test);
   }
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
@@ -7275,9 +7299,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
           c->relative_environment_root
               ? canonical_command_cwd(graph, &node->cmd)
               : (sg_effect_operand_bytes_t){0};
-      predicate = workspace_winners_test(
-          ctx, index, c, (uint8_t)i, path, path_alternatives,
-          subjects->document_keys, visits, &error, cwd);
+      predicate =
+          c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST
+              ? workspace_auxiliary_predicate(ctx, index, &node->cmd, c, NULL,
+                                              subjects->document_keys,
+                                              (uint8_t)i, visits, &error, cwd)
+              : workspace_winners_test(
+                    ctx, index, c, (uint8_t)i, path, path_alternatives,
+                    subjects->document_keys, visits, &error, cwd);
       if (error != SG_OK)
         return error;
     } else {
@@ -7289,8 +7318,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
         wanted = canonical_command_cwd(graph, &node->cmd);
       predicate =
           c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST
-              ? workspace_auxiliary_predicate(graph, &node->cmd, c, &actual,
-                                              subjects->document_keys, wanted)
+              ? workspace_auxiliary_predicate(
+                    ctx, index, &node->cmd, c, &actual, subjects->document_keys,
+                    (uint8_t)i, visits, &error, wanted)
           : path_alternatives && path_alternatives != UINT16_MAX
               ? workspace_binding_alternatives(graph, c, &actual,
                                                path_alternatives,

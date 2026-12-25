@@ -14493,6 +14493,28 @@ static void test_auxiliary_file_tree_handoff(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
   rule.first.auxiliary_descriptor = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.auxiliary_descriptor = 0;
+  rule.first.auxiliary_open_modes = 0;
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "ROOTS:DEFAULT_ROOT";
+  rule.first.environment_precedence_length = sizeof("ROOTS:DEFAULT_ROOT") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=./work:./audit DEFAULT_ROOT=/outside worker_fixture "
+                    "3<work/a 4>audit/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ROOTS=./work DEFAULT_ROOT=./audit worker_fixture 3<work/a 4>audit/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
+  check_with_limits(gate,
+                    "ROOTS=$root DEFAULT_ROOT=./work worker_fixture 3<work/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60126);
+  check_with_limits(
+      gate, "ROOTS=$root DEFAULT_ROOT=./work worker_fixture 3<work/a 3<&-",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS= DEFAULT_ROOT=./work worker_fixture 3<work/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60126);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
