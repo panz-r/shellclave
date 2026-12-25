@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
   SHELL_BASH_OPTION_UNSPECIFIED,
@@ -34,12 +35,38 @@ bool shell_bash_set_option_name(const char *name, size_t length)
  * take the same names). name may hold any bytes. */
 bool shell_bash_shopt_name(const char *name, size_t length) SHELL_NONNULL(1);
 
-/* Known no-change writes under the fixed dependency-executor contract.
- * sign is '-' to enable or '+' to disable; unknown states never qualify. */
 bool shell_bash_set_short_preserves_clean(unsigned char sign,
                                           unsigned char option);
 bool shell_bash_set_named_preserves_clean(unsigned char sign, const char *name,
                                           size_t length) SHELL_NONNULL(2);
+
+/* A literal Bash set word, decoded after quote removal. Initialize with
+ * SHELL_SET_WORD_INIT. The validity and change flags describe the option
+ * letters up to the first invalid letter; a named operand uses the name
+ * candidate mask instead. */
+typedef struct {
+  size_t position;
+  size_t selectors;
+  uint32_t names;
+  unsigned char sign;
+  bool valid, changes;
+} shell_set_word_t;
+
+#define SHELL_SET_WORD_INIT {.names = UINT32_MAX, .valid = true}
+
+bool shell_set_word_byte(unsigned char byte, void *context) SHELL_NONNULL(2);
+
+/* State of the completed selector name, or INVALID when it is not a name. */
+shell_bash_option_state_t
+shell_set_word_named_state(const shell_set_word_t *word) SHELL_NONNULL(1);
+
+/* Bash uses '-' to enable and '+' to disable. Unknown and invalid states
+ * cannot certify a no-op. */
+static inline bool shell_set_preserves_clean(unsigned char sign,
+                                             shell_bash_option_state_t state) {
+  return (sign == '-' && state == SHELL_BASH_OPTION_ON) ||
+         (sign == '+' && state == SHELL_BASH_OPTION_OFF);
+}
 
 enum {
   SHELL_SHOPT_PRINT = 1u << 0,
