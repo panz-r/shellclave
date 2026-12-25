@@ -2726,7 +2726,9 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
     setup_open_index_t *index, const sg_effect_clause_t *clause) {
   if (index->scope && index->scope->path_length == clause->path_length &&
       scope_path_match(index->scope) == scope_path_match(clause) &&
-      !memcmp(index->scope->path, clause->path, clause->path_length))
+      (index->scope->path == clause->path ||
+       (index->scope->path && clause->path &&
+        !memcmp(index->scope->path, clause->path, clause->path_length))))
     return;
   index->scope = clause;
   index->scope_proof_ready = false;
