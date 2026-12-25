@@ -2142,6 +2142,14 @@ typedef enum {
   SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE,
 } sg_effect_command_budget_phase_t;
 
+typedef enum {
+  SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION,
+  SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS,
+  SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE,
+  SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS,
+  SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE,
+} sg_effect_pipeline_completion_phase_t;
+
 typedef struct {
   uint64_t id;
   sg_effect_clause_t first, second;
@@ -2251,6 +2259,11 @@ typedef struct {
    * incomplete captures may prevent proving independence but do not
    * trigger this form. No claim of actual concurrency is made. */
   bool background_conflict_proof_only;
+  /* For the two pipeline normal-completion actions only. Select the
+   * original stage's raw return or descriptor setup outcome; the
+   * compared status is still its enclosing pipeline's normal result.
+   * Zero places no phase condition. */
+  uint8_t pipeline_completion_phase; /* sg_effect_pipeline_completion_phase_t */
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

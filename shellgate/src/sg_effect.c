@@ -1853,6 +1853,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   } else if (classes.data) {
     return false;
   }
+  if (r->pipeline_completion_phase &&
+      (!pipeline_completion_action(r->action) ||
+       r->pipeline_completion_phase > SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE))
+    return false;
   if (r->cleanup_exits &&
       ((!creator_cleanup_action(r->action) && !open_budget_action(r->action)) ||
        (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
@@ -14911,13 +14915,26 @@ static SHELL_NONNULL(1, 4) void build_passive_body_witnesses(
   }
 }
 
+static const shell_flow_pipeline_phase_t pipeline_completion_phase[4] = {
+    SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS,
+    SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
+    SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS,
+    SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+};
+_Static_assert(SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS == 1 &&
+                   SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE ==
+                       sizeof pipeline_completion_phase /
+                           sizeof pipeline_completion_phase[0],
+               "compiled pipeline completion phase order");
+
 /* Observe aggregate normal completion of the selected stage's pipeline.
  * Neither the stage's own status nor subsequent list recovery decides this.
  * A missing status index or unrepresented pipeline cannot prove failure. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     eval_pipeline_normal(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
                          const shell_flow_pipeline_status_index_t *status,
+                         const shell_flow_pipeline_phase_status_t *phase_status,
                          command_subject_index_t *subjects, uint32_t *visits,
                          sg_effect_result_t *best, int *rank) {
   bool proof_only =
@@ -14933,7 +14950,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       continue;
     uint8_t head = status ? status->head[i] : SHELL_FLOW_NO_OWNER;
     uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
-                                                  : status->normal_return[head];
+                      : phase_status ? phase_status->normal_return[i]
+                                     : status->normal_return[head];
     if (proof_only ? outcome != SHELL_STATUS_FAILURE
                    : !(outcome & SHELL_STATUS_FAILURE))
       continue;
@@ -15101,6 +15119,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
   shell_flow_pipeline_status_index_t pipeline_status;
   bool pipeline_status_ready = false;
+  shell_flow_pipeline_phase_status_t pipeline_phase_status[4];
+  uint8_t pipeline_phases_ready = 0;
   passive_body_witness_t passive_pipe_body;
   bool passive_pipe_body_ready = false;
   shell_flow_pipeline_masking_t passive_pipe_open;
@@ -15254,9 +15274,28 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                                  &pipeline_status);
           pipeline_status_ready = true;
         }
-        error =
-            eval_pipeline_normal(step, graph, modeled ? &pipeline_status : NULL,
-                                 &subjects, &visits, &best, &rank);
+        const shell_flow_pipeline_phase_status_t *selected_phase = NULL;
+        if (modeled && step->rule.pipeline_completion_phase) {
+          unsigned slot = step->rule.pipeline_completion_phase - 1u;
+          shell_flow_pipeline_phase_t phase = pipeline_completion_phase[slot];
+          if (!(pipeline_phases_ready & (1u << slot))) {
+            unsigned charge = phase == SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS
+                                  ? commands.success_count
+                              : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE
+                                  ? commands.failure_count
+                                  : commands.setup_count;
+            if (charge > SG_EFFECT_MAX_VISITS - visits)
+              return SG_ERR_TRUNC;
+            visits += charge;
+            shell_flow_pipeline_phase_status_build(
+                graph, &flow, &commands, phase, &pipeline_phase_status[slot]);
+            pipeline_phases_ready |= (uint8_t)(1u << slot);
+          }
+          selected_phase = &pipeline_phase_status[slot];
+        }
+        error = eval_pipeline_normal(
+            step, graph, modeled ? &pipeline_status : NULL, selected_phase,
+            &subjects, &visits, &best, &rank);
         if (error != SG_OK)
           return error;
         continue;

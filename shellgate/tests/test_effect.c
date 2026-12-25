@@ -28619,6 +28619,28 @@ static void test_pipeline_normal_completion_policy(void) {
   check(gate, "! worker | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         60301);
   check(gate, "true | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60301);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "! [[ a == a ]] | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60301);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | worker >receipt", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60301);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ a == a ]] | worker >receipt", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60301);
+  check(gate, "! [[ a == a ]] | worker >receipt", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
