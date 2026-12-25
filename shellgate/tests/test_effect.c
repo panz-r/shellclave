@@ -23286,15 +23286,17 @@ static void test_background_relative_declared_role(void) {
   add_command_pattern(commands, "inspect_fixture * *");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
+  add_command_pattern(commands, "inspect_fixture --label * *");
   st_policy_t *writer = command_policy("assemble_fixture *");
   st_policy_t *reader = command_policy("inspect_fixture * *");
+  add_command_pattern(reader, "inspect_fixture --label * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t writes = {
       .shape_policy = writer,
       .command = OPERAND_TEXT("assemble_fixture"),
       .argument = 1,
   };
-  const sg_effect_operand_model_t reads = {
+  sg_effect_operand_model_t reads = {
       .shape_policy = reader,
       .command = OPERAND_TEXT("inspect_fixture"),
       .argument = 1,
@@ -23331,6 +23333,28 @@ static void test_background_relative_declared_role(void) {
   check(gate,
         "assemble_fixture work/out & cd /project/sub; inspect_fixture a "
         "/project/work/out &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60297);
+  reads.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  reads.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  reads.setting_stop_at_operand = true;
+  reads.window_positional_data = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture /project/sub/work/out & cd /project/sub || exit 1; "
+        "inspect_fixture --label -- work/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60297);
+  check(gate,
+        "assemble_fixture /project/sub/work/out & cd /project/sub || exit 1; "
+        "inspect_fixture --label work/out work/other &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture /project/work/out & cd /project/sub || exit 1; "
+        "inspect_fixture --label -- /project/work/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture /project/work/out & cd /project/sub; "
+        "inspect_fixture --label -- /project/work/out &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60297);
   rule.second.path = "../work";
   rule.second.path_length = sizeof("../work") - 1u;
