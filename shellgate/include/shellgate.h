@@ -378,6 +378,11 @@ typedef enum {
    * PIPE_STDOUT_TO_STDIN or PIPE_STDERR_TO_STDIN second clause (consumer
    * peer_policy only) selects the producer on that represented route.
    * The producer shape declares the operand role; no emission is inferred.
+   * COMMAND_OUTPUT_FILE_IN_TREE may instead select fd 1 or 2 of the same
+   * invocation after successful setup; use the same owner policy on both
+   * clauses. Request launch output capture for retained graphs. A replaced
+   * setup open does not select this role. Mixed or missing routes remain
+   * unproved, and a final binding does not imply emission.
    * Literal affixes
    * and concatenated quotes around direct double-quoted references are
    * admitted when the selected source word contributes a single exact

@@ -22890,6 +22890,42 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4915);
   check_source_fields(gate, "diagnose_fixture --message literal 2>log", buffer,
                       bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t launch = tail;
+  launch.id = 60235;
+  launch.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+      .owner_policy = producer,
+      .output_descriptor = 2,
+      .path = "/project/logs",
+      .path_length = sizeof("/project/logs") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_OK);
+  check_source_fields(
+      gate, "diagnose_fixture --message literal \"$PRIVATE_LABEL\" 2>logs/a",
+      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  CHECK(result.effect.first_edge == UINT32_MAX);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>logs/a 2>other",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" >logs/a 2>&1",
+      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >logs/a",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  launch.second.output_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >logs/a",
+                      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$OTHER_LABEL\" >logs/a",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 60235);
+  launch.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$OTHER_LABEL\" >logs/a",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t inherited = file;
   inherited.id = 4916;
   inherited.second =

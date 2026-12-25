@@ -1297,6 +1297,11 @@ static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_STDERR_INHERITED_ROUTE;
 }
 
+static bool origin_output_rule(const sg_effect_rule_t *rule) {
+  return protected_parameter_kind(rule->first.kind) &&
+         rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+}
+
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
          (rule->action == SG_EFFECT_REQUIRE ||
@@ -1397,7 +1402,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       pathname_budget_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
-      (launch_output_file_kind(r->second.kind) &&
+      (launch_output_file_kind(r->second.kind) && !origin_output_rule(r) &&
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
@@ -1680,6 +1685,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     }
     return r->second.kind == SG_EFFECT_PERMISSION_TARGET;
   }
+  if (origin_output_rule(r))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           r->join == SG_EFFECT_JOIN_OWNER &&
+           r->first.owner_policy == r->second.owner_policy &&
+           valid_clause(&r->second);
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) ||
@@ -5989,6 +5999,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           const shell_flow_soft_limit_index_t *limits) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
+  bool origin_output = origin_output_rule(&step->rule);
   bool argv_property = argv_property_kind(clause->kind);
   bool launch_property = launch_requirement_kind(clause->kind);
   operand_storage_t storage;
@@ -6011,6 +6022,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
+    fact_truth_t scope = FACT_YES;
+    if (origin_output) {
+      scope = launch_binding_tree_test(graph, &node->cmd, &step->rule.second,
+                                       false, subjects->document_keys);
+      if (scope == FACT_NO)
+        continue;
+    }
     uint32_t edge = UINT32_MAX;
     fact_truth_t violation =
         clause->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK &&
@@ -6046,6 +6064,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                                          subjects, file_cache);
     if (error != SG_OK)
       return error;
+    if (scope < violation)
+      violation = scope;
     consider(best, rank, step, violation, edge, UINT32_MAX, owner,
              edge == UINT32_MAX ? UINT32_MAX : graph->edges[edge].from);
     if (violation == FACT_YES) {
