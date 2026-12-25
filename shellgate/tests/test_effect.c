@@ -23801,6 +23801,68 @@ static void test_helper_literal_code_origin(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_origin_with_surviving_output_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * *");
+  st_policy_t *helper = command_policy("render_fixture --spec *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60348,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_value_argument = 2,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                 .owner_policy = owner,
+                 .output_descriptor = 1,
+                 .path = "/project/release",
+                 .path_length = sizeof("/project/release") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  check_with_limits(
+      gate, "delegate_fixture -- render_fixture --spec literal >release/file",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- render_fixture --spec \"$SPEC\" >release/file",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60348);
+  check_with_limits(
+      gate, "delegate_fixture -- render_fixture --spec \"$SPEC\" >scratch",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- render_fixture --spec \"$SPEC\" "
+                    ">release/file >scratch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- render_fixture --spec \"$SPEC\" "
+                    "2>release/file >scratch",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- render_fixture --spec \"$SPEC\" "
+                    "2>release/file >scratch",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60348);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29671,6 +29733,7 @@ int main(void) {
   test_helper_protected_origin();
   test_scoped_helper_diagnostic_origin();
   test_helper_literal_code_origin();
+  test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
   test_matching_relative_staging_and_publish_operands();

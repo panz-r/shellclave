@@ -363,7 +363,10 @@ typedef enum {
   /* With JOIN_OWNER, REQUIRE can limit the literal operand or literal
    * suffix requirement to an observed pipe or stderr sink. A
    * COMMAND_STDIN_PIPE_FROM second clause selects the same invocation
-   * and a producer policy; the pipe does not establish argv provenance. */
+   * and a producer policy; the pipe does not establish argv provenance.
+   * COMMAND_OUTPUT_FILE_IN_TREE or COMMAND_OUTPUT_ROUTES on the same
+   * owner also scopes the requirement to a selected surviving binding.
+   * None of these selectors establishes that the command emitted data. */
   SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
   /* Unary REQUIRE or DENY_IF with a declared invocation owner. Check the
    * inclusive inherited soft CPU range [minimum_soft_limit,
