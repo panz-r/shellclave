@@ -1601,6 +1601,13 @@ typedef enum {
    * missing input-open coverage does not prove independence. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS,
 
+  /* With JOIN_FILE, first selects original shell write opens via COMMAND
+   * or BACKGROUND_OPEN_IN_SCOPE; second declares reads via a path-free
+   * COMMAND_FILE_OPERAND or COMMAND_FILE_TAIL. The scoped write set is
+   * compared with itself and with the declared reads of distinct background
+   * owners. A possible unresolved overlap cannot prove independence. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

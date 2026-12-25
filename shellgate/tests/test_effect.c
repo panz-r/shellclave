@@ -19317,6 +19317,82 @@ static void test_background_declared_writes_against_setup_reads(void) {
   st_policy_free(reader);
 }
 
+static void test_background_setup_writes_against_declared_reads(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_fixture");
+  add_command_pattern(commands, "inspect_fixture * *");
+  st_policy_t *writer = command_policy("assemble_fixture");
+  st_policy_t *reader = command_policy("inspect_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t reads = {
+      .shape_policy = reader,
+      .command = OPERAND_TEXT("inspect_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60179,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = writer},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = reader,
+                 .operand_model = &reads},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  const char mixed[] =
+      "inspect_fixture ./out other & assemble_fixture >out >last &";
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    60179);
+  check_with_limits(gate, "assemble_fixture >>out & assemble_fixture >out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60179);
+  check_with_limits(gate,
+                    "inspect_fixture ./out other & assemble_fixture <out &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "inspect_fixture ./out other & assemble_fixture >last &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "inspect_fixture ./out other; assemble_fixture >out &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble_fixture >odd/../out & inspect_fixture out other &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60179);
+  check_with_limits(
+      gate, "assemble_fixture >out & inspect_fixture odd/../out other &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60179);
+  check_with_limits(gate, "assemble_fixture >odd/../out &", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_output_opens = false;
+  CHECK(shell_dep_graph_parse(mixed, sizeof mixed - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == 60179);
+  limits.capture_output_opens = true;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
+      .owner_policy = writer,
+      .path = "/project/shared",
+      .path_length = sizeof("/project/shared") - 1u,
+      .file_path_match = SG_EFFECT_PATH_IN_TREE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble_fixture >shared/out & inspect_fixture shared/out other &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60179);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(writer);
+  st_policy_free(reader);
+}
+
 static void test_background_path_access_separates_readers_and_writers(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24224,6 +24300,7 @@ int main(void) {
   test_protected_export_report_name();
   test_background_declared_reader_and_writer_roles();
   test_background_declared_writes_against_setup_reads();
+  test_background_setup_writes_against_declared_reads();
   test_background_path_access_separates_readers_and_writers();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();

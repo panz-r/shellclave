@@ -1164,7 +1164,8 @@ static bool background_output_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
-         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS ||
+         action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
 }
 
 static uint8_t background_open_captures(sg_effect_action_t action) {
@@ -1172,7 +1173,8 @@ static uint8_t background_open_captures(sg_effect_action_t action) {
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)
     return SG_CAPTURE_INPUT_OPENS;
-  return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED
+  return (action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED ||
+          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)
              ? SG_CAPTURE_OUTPUT_OPENS
              : 0;
 }
@@ -1356,6 +1358,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
            r->second.owner_policy && r->join == SG_EFFECT_JOIN_FILE &&
            !r->first.path && valid_clause(&r->second);
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)
+    return (r->first.kind == SG_EFFECT_COMMAND ||
+            r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+           r->first.owner_policy &&
+           (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+           r->join == SG_EFFECT_JOIN_FILE && !r->second.path &&
+           valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
   if (r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
@@ -8560,6 +8570,23 @@ typedef struct {
   uint32_t unknown, next_unknown;
 } background_writers_t;
 
+static SHELL_NONNULL(1, 2) void background_remember_owner(uint32_t *first,
+                                                          uint32_t *second,
+                                                          uint32_t owner) {
+  if (*first == UINT32_MAX)
+    *first = owner;
+  else if (*first != owner && *second == UINT32_MAX)
+    *second = owner;
+}
+
+static SHELL_NONNULL(1) void background_project_writer(
+    background_writers_t *projected, uint32_t owner, bool unresolved) {
+  background_remember_owner(&projected->first, &projected->second, owner);
+  if (unresolved)
+    background_remember_owner(&projected->unknown, &projected->next_unknown,
+                              owner);
+}
+
 /* Inspect captured setup in directional order: all visible write
  * owners are indexed before reads query them. Edges remain observations
  * of pathname setup, including opens replaced before invocation. */
@@ -8570,8 +8597,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
                              const sg_effect_clause_t *scope_selector,
                              background_paths_t *paths, uint32_t *visits,
                              background_output_memo_t *memo, bool read,
-                             document_key_context_t *keys) {
+                             document_key_context_t *keys,
+                             background_writers_t *projected) {
   if (!(read ? graph->input_opens_captured : graph->output_opens_captured)) {
+    if (projected) {
+      for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+        const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+        if (shell_flow_owner_contains(selected, (uint8_t)owner) &&
+            (cmd->has_redirections || cmd->group_depth))
+          background_project_writer(projected, owner, true);
+      }
+      return SG_OK;
+    }
     for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
       uint32_t writer =
           owner == writers->first ? writers->second : writers->first;
@@ -8598,7 +8635,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
       continue;
     uint32_t writer =
         owner == writers->first ? writers->second : writers->first;
-    if (writer == UINT32_MAX)
+    if (writer == UINT32_MAX && !projected)
       continue;
     ++seen[owner];
     effect_file_key_t scratch;
@@ -8616,6 +8653,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
             : background_record_key(view, owner, read, paths, memo);
     if (conflict == FACT_YES)
       return SG_OK;
+    if (projected) {
+      background_project_writer(projected, owner, conflict == FACT_UNKNOWN);
+      continue;
+    }
     uint32_t opaque =
         owner == writers->unknown ? writers->next_unknown : writers->unknown;
     if (conflict == FACT_UNKNOWN || (read && opaque != UINT32_MAX))
@@ -8623,18 +8664,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
                                conflict == FACT_UNKNOWN ? writer : opaque);
   }
   for (uint32_t owner = 0;
-       memo->conflict == FACT_NO && owner < graph->node_count; ++owner) {
+       (projected || memo->conflict == FACT_NO) && owner < graph->node_count;
+       ++owner) {
     uint32_t writer =
         owner == writers->first ? writers->second : writers->first;
-    if (writer == UINT32_MAX ||
+    if ((!projected && writer == UINT32_MAX) ||
         !shell_flow_owner_contains(selected, (uint8_t)owner))
       continue;
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     uint16_t coverage = read ? cmd->status_background_path_reads
                              : cmd->status_background_path_opens;
     if (cmd->group_depth ||
-        (cmd->has_redirections && coverage != 1u + seen[owner]))
-      background_open_unproved(memo, owner, writer);
+        (cmd->has_redirections && coverage != 1u + seen[owner])) {
+      if (projected)
+        background_project_writer(projected, owner, true);
+      else
+        background_open_unproved(memo, owner, writer);
+    }
   }
   return SG_OK;
 }
@@ -8752,7 +8798,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       background_open_unproved(memo, owner, writer);
   }
   return background_open_conflict(graph, &selected, writers, reader, paths,
-                                  visits, memo, true, subjects->document_keys);
+                                  visits, memo, true, subjects->document_keys,
+                                  NULL);
 }
 
 /* This is deliberately a represented-scope check. The foreground CFG
@@ -8770,6 +8817,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
+  bool project_captured_writes = reader && captures == SG_CAPTURE_OUTPUT_OPENS;
+  background_writers_t projected = {UINT32_MAX, UINT32_MAX, UINT32_MAX,
+                                    UINT32_MAX};
   bool capture_only = selector->kind == SG_EFFECT_COMMAND ||
                       selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
@@ -8801,6 +8851,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
       continue;
     if (captures && selection == FACT_YES)
       shell_flow_owner_insert(&selected, (uint8_t)owner);
+    if (project_captured_writes) {
+      if (selection == FACT_UNKNOWN &&
+          (node->cmd.has_redirections || node->cmd.group_depth))
+        background_project_writer(&projected, owner, true);
+      continue;
+    }
     if (first_owner != UINT32_MAX &&
         (unresolved || first_unknown != UINT32_MAX))
       background_open_unproved(memo, owner,
@@ -8818,6 +8874,22 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   }
   const background_writers_t writers = {first_owner, second_owner,
                                         first_unknown, second_unknown};
+  if (project_captured_writes) {
+    error = background_open_conflict(graph, &selected, &writers, selector,
+                                     &paths, visits, memo, false,
+                                     subjects->document_keys, &projected);
+    if (error != SG_OK || memo->conflict == FACT_YES ||
+        projected.first == UINT32_MAX)
+      return error;
+    if (projected.second != UINT32_MAX && projected.unknown != UINT32_MAX)
+      background_open_unproved(memo, projected.unknown,
+                               projected.first == projected.unknown
+                                   ? projected.second
+                                   : projected.first);
+    return background_declared_reads(graph, reader, subjects, visits, &paths,
+                                     memo, projected.first, projected.second,
+                                     projected.unknown, projected.next_unknown);
+  }
   if (reader && first_owner != UINT32_MAX && captures == SG_CAPTURE_INPUT_OPENS)
     return background_captured_reads(graph, reader, subjects, visits, &paths,
                                      memo, &writers);
@@ -8826,14 +8898,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
                                      memo, first_owner, second_owner,
                                      first_unknown, second_unknown);
   if (captures && second_owner != UINT32_MAX) {
-    error =
-        background_open_conflict(graph, &selected, &writers, selector, &paths,
-                                 visits, memo, false, subjects->document_keys);
+    error = background_open_conflict(graph, &selected, &writers, selector,
+                                     &paths, visits, memo, false,
+                                     subjects->document_keys, NULL);
     if (error == SG_OK && memo->conflict != FACT_YES &&
         (captures & SG_CAPTURE_INPUT_OPENS))
-      error =
-          background_open_conflict(graph, &selected, &writers, selector, &paths,
-                                   visits, memo, true, subjects->document_keys);
+      error = background_open_conflict(graph, &selected, &writers, selector,
+                                       &paths, visits, memo, true,
+                                       subjects->document_keys, NULL);
     return error;
   }
   return SG_OK;
