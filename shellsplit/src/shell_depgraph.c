@@ -13530,27 +13530,29 @@ static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
   return state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT;
 }
 
-/* Mode flags before the one resource letter share a parser whether they
- * are separate arguments or packed with that letter. Once a resource
- * letter is seen, the rest of that same word belongs to its amount.
- * Never reinterpret the suffix as more option flags. */
+/* Standalone mode flags can precede or follow a resource argument.
+ * Inside a single word, bytes after the resource letter belong instead
+ * to its attached amount. A second resource remains outside this model. */
 static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
     const dep_token_t *const *words, unsigned count,
     dep_ulimit_selector_t *selector) {
   unsigned i = 0;
-  while (i < count && selector->resource == SHELL_FLOW_SOFT_LIMIT_COUNT) {
-    /* With no explicit resource, -- ends the mode scan and leaves
-     * the remaining operand to Bash's default file-size resource. */
+  while (i < count && !selector->attached.length) {
     if (dep_token_static_equals(words[i], "--"))
       return i + 1u;
     dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
     if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
-                                            dep_ulimit_selector_byte, &word) ||
-        (!word.modes && word.resource == SHELL_FLOW_SOFT_LIMIT_COUNT))
+                                            dep_ulimit_selector_byte, &word))
       break;
+    if (word.resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
+      if (selector->resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
+        break;
+      selector->resource = word.resource;
+      selector->attached = word.attached;
+    } else if (!word.modes) {
+      break;
+    }
     selector->modes |= word.modes;
-    selector->resource = word.resource;
-    selector->attached = word.attached;
     ++i;
   }
   return i;

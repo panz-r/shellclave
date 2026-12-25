@@ -9341,6 +9341,15 @@ static void test_inherited_memlock_soft_limit(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "ulimit -S -l 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "ulimit -l -S 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -l -S -- 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "ulimit -S -l -- 128 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60167);
+  check(gate, "ulimit -l -s -S 64 && worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60167);
+  check(gate, "ulimit -S -l64 -H && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60167);
   check(gate, "ulimit -S -l 65 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         60167);
   check(gate, "ulimit -S -l 15 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
@@ -9399,6 +9408,7 @@ static void test_inherited_descriptor_soft_limit(void) {
   check(gate, "ulimit -S -n 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shell_dep_graph_validate(&graph).valid);
   check(gate, "ulimit -n 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( ulimit -n -S -- 64 && worker )", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "command ulimit -S -n 64 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! ulimit -S -n 64 || worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -S -n 64 && { ulimit -H -t; worker; }",
