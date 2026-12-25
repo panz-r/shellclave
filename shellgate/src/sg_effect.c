@@ -1904,10 +1904,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                                   same_required_path(&r->first, &r->second)));
     }
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN ||
-        r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE)
-      return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
-             !r->join && valid_clause(&r->second);
-    if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
+        r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
+        r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
       if (open_verifier_role(&r->second))
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -2335,7 +2333,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_OPEN_BUDGET;
     if (rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
       return SG_FLOW_CLEANUP;
-    if (rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+    if ((rule->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+         rule->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
+         rule->action == SG_EFFECT_REQUIRE_PRIOR_RETURN) &&
         open_verifier_role(&rule->second))
       return SG_FLOW_OPEN_KEY_PRIOR;
     uint16_t query = input_open ? SG_FLOW_INPUT_OPEN : SG_FLOW_OUTPUT_OPEN;
@@ -11447,7 +11447,7 @@ typedef struct {
   open_route_stream_t stream;
   open_attempt_memo_t attempts;
   uint8_t distinct_known;
-  uint8_t mode;
+  uint8_t mode, verifier_return_mask;
   bool distinct_invocation_paths;
   uint16_t cleanup_witness, verifier_witness;
   bool cleanup_requires_success, verifier_fresh;
@@ -12071,8 +12071,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
     setup_open_index_t *census, route_keys_t *keys,
     uint64_t (*writes)[SHELL_DEP_MAX_NODES]);
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    classify_command_phases(const shell_dep_graph_t *graph,
+                            const shell_flow_graph_t *flow,
+                            const uint16_t *phases,
+                            const sg_effect_clause_t *selector,
+                            route_keys_t *keys, uint8_t *labels,
+                            command_subject_index_t *subjects, uint16_t count) {
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < count; ++j) {
+    uint8_t owner = flow->points[phases[j]].owner;
+    labels[owner] = classified_route_key(graph, owner, selector, keys, &storage,
+                                         &error, subjects, false);
+    if (error != SG_OK)
+      return error;
+  }
+  return SG_OK;
+}
+
 /* Entry carries "not yet verified" for each selected lexical path.
- * Only raw successful returns of the same key clear its lane. An owning
+ * Only selected raw returns of the same key clear its lane. An owning
  * command cannot verify its own setup or invalidate that earlier open.
  * A possible declared mutation seeds its invocation's successors, including
  * failure; an unknown path can affect every selected key. */
@@ -12084,43 +12103,58 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const sg_effect_clause_t *verifier, flow_schedule_cache_t *schedule,
         open_route_stream_t *stream, command_subject_index_t *subjects,
         uint16_t *edge_out, const sg_effect_clause_t *invalidator,
-        setup_open_index_t *freshness_outputs, bool invocation) {
+        setup_open_index_t *freshness_outputs, bool invocation,
+        uint8_t returns) {
   bool multiple_barriers = verifier->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   union {
     uint8_t single[SHELL_FLOW_MAX_POINTS];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } barrier;
   shell_flow_owner_set_t opaque_producer;
+  const uint16_t *points[2] = {commands->success, commands->failure};
+  uint16_t counts[2] = {commands->success_count, commands->failure_count};
+  bool either = returns == (PRIOR_RAW_SUCCESS | PRIOR_RAW_FAILURE);
+  unsigned phase = returns == PRIOR_RAW_FAILURE;
+  const uint16_t *projection =
+      either || (multiple_barriers && freshness_outputs) ? commands->invocation
+                                                         : points[phase];
+  uint16_t count = either || (multiple_barriers && freshness_outputs)
+                       ? commands->invocation_count
+                       : counts[phase];
+  uint8_t by_owner[SHELL_DEP_MAX_NODES] = {0};
   sg_error_t error =
       multiple_barriers
-          ? project_open_tail_keys(
-                graph, flow,
-                freshness_outputs ? commands->invocation : commands->success,
-                freshness_outputs ? commands->invocation_count
-                                  : commands->success_count,
-                verifier, &stream->keys, subjects, barrier.tail,
-                freshness_outputs ? &opaque_producer : NULL)
-          : project_open_key_phases(
-                graph, flow, commands->success, commands->success_count,
-                verifier, &stream->keys, subjects, barrier.single, false);
+          ? project_open_tail_keys(graph, flow, projection, count, verifier,
+                                   &stream->keys, subjects, barrier.tail,
+                                   freshness_outputs ? &opaque_producer : NULL)
+          : classify_command_phases(graph, flow, projection, verifier,
+                                    &stream->keys, by_owner, subjects, count);
   if (error != SG_OK)
     return error;
+  if (!multiple_barriers)
+    memset(barrier.single, 0, flow->point_count);
   uint64_t available[ROUTE_KEY_PLANES] = {0};
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t point = commands->success[j];
-    if (multiple_barriers) {
-      for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
-        available[lane] |= barrier.tail[lane][flow->points[point].owner];
-    } else {
-      unsigned label = barrier.single[point];
-      if (label) {
-        unsigned bit = label - 1u;
-        available[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+  for (unsigned k = 0; k < 2; ++k) {
+    if (!(returns & (1u << k)))
+      continue;
+    for (uint16_t j = 0; j < counts[k]; ++j) {
+      uint16_t point = points[k][j];
+      uint8_t owner = flow->points[point].owner;
+      if (multiple_barriers) {
+        for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
+          available[lane] |= barrier.tail[lane][owner];
+      } else {
+        unsigned label = by_owner[owner];
+        if (label && label != ROUTE_KEY_UNRESOLVED) {
+          unsigned bit = label - 1u;
+          barrier.single[point] = (uint8_t)label;
+          available[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+        }
       }
     }
   }
-  /* The stream already excludes unreachable setups. If no success
-   * establishes this key anywhere, no traversal can discharge it. */
+  /* The stream already excludes unreachable setups. If no selected
+   * return establishes this key anywhere, no traversal can discharge it. */
   for (uint16_t j = 0; j < stream->count; ++j) {
     unsigned bit = stream->labels[j] - 1u;
     if (!(available[bit / 64u] & (UINT64_C(1) << (bit % 64u)))) {
@@ -12221,9 +12255,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       uint64_t masks[SHELL_FLOW_MAX_POINTS];
       unsigned lane = (base - 1u) / 64u;
       memset(masks, 0, flow->point_count * sizeof(*masks));
-      for (uint16_t k = 0; k < commands->success_count; ++k) {
-        uint16_t point = commands->success[k];
-        masks[point] = barrier.tail[lane][flow->points[point].owner];
+      for (unsigned k = 0; k < 2; ++k) {
+        if (!(returns & (1u << k)))
+          continue;
+        for (uint16_t p = 0; p < counts[k]; ++p) {
+          uint16_t point = points[k][p];
+          masks[point] = barrier.tail[lane][flow->points[point].owner];
+        }
       }
       j = shell_flow_sparse_mask_barrier(flow, &schedule->value, seeds,
                                          stream->offsets, stream->labels, masks,
@@ -12290,16 +12328,19 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
+    uint8_t returns = prior_return_mask(step->rule.action);
     if (!memo->verifier || fresh != memo->verifier_fresh ||
+        memo->verifier_return_mask != returns ||
         !equal_route_selector(memo->verifier, verifier) ||
         !equal_optional_route_selector(memo->invalidator, invalidator)) {
       error = scoped_open_verifier_witness(
           graph, flow, commands, reached, verifier, schedule, &memo->stream,
           subjects, &memo->verifier_witness, invalidator, fresh ? opens : NULL,
-          invocation);
+          invocation, returns);
       if (error != SG_OK)
         return error;
       memo->verifier = verifier;
+      memo->verifier_return_mask = returns;
       memo->verifier_fresh = fresh;
       memo->invalidator = invalidator;
     }
@@ -13345,24 +13386,6 @@ done:
 
 /* Entry has no available key. A proved successful return restores
  * only its own key. Command-declared resets apply after invocation. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
-    classify_command_phases(const shell_dep_graph_t *graph,
-                            const shell_flow_graph_t *flow,
-                            const uint16_t *phases,
-                            const sg_effect_clause_t *selector,
-                            route_keys_t *keys, uint8_t *labels,
-                            command_subject_index_t *subjects, uint16_t count) {
-  operand_storage_t storage;
-  sg_error_t error = SG_OK;
-  for (uint16_t j = 0; j < count; ++j) {
-    uint8_t owner = flow->points[phases[j]].owner;
-    labels[owner] = classified_route_key(graph, owner, selector, keys, &storage,
-                                         &error, subjects, false);
-    if (error != SG_OK)
-      return error;
-  }
-  return SG_OK;
-}
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     keyed_availability_witness(

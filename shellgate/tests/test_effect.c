@@ -12717,6 +12717,29 @@ static void test_scoped_open_verification(void) {
     check_with_limits(gate, journal_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4827);
 
+  sg_effect_rule_t alternate = rule;
+  alternate.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  alternate.id = 4828;
+  CHECK(sg_gate_set_effect_rules(gate, &alternate, 1) == SG_OK);
+  check_with_limits(gate, "verify_token a || : >./a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "verify_token b || : >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4828);
+  check_with_limits(gate, "verify_token a <config || : >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  check_with_limits(gate, "! verify_token a || : >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  alternate.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &alternate, 1) == SG_OK);
+  check_with_limits(gate, "verify_token a; : >a", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "verify_token a <config; : >a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  sg_effect_rule_t parallel_rules[] = {alternate, rule};
+  CHECK(sg_gate_set_effect_rules(gate, parallel_rules, 2) == SG_OK);
+  check_with_limits(gate, "verify_token a || : >a", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, 4827);
+
   sg_effect_rule_t tree = rule;
   tree.first.path = "/project/tmp";
   tree.first.path_length = sizeof("/project/tmp") - 1u;

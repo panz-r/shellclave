@@ -1926,7 +1926,9 @@ typedef enum {
    * at a later command return. Setup failure, group exit, and a pipeline's
    * aggregate status are not returns from the selected command. For a
    * same-key prerequisite, use two COMMAND_KEY clauses, or path-free file
-   * operands joined by JOIN_FILE. No join is needed for command roles. */
+   * operands joined by JOIN_FILE. A captured open can use a declared
+   * lexical argument, argument suffix, or surviving descriptor on the
+   * returning command as its verifier. No join is needed for command roles. */
   SG_EFFECT_REQUIRE_PRIOR_RETURN,
 
   /* Allow a fallback invocation or captured pathname open only after a
