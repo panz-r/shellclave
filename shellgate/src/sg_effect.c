@@ -526,6 +526,11 @@ static bool total_command_budget_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
 }
 
+static bool proved_path_budget_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
+         action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+}
+
 static bool total_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
          action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
@@ -1726,7 +1731,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
             r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) {
+  if (proved_path_budget_action(r->action)) {
     if (r->invalidator)
       return false;
     if (combined_open_budget(r))
@@ -1737,13 +1742,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
               valid_clause(&r->second));
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            route_binding_kind(r->first.kind)) &&
+            (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+             route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
   }
-  if (r->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED)
-    return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-            r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-           unary_effect_rule(r) && !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -2306,8 +2308,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (total_command_budget_action(rule->action) ||
-      rule->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
-      rule->action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED ||
+      proved_path_budget_action(rule->action) ||
       pathname_budget_kind(rule->first.kind) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
@@ -11557,8 +11558,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      const shell_flow_point_set_t *completion_live) {
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED ||
-      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
-      step->rule.action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+      proved_path_budget_action(step->rule.action);
   if (proof_only && !flow)
     return SG_OK;
   uint8_t captures = open_budget_captures(&step->rule.first);

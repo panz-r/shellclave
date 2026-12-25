@@ -17598,6 +17598,22 @@ static void test_attempt_budget_filters_modeled_completions(void) {
   check_with_limits(gate, ": >a >logs/../b; true", &capture, SG_EFFECT_NO_MATCH,
                     0, 0);
   check_with_limits(gate, ">a >b; true", &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+  limits[0].join = SG_EFFECT_JOIN_FILE;
+  limits[0].second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .operand_model = &file,
+      .owner_policy = owner,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check_with_limits(gate, ": >a; publish_fixture ./a; true", &capture,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, "publish_fixture ./a >a; true", &capture,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ": >a; publish_fixture b; true", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a; publish_fixture ./a; false", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

@@ -1957,7 +1957,9 @@ typedef enum {
 
   /* Act on a modeled walk exceeding the cap for one proved lexical key.
    * Select a unary declared file operand or file suffix. Different keys
-   * get independent budgets; uncertain identities never count. */
+   * get independent budgets; uncertain identities never count. Captured
+   * opens may share this per-key cap with declared arguments in their scope;
+   * as for the total proof action, setup must reach its owning invocation. */
   SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED,
 
   /* The same route budget accepts COMMAND_KEY or path-free
