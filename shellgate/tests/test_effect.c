@@ -19338,6 +19338,10 @@ static void test_declared_setting_environment_fallback(void) {
   check_with_limits(gate,
                     "export PRIMARY=off FALLBACK=on && export -np PRIMARY=on "
                     "&& verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off FALLBACK=on && { export -n "
+                    "PRIMARY=on || verify_layered peer; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
   check_with_limits(gate, "declare -x PRIMARY=on && verify_layered peer",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -19351,6 +19355,14 @@ static void test_declared_setting_environment_fallback(void) {
   check_with_limits(gate,
                     "export PRIMARY=off FALLBACK=on && declare +x PRIMARY=on "
                     "&& verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off FALLBACK=on && typeset +x "
+                    "OTHER=fixture PRIMARY=on && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off FALLBACK=on && typeset +x "
+                    "PRIMARY=\"$value\" && verify_layered peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
   check_with_limits(gate,
                     "export PRIMARY=off && ( typeset -x PRIMARY=on ) "

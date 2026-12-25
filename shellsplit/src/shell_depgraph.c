@@ -14875,33 +14875,25 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
 static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
     const char *name, size_t length);
 
+/* Return the raw ordinary identifier width. Only export-attribute
+ * operations may accept a literal initialization after that identifier. */
 static SHELL_NONNULL(1) uint16_t
-    dep_environment_assignment(const shell_dep_cmd_t *cmd, uint32_t index) {
+    dep_environment_operand_length(const shell_dep_cmd_t *cmd, uint32_t index,
+                                   bool with_value) {
   const char *word = cmd->tokens[index];
   size_t end = cmd->token_lens[index];
   if (!word || !end)
-    return SHELL_DEP_ENV_OPAQUE;
-  size_t i = shell_source_prefix_identifier_end(word, end, 0);
-  if (!i || i == end || word[i] != '=' || i > SHELL_DEP_ENV_LENGTH_BITS ||
-      memchr(word, '\\', i) || (i == 1 && word[0] == '_') ||
-      !dep_loop_plain_scalar_name_allowed(word, i) ||
-      shell_source_word_has_dynamic_syntax_in_context(
-          word, end, SHELL_SOURCE_WORD_ASSIGNMENT))
-    return SHELL_DEP_ENV_OPAQUE;
-  return (uint16_t)(SHELL_DEP_ENV_EXPORT | i);
-}
-
-static SHELL_NONNULL(1) uint16_t
-    dep_environment_removal(const shell_dep_cmd_t *cmd, uint32_t index,
-                            uint16_t operation) {
-  const char *word = cmd->tokens[index];
-  size_t end = cmd->token_lens[index];
-  if (!word || !end || end > SHELL_DEP_ENV_LENGTH_BITS ||
-      shell_source_prefix_identifier_end(word, end, 0) != end ||
-      memchr(word, '\\', end) || (end == 1 && word[0] == '_') ||
-      !dep_loop_plain_scalar_name_allowed(word, end))
-    return SHELL_DEP_ENV_OPAQUE;
-  return operation | (uint16_t)end;
+    return 0;
+  size_t name = shell_source_prefix_identifier_end(word, end, 0);
+  if (!name || name > SHELL_DEP_ENV_LENGTH_BITS || memchr(word, '\\', name) ||
+      (name == 1 && word[0] == '_') ||
+      !dep_loop_plain_scalar_name_allowed(word, name))
+    return 0;
+  if (name != end && (!with_value || word[name] != '=' ||
+                      shell_source_word_has_dynamic_syntax_in_context(
+                          word, end, SHELL_SOURCE_WORD_ASSIGNMENT)))
+    return 0;
+  return (uint16_t)name;
 }
 
 /* Require the complete list to fit the ordinary-scalar model. Bash can
@@ -14919,14 +14911,10 @@ static SHELL_NONNULL(1) uint16_t
   uint32_t count = cmd->token_count - first;
   if (!count || count > SHELL_DEP_ENV_MAX_OPERANDS)
     return SHELL_DEP_ENV_OPAQUE;
-  bool export_value =
-      shell_dep_env_operation(operation) == SHELL_DEP_ENV_EXPORT;
+  bool with_value = shell_dep_env_operation(operation) != SHELL_DEP_ENV_UNSET;
   uint16_t operand = 0;
   for (uint32_t i = first; i < cmd->token_count; ++i) {
-    operand = export_value ? dep_environment_assignment(cmd, i)
-                           : dep_environment_removal(cmd, i, operation);
-    if (!operand && export_value)
-      operand = dep_environment_removal(cmd, i, operation);
+    operand = dep_environment_operand_length(cmd, i, with_value);
     if (!operand)
       return SHELL_DEP_ENV_OPAQUE;
   }
@@ -14986,9 +14974,8 @@ static SHELL_NONNULL(1) uint16_t
                      ? SHELL_DEP_ENV_REMOVE_EXPORT
                      : SHELL_DEP_ENV_EXPORT | SHELL_DEP_ENV_EXPORT_MODE);
     }
-    /* Attribute-only declarations and scalar -x initializations use the
-     * existing transfer path. +x assignments would also change the scalar;
-     * its ordinary-name operand contract deliberately excludes them. */
+    /* The launch transfer tracks export membership, not unexported
+     * scalar values. An assignment accompanying +x is absent on success. */
     if (dep_is_export_declaration(&target)) {
       if (dep_token_static_equals(&option, "-x"))
         return dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT |

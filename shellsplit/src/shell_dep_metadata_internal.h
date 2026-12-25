@@ -140,7 +140,7 @@ static inline SHELL_NONNULL(1, 3) uint32_t
   for (uint32_t i = cmd->token_count; i-- > first;) {
     uint32_t size = cmd->token_lens[i];
     const char *word = cmd->tokens[i];
-    if (length < size && operation == SHELL_DEP_ENV_EXPORT &&
+    if (length < size && operation != SHELL_DEP_ENV_UNSET &&
         word[length] == '=' && !memcmp(word, name, length))
       return i;
     if (length == size && !memcmp(word, name, length)) {
@@ -156,7 +156,9 @@ static inline SHELL_NONNULL(1, 3) uint32_t
  * A replay of the builtin parser is unnecessary at the flow boundary. */
 static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
     const shell_dep_cmd_t *cmd, const char *name, size_t length) {
-  if ((cmd->status_env & ~SHELL_DEP_ENV_NAME_BITS) != SHELL_DEP_ENV_EXPORT)
+  uint16_t operation = cmd->status_env & ~SHELL_DEP_ENV_NAME_BITS;
+  if (operation != SHELL_DEP_ENV_EXPORT &&
+      operation != SHELL_DEP_ENV_REMOVE_EXPORT)
     return false;
   uint32_t first = shell_dep_env_operand_index(cmd, cmd->status_env);
   for (uint32_t i = first; i < cmd->token_count; ++i)
