@@ -108,12 +108,15 @@ shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
 }
 
 /* A certified scalar export operation names its operands relative to the
- * resolved builtin, not the outer argv head. operation has no name bits. */
+ * resolved builtin, not the outer argv head. form carries the operation
+ * and optional BARE framing bit; cached length bits are ignored. */
 static inline SHELL_NONNULL(1) uint32_t
-    shell_dep_env_operand_index(const shell_dep_cmd_t *cmd,
-                                uint16_t operation) {
+    shell_dep_env_operand_index(const shell_dep_cmd_t *cmd, uint16_t form) {
   return cmd->effective_command_token +
-         (operation == SHELL_DEP_ENV_EXPORT ? 1u : 2u);
+         (((form & ~SHELL_DEP_ENV_NAME_BITS) == SHELL_DEP_ENV_EXPORT ||
+           (form & SHELL_DEP_ENV_BARE))
+              ? 1u
+              : 2u);
 }
 
 /* Keep membership scans bounded independently of argv size. */
@@ -126,8 +129,8 @@ static inline SHELL_NONNULL(1, 3) uint32_t
     shell_dep_env_matching_operand(const shell_dep_cmd_t *cmd,
                                    uint16_t operation, const char *name,
                                    size_t length) {
-  uint32_t first = shell_dep_env_operand_index(cmd, operation);
-  uint16_t cached = cmd->status_env & SHELL_DEP_ENV_NAME_BITS;
+  uint32_t first = shell_dep_env_operand_index(cmd, cmd->status_env);
+  uint16_t cached = cmd->status_env & SHELL_DEP_ENV_LENGTH_BITS;
   if (cached)
     return cached == length && !memcmp(cmd->tokens[first], name, length)
                ? first

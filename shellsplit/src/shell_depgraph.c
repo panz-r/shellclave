@@ -14778,7 +14778,7 @@ static SHELL_NONNULL(1) uint16_t
   if (!word || !end)
     return SHELL_DEP_ENV_OPAQUE;
   size_t i = shell_source_prefix_identifier_end(word, end, 0);
-  if (!i || i == end || word[i] != '=' || i > SHELL_DEP_ENV_NAME_BITS ||
+  if (!i || i == end || word[i] != '=' || i > SHELL_DEP_ENV_LENGTH_BITS ||
       memchr(word, '\\', i) || (i == 1 && word[0] == '_') ||
       !dep_loop_plain_scalar_name_allowed(word, i) ||
       shell_source_word_has_dynamic_syntax_in_context(
@@ -14792,7 +14792,7 @@ static SHELL_NONNULL(1) uint16_t
                             uint16_t operation) {
   const char *word = cmd->tokens[index];
   size_t end = cmd->token_lens[index];
-  if (!word || !end || end > SHELL_DEP_ENV_NAME_BITS ||
+  if (!word || !end || end > SHELL_DEP_ENV_LENGTH_BITS ||
       shell_source_prefix_identifier_end(word, end, 0) != end ||
       memchr(word, '\\', end) || (end == 1 && word[0] == '_') ||
       !dep_loop_plain_scalar_name_allowed(word, end))
@@ -14854,17 +14854,23 @@ static SHELL_NONNULL(1) uint16_t
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
   uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
+  bool unset_target = dep_token_static_equals(&target, "unset");
   if (remaining >= 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
     const dep_token_t option = {cmd->tokens[head + 1u],
                                 cmd->token_lens[head + 1u]};
     if (export_target && dep_token_static_equals(&option, "-n"))
       return dep_environment_operands(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
-    if (dep_token_static_equals(&target, "unset") &&
-        dep_token_static_equals(&option, "-v"))
+    if (unset_target && dep_token_static_equals(&option, "-v"))
       return dep_environment_operands(cmd, SHELL_DEP_ENV_UNSET);
   }
   if (remaining >= 2 && export_target)
     return dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT);
+  /* Unless explicitly selecting functions or namerefs, an ordinary bare
+   * name is absent from the variable environment after successful unset.
+   * The whole operand validator excludes option-like or expanded words. */
+  if (remaining >= 2 && unset_target)
+    return dep_environment_operands(cmd,
+                                    SHELL_DEP_ENV_UNSET | SHELL_DEP_ENV_BARE);
   return SHELL_DEP_ENV_OPAQUE;
 }
 

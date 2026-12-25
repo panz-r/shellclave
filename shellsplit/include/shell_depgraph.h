@@ -675,8 +675,9 @@ enum {
 
 /* Invocation environment behavior in the supported current-shell CFG.
  * Zero leaves inherited-export facts unproved across invocation. With an
- * operation tag, nonzero name bits cache a single operand's name length;
- * zero name bits certify a bounded list of operands of that operation. */
+ * operation tag, nonzero length bits cache a single operand's name length;
+ * zero length bits certify a bounded list. BARE marks an ordinary unset
+ * without an option word; other operations retain their original framing. */
 enum {
   SHELL_DEP_ENV_OPAQUE = 0,
   SHELL_DEP_ENV_PRESERVE,
@@ -684,6 +685,8 @@ enum {
   /* A certified cd may change PWD/OLDPWD; no other export is written. */
   SHELL_DEP_ENV_CWD,
   SHELL_DEP_ENV_NAME_BITS = (1u << 14) - 1u,
+  SHELL_DEP_ENV_BARE = 1u << 13,
+  SHELL_DEP_ENV_LENGTH_BITS = SHELL_DEP_ENV_BARE - 1u,
   SHELL_DEP_ENV_EXPORT = 1u << 14,
   SHELL_DEP_ENV_REMOVE_EXPORT = 2u << 14,
   SHELL_DEP_ENV_UNSET = 3u << 14,
