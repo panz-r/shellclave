@@ -20995,6 +20995,64 @@ static void test_declared_helper_argv_tail(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_helper_after_option_window(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("launch_fixture * * *");
+  add_command_pattern(owner, "launch_fixture * * * *");
+  add_command_pattern(owner, "launch_fixture * * * * *");
+  st_policy_t *helper = command_policy("read_fixture report");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("launch_fixture"),
+      .setting_option = OPERAND_TEXT("--label"),
+      .setting_short_alias = OPERAND_TEXT("-l"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60243,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture -- read_fixture report", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "launch_fixture --label -- -- read_fixture report",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture -l -- -- read_fixture report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "launch_fixture --label=-- -- read_fixture report",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --label -- read_fixture report", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60243);
+  check(gate, "launch_fixture -- read_fixture other", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60243);
+  check(gate, "launch_fixture -- nope report >receipt", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60243);
+  check(gate, "launch_fixture -- \"$helper\" report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60243);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[1].id = 60244;
+  both[1].first.argument_marker = "::";
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "launch_fixture -- read_fixture report", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60244);
+  rule.first.argument_marker = "--label";
+  rule.first.argument_marker_length = sizeof("--label") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26064,6 +26122,7 @@ int main(void) {
   test_declared_workspace_output_set();
   test_declared_verification_setting_fallback();
   test_declared_helper_argv_tail();
+  test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();

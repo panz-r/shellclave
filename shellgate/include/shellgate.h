@@ -407,7 +407,10 @@ typedef enum {
    * including that field as argv[0]. A rejected suffix matches a violation;
    * an unproved shape or missing suffix does not pass. This does not resolve
    * an executable, assert wrapper behavior, launch anything or attribute
-   * caller redirects to the declared helper. */
+   * caller redirects to the declared helper. An optional argument_marker
+   * finds the helper after a declared option window starting at argument.
+   * As for ARG_TAIL_AFTER_MARKER, a spelling consumed by a value-taking
+   * option is not a marker. The offset is measured from argv start. */
   SG_EFFECT_COMMAND_ARGV_TAIL,
   /* Unary REQUIRE or DENY_IF. In the admitted direct argv form, scan from the
    * declared fixed logical argument index to the end. The last field

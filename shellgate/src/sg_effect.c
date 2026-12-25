@@ -907,10 +907,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
-  if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
-    return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
-           !model->operand_prefix.length && !model->no_file.length &&
-           !model->unresolved_prefix.length;
+  if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+    if (!c->owner_policy || !c->peer_policy)
+      return false;
+    sg_effect_operand_bytes_t marker = {c->argument_marker,
+                                        c->argument_marker_length};
+    if (marker.length)
+      return valid_operand_bytes(marker) &&
+             valid_tail_marker_option(model, marker);
+    return !marker.data && !model->operand_prefix.length &&
+           !model->no_file.length && !model->unresolved_prefix.length;
+  }
   if (c->peer_policy)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
@@ -5541,10 +5548,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
 
 /* The admitted argv is exact. Whole fields, not source tokens, delimit
  * the declared option window and its nonempty data tail. */
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     option_window_tail(const sg_effect_clause_t *clause,
                        const unsigned char *argv,
-                       const effect_argv_cursor_t *cursor) {
+                       const effect_argv_cursor_t *cursor,
+                       shell_netstring_view_t *first) {
   shell_netstring_view_t field;
   size_t start = clause->operand_model->argument;
   if (start >= cursor->fields)
@@ -5569,7 +5577,7 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
       continue;
     }
     if (same_operand_word(field.payload, field.payload_length, marker))
-      return shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK
+      return shell_netstring_iter_next(&iter, first) == SHELL_NETSTRING_OK
                  ? FACT_YES
                  : FACT_NO;
   }
@@ -5620,9 +5628,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
+  bool marked_helper = clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+                       clause->argument_marker_length;
   if (shape == FACT_YES &&
-      clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER) {
-    proof = option_window_tail(clause, argv, &cursor);
+      (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+       marked_helper)) {
+    shell_netstring_view_t first;
+    proof = option_window_tail(clause, argv, &cursor, &first);
+    if (proof == FACT_YES && marked_helper)
+      proof = first.payload_length
+                  ? match_effect_argv(
+                        clause->peer_policy, first.record,
+                        cursor.used - (size_t)(first.record - argv), error)
+                  : FACT_NO;
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
     proof = tail_prefix_test(model, argv, &cursor);
@@ -5681,7 +5699,12 @@ static SHELL_NONNULL(1,
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
   if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
-    return a->peer_policy == b->peer_policy;
+    return a->peer_policy == b->peer_policy &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->argument_marker,
+                                           a->argument_marker_length},
+               (sg_effect_operand_bytes_t){b->argument_marker,
+                                           b->argument_marker_length});
   if (a->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
     return equal_operand_bytes(
         (sg_effect_operand_bytes_t){a->path, a->path_length},
