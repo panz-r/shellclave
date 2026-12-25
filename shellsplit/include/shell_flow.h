@@ -631,7 +631,9 @@ uint32_t shell_flow_soft_limit_seed_mask(
  * literal setter's raw success establishes a value; its raw failure keeps
  * the prior bound. A bounded child soft-only setter uses the same
  * transfer inside its scope; either scoped return restores the parent.
- * An opaque invocation can change a bound even on failure. */
+ * An unsupported invocation can change a bound even on failure. A certified
+ * single-resource request with an unresolved value affects that resource
+ * only on raw success. */
 void shell_flow_soft_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,

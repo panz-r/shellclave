@@ -75,8 +75,10 @@ typedef enum {
 /* Soft-limit transfer on the admitted caller-shell invocation.
  * A finite value is in the tagged resource’s units plus one,
  * established only on raw success, as is literal infinity.
- * Zero leaves the limit unchanged. Opaque mutations are unknown even on
- * raw failure (an unsupported multi-operation setter may partially apply).
+ * Zero leaves the limit unchanged. An unknown value with one resource tag
+ * affects that resource only on raw success of a certified single operation.
+ * COUNT describes an opaque invocation that may partially apply, even on
+ * raw failure.
  */
 #define SHELL_DEP_SOFT_LIMIT_NONE UINT32_C(0)
 #define SHELL_DEP_SOFT_LIMIT_UNKNOWN UINT32_MAX
