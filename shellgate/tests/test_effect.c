@@ -8079,6 +8079,24 @@ static void test_declared_key_budget(void) {
       }
     }
   }
+  model = (sg_effect_operand_model_t){
+      .shape_policy = selector,
+      .command = OPERAND_TEXT("expire_job"),
+      .argument = 1,
+  };
+  rule.first = original;
+  rule.action = SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED;
+  rule.max_attempts = 1;
+  rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "expire_job 'Job A'; expire_job Job\\ A; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 964);
+  check(gate, "expire_job A; expire_job ./A; true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "expire_job A; expire_job \"$id\"; true", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "expire_job A; expire_job A; false", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then expire_job A; else expire_job A; fi; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);

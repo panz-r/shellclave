@@ -1968,6 +1968,11 @@ typedef enum {
    * one key never spend the budget twice. */
   SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED,
 
+  /* Act when one exact declared COMMAND_KEY exceeds the per-key attempt
+   * cap on a modeled walk. Compare logical argument bytes, not pathnames;
+   * an unproved key contributes nothing. Supports attempt_exits. */
+  SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

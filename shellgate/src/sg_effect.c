@@ -541,6 +541,7 @@ static bool total_budget_action(sg_effect_action_t action) {
 static bool attempt_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
          action == SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED ||
+         action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
          total_budget_action(action);
 }
 
@@ -1752,6 +1753,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
   }
+  if (r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY && unary_effect_rule(r) &&
+           !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -2315,6 +2319,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
+      rule->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
       pathname_budget_kind(rule->first.kind) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
@@ -11035,6 +11040,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
                         route_keys_t *keys, command_subject_index_t *subjects,
                         sg_error_t *error, bool create, bool prove_all);
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
+    classified_command_key(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *selector,
+                           route_keys_t *keys, operand_storage_t *storage,
+                           sg_error_t *error, command_subject_index_t *subjects,
+                           bool create);
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
@@ -11174,6 +11186,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool binding = route_binding_kind(operand->kind);
     bool command = operand->kind == SG_EFFECT_COMMAND;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
+    bool key_subject = operand->kind == SG_EFFECT_COMMAND_KEY;
     operand_storage_t storage;
     uint16_t fields = 0;
     uint16_t total = flow ? phases->invocation_count : graph->node_count;
@@ -11187,21 +11200,30 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
-      if (command || aux_slots) {
-        fact_truth_t subject =
-            direct_operand_owner(&node->cmd)
-                ? memoized_command_test(subjects, node, operand->owner_policy,
-                                        &error)
-                : FACT_UNKNOWN;
-        if (error != SG_OK)
-          return error;
-        if (subject == FACT_NO || (proof_only && subject != FACT_YES))
-          continue;
-        uint8_t slots = 1;
-        if (aux_slots) {
-          launch_file_slot_span_t span = launch_file_slot_span(
-              graph, &node->cmd, operand, subjects->document_keys);
-          slots = proof_only ? span.lower : span.upper;
+      if (command || aux_slots || key_subject) {
+        uint8_t label = 1, slots = 1;
+        if (key_subject) {
+          label = classified_command_key(node, operand, &stream->keys, &storage,
+                                         &error, subjects, true);
+          if (error != SG_OK)
+            return error;
+          if (!label || label == ROUTE_KEY_UNRESOLVED)
+            continue;
+        } else {
+          fact_truth_t subject =
+              direct_operand_owner(&node->cmd)
+                  ? memoized_command_test(subjects, node, operand->owner_policy,
+                                          &error)
+                  : FACT_UNKNOWN;
+          if (error != SG_OK)
+            return error;
+          if (subject == FACT_NO || (proof_only && subject != FACT_YES))
+            continue;
+          if (aux_slots) {
+            launch_file_slot_span_t span = launch_file_slot_span(
+                graph, &node->cmd, operand, subjects->document_keys);
+            slots = proof_only ? span.lower : span.upper;
+          }
         }
         if (!slots)
           continue;
@@ -11210,7 +11232,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           return SG_OK;
         }
         invocation_start[owner] = (uint8_t)stream->count;
-        memset(source_labels + stream->count, 1, slots);
+        memset(source_labels + stream->count, label, slots);
         stream->count += slots;
         invocation_count[owner] = slots;
         continue;
@@ -11568,7 +11590,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      const shell_flow_point_set_t *completion_live) {
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED ||
-      proved_path_budget_action(step->rule.action);
+      proved_path_budget_action(step->rule.action) ||
+      step->rule.action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED;
   if (proof_only && !flow)
     return SG_OK;
   uint8_t captures = open_budget_captures(&step->rule.first);
