@@ -1190,7 +1190,7 @@ typedef struct {
     uint16_t file_path_match;
   };
   /* sg_effect_path_match_t for FSIZE and umask setup requirements.
-   * Separate from the tagged numeric bounds above. Zero is exact. */
+   * Separate from numeric bounds above. Zero is exact. */
   union {
     uint8_t setup_file_path_match;
     uint8_t minimum_auxiliary_files;     /* Inclusive for AUX_FD_FILE_COUNT. */
@@ -1214,6 +1214,10 @@ typedef struct {
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
    * parent components are not accepted as a directory declaration. */
   bool relative_environment_root;
+  /* FSIZE/umask setup scope only: path is a canonical relative selector
+   * anchored at the original open's proved absolute CWD. "." is the CWD
+   * itself. Otherwise these selectors keep the absolute-path contract. */
+  bool setup_path_at_open_cwd;
   /* For an environment workspace rule, use environment_precedence
    * instead of environment_name. The first present
    * variable supplies the complete root or root list. An empty present value is

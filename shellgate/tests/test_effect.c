@@ -18350,6 +18350,7 @@ static void test_proved_setup_umask(void) {
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   st_policy_t *commands = command_policy("umask *");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "emit *");
   add_command_pattern(commands, "inspect *");
   add_command_pattern(commands, "probe");
@@ -18400,6 +18401,27 @@ static void test_proved_setup_umask(void) {
   scoped.first.setup_path_open_modes = 0;
   scoped.first.path = NULL;
   scoped.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
+  scoped.first.setup_file_path_match = SG_EFFECT_PATH_IN_TREE;
+  scoped.first.setup_path_at_open_cwd = true;
+  scoped.first.path = "vault";
+  scoped.first.path_length = sizeof("vault") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >vault/session/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >/project/vault/key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >vault-old/key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  scoped.first.path = ".";
+  scoped.first.path_length = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >out", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  scoped.first.path = "../vault";
+  scoped.first.path_length = sizeof("../vault") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_ERR_INVALID);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 

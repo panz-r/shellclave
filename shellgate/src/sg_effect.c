@@ -601,13 +601,20 @@ static bool valid_path(const char *p, size_t n) {
 static SHELL_NONNULL(1) bool valid_setup_path_scope(
     const sg_effect_clause_t *clause) {
   sg_effect_path_match_t mode = scope_path_match(clause);
-  return mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-         !(clause->setup_path_open_modes &
-           ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR)) &&
-         (clause->path
-              ? valid_path_components(clause->path, clause->path_length,
-                                      mode != SG_EFFECT_PATH_EXACT)
-              : !clause->path_length && mode == SG_EFFECT_PATH_EXACT);
+  if (mode > SG_EFFECT_PATH_OUTSIDE_TREE ||
+      (clause->setup_path_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR)))
+    return false;
+  if (!clause->setup_path_at_open_cwd)
+    return clause->path
+               ? valid_path_components(clause->path, clause->path_length,
+                                       mode != SG_EFFECT_PATH_EXACT)
+               : !clause->path_length && mode == SG_EFFECT_PATH_EXACT;
+  const char *path = clause->path;
+  size_t len = clause->path_length;
+  return path && len && len <= SG_EFFECT_MAX_PATH && path[0] != '/' &&
+         !memchr(path, 0, len) &&
+         ((len == 1 && path[0] == '.') ||
+          valid_path_suffix(path, len, 0, true));
 }
 
 static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
@@ -1206,6 +1213,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind))
+    return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind))
@@ -4831,6 +4840,7 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
     setup_open_index_t *index, const sg_effect_clause_t *clause) {
   if (index->scope && index->scope->path_length == clause->path_length &&
       scope_path_match(index->scope) == scope_path_match(clause) &&
+      index->scope->setup_path_at_open_cwd == clause->setup_path_at_open_cwd &&
       (index->scope->path == clause->path ||
        (index->scope->path && clause->path &&
         !memcmp(index->scope->path, clause->path, clause->path_length))))
@@ -4838,6 +4848,40 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
   index->scope = clause;
   index->scope_proof_ready = false;
   memset(index->path_truth, 0, sizeof index->path_truth);
+}
+
+/* The document owns the original open's CWD. Do not rebase a shell
+ * redirect using any later descriptor handoff or command-local path. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    test_setup_relative_scope(const shell_dep_graph_t *graph,
+                              const shell_dep_doc_t *doc,
+                              document_key_view_t file,
+                              const sg_effect_clause_t *selector) {
+  if (!doc->cwd_known || !doc->cwd_absolute || file.parent ||
+      file.length == FILE_KEY_UNKNOWN)
+    return FACT_UNKNOWN;
+  const char *cwd = graph->cwd_buf.data + doc->cwd_offset;
+  size_t n = strlen(cwd);
+  if (!valid_path_components(cwd, n, true))
+    return FACT_UNKNOWN;
+  sg_effect_clause_t absolute = *selector;
+  char root[SG_EFFECT_MAX_PATH + 1u];
+  if (selector->path_length == 1u && selector->path[0] == '.') {
+    absolute.path = cwd;
+    absolute.path_length = n;
+  } else {
+    size_t slash = n != 1u;
+    size_t length = n + slash + selector->path_length;
+    if (length > SG_EFFECT_MAX_PATH)
+      return FACT_UNKNOWN;
+    memcpy(root, cwd, n);
+    if (slash)
+      root[n] = '/';
+    memcpy(root + n + slash, selector->path, selector->path_length);
+    absolute.path = root;
+    absolute.path_length = length;
+  }
+  return test_file_identity(file.path, file.length, false, &absolute);
 }
 
 /* A document stores one immutable lexical identity even when a read-write
@@ -4859,9 +4903,14 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
       if (view.length != FILE_KEY_UNKNOWN)
         memcpy(key->bytes, view.path, view.length);
     }
-    if (!index->path_truth[document])
-      index->path_truth[document] =
-          1u + test_file_identity(view.path, view.length, view.parent, clause);
+    if (!index->path_truth[document]) {
+      fact_truth_t truth =
+          clause->setup_path_at_open_cwd
+              ? test_setup_relative_scope(graph, &graph->nodes[document].doc,
+                                          view, clause)
+              : test_file_identity(view.path, view.length, view.parent, clause);
+      index->path_truth[document] = 1u + truth;
+    }
   }
   return (fact_truth_t)(index->path_truth[document] - 1u);
 }
