@@ -641,6 +641,26 @@ static inline SHELL_NONNULL(1, 3) bool flow_pipeline_add_continuation(
   return any;
 }
 
+bool shell_flow_pipeline_phase_continuation_roots(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_owner_set_t *owners, shell_flow_pipeline_phase_t phase,
+    uint8_t return_mask, shell_flow_point_set_t *out) {
+  bool any = false;
+  pipeline_phase_points_t span = flow_pipeline_phase_points(commands, phase);
+  for (uint16_t j = 0; j < span.count; ++j) {
+    const shell_flow_point_t *point = &graph->points[span.points[j]];
+    if (!shell_flow_owner_contains(owners, point->owner))
+      continue;
+    pipeline_completion_ports_t ports =
+        flow_pipeline_phase_ports(dep, graph, point, phase, PIPE_MEMBER_ANY);
+    for (uint8_t k = 0; k < ports.count; ++k)
+      any |= flow_pipeline_add_continuation(&graph->points[ports.at[k]],
+                                            return_mask, out);
+  }
+  return any;
+}
+
 bool shell_flow_pipeline_continuation_roots(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_pipeline_status_index_t *index,

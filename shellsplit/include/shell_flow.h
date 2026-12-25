@@ -681,6 +681,20 @@ void shell_flow_pipeline_status_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_pipeline_status_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Add the selected normal pipeline continuation destinations conditional
+ * on reached phases of owners (original dependency member IDs, not heads).
+ * See shell_flow_pipeline_phase_status_build for phase and input contract.
+ * return_mask selects one or both SHELL_STATUS_* outcomes. out is an
+ * initialized, disjoint point set. Return true when a destination matches.
+ * Never include a later stage's recovery. Scan only the selected phase span
+ * and its pipeline completion ports, without a CFG traversal. */
+bool shell_flow_pipeline_phase_continuation_roots(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_owner_set_t *owners, shell_flow_pipeline_phase_t phase,
+    uint8_t return_mask, shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 4, 7);
+
 /* Add immediate continuation destinations for a selected normal result
  * mask, from reached completion ports owned by any of heads. Useful as
  * roots of a forward proof conditional on the whole pipeline's result,

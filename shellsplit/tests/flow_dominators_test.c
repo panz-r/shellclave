@@ -12003,6 +12003,46 @@ static void pipeline_status_continuation_roots(void) {
   }
 }
 
+static void pipeline_phase_continuation_roots(void) {
+  static const char source[] =
+      "if ! (( 1 )) | worker <input; then only_yes; else only_no; fi";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.setup_count == 1);
+  shell_flow_owner_set_t selected = {0};
+  shell_flow_owner_insert(&selected, graph.points[phases.setup[0]].owner);
+  const uint8_t normal[4] = {SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS,
+                             SHELL_STATUS_EITHER, SHELL_STATUS_SUCCESS};
+  for (unsigned phase = 0; phase < sizeof normal; ++phase) {
+    for (unsigned result = 0; result < 2; ++result) {
+      shell_flow_point_set_t roots = {0}, closure, cuts = {0};
+      uint8_t desired = result ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS;
+      bool expected = (normal[phase] & desired) != 0;
+      CHECK(shell_flow_pipeline_phase_continuation_roots(
+                &dep, &graph, &phases, &selected, phase, desired, &roots) ==
+            expected);
+      shell_flow_forward_cut_index(&graph, &roots, &cuts, &closure);
+      shell_flow_command_index_t after;
+      shell_flow_command_index_build(&graph, &closure, &after);
+      CHECK(after.invocation_count == expected);
+      if (expected) {
+        const shell_dep_cmd_t *target =
+            &dep.nodes[graph.points[after.invocation[0]].owner].cmd;
+        CHECK(!strncmp(target->tokens[0], result ? "only_no" : "only_yes",
+                       result ? sizeof("only_no") - 1u
+                              : sizeof("only_yes") - 1u));
+      }
+    }
+  }
+}
+
 static void pipeline_status_index(void) {
   const struct {
     const char *source;
@@ -12763,6 +12803,7 @@ int main(void) {
   pipeline_passive_body_masking();
   pipeline_status_index();
   pipeline_status_continuation_roots();
+  pipeline_phase_continuation_roots();
   pipeline_phase_completions();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();
