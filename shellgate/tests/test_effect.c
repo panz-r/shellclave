@@ -29443,6 +29443,45 @@ static void test_file_predicate_before_exact_open(void) {
   st_policy_free(commands);
 }
 
+static void test_ordered_file_comparison_before_open(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 60304,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u},
+      .second = {.kind = SG_EFFECT_FILE_COMPARISON_RESULT,
+                 .path = "/project/baseline",
+                 .path_length = sizeof("/project/baseline") - 1u,
+                 .file_predicate_flag = SHELL_FILE_COMPARE_NEWER},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ ./artifact -nt baseline ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ artifact -nt baseline ]] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ artifact -ot baseline ]] && worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60304);
+  check_with_limits(gate, "[[ baseline -nt artifact ]] && worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60304);
+  check_with_limits(gate, "[[ artifact -nt unrelated ]] && worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60304);
+  check_with_limits(gate, "[[ artifact -nt baseline ]]; worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60304);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ artifact -nt baseline ]] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipe_passive_setup_path_scope(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -30121,6 +30160,7 @@ int main(void) {
   test_pipe_passive_setup_path_scope();
   test_passive_pipeline_body_policy();
   test_file_predicate_before_exact_open();
+  test_ordered_file_comparison_before_open();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
   test_pipe_failure_not_byteflow();

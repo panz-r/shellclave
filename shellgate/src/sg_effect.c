@@ -574,6 +574,11 @@ static bool output_open_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
 }
 
+static bool file_observation_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_FILE_PREDICATE_RESULT ||
+         kind == SG_EFFECT_FILE_COMPARISON_RESULT;
+}
+
 static bool passive_pipeline_body_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_PIPE_CONDITIONAL_BODY ||
          kind == SG_EFFECT_PIPE_ARITHMETIC_BODY;
@@ -1531,14 +1536,21 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return c->owner_policy && !c->peer_policy && !c->operand_model &&
            !c->path && !c->path_length && !c->required_umask;
-  if (c->kind == SG_EFFECT_FILE_PREDICATE_RESULT) {
+  if (file_observation_kind(c->kind)) {
+    bool comparison = c->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
     const uint32_t known =
-        ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ << 1u) -
-        SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS;
+        comparison
+            ? SHELL_FILE_COMPARE_NEWER | SHELL_FILE_COMPARE_OLDER |
+                  SHELL_FILE_COMPARE_SAME
+            : ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ
+               << 1u) -
+                  SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS;
     uint32_t flag = c->file_predicate_flag;
     return flag && !(flag & (flag - 1u)) && !(flag & ~known) &&
            !c->owner_policy && !c->peer_policy && !c->operand_model &&
-           !c->path && !c->path_length;
+           (comparison ? c->path && valid_path_components(c->path,
+                                                          c->path_length, false)
+                       : !c->path && !c->path_length);
   }
   if (passive_pipeline_body_kind(c->kind))
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
@@ -2050,14 +2062,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return false;
-  if (r->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
+  if (file_observation_kind(r->second.kind))
     return prior_return_action(r->action) && !r->invalidator &&
            r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
            (r->first.kind == SG_EFFECT_INPUT_OPEN ||
             r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
             r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
            valid_clause(&r->second);
-  if (r->first.kind == SG_EFFECT_FILE_PREDICATE_RESULT)
+  if (file_observation_kind(r->first.kind))
     return false;
   if (proved_path_budget_action(r->action)) {
     if (r->invalidator)
@@ -2665,7 +2677,7 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
-  if (rule->second.kind == SG_EFFECT_FILE_PREDICATE_RESULT ||
+  if (file_observation_kind(rule->second.kind) ||
       rule->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return SG_FLOW_PRIOR;
   if (batch_invocation_verification(rule))
@@ -10134,39 +10146,60 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
 
 typedef struct {
   shell_flow_file_predicate_index_t index;
+  shell_flow_file_comparison_operands_t operands;
   shell_flow_point_set_t uncovered;
   const sg_effect_clause_t *path;
-  uint32_t flag;
+  const sg_effect_clause_t *test;
   uint8_t outcomes;
-  bool ready;
+  bool comparison;
 } prior_file_test_memo_t;
 
 /* A lexical test is a fact on a modeled outcome edge. Cutting the point
  * would incorrectly credit the opposite edge, including paths that
  * continue after a denied or inverted result. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void prior_file_test_cut(
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached, document_key_context_t *keys,
-    prior_file_test_memo_t *memo, const sg_effect_clause_t *path, uint32_t flag,
-    uint8_t outcomes) {
-  if (!memo->ready) {
-    shell_flow_file_predicate_index_build(graph, flow, reached, &memo->index);
-    memo->ready = true;
-  }
-  if (memo->flag == flag && memo->outcomes == outcomes &&
-      same_required_path(memo->path, path))
+    prior_file_test_memo_t *memo, const sg_effect_clause_t *path,
+    const sg_effect_clause_t *test, uint8_t outcomes) {
+  bool comparison = test->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
+  uint32_t flag = test->file_predicate_flag;
+  if (memo->test && memo->test->kind == test->kind &&
+      memo->test->file_predicate_flag == flag && memo->outcomes == outcomes &&
+      same_required_path(memo->path, path) &&
+      (!comparison || same_required_path(memo->test, test)))
     return;
+  if (!memo->test || memo->comparison != comparison) {
+    if (comparison)
+      shell_flow_file_comparison_index_build(graph, flow, reached, &memo->index,
+                                             &memo->operands);
+    else
+      shell_flow_file_predicate_index_build(graph, flow, reached, &memo->index);
+    memo->comparison = comparison;
+  }
   shell_flow_edge_cuts_t cuts = {0};
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     uint16_t at = memo->index.point[owner];
     if (at == SHELL_FLOW_NO_POINT)
       continue;
     const shell_dep_edge_t *edge = &graph->edges[memo->index.edge[owner]];
-    if (edge->flags != flag)
-      continue;
+    uint32_t left = edge->to;
     effect_file_key_t scratch;
+    if (comparison) {
+      if (graph->nodes[edge->to].file_comparison.predicates != flag)
+        continue;
+      uint8_t right = memo->operands.doc[1][edge->to];
+      document_key_view_t baseline =
+          retained_document_key(graph, right, keys, &scratch);
+      if (test_file_identity(baseline.path, baseline.length, baseline.parent,
+                             test) != FACT_YES)
+        continue;
+      left = memo->operands.doc[0][edge->to];
+    } else if (edge->flags != flag) {
+      continue;
+    }
     document_key_view_t file =
-        retained_document_key(graph, edge->to, keys, &scratch);
+        retained_document_key(graph, left, keys, &scratch);
     if (test_file_identity(file.path, file.length, file.parent, path) !=
         FACT_YES)
       continue;
@@ -10182,7 +10215,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void prior_file_test_cut(
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->path = path;
-  memo->flag = flag;
+  memo->test = test;
   memo->outcomes = outcomes;
 }
 
@@ -10217,8 +10250,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
                            ? SHELL_STATUS_EITHER
                            : SHELL_STATUS_SUCCESS;
     prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
-                        target, step->rule.second.file_predicate_flag,
-                        outcomes);
+                        target, &step->rule.second, outcomes);
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       uint8_t owner = flow->points[at].owner;
@@ -15598,8 +15630,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     /* Raw invocation prior-success needs only its cut trace. Setup
      * targets additionally bind to the shared reached-setup census. */
-    bool predicate_guard =
-        step->rule.second.kind == SG_EFFECT_FILE_PREDICATE_RESULT;
+    bool predicate_guard = file_observation_kind(step->rule.second.kind);
     bool pipeline_guard =
         step->rule.second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
     if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard ||

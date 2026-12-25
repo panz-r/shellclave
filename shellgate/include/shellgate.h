@@ -1230,6 +1230,13 @@ typedef enum {
    * Missing, opaque, or malformed root values cannot prove separation.
    * No link traversal, on-disk properties, or utility model is inferred. */
   SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST,
+  /* The same exact-path prior-open obligation, using a binary file
+   * comparison with the opened lexical path on the left and this
+   * clause's path on the right. Select one SHELL_FILE_COMPARE_* value
+   * in file_predicate_flag. For example, NEWER reports that Bash's test
+   * was true on the modeled route, not that both files existed, nor
+   * stable timestamps or same-run artifact production. */
+  SG_EFFECT_FILE_COMPARISON_RESULT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1392,7 +1399,8 @@ typedef struct {
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
     uint32_t helper_value_argument;
     uint32_t marked_field_argument; /* Positive final argv index. */
-    /* One SHELL_DEP_EDGE_FLAG_FILE_TEST_* bit for FILE_PREDICATE_RESULT. */
+    /* One SHELL_DEP_EDGE_FLAG_FILE_TEST_* bit for FILE_PREDICATE_RESULT,
+     * or one SHELL_FILE_COMPARE_* value for FILE_COMPARISON_RESULT. */
     uint32_t file_predicate_flag;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
