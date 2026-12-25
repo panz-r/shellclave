@@ -1224,6 +1224,12 @@ typedef enum {
    * Retained graphs need stdin binding and environment capture.
    * This checks the selected binding, not earlier opens or byte use. */
   SG_EFFECT_COMMAND_STDIN_FILE_OUTSIDE_ENV_PATH_LIST,
+  /* REQUIRE or DENY_IF: all fields in a policy-declared file suffix
+   * must be outside every path in the effective protected roots.
+   * Each possible complete list selects its own conflicting witness.
+   * Missing, opaque, or malformed root values cannot prove separation.
+   * No link traversal, on-disk properties, or utility model is inferred. */
+  SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

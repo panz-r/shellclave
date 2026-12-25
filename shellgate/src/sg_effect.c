@@ -91,6 +91,7 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
 static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
 }
 
@@ -8399,12 +8400,31 @@ typedef struct {
   fact_truth_t validity, result;
 } batch_workspace_root_t;
 
+enum workspace_tail_relation {
+  WORKSPACE_TAIL_TREE,
+  WORKSPACE_TAIL_EXACT,
+  WORKSPACE_TAIL_OUTSIDE,
+};
+
+static enum workspace_tail_relation
+workspace_tail_relation(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH ? WORKSPACE_TAIL_EXACT
+         : kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST
+             ? WORKSPACE_TAIL_OUTSIDE
+             : WORKSPACE_TAIL_TREE;
+}
+
+static bool workspace_tail_root_list(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
                         batch_workspace_root_t *declared, uint8_t count,
                         bool absent, uint32_t *visits, sg_error_t *error,
-                        bool exact) {
+                        enum workspace_tail_relation relation) {
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
     active += declared[j].validity == FACT_YES;
@@ -8425,17 +8445,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
         continue;
       fact_truth_t contained =
-          exact ? launch_path_in_environment_scope(
-                      file, entry->roots.members[0], LAUNCH_PATH_EXACT)
-                : path_in_environment_root_list(file, &entry->roots);
-      if (contained < entry->result)
-        entry->result = contained;
-      active -= contained == FACT_NO;
+          relation == WORKSPACE_TAIL_EXACT
+              ? launch_path_in_environment_scope(file, entry->roots.members[0],
+                                                 LAUNCH_PATH_EXACT)
+              : path_in_environment_root_list(file, &entry->roots);
+      fact_truth_t field_pass = contained;
+      if (relation == WORKSPACE_TAIL_OUTSIDE && contained != FACT_UNKNOWN)
+        field_pass = contained == FACT_YES ? FACT_NO : FACT_YES;
+      if (field_pass < entry->result)
+        entry->result = field_pass;
+      active -= field_pass == FACT_NO;
     }
   }
-  unsigned grades = absent ? 1u << FACT_NO : 0u;
+  bool outside = relation == WORKSPACE_TAIL_OUTSIDE;
+  unsigned grades = absent ? 1u << (outside ? FACT_UNKNOWN : FACT_NO) : 0u;
   for (uint8_t j = 0; j < count; ++j)
-    grades |= 1u << declared[j].result;
+    grades |= 1u << (outside && declared[j].validity != FACT_YES
+                         ? FACT_UNKNOWN
+                         : declared[j].result);
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;
@@ -8457,7 +8484,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
     return FACT_UNKNOWN;
   batch_workspace_root_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
   bool relative_enabled = clause->relative_environment_root;
-  bool lists = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+  bool lists = workspace_tail_root_list(clause->kind);
   sg_effect_operand_bytes_t cwd = relative_enabled
                                       ? canonical_command_cwd(graph, cmd)
                                       : (sg_effect_operand_bytes_t){0};
@@ -8467,9 +8494,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
         &declared[j], (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
         relative_enabled, lists);
   }
-  return scan_workspace_tail(
-      graph, cmd, tail, declared, roots->count, roots->may_be_absent, visits,
-      error, clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH);
+  return scan_workspace_tail(graph, cmd, tail, declared, roots->count,
+                             roots->may_be_absent, visits, error,
+                             workspace_tail_relation(clause->kind));
 }
 
 enum {
@@ -8523,15 +8550,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
       clause->relative_environment_root ? canonical_command_cwd(ctx->graph, cmd)
                                         : (sg_effect_operand_bytes_t){0},
       clause->relative_environment_root,
-      clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+      workspace_tail_root_list(clause->kind),
   };
   if (effective_env_winners_test(ctx, index, owner, visits, error,
                                  collect_workspace_winner, &options, true,
                                  FACT_YES, &absent) != FACT_YES)
     return FACT_UNKNOWN;
-  return scan_workspace_tail(
-      ctx->graph, cmd, tail, winners.declared, winners.count, absent, visits,
-      error, clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH);
+  return scan_workspace_tail(ctx->graph, cmd, tail, winners.declared,
+                             winners.count, absent, visits, error,
+                             workspace_tail_relation(clause->kind));
 }
 
 /* A suffix needs its own framing scratch only when this policy selects it.

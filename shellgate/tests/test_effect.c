@@ -15259,6 +15259,74 @@ static void test_stdin_binding_outside_environment_roots(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_tail_outside_environment_roots(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("collect_fixture * *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("collect_fixture * *");
+  sg_effect_operand_model_t target = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60300,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .operand_model = &target,
+                .environment_name = "PRIVATE",
+                .environment_name_length = sizeof("PRIVATE") - 1u,
+                .relative_environment_root = true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "PRIVATE=./cred:/project/keys collect_fixture public/a public/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "PRIVATE=./cred:/project/keys collect_fixture public/a keys/b",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60300);
+  check_with_limits(gate,
+                    "PRIVATE=./cred collect_fixture public/a cred/../public/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60300);
+  check_with_limits(gate,
+                    "PRIVATE=./cred collect_fixture cred/a cred/../public/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60300);
+  check_with_limits(gate,
+                    "unset -v PRIVATE && collect_fixture public/a public/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60300);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "PRIVATE:DEFAULT_PRIVATE";
+  rule.first.environment_precedence_length =
+      sizeof("PRIVATE:DEFAULT_PRIVATE") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then export PRIVATE=./cred || exit 1; "
+                    "else unset -v PRIVATE || exit 1; fi; "
+                    "DEFAULT_PRIVATE=./keys collect_fixture cred/a keys/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60300);
+  check_with_limits(gate,
+                    "if probe; then export PRIVATE=./cred || exit 1; "
+                    "else unset -v PRIVATE || exit 1; fi; "
+                    "DEFAULT_PRIVATE=./keys collect_fixture cred/a public/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_auxiliary_file_tree_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -30282,6 +30350,7 @@ int main(void) {
   test_auxiliary_environment_protected_roots();
   test_declared_operand_outside_environment_roots();
   test_stdin_binding_outside_environment_roots();
+  test_declared_tail_outside_environment_roots();
   test_auxiliary_stdio_lexical_separation();
   test_stdout_stderr_separate_lexical_files();
   test_launch_stdin_output_files_distinct();
