@@ -607,6 +607,13 @@ typedef enum {
    * join by JOIN_FILE, as for the directional budgets. Retained graphs
    * need both input and output capture. */
   SG_EFFECT_PATHNAME_OPEN_BUDGET,
+  /* Unary REQUIRE or DENY_IF. One declared file operand is the workspace
+   * root: require the invocation's lexical CWD to be in that tree, including
+   * equality. Omit path. A proved outside CWD matches DENY_IF; an unresolved
+   * root/working directory or parent components do not prove a mismatch.
+   * This neither resolves filesystem identity nor constrains a utility's
+   * later working directory. */
+  SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

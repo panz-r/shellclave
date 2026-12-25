@@ -12962,6 +12962,49 @@ static void test_mixed_option_setting_precedence(void) {
   st_policy_free(commands);
 }
 
+static void test_invocation_cwd_in_declared_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("job_fixture *");
+  add_command_pattern(commands, "cd *");
+  st_policy_t *owner = command_policy("job_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("job_fixture"),
+      .file_prefix = OPERAND_TEXT("--workspace="),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60131,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "job_fixture --workspace=.", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job/a && job_fixture --workspace=/project/job",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job-other && job_fixture --workspace=/project/job",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60131);
+  check(gate, "cd ./job/a; job_fixture --workspace=/project/job",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60131);
+  check(gate, "job_fixture --workspace=job/../.", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60131);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd job && job_fixture --workspace=/project/job",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job && job_fixture --workspace=/project/other",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60131);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_output_setup_file_size_bound(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -19947,6 +19990,7 @@ int main(void) {
   test_stdin_file_matches_declared_operand();
   test_truncation_of_effective_stdin();
   test_output_setup_file_size_bound();
+  test_invocation_cwd_in_declared_workspace();
   test_mixed_option_setting_precedence();
   test_auxiliary_file_tree_handoff();
   test_launch_output_file_in_tree();

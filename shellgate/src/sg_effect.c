@@ -97,7 +97,8 @@ static bool umask_kind(sg_effect_kind_t kind) {
 
 static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE;
+         kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
+         kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE;
 }
 
 static bool file_requirement_kind(sg_effect_kind_t kind) {
@@ -557,7 +558,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE)
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
+      c->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE)
     return c->owner_policy && !model->no_file.length && !c->path &&
            !c->path_length;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
@@ -2625,6 +2627,14 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                ? file_tree_membership(projected.path, projected.length,
                                       projected.parent, cwd.data, cwd.length,
                                       false)
+               : FACT_UNKNOWN;
+  } else if (c->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE) {
+    sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, &node->cmd);
+    path = cwd.data && valid_path_components(cwd.data, cwd.length, true) &&
+                   projected.length != FILE_KEY_UNKNOWN && !projected.parent &&
+                   valid_path_components(projected.path, projected.length, true)
+               ? file_tree_membership(cwd.data, cwd.length, false,
+                                      projected.path, projected.length, false)
                : FACT_UNKNOWN;
   } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
     path = stdin_matches_operand(g, &node->cmd, &projected);
