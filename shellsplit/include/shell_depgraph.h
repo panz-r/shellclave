@@ -962,7 +962,9 @@ typedef struct {
    * Distinct setup documents may supply the same ordinary absolute lexical
    * path. Zero includes different paths, unresolved or non-file bindings,
    * and unavailable capture. Published with capture_launch_stdin;
-   * neither a common open occurrence nor an assertion about bytes. */
+   * neither a common open occurrence nor an assertion about bytes. This
+   * includes explicitly redirected direct standalone async children, without
+   * a lifetime claim. */
   uint16_t launch_stdin_file;
   /* Up to two read-binding FILE indices, packed like
    * launch_output_alternatives. Neither a pipe nor an inherited input
@@ -971,9 +973,11 @@ typedef struct {
   /* Two slots for fd 1 and fd 2, respectively. Values use the same
    * one-based document, NONE, and UNKNOWN encoding as launch_files.
    * For capture_launch_output_files, covers modeled external launches
-   * and certified builtin emitters. A representative can denote several
-   * ordinary opens with the same absolute lexical identity. It is not
-   * evidence that they are one setup, have one mode, or transfer bytes. */
+   * and certified builtin emitters. Explicitly redirected standalone async
+   * external children can also supply pathname bindings. A representative can
+   * denote several ordinary opens with the same absolute lexical identity. It
+   * is not evidence that they are one setup, have one mode, or transfer bytes.
+   */
   uint16_t launch_output_files[2];
   /* Optional bounded lexical coverage when write routes name different
    * documents. Each word packs up to two one-based FILE indices in bytes.

@@ -3300,6 +3300,9 @@ static void launch_stdin_alternatives(void) {
   CHECK(launch_stdin("{ { worker; }; } <params", true) ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(launch_stdin("worker &", true) == 0);
+  CHECK(launch_stdin("worker <input &", true) == SHELL_DEP_LAUNCH_STDIN_FILE);
+  CHECK(launch_stdin("worker <input 0<&- &", true) ==
+        SHELL_DEP_LAUNCH_STDIN_NO_READ);
   CHECK(launch_stdin("worker <input <<<last", true) ==
         SHELL_DEP_LAUNCH_STDIN_DOCUMENT);
   CHECK(launch_stdin("worker <<<first <input", true) ==

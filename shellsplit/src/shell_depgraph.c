@@ -20860,8 +20860,16 @@ static void dep_publish_launch_bindings(
     const dep_route_state_t *state, bool files, bool stdin_routes,
     bool output_relation, bool output_files, uint8_t *documents) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  if (state->truncated || cmd->backgrounded)
+  if (state->truncated)
     return;
+  if (cmd->backgrounded) {
+    /* Only the file bindings of a direct standalone async child are
+     * needed here. Keep foreground-only auxiliary and relation facts
+     * unpublished even when the caller captures them. */
+    files = output_relation = false;
+    if (!stdin_routes && !output_files)
+      return;
+  }
   if (!cmd->status_search_return && !dep_direct_external(cmd)) {
     if (!(output_relation || output_files) || !dep_builtin_output_command(cmd))
       return;
@@ -21224,10 +21232,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       bool child_launch =
           scope == DEP_LAUNCH_SCOPE_CHILD && command->status_search_return;
       bool untimed = command->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
+      bool local = range < fast->count &&
+                   pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
+                   pipeline->range_successor[range] != SHELL_TYPE_PIPELINE;
+      bool async_file_launch =
+          !command->backgrounded ||
+          (local && control_group < 0 && !command->group_depth &&
+           command->has_redirections && dep_direct_external(command));
       bool files = false;
-      if (context->capture_launch_fds) {
-        bool local = pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
-                     pipeline->range_successor[range] != SHELL_TYPE_PIPELINE;
+      if (context->capture_launch_fds && !command->backgrounded) {
         /* A fully certified list may name the single observable external
          * pipeline phase. Do not treat the other members as launch owners. */
         bool scoped_pipeline =
@@ -21237,14 +21250,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                       (local || scoped_pipeline));
       }
       bool input = context->capture_launch_stdin && untimed &&
-                   (in_shell || child_launch);
+                   async_file_launch && (in_shell || child_launch);
       bool output_eligible =
           untimed &&
           (in_shell || child_launch ||
            (scope == DEP_LAUNCH_SCOPE_CHILD && command->status_builtin_return));
-      bool output = context->capture_launch_output_relation && output_eligible;
-      bool output_files =
-          context->capture_launch_output_files && output_eligible;
+      bool output = context->capture_launch_output_relation &&
+                    output_eligible && !command->backgrounded;
+      bool output_files = context->capture_launch_output_files &&
+                          output_eligible && async_file_launch;
       if (files || input || output || output_files)
         dep_publish_launch_bindings(graph, owner, original_edges,
                                     original_edge_count, &workspace->journal,
@@ -54554,7 +54568,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           (n->cmd.launch_stdin_routes &&
            (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
             !n->cmd.token_count || !n->cmd.effective_command_known ||
-            n->cmd.backgrounded ||
+            (n->cmd.backgrounded &&
+             (n->cmd.group_depth || !n->cmd.has_redirections ||
+              !dep_direct_external(&n->cmd))) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             unsupported_wrapped_launch)))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
@@ -54597,7 +54613,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.launch_output_modes[1]) &&
            (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
             !n->cmd.token_count || !n->cmd.effective_command_known ||
-            n->cmd.backgrounded ||
+            (n->cmd.backgrounded &&
+             (n->cmd.group_depth || !n->cmd.has_redirections ||
+              n->cmd.launch_output_relation ||
+              !dep_direct_external(&n->cmd))) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (unsupported_wrapped_launch &&
              (n->cmd.effective_command_token >= n->cmd.token_count ||
