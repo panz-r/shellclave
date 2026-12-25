@@ -101,10 +101,15 @@ static bool env_workspace_input_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST;
 }
 
+static bool env_workspace_output_mode_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_output_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST;
+         env_workspace_output_mode_kind(kind);
 }
 
 static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
@@ -945,7 +950,10 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
          (!env_workspace_output_kind(c->kind) || c->output_descriptor == 1 ||
           c->output_descriptor == 2) &&
          (c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
-          valid_auxiliary_selector(c));
+          valid_auxiliary_selector(c)) &&
+         (c->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST ||
+          (c->required_output_file_modes &&
+           !(c->required_output_file_modes & ~SHELL_DEP_LAUNCH_WRITE_FILE)));
 }
 
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
@@ -3585,6 +3593,22 @@ static fact_truth_t launch_routes_allowed(uint8_t routes, uint8_t allowed,
   return routes & ~allowed ? FACT_UNKNOWN : FACT_YES;
 }
 
+/* Bind one original mode test to a captured launch-output descriptor.
+ * Both workspace grammars use this same classification of open facts. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    output_open_mode_test(const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *clause) {
+  uint8_t allowed =
+      clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE ||
+              clause->kind ==
+                  SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST
+          ? (uint8_t)clause->required_output_file_modes
+          : SHELL_DEP_LAUNCH_WRITE_APPEND;
+  return launch_routes_allowed(
+      cmd->launch_output_modes[clause->output_descriptor - 1u], allowed,
+      SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+}
+
 static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
   return launch_routes_allowed(routes, allowed, SHELL_DEP_LAUNCH_STDIN_UNKNOWN);
 }
@@ -3869,11 +3893,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
     fact_truth_t mode = FACT_YES;
     if (launch_output_append_kind(c->kind) ||
         c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE) {
-      uint8_t allowed = c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE
-                            ? (uint8_t)c->required_output_file_modes
-                            : SHELL_DEP_LAUNCH_WRITE_APPEND;
-      mode = launch_routes_allowed(cmd->launch_output_modes[fd], allowed,
-                                   SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+      mode = output_open_mode_test(cmd, c);
       if (mode == FACT_NO ||
           (!c->path && c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND))
         return mode;
@@ -7187,7 +7207,7 @@ static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST ||
+         env_workspace_output_mode_kind(kind) ||
          kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
 }
 
@@ -7771,7 +7791,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     effect_file_key_t scratch;
     bool path_disproved = false;
-    fact_truth_t append = FACT_YES;
+    fact_truth_t mode = FACT_YES;
     if (has_operand) {
       file_projection_t projected =
           memo_file_projection(graph, c->operand_model, i, &operands, &scratch,
@@ -7818,11 +7838,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
                 : node->cmd
                       .launch_output_alternatives[c->output_descriptor - 1u];
     }
-    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST) {
-      append = launch_routes_allowed(
-          node->cmd.launch_output_modes[c->output_descriptor - 1u],
-          SHELL_DEP_LAUNCH_WRITE_APPEND, SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-      path_disproved |= append == FACT_NO;
+    if (env_workspace_output_mode_kind(c->kind)) {
+      mode = output_open_mode_test(&node->cmd, c);
+      path_disproved |= mode == FACT_NO;
     }
     if (path_disproved)
       need_row = false;
@@ -7890,8 +7908,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
               : launch_environment_predicate(c, &actual, path, NULL,
                                              wanted.data, wanted.length);
     }
-    if (append < predicate)
-      predicate = append;
+    if (mode < predicate)
+      predicate = mode;
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
     if (!has_operand && !profile && !need_row) {

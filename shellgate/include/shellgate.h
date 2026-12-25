@@ -1041,6 +1041,10 @@ typedef enum {
    * original open mode in required_output_file_modes. This grades the
    * surviving binding, not preceding opens or bytes written. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE,
+  /* Unary REQUIRE or DENY_IF: select original output open modes and
+   * require the surviving pathname to fit the effective workspace root
+   * list. The launch's declared environment precedence applies. */
+  SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1294,7 +1298,7 @@ typedef struct {
     uint16_t allowed_output_routes;
     /* Allowed SHELL_DEP_LAUNCH_WRITE_FILE bits. For
      * COMMAND_OUTPUT_FILE_IS_OPERAND zero imposes no mode test;
-     * COMMAND_OUTPUT_FILE_MODE_IN_TREE requires at least one mode. */
+     * COMMAND_OUTPUT_FILE_MODE_IN_{TREE,ENV_PATH_LIST} require modes. */
     uint16_t required_output_file_modes;
   };
 } sg_effect_clause_t;
