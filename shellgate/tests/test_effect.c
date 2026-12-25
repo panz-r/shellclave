@@ -13352,6 +13352,46 @@ static void test_builtin_report_launch_output(void) {
   st_policy_free(commands);
 }
 
+static void test_stdout_stderr_separate_lexical_files(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60186,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT,
+                .owner_policy = commands},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture >out 2>./out", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60186);
+  check_with_limits(gate, "worker_fixture >out 2>&1", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60186);
+  check_with_limits(gate, "worker_fixture >out 2>&1 >later", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture >out 2>err", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture >out 2>&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture >out 2>dir/../out", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60186);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture >out 2>dir/../out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture >out 2>>out", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60186);
+  rule.first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_launch_stdin_output_files_distinct(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23889,6 +23929,7 @@ int main(void) {
   test_auxiliary_file_slot_count_is_route_bounded();
   test_auxiliary_descriptor_scope_and_mode();
   test_auxiliary_file_tree_handoff();
+  test_stdout_stderr_separate_lexical_files();
   test_launch_stdin_output_files_distinct();
   test_launch_output_requires_append_binding();
   test_common_lexical_output_across_alternative_opens();

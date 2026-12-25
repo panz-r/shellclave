@@ -859,6 +859,14 @@ typedef enum {
    * a disjoint range. Retained graphs need capture_launch_fds. No claim is
    * made about inherited non-file descriptors, runtime aliases or I/O. */
   SG_EFFECT_AUX_FD_FILE_COUNT,
+  /* Unary REQUIRE or DENY_IF: stdout and stderr must not name the same
+   * lexical file at the selected launch, even if separately opened.
+   * A definitely non-file side discharges this lexical check. Independent
+   * path alternatives must agree on every possible pair to produce a
+   * definite verdict. Request capture_launch_output_files for retained
+   * graphs. This is separate from shell descriptor sharing and does not
+   * establish filesystem identity or what either descriptor will emit. */
+  SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT,
 } sg_effect_kind_t;
 
 typedef struct {
