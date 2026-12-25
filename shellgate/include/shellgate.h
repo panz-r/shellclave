@@ -1654,6 +1654,11 @@ typedef struct {
    * the requested interval does not establish a matching hard cap.
    * Not supported for the legacy FSIZE/NOFILE backends or setup limits. */
   bool resource_hard_limit;
+  /* For STDOUT/STDERR_INHERITED_ROUTE only: a bit per original inherited
+   * descriptor number 0–9, or zero to match any inherited destination.
+   * Select the boundary endpoint after duplication, not the local
+   * execution descriptor. This does not distinguish underlying OS files. */
+  uint16_t inherited_output_destinations;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.

@@ -29346,6 +29346,28 @@ static void test_protected_diagnostic_origin(void) {
                       "diagnose_fixture --message \"$PRIVATE_LABEL\" | "
                       "record_diagnostics",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  stdout_inherited.second.inherited_output_destinations = 1u << 2;
+  CHECK(sg_gate_set_effect_rules(gate, &stdout_inherited, 1) == SG_OK);
+  check_source_fields(gate, "diagnose_fixture --message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 1>&2",
+                      buffer, bytes, SG_EFFECT_MATCH, 60315);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 1>&1",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  inherited.second.inherited_output_destinations = 1u << 1;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&1",
+                      buffer, bytes, SG_EFFECT_MATCH, 4916);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&2",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  stdout_file.second.inherited_output_destinations = 1u << 2;
+  CHECK(sg_gate_set_effect_rules(gate, &stdout_file, 1) == SG_ERR_INVALID);
+  stdout_inherited.second.inherited_output_destinations = 1u << 10;
+  CHECK(sg_gate_set_effect_rules(gate, &stdout_inherited, 1) == SG_ERR_INVALID);
   rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
                                      .peer_policy = sink};
   rule.action = SG_EFFECT_DENY_IF;

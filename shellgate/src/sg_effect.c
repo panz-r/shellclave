@@ -1926,6 +1926,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  unsigned output_lane = nonpipe_output_lane(c->kind);
+  if (c->inherited_output_destinations &&
+      (output_lane == NONPIPE_OUTPUT_ABSENT || !(output_lane & 1u) ||
+       (c->inherited_output_destinations & ~((1u << 10u) - 1u))))
+    return false;
   if (c->resource_hard_limit &&
       (!soft_limit_kind(c->kind) ||
        soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_FSIZE ||
@@ -1974,7 +1979,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
-  if (nonpipe_output_kind(c->kind) && (nonpipe_output_lane(c->kind) & 1u))
+  if (output_lane != NONPIPE_OUTPUT_ABSENT && (output_lane & 1u))
     return !c->path && !c->path_length && !c->peer_policy;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
@@ -4605,6 +4610,14 @@ static SHELL_NONNULL(1, 2) bool prefix_name_matches(const shell_dep_doc_t *doc,
   return j == n;
 }
 
+/* An inherited route already names its exact boundary resource. Do not
+ * use source_fd (the local stdout/stderr lane) to classify that resource. */
+static fact_truth_t match_inherited_output_destination(uint32_t number,
+                                                       uint16_t mask) {
+  return !mask || (number < 10u && (mask & (1u << number))) ? FACT_YES
+                                                            : FACT_NO;
+}
+
 static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
                            const sg_effect_clause_t *clause, effect_fact_t *out,
                            operand_storage_t *storage, sg_error_t *error,
@@ -4626,7 +4639,12 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
                            clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND, out,
                            storage, error, subjects);
   if (!node_kind(clause->kind))
-    return project(g, i, clause->kind, out);
+    return (!clause->inherited_output_destinations ||
+            (g->nodes[g->edges[i].to].type == SHELL_NODE_FD &&
+             match_inherited_output_destination(
+                 g->nodes[g->edges[i].to].fd.number,
+                 clause->inherited_output_destinations) == FACT_YES)) &&
+           project(g, i, clause->kind, out);
   const shell_dep_node_t *node = &g->nodes[i];
   if (node->type != SHELL_NODE_CMD ||
       (clause->kind != SG_EFFECT_ASYNC_COMMAND &&
@@ -10344,7 +10362,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     sg_error_t error = SG_OK;
     fact_truth_t peer =
         nonpipe ? ((kind & 1u)
-                       ? FACT_YES
+                       ? match_inherited_output_destination(
+                             graph->nodes[edge->to].fd.number,
+                             sink->inherited_output_destinations)
                        : path_test(graph, &graph->nodes[edge->to].doc, sink))
                 : memoized_command_test(subjects, &graph->nodes[other],
                                         sink->peer_policy, &error);
