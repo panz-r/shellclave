@@ -21699,8 +21699,12 @@ TEST(lowered_loop_operandless_help) {
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in x; do help echo; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in x; do help -d echo; done", &graph) ==
-         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do help -- >listing; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "listing") >= 0);
+  ASSERT(parse("for i in x; do help -d echo; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -21727,6 +21731,20 @@ TEST(lowered_loop_help_static_short_topics) {
   ASSERT(parse("for i in x; do help -s printf \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do help -s printf -d >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x y; do help '-d' -- printf echo >descriptions; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "descriptions") >= 0);
+  ASSERT(parse("for i in x; do help -sd absent_topic >report; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do help -m >listing; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do help -m printf; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do help -d 'pr*'; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }

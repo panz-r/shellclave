@@ -31530,8 +31530,8 @@ static SHELL_NONNULL(1) bool dep_printf_output_format(
   return false;
 }
 
-/* Short help uses only the compiled-in builtin's summary. Restrict its
- * topic to a plain name; do not model help's long file-backed output. */
+/* Description/usage reports use compiled-in summaries. Do not model
+ * long file-backed help or pattern expansion in bounded loops. */
 static SHELL_NONNULL(3) bool dep_loop_help_topic_byte(unsigned char byte,
                                                       size_t offset,
                                                       void *context) {
@@ -31549,7 +31549,38 @@ static SHELL_NONNULL(1) bool dep_loop_help_topic(const dep_token_t *topic) {
          plain && decoded;
 }
 
-/* These option words print the current mask without setting it. */
+/* Share literal help admission between loop lowering and retained graph
+ * validation. Listing all topics requires no named help file. For names,
+ * a description or synopsis flag is required; -m is left unmodeled. */
+static SHELL_NONNULL(1) bool dep_loop_help_report(
+    const dep_token_list_t *tokens, uint32_t command) {
+  uint32_t flags = 0;
+  bool end_options = false;
+  bool names = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    uint32_t short_flags =
+        end_options ? 0u : dep_static_short_flags(word, "dms");
+    if (short_flags) {
+      flags |= short_flags;
+      continue;
+    }
+    if (!dep_loop_help_topic(word))
+      return false;
+    end_options = true;
+    names = true;
+  }
+  if (!names)
+    return !end_options || !flags;
+  return flags && !(flags & (UINT32_C(1) << ('m' - 'a')));
+}
+
 /* dir printing options do not change the directory stack. */
 static SHELL_NONNULL(1) bool dep_loop_dirs_display_option(
     const dep_token_t *option) {
@@ -34811,21 +34842,8 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       uint32_t first = command_word + 1;
       if (dep_token_static_equals(&tokens.tokens[command_word], "help")) {
-        uint32_t option = dep_loop_next_operand(&tokens, first);
-        if (option != tokens.count) {
-          if (!dep_token_static_equals(&tokens.tokens[option], "-s"))
-            goto failed;
-          uint32_t topic = dep_loop_next_operand(&tokens, option + 1);
-          if (topic < tokens.count &&
-              dep_token_static_equals(&tokens.tokens[topic], "--"))
-            topic = dep_loop_next_operand(&tokens, topic + 1);
-          if (topic == tokens.count)
-            goto failed;
-          for (; topic < tokens.count;
-               topic = dep_loop_next_operand(&tokens, topic + 1))
-            if (!dep_loop_help_topic(&tokens.tokens[topic]))
-              goto failed;
-        }
+        if (!dep_loop_help_report(&tokens, command_word))
+          goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
         if (!dep_set_option_report(&tokens, command_word))
           goto failed;
@@ -51419,26 +51437,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
            dep_token_static_equals(&terminator, "--");
   }
   if (dep_token_static_equals(&target, "help")) {
-    /* With no topic Bash prints a compiled-in builtin summary. */
-    if (cmd->token_count == 1)
-      return true;
-    if (cmd->token_count < 3)
-      return false;
-    dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
-    if (!option.start || !option.len || !dep_token_static_equals(&option, "-s"))
-      return false;
-    uint32_t first = 2;
-    dep_token_t word = {cmd->tokens[first], cmd->token_lens[first]};
-    if (word.start && word.len && dep_token_static_equals(&word, "--"))
-      ++first;
-    if (first == cmd->token_count)
-      return false;
-    for (uint32_t j = first; j < cmd->token_count; ++j) {
-      dep_token_t topic = {cmd->tokens[j], cmd->token_lens[j]};
-      if (!topic.start || !topic.len || !dep_loop_help_topic(&topic))
-        return false;
-    }
-    return true;
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_loop_help_report(&argv, 0);
   }
   if (dep_token_static_equals(&target, "umask")) {
     dep_token_list_t argv;
