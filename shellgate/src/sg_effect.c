@@ -10628,6 +10628,27 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+    cached_sparse_distinct_edge(const shell_flow_graph_t *flow,
+                                const shell_flow_point_set_t *reached,
+                                flow_schedule_cache_t *schedule,
+                                open_route_index_t *memo, uint8_t cap) {
+  if (memo->stream.keys.count > cap) {
+    unsigned slot = cap - 1u, bit = 1u << slot;
+    if (!(memo->distinct_known & bit)) {
+      ensure_flow_schedule(flow, reached, schedule);
+      uint16_t at = shell_flow_sparse_distinct_limit(
+          flow, &schedule->value, SHELL_FLOW_ENTRY_ID, memo->stream.offsets,
+          memo->stream.labels, cap);
+      memo->distinct_conflicts[slot] =
+          at == SHELL_FLOW_NO_POINT ? UINT16_MAX : memo->stream.edges[at];
+      memo->distinct_known |= (uint8_t)bit;
+    }
+    return memo->distinct_conflicts[slot];
+  }
+  return UINT16_MAX;
+}
+
 /* Return the selected captured open that crosses the modeled bound.
  * Cache the result by selector and cap, not by the outcome or rule ID. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
@@ -10679,25 +10700,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return error;
   uint16_t edge = memo->stream.unproved;
   bool any = flow && memo->stream.count != 0;
-  if (edge == UINT16_MAX && any && !attempt_budget_action(step->rule.action)) {
+  if (edge == UINT16_MAX && any) {
     uint8_t cap = distinct_target_cap(step->rule.action);
-    if (memo->stream.keys.count > cap) {
-      unsigned slot = cap - 1u, bit = 1u << slot;
-      if (!(memo->distinct_known & bit)) {
-        ensure_flow_schedule(flow, reached, schedule);
-        uint16_t at = shell_flow_sparse_distinct_limit(
-            flow, &schedule->value, SHELL_FLOW_ENTRY_ID, memo->stream.offsets,
-            memo->stream.labels, cap);
-        memo->distinct_conflicts[slot] =
-            at == SHELL_FLOW_NO_POINT ? UINT16_MAX : memo->stream.edges[at];
-        memo->distinct_known |= (uint8_t)bit;
-      }
-      edge = memo->distinct_conflicts[slot];
-    }
-  } else if (edge == UINT16_MAX && any) {
-    edge = cached_open_attempt_edge(flow, reached, schedule, memo,
-                                    step->rule.max_attempts, total,
-                                    completion_live);
+    if (cap)
+      edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
+    else
+      edge = cached_open_attempt_edge(flow, reached, schedule, memo,
+                                      step->rule.max_attempts, total,
+                                      completion_live);
   }
   if (edge != UINT16_MAX) {
     bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
@@ -11587,39 +11597,43 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14) sg_error_t
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
     bool retries = step->route_query >= ROUTE_LABEL_REPEAT;
-    bool above_cap =
-        index->selected_labels > distinct_target_cap(step->rule.action);
+    uint8_t cap = distinct_target_cap(step->rule.action);
+    bool above_cap = cap && index->selected_labels > cap;
     if (!flow) {
       if (retries || above_cap)
         witness = index->ambiguous_owner;
     } else if (index->ambiguous_owner != SHELL_FLOW_NO_OWNER &&
                (retries || above_cap)) {
-      if (retries) {
-        /* One invocation can reach either key, but it can contribute
-         * at most once to any individual key. Use the existing sparse
-         * per-key upper bound; never use this stream for total attempts. */
-        uint32_t charge = flow->point_count + commands->invocation_count;
-        if (charge > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += charge;
-        sg_error_t error = prepare_open_route_index(
-            graph, flow, commands, selector, opens, subjects, open_memo,
-            selector, OPEN_STREAM_VERIFY_BINDINGS, false, completion_live,
-            completion_mask);
-        if (error != SG_OK)
-          return error;
-        uint16_t edge = open_memo->stream.unproved;
-        if (edge == UINT16_MAX && open_memo->stream.count) {
+      /* A sole non-repeating invocation uses at most one actual
+       * binding. Otherwise the union of each point's candidates is a
+       * conservative upper bound on distinct keys on each route. */
+      if (!retries && index->only_occurrence != SHELL_FLOW_NO_POINT &&
+          !route_point_can_repeat(flow, reached, schedule,
+                                  index->only_occurrence))
+        return SG_OK;
+      uint32_t charge = flow->point_count + commands->invocation_count;
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += charge;
+      sg_error_t error = prepare_open_route_index(
+          graph, flow, commands, selector, opens, subjects, open_memo, selector,
+          OPEN_STREAM_VERIFY_BINDINGS, false, completion_live, completion_mask);
+      if (error != SG_OK)
+        return error;
+      uint16_t edge = open_memo->stream.unproved;
+      if (edge == UINT16_MAX && open_memo->stream.count) {
+        if (retries) {
           uint8_t limit =
               (uint8_t)(1u + step->route_query - ROUTE_LABEL_REPEAT);
           edge = cached_open_attempt_edge(flow, reached, schedule, open_memo,
                                           limit, false, completion_live);
+        } else {
+          edge = cached_sparse_distinct_edge(flow, reached, schedule, open_memo,
+                                             cap);
         }
-        if (edge != UINT16_MAX)
-          witness = (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
-      } else {
-        witness = index->ambiguous_owner;
       }
+      if (edge != UINT16_MAX)
+        witness = (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
     } else if (retries)
       conflict = memoized_route_repeat(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
