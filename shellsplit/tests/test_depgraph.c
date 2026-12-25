@@ -21982,13 +21982,29 @@ TEST(lowered_loop_two_dirs_display_options) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("for i in x; do dirs -l -c; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in x; do dirs -l -v +0; done", &graph) ==
+  ASSERT(parse("for i in x; do dirs -l -v +0 >selected; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "selected") >= 0);
+  ASSERT(parse("for i in x; do dirs -p -1 >previous; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "previous") >= 0);
+  ASSERT(parse("for i in x; do dirs -l -- -c > report; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "report") >= 0);
+  ASSERT(parse("for i in x; do dirs -- \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 
 TEST(lowered_loop_readonly_dirs) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do dirs -- >listing; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "listing") >= 0);
   ASSERT(parse("for i in x y; do dirs -l >out; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);

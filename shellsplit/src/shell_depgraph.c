@@ -31581,21 +31581,6 @@ static SHELL_NONNULL(1) bool dep_loop_help_report(
   return flags && !(flags & (UINT32_C(1) << ('m' - 'a')));
 }
 
-/* dir printing options do not change the directory stack. */
-static SHELL_NONNULL(1) bool dep_loop_dirs_display_option(
-    const dep_token_t *option) {
-  return dep_token_static_equals(option, "-p") ||
-         dep_token_static_equals(option, "-v");
-}
-
-static SHELL_NONNULL(1, 2) bool dep_loop_dirs_display_pair(
-    const dep_token_t *first, const dep_token_t *second) {
-  return (dep_token_static_equals(first, "-l") &&
-          dep_loop_dirs_display_option(second)) ||
-         (dep_loop_dirs_display_option(first) &&
-          dep_token_static_equals(second, "-l"));
-}
-
 static SHELL_NONNULL(2) bool dep_loop_history_count_byte(unsigned char byte,
                                                          void *context) {
   unsigned *digits = context;
@@ -34866,16 +34851,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "dirs")) {
-        uint32_t flag = dep_loop_next_operand(&tokens, first);
-        if (flag == tokens.count)
-          goto failed;
-        uint32_t other = dep_loop_next_operand(&tokens, flag + 1);
-        if (other == tokens.count) {
-          if (!dep_token_static_equals(&tokens.tokens[flag], "-l"))
-            goto failed;
-        } else if (!dep_loop_dirs_display_pair(&tokens.tokens[flag],
-                                               &tokens.tokens[other]) ||
-                   dep_loop_next_operand(&tokens, other + 1) != tokens.count)
+        if (!dep_dirs_report(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "ulimit")) {
@@ -51403,16 +51379,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
            dep_history_report(&argv, 0);
   }
   if (dep_token_static_equals(&target, "dirs")) {
-    if (cmd->token_count < 2 || cmd->token_count > 3)
-      return false;
-    dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
-    if (!flag.start || !flag.len)
-      return false;
-    if (cmd->token_count == 2)
-      return dep_token_static_equals(&flag, "-l");
-    dep_token_t other = {cmd->tokens[2], cmd->token_lens[2]};
-    return other.start && other.len &&
-           dep_loop_dirs_display_pair(&flag, &other);
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_dirs_report(&argv, 0);
   }
   if (dep_token_static_equals(&target, "ulimit")) {
     dep_token_list_t argv;
