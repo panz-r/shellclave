@@ -981,6 +981,21 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Each lane marks source points whose successor at that ordinal is removed.
+ * A mark at a point without that successor has no effect. Cutting an edge
+ * does not remove its source, or its destination by some other route. */
+typedef struct {
+  shell_flow_point_set_t edge[2];
+} shell_flow_edge_cuts_t;
+
+/* Same graph, initialized sets, non-overlap and bounds as point cuts above.
+ * All roots remain initially reachable, regardless of outgoing cuts. */
+void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
+                                       const shell_flow_point_set_t *roots,
+                                       const shell_flow_edge_cuts_t *cuts,
+                                       shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Index points from which a root is reachable after removing every point in
  * cuts (including any roots in cuts). out replaces its previous contents.
  * graph, index and roots have the same topology and root preconditions as

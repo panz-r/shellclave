@@ -8387,6 +8387,53 @@ static void indexed_file_predicate_paths_and_polarity(void) {
   }
 }
 
+static void predicate_success_edge_cuts(void) {
+  static const char *const scripts[] = {
+      "[[ -f artifact ]] <input && deploy", "[[ ! -f artifact ]] || deploy",
+      "! [[ -e artifact ]] || deploy",      "[[ -e artifact ]] || deploy",
+      "[[ -e artifact ]]; deploy",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached, roots = {0};
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+    shell_flow_file_predicate_index_t predicate;
+    shell_flow_file_predicate_index_build(&dep, &flow, &reached, &predicate);
+    shell_flow_edge_cuts_t cuts = {0};
+    uint16_t test = SHELL_FLOW_NO_POINT, launch = SHELL_FLOW_NO_POINT;
+    for (uint16_t at = 0; at < flow.point_count; ++at) {
+      const shell_flow_point_t *point = &flow.points[at];
+      if (!shell_flow_point_contains(&reached, at))
+        continue;
+      if (point->kind == SHELL_FLOW_INVOKE)
+        launch = at;
+      if (point->kind != SHELL_FLOW_PREDICATE ||
+          predicate.point[point->owner] != at)
+        continue;
+      test = at;
+      for (uint8_t e = 0; e < point->successor_count; ++e)
+        if (shell_flow_file_predicate_edge_status(
+                &dep.nodes[point->owner].cmd, point, e) == SHELL_STATUS_SUCCESS)
+          shell_flow_point_insert(&cuts.edge[e], at);
+    }
+    CHECK(test != SHELL_FLOW_NO_POINT && launch != SHELL_FLOW_NO_POINT);
+    shell_flow_point_set_t unproved;
+    shell_flow_forward_edge_cut_index(&flow, &roots, &cuts, &unproved);
+    CHECK(shell_flow_point_contains(&unproved, test));
+    CHECK(shell_flow_point_contains(&unproved, launch) == (i >= 3));
+    /* Explicit roots survive even when their incoming edges are cut. */
+    shell_flow_point_insert(&roots, launch);
+    shell_flow_forward_edge_cut_index(&flow, &roots, &cuts, &unproved);
+    CHECK(shell_flow_point_contains(&unproved, launch));
+  }
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -12900,6 +12947,7 @@ int main(void) {
   ordered_document_predicate_routes();
   predicate_edge_result_masks();
   indexed_file_predicate_paths_and_polarity();
+  predicate_success_edge_cuts();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();
