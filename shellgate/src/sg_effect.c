@@ -13302,16 +13302,73 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t batch_shared_key(
+static SHELL_NONNULL(1) bool batch_role_has_key(const batch_role_stream_t *role,
+                                                uint16_t at, uint8_t key) {
+  uint16_t first = role->offsets[at];
+  uint16_t end = role->offsets[at + 1u];
+  return end != first && memchr(role->keys + first, key, end - first);
+}
+
+/* A single shared identity needs only the common cut query, even when
+ * each role contains many nonoverlapping fields. No sparse schedule or
+ * per-point masks need to be initialized for this case. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+    batch_shared_single_key(const shell_flow_graph_t *flow,
+                            const shell_flow_command_index_t *commands,
+                            const batch_role_stream_t *before,
+                            const batch_role_stream_t *after,
+                            forward_cut_memo_t *cache, uint8_t key) {
+  shell_flow_point_set_t roots = {0}, targets = {0}, cuts = {0};
+  bool any_roots = false;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    if (batch_role_has_key(before, at, key)) {
+      shell_flow_insert_successors(flow, at, &roots);
+      any_roots |= flow->points[at].successor_count != 0;
+    }
+    if (batch_role_has_key(after, at, key))
+      shell_flow_point_insert(&targets, at);
+  }
+  return any_roots ? forward_cut_witness(flow, &roots, &cuts, &targets, cache)
+                   : SHELL_FLOW_NO_POINT;
+}
+
+/* Sparse observations exist exclusively in the sorted invocation span.
+ * Search row ends to resolve a witnessed observation, skipping empty rows. */
+static SHELL_NONNULL(1, 2) uint16_t
+    batch_observation_point(const shell_flow_command_index_t *commands,
+                            const batch_role_stream_t *role, uint16_t found) {
+  uint16_t first = 0, last = commands->invocation_count;
+  while (first < last) {
+    uint16_t mid = first + (last - first) / 2u;
+    uint16_t at = commands->invocation[mid];
+    if (role->offsets[at + 1u] <= found)
+      first = mid + 1u;
+    else
+      last = mid;
+  }
+  return commands->invocation[first];
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t batch_shared_key(
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
     const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
-    const batch_role_stream_t *before, const batch_role_stream_t *after) {
+    const batch_role_stream_t *before, const batch_role_stream_t *after,
+    forward_cut_memo_t *cache) {
   uint64_t seeds[SHELL_FLOW_MAX_POINTS], clear[SHELL_FLOW_MAX_POINTS] = {0};
   for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane) {
     unsigned base = 1u + 64u * lane;
     uint64_t common = before->known[lane] & after->known[lane];
     if (!common)
       continue;
+    if (!(common & (common - 1u))) {
+      uint16_t found =
+          batch_shared_single_key(flow, commands, before, after, cache,
+                                  (uint8_t)(base + shell_ctz64(common)));
+      if (found != SHELL_FLOW_NO_POINT)
+        return found;
+      continue;
+    }
     memset(seeds, 0, flow->point_count * sizeof(*seeds));
     for (uint16_t j = 0; j < commands->invocation_count; ++j) {
       uint16_t at = commands->invocation[j];
@@ -13326,11 +13383,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t batch_shared_key(
         flow, &schedule->value, seeds, after->offsets, after->keys, clear,
         (uint8_t)base);
     if (found != SHELL_FLOW_NO_POINT)
-      for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-        uint16_t at = commands->invocation[j];
-        if (after->offsets[at] <= found && found < after->offsets[at + 1u])
-          return at;
-      }
+      return batch_observation_point(commands, after, found);
   }
   return SHELL_FLOW_NO_POINT;
 }
@@ -13381,8 +13434,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t batch_exclusion_witness(
           shared_single_key(flow, commands, before->presence, after->presence,
                             cache, 0, ROUTE_KEY_UNRESOLVED);
     if (found == SHELL_FLOW_NO_POINT)
-      found =
-          batch_shared_key(flow, commands, reached, schedule, before, after);
+      found = batch_shared_key(flow, commands, reached, schedule, before, after,
+                               cache);
     if (found != SHELL_FLOW_NO_POINT) {
       *owner_out = flow->points[found].owner;
       break;

@@ -15971,6 +15971,21 @@ static void test_batch_route_exclusion(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "assemble_fixture a b | submit_fixture a c", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  /* Two shared identities use the sparse observer; a single shared
+   * identity uses the direct cut. Empty rows and route partitions do not
+   * change either query, and both must name an actual selected owner. */
+  sg_effect_result_t multi = check_with_limits(
+      gate, "probe; assemble_fixture a b; probe; submit_fixture b a; probe",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60234);
+  sg_effect_result_t single = check_with_limits(
+      gate, "probe; assemble_fixture a b; probe; submit_fixture b c; probe",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60234);
+  CHECK(multi.first_owner == single.first_owner);
+  check_with_limits(gate,
+                    "if probe; then assemble_fixture a b; "
+                    "else submit_fixture a b; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(producer);
