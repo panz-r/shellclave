@@ -19599,6 +19599,47 @@ static void test_original_open_modes_select_route_budget(void) {
   st_policy_free(commands);
 }
 
+static void test_directional_open_budget_modes_do_not_share_counts(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rules[2] = {{
+      .id = 60297,
+      .action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
+      .max_attempts = 1,
+      .outcome = SG_VERDICT_DENY_ESCALATE,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .path = "/project/log",
+                .path_length = sizeof("/project/log") - 1u,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE},
+  }};
+  rules[1] = rules[0];
+  rules[1].id = 60298;
+  rules[1].outcome = SG_VERDICT_DENY;
+  rules[1].first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "worker_fixture >log >>log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture >log >>log >>./log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60298);
+  check_with_limits(gate, "worker_fixture >>log >log >./log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY_ESCALATE, 60297);
+  rules[0].first.kind = SG_EFFECT_INPUT_OPEN;
+  rules[0].first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture <>log <log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture <log <./log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY_ESCALATE, 60297);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_input_open_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -32799,6 +32840,7 @@ int main(void) {
   test_input_open_prior_success();
   test_keyed_input_open_prior_success();
   test_original_open_modes_select_route_budget();
+  test_directional_open_budget_modes_do_not_share_counts();
   test_input_open_route_budgets();
   test_attempt_budget_filters_modeled_completions();
   test_command_budget_raw_return_phase();

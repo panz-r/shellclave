@@ -2345,7 +2345,7 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 
 static bool valid_rule(const sg_effect_rule_t *r) {
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
-       !passive_pipeline_open_rule(r) &&
+       !passive_pipeline_open_rule(r) && !combined_open_budget(r) &&
        !((r->action == SG_EFFECT_DENY_IF ||
           r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
          unary_effect_rule(r))) ||
@@ -10977,8 +10977,9 @@ static SHELL_NONNULL(1,
                      2) bool same_phase_selector(const sg_effect_clause_t *a,
                                                  const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (!pathname_budget_kind(a->kind) ||
-          a->path_open_modes == b->path_open_modes) &&
+         (!setup_path_selector_kind(a->kind) ||
+          (a->path_open_modes == b->path_open_modes &&
+           open_scope_uses_cwd(a) == open_scope_uses_cwd(b))) &&
          ((a->kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
            !auxiliary_route_binding_kind(a->kind)) ||
           (a->auxiliary_descriptor == b->auxiliary_descriptor &&
@@ -13450,8 +13451,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint8_t captures = open_budget_captures(clause);
   bool input = (captures & SG_CAPTURE_INPUT_OPENS) != 0;
   bool output = (captures & SG_CAPTURE_OUTPUT_OPENS) != 0;
-  uint16_t modes =
-      pathname_budget_kind(clause->kind) ? clause->path_open_modes : 0;
+  uint16_t modes = clause->path_open_modes;
   bool cwd_scope = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
   if (input)
     index_input_opens(graph, phases, opens);
@@ -13495,8 +13495,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
          !shell_flow_owner_contains(&live_setup, (uint8_t)owner_id)))
       continue;
     seen[document] = 1;
-    uint8_t mode = graph->nodes[document].doc.path_open_mode;
-    if (modes && mode != SHELL_DEP_PATH_OPEN_NONE && !(modes & (1u << mode)))
+    fact_truth_t open_mode = original_open_mode_grade(
+        graph->nodes[document].doc.path_open_mode, modes);
+    if (open_mode == FACT_NO)
       continue;
 
     effect_file_key_t key;
@@ -13514,14 +13515,14 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       continue;
     if (proof_only) {
       if (owner != FACT_YES || phase != FACT_YES || path != FACT_YES ||
-          (modes && mode == SHELL_DEP_PATH_OPEN_NONE))
+          open_mode != FACT_YES)
         continue;
       resolve_file_key(graph, &graph->nodes[document].doc, &key);
       if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
         continue;
     }
     if (phase != FACT_YES || (!aggregate && !exact && path == FACT_UNKNOWN) ||
-        (modes && mode == SHELL_DEP_PATH_OPEN_NONE)) {
+        open_mode != FACT_YES) {
       stream->unproved = i;
       return SG_OK;
     }
