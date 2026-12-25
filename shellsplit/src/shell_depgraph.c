@@ -16515,6 +16515,7 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
  * An opaque external invocation does not certify a Bash builtin result. */
 enum {
   DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1,
+  DEP_PIPE_FILE_POLARITY_BIAS = SHELL_DEP_TEST_FILE_ALL_FALSE,
   DEP_PIPE_CANDIDATE_BITS = 3,
   DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
 };
@@ -16598,7 +16599,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
         run->invoked_candidate & DEP_PIPE_CANDIDATE_MASK;
     invoked->status_file_test_polarity =
         (run->invoked_candidate >> DEP_PIPE_CANDIDATE_BITS) -
-        SHELL_DEP_TEST_FILE_COMPARISON;
+        DEP_PIPE_FILE_POLARITY_BIAS;
   }
 }
 
@@ -38348,7 +38349,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                * is admitted. Share the existing bounded per-range slot. */
               unsigned orientation =
                   command_resume->builtin_file_test_polarity +
-                  SHELL_DEP_TEST_FILE_COMPARISON;
+                  DEP_PIPE_FILE_POLARITY_BIAS;
               locals->range_pipeline_candidate[si] =
                   certificate | (orientation << DEP_PIPE_CANDIDATE_BITS);
             } else {

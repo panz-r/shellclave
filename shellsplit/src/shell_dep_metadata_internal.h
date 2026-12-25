@@ -25,6 +25,20 @@ static inline unsigned shell_dep_test_file_group(int polarity) {
   return magnitude >= SHELL_DEP_TEST_FILE_ALL_TRUE ? magnitude : 0;
 }
 
+/* A joint Boolean lane conveys a shared metadata truth only when each
+ * subtree containing observations proves it on that same lane. The
+ * caller owns the evaluation semantics that select a non-shortcut lane. */
+static inline uint8_t shell_dep_metadata_joint_lane(bool left_observed,
+                                                    uint8_t left,
+                                                    bool right_observed,
+                                                    uint8_t right,
+                                                    uint8_t lane) {
+  return (!left_observed || (left & lane)) &&
+                 (!right_observed || (right & lane))
+             ? lane
+             : 0;
+}
+
 /* Project the value-domain category without losing the separate exclusion. */
 static inline shell_dep_scalar_fact_kind_t
 shell_dep_scalar_fact_category(shell_dep_scalar_fact_kind_t kind) {

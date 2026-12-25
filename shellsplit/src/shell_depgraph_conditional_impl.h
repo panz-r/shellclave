@@ -113,14 +113,10 @@ dep_condition_metadata_join(dep_condition_metadata_t left,
   /* The non-short-circuit outcome implies that both sides returned in
    * the enter lane: true for &&, false for ||. No corresponding claim
    * follows from the skipped lane when both sides contain observations. */
-  uint8_t all_true = (!left.observed || (left.all_true & enter)) &&
-                             (!right.observed || (right.all_true & enter))
-                         ? enter
-                         : 0;
-  uint8_t all_false = (!left.observed || (left.all_false & enter)) &&
-                              (!right.observed || (right.all_false & enter))
-                          ? enter
-                          : 0;
+  uint8_t all_true = shell_dep_metadata_joint_lane(
+      left.observed, left.all_true, right.observed, right.all_true, enter);
+  uint8_t all_false = shell_dep_metadata_joint_lane(
+      left.observed, left.all_false, right.observed, right.all_false, enter);
   if (left.observed && right.observed)
     return (dep_condition_metadata_t){
         .observed = true,

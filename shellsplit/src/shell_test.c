@@ -1,8 +1,10 @@
 #include "shell_bits_internal.h"
 #include "shell_builtin_word_internal.h"
+#include "shell_dep_metadata_internal.h"
 #include "shell_scalar_pattern_internal.h"
 #include "shell_source_internal.h"
 #include "shell_source_runtime_internal.h"
+#include "shell_status_internal.h"
 #include "shell_test_internal.h"
 #include "shell_word_internal.h"
 #include <limits.h>
@@ -3140,9 +3142,10 @@ static unsigned literal_test_lookup(const char *name, size_t length,
  * and Boolean siblings that are neutral on every modeled outcome. All
  * original operations still run; never erase a sibling metadata role.
  * Reuse the per-node truth from the raw-return evaluation. */
-static SHELL_NONNULL(1, 2) int8_t
+static SHELL_NONNULL(1, 2, 3) int8_t
     test_literal_file_polarity(const shell_test_program_t *p,
-                               const unsigned *results) {
+                               const unsigned *results, bool *multiple) {
+  *multiple = false;
   unsigned primary = p->count;
   int8_t kind = 0;
   for (unsigned i = 0; i < p->count; ++i) {
@@ -3153,9 +3156,13 @@ static SHELL_NONNULL(1, 2) int8_t
         n.operation >= TEST_FILE_NEWER && n.operation <= TEST_FILE_SAME;
     if (!unary && !binary)
       continue;
-    if (kind || !p->words[n.left].value_length ||
+    if (!p->words[n.left].value_length ||
         (binary && !p->words[n.right].value_length))
       return 0;
+    if (kind) {
+      *multiple = true;
+      return 0;
+    }
     primary = i;
     kind = unary ? SHELL_DEP_TEST_FILE_UNARY : SHELL_DEP_TEST_FILE_COMPARISON;
   }
@@ -3182,6 +3189,65 @@ static SHELL_NONNULL(1, 2) int8_t
       return 0;
   }
   return kind;
+}
+
+typedef struct {
+  bool observed;
+  uint8_t all_true, all_false;
+} test_literal_metadata_t;
+
+/* The reference test expression evaluates both operands of -a and -o.
+ * Use only a lane in which the Boolean result fixes both child outcomes;
+ * unlike a passive conditional, no descriptor setup is part of argv. */
+static SHELL_NONNULL(1) int8_t
+    test_literal_metadata_group(const shell_test_program_t *p) {
+  test_literal_metadata_t facts[SHELL_DEP_MAX_TOKENS * 2 + 2];
+  unsigned observed = 0;
+  for (uint16_t i = 0; i < p->count; ++i) {
+    shell_test_node_t n = p->nodes[i];
+    bool unary = n.operation >= TEST_FILE_EXISTS &&
+                 n.operation < TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT;
+    bool binary =
+        n.operation >= TEST_FILE_NEWER && n.operation <= TEST_FILE_SAME;
+    facts[i] = (test_literal_metadata_t){0};
+    if (unary || binary) {
+      if (!p->words[n.left].value_length ||
+          (binary && !p->words[n.right].value_length))
+        return 0;
+      ++observed;
+      facts[i] = (test_literal_metadata_t){
+          .observed = true,
+          .all_true = SHELL_STATUS_SUCCESS,
+          .all_false = SHELL_STATUS_FAILURE,
+      };
+    } else if (n.operation == TEST_NOT) {
+      facts[i] = facts[n.left];
+      facts[i].all_true = shell_status_invert(facts[i].all_true);
+      facts[i].all_false = shell_status_invert(facts[i].all_false);
+    } else if (n.operation == TEST_AND || n.operation == TEST_OR) {
+      test_literal_metadata_t left = facts[n.left], right = facts[n.right];
+      uint8_t lane =
+          n.operation == TEST_AND ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+      facts[i] = (test_literal_metadata_t){
+          .observed = left.observed || right.observed,
+          .all_true = shell_dep_metadata_joint_lane(
+              left.observed, left.all_true, right.observed, right.all_true,
+              lane),
+          .all_false = shell_dep_metadata_joint_lane(
+              left.observed, left.all_false, right.observed, right.all_false,
+              lane),
+      };
+    }
+  }
+  if (observed < 2)
+    return 0;
+  test_literal_metadata_t root = facts[p->root];
+  int8_t tag = root.all_true ? SHELL_DEP_TEST_FILE_ALL_TRUE
+                             : SHELL_DEP_TEST_FILE_ALL_FALSE;
+  uint8_t lane = root.all_true ? root.all_true : root.all_false;
+  return lane == SHELL_STATUS_SUCCESS   ? tag
+         : lane == SHELL_STATUS_FAILURE ? -tag
+                                        : 0;
 }
 
 unsigned shell_test_literal_return(const shell_test_program_t *program,
@@ -3236,7 +3302,10 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
       evaluate(program, literal_test_lookup, &unused, results, 0, NULL, NULL);
   if (!outcome || (outcome & ~(SHELL_TEST_FALSE | SHELL_TEST_TRUE)))
     return 0;
-  *file_polarity = test_literal_file_polarity(program, results);
+  bool multiple;
+  *file_polarity = test_literal_file_polarity(program, results, &multiple);
+  if (multiple)
+    *file_polarity = test_literal_metadata_group(program);
   return outcome;
 }
 

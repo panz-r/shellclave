@@ -453,6 +453,11 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
   }
   bool raw_success =
       flow->points[point->successor[edge]].kind == SHELL_FLOW_RETURN_SUCCESS;
+  uint8_t group_truth = flow_file_metadata_group_truth(cmd);
+  if (group_truth) {
+    uint8_t body = raw_success ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+    return body == flow_file_metadata_group_lane(cmd) ? group_truth : 0;
+  }
   /* These ports precede leading !. Only the test argv's internal ! has
    * already changed what the raw return says about its metadata check. */
   return raw_success == (cmd->status_file_test_polarity > 0)
