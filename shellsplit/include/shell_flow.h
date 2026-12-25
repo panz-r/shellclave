@@ -137,9 +137,10 @@ typedef struct {
  * The invocation and raw return precede the head's composite status. An
  * external command or certified either-result test can return either status.
  * If its return determines the tail result, distinct composite points retain
- * that correlation. A variable-return tail's failed setup has its own
- * completion point even when it reports the same result as raw failure. Both
- * invocation kinds may have literal arguments and certified pathname opens on
+ * that correlation. An invoked member's failed setup has its own completion
+ * point even when it reports the same result as a raw return. An upstream
+ * stage's return still does not determine the effective pipeline result.
+ * Both invocation kinds may have literal arguments and certified opens on
  * numbered descriptors 0 through 9, including combined output and read-write
  * setup. Literal inputs, pathname opens and local copies, moves and closes
  * share one setup point for direct members and admitted wrappers alike. A copy

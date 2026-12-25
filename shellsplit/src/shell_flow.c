@@ -118,6 +118,14 @@ static bool control_pipeline_status_split(control_stage_t recipe) {
          (recipe.flags & CONTROL_PIPE_SPLIT_TAIL_SETUP);
 }
 
+/* Upstream invocation returns and setup failure may all have the same
+ * effective mask. Preserve the setup boundary without making the tail
+ * depend on an upstream status under the fixed non-pipefail executor. */
+static bool control_pipeline_independent_setup(control_stage_t recipe) {
+  return (recipe.flags & CONTROL_SETUP) &&
+         !control_pipeline_status_split(recipe);
+}
+
 static bool control_pipeline_inverted_tail(control_stage_t recipe) {
   return recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED ||
          (recipe.flags & CONTROL_PIPE_INVERTED_TAIL_SETUP);
@@ -162,8 +170,10 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     if (recipe.pipeline_kind == CONTROL_PIPE_INDEPENDENT_RETURN) {
       control_link(out, raw_success, status);
       control_link(out, raw_failure, status);
-      if (setup)
-        control_pipeline_setup_links(out, setup_point, status);
+      if (setup) {
+        control_pipeline_setup_links(out, setup_point, status + 1u);
+        control_return_status(out, status + 1u, success, failure);
+      }
       control_return_status(out, status, success, failure);
     } else {
       /* A tail's raw success and raw failure cannot be merged before
@@ -193,13 +203,11 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     control_return_status(out, stage + 1u, success, failure);
     return;
   }
-  /* An unsplit passive setup's two outcomes have the same aggregate
-   * completion mask. There is no invocation or separate raw return. */
+  /* Independent setup still needs distinct ports, even if neither
+   * route has an invocation and both report the same aggregate mask. */
   if (setup) {
-    if (recipe.pipeline_kind == CONTROL_PIPE_PASSIVE)
-      control_link(out, setup_point, stage);
-    else
-      control_pipeline_setup_links(out, setup_point, stage);
+    control_pipeline_setup_links(out, setup_point, stage + 1u);
+    control_return_status(out, stage + 1u, success, failure);
   }
   control_return_status(out, stage, success, failure);
 }
@@ -236,6 +244,11 @@ static SHELL_NONNULL(1) uint16_t
     if ((recipe.flags & CONTROL_SETUP) &&
         recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN)
       out->points[used++] = failed;
+  } else if (control_pipeline_independent_setup(recipe)) {
+    out->points[used++] =
+        (shell_flow_point_t){.owner = head,
+                             .kind = SHELL_FLOW_PIPELINE_STATUS,
+                             .returning_status = first_status};
   }
   return used;
 }

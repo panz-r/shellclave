@@ -2249,10 +2249,8 @@ static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
         on_open);
   CHECK(!open->returning_status && !invoke->returning_status &&
         !graph.points[raw].returning_status);
-  bool tail = dep.nodes[invoke->owner].cmd.status_pipeline >=
-              SHELL_DEP_PIPE_STATUS_SUCCESS;
-  CHECK(graph.point_count == (tail ? 8u : 7u));
-  CHECK((graph.points[raw].successor[0] != failed_setup) == tail);
+  CHECK(graph.point_count == 8u);
+  CHECK(graph.points[raw].successor[0] != failed_setup);
   shell_flow_forward_index(&graph, failed_setup, &reached);
   CHECK(!shell_flow_point_contains(&reached, invocation) &&
         !shell_flow_point_contains(&reached, raw));
@@ -2474,8 +2472,8 @@ static void expect_passive_pipeline_setup(const char *source,
     fprintf(stderr, "missing passive pipeline setup CFG: %s\n", source);
     CHECK(false);
   }
-  /* Entry, two possible exits, setup and one or two observations. */
-  CHECK(graph.point_count == 5u || graph.point_count == 6u);
+  /* Entry, two possible exits, setup and its two completion ports. */
+  CHECK(graph.point_count == 6u);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2485,7 +2483,7 @@ static void expect_passive_pipeline_setup(const char *source,
   uint16_t setup = phases.setup[0];
   const shell_flow_point_t *point = &graph.points[setup];
   CHECK(point->kind == SHELL_FLOW_FILE_SETUP);
-  CHECK(point->successor_count == 1 || point->successor_count == 2);
+  CHECK(point->successor_count == 2);
   const shell_dep_cmd_t *owner = &dep.nodes[point->owner].cmd;
   CHECK(owner->kind == owner_kind && owner->status_file_redirections);
   if (owner_kind == SHELL_COMMAND_SIMPLE)
@@ -2496,20 +2494,15 @@ static void expect_passive_pipeline_setup(const char *source,
         dep.nodes[aggregate->owner].cmd.status_pipeline ==
             SHELL_DEP_PIPE_STATUS_HEAD &&
         (aggregate->owner == point->owner) == owner_is_head);
-  uint8_t union_status = aggregate->returning_status;
-  if (point->successor_count == 2) {
-    CHECK(graph.point_count == 6u);
-    CHECK(owner->status_pipeline >= SHELL_DEP_PIPE_STATUS_SUCCESS);
-    const shell_flow_point_t *failed = &graph.points[point->successor[1]];
-    CHECK(failed->kind == SHELL_FLOW_PIPELINE_STATUS &&
-          failed->owner == aggregate->owner);
-    CHECK(failed->returning_status == (owner->pipeline_negated
-                                           ? SHELL_STATUS_SUCCESS
-                                           : SHELL_STATUS_FAILURE));
-    union_status |= failed->returning_status;
-  } else {
-    CHECK(graph.point_count == 5u);
-  }
+  const shell_flow_point_t *failed = &graph.points[point->successor[1]];
+  CHECK(failed->kind == SHELL_FLOW_PIPELINE_STATUS &&
+        failed->owner == aggregate->owner && failed != aggregate);
+  CHECK(failed->returning_status ==
+        (owner->status_pipeline >= SHELL_DEP_PIPE_STATUS_SUCCESS
+             ? (owner->pipeline_negated ? SHELL_STATUS_SUCCESS
+                                        : SHELL_STATUS_FAILURE)
+             : aggregate->returning_status));
+  uint8_t union_status = aggregate->returning_status | failed->returning_status;
   CHECK(union_status == expected && !point->returning_status);
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
         !!(expected & SHELL_STATUS_SUCCESS));
@@ -2821,7 +2814,7 @@ static void many_passive_pipeline_opens(void) {
                                         &dep) == SHELL_DEP_OK);
   shell_flow_graph_t graph;
   CHECK(shell_flow_graph_build(&dep, &graph));
-  CHECK(graph.point_count == 3u + 2u * RUNS);
+  CHECK(graph.point_count == 3u + 3u * RUNS);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2840,7 +2833,7 @@ static void many_commandless_pipeline_opens(void) {
                                         &dep) == SHELL_DEP_OK);
   shell_flow_graph_t graph;
   CHECK(shell_flow_graph_build(&dep, &graph));
-  CHECK(graph.point_count == 3u + 2u * RUNS);
+  CHECK(graph.point_count == 3u + 3u * RUNS);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2904,7 +2897,7 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
     fprintf(stderr, "missing file setup pipeline CFG: %s\n", source);
     CHECK(false);
   }
-  CHECK(graph.point_count == (tail ? 10u : 8u));
+  CHECK(graph.point_count == (tail ? 10u : 9u));
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2919,7 +2912,7 @@ static void expect_pipeline_file_setup(const char *source, bool tail,
   uint16_t failed_setup = point->successor[1];
   CHECK(graph.points[failed_setup].kind == SHELL_FLOW_PIPELINE_STATUS);
   uint16_t failed_return = graph.points[phases.failure[0]].successor[0];
-  CHECK((failed_return != failed_setup) == tail);
+  CHECK(failed_return != failed_setup);
   CHECK(graph.points[failed_return].returning_status ==
         graph.points[failed_setup].returning_status);
   shell_flow_forward_index(&graph, failed_setup, &reached);
@@ -9799,7 +9792,7 @@ static void aggregate_pipeline_boundary(void) {
       file_tests += graph.edges[j].type == SHELL_EDGE_FILE_TEST;
     for (uint16_t j = 0; j < flow.point_count; ++j)
       pipelines += flow.points[j].kind == SHELL_FLOW_PIPELINE_STATUS;
-    CHECK(file_tests == 1 && pipelines == 1);
+    CHECK(file_tests == 1 && pipelines == 1u + cases[t].setup);
   }
 }
 
@@ -12353,6 +12346,12 @@ static void pipeline_phase_continuation_cuts(void) {
       {"false | [[ a == a ]]; later", {0, SHELL_STATUS_SUCCESS, 0, 0}},
       {"(( 1 )) | [[ a == a ]] <input; later",
        {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE}},
+      {"(( 1 )) <input | [[ a == a ]]; later",
+       {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS}},
+      {"! (( 1 )) <input | [[ a == a ]]; later",
+       {0, 0, SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE}},
+      {"false <input | [[ a == a ]]; later",
+       {0, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS}},
       {"[[ a == a ]] | worker; later",
        {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE, 0, 0}},
   };
