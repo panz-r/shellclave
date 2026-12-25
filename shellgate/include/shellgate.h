@@ -1045,6 +1045,11 @@ typedef enum {
    * require the surviving pathname to fit the effective workspace root
    * list. The launch's declared environment precedence applies. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST,
+  /* Like AUX_FD_FILE_COUNT but count distinct canonical lexical paths,
+   * not live slots. Aliased slots or separately opened identical paths
+   * count once. Unresolved slots/modes can increase the upper bound; no
+   * equality of filesystem objects is inferred. */
+  SG_EFFECT_AUX_FD_DISTINCT_FILE_COUNT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1198,14 +1203,14 @@ typedef struct {
    * Separate from numeric bounds above. Zero is exact. */
   union {
     uint8_t setup_file_path_match;
-    uint8_t minimum_auxiliary_files;     /* Inclusive for AUX_FD_FILE_COUNT. */
+    uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument; /* Positive helper-relative index. */
   };
   /* Output mode bits for FSIZE and umask setup requirements: APPEND,
    * TRUNCATE, READ_WRITE. Zero selects every original output mode. */
   union {
     uint8_t setup_path_open_modes;
-    uint8_t maximum_auxiliary_files; /* Inclusive for AUX_FD_FILE_COUNT. */
+    uint8_t maximum_auxiliary_files; /* Inclusive for auxiliary file counts. */
   };
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.

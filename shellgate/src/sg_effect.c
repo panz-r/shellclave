@@ -310,9 +310,14 @@ static bool cwd_kind(sg_effect_kind_t kind) {
          cwd_tree_kind(kind);
 }
 
+static bool auxiliary_file_count_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_AUX_FD_FILE_COUNT ||
+         kind == SG_EFFECT_AUX_FD_DISTINCT_FILE_COUNT;
+}
+
 static bool launch_file_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
-         kind == SG_EFFECT_AUX_FD_FILE_COUNT;
+         auxiliary_file_count_kind(kind);
 }
 
 static bool launch_file_tree_kind(sg_effect_kind_t kind) {
@@ -1291,7 +1296,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                        : (launch_file_requirement_kind(c->kind) ||
                           c->kind == SG_EFFECT_AUX_FD_FILE_SLOT) &&
                              !c->path_length;
-    bool count = c->kind == SG_EFFECT_AUX_FD_FILE_COUNT;
+    bool count = auxiliary_file_count_kind(c->kind);
     return path_ok &&
            ((!launch_file_requirement_kind(c->kind) &&
              c->kind != SG_EFFECT_AUX_FD_FILE_SLOT) ||
@@ -3569,13 +3574,21 @@ static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
   return count;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) launch_file_slot_span_t
+    distinct_auxiliary_file_span(const shell_dep_graph_t *graph,
+                                 const shell_dep_cmd_t *cmd,
+                                 const sg_effect_clause_t *selector,
+                                 document_key_context_t *keys);
+
 static fact_truth_t launch_file_test(const shell_dep_graph_t *graph,
                                      const shell_dep_cmd_t *cmd,
                                      const sg_effect_clause_t *clause,
                                      document_key_context_t *keys) {
   launch_file_slot_span_t count =
-      launch_file_slot_span(graph, cmd, clause, keys);
-  if (clause->kind == SG_EFFECT_AUX_FD_FILE_COUNT) {
+      clause->kind == SG_EFFECT_AUX_FD_DISTINCT_FILE_COUNT
+          ? distinct_auxiliary_file_span(graph, cmd, clause, keys)
+          : launch_file_slot_span(graph, cmd, clause, keys);
+  if (auxiliary_file_count_kind(clause->kind)) {
     if (count.lower > clause->maximum_auxiliary_files ||
         count.upper < clause->minimum_auxiliary_files)
       return FACT_NO;
@@ -3658,6 +3671,54 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     return FACT_UNKNOWN;
   return a.length != b.length || memcmp(a.path, b.path, a.length) ? FACT_YES
                                                                   : FACT_NO;
+}
+
+/* Known selected identities contribute once to both bounds. A possible
+ * mode on a known identity contributes only once to the upper bound; a
+ * later certain slot can promote that identity into the lower bound. */
+static SHELL_NONNULL(1, 2, 3, 4) launch_file_slot_span_t
+    distinct_auxiliary_file_span(const shell_dep_graph_t *graph,
+                                 const shell_dep_cmd_t *cmd,
+                                 const sg_effect_clause_t *selector,
+                                 document_key_context_t *keys) {
+  launch_file_slot_span_t span = {0};
+  uint8_t documents[SHELL_DEP_LAUNCH_FD_COUNT], used = 0;
+  unsigned certain = 0;
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    uint16_t file = cmd->launch_files[slot];
+    fact_truth_t grade = select_auxiliary_file(graph, file, selector, slot);
+    if (grade == FACT_NO)
+      continue;
+    if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
+      ++span.upper;
+      continue;
+    }
+    effect_file_key_t scratch;
+    document_key_view_t view =
+        retained_document_key(graph, file - 1u, keys, &scratch);
+    if (view.length == FILE_KEY_UNKNOWN || view.parent) {
+      ++span.upper;
+      continue;
+    }
+    if (selector->path &&
+        test_file_identity(view.path, view.length, false, selector) == FACT_NO)
+      continue;
+    uint8_t at = 0;
+    while (at < used &&
+           lexical_launch_pair_distinct(graph, documents[at], (uint8_t)file,
+                                        keys) != FACT_NO)
+      ++at;
+    if (at == used) {
+      documents[used++] = (uint8_t)file;
+      ++span.upper;
+    }
+    unsigned bit = 1u << at;
+    if (grade == FACT_YES && !(certain & bit)) {
+      certain |= bit;
+      ++span.lower;
+    }
+  }
+  return span;
 }
 
 /* Joins in the two descriptor summaries are independent. Require every

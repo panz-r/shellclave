@@ -14530,6 +14530,24 @@ static void test_auxiliary_file_slot_count_is_route_bounded(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncaptured) ==
         SG_OK);
   CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60185);
+  limits.capture_launch_fds = true;
+  rule.first.kind = SG_EFFECT_AUX_FD_DISTINCT_FILE_COUNT;
+  rule.first.auxiliary_descriptor = 0;
+  rule.first.auxiliary_open_modes = 0;
+  rule.first.minimum_auxiliary_files = 1;
+  rule.first.maximum_auxiliary_files = 1;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker_fixture 3<input 4<&3", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<input 4<./input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture 3<input 4<other", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60185);
+  check_with_limits(gate, "worker_fixture 3<input 4<sub/../input", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60185);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);
