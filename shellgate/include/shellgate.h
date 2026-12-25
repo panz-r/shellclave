@@ -1384,6 +1384,11 @@ typedef enum {
    * tree selector, another entry in the same tool directory cannot
    * satisfy it. This is not a PATH lookup, symlink or inode proof. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS,
+  /* JOIN_OWNER source-provenance scope on the receiving command.
+   * Select the consumer's literal auxiliary pipe descriptor and borrow
+   * peer_policy for its producer. This never implies the input bytes
+   * became a particular argv field or that a utility interpreted them. */
+  SG_EFFECT_COMMAND_AUX_PIPE_FROM,
 } sg_effect_kind_t;
 
 typedef struct {

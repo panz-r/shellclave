@@ -1410,6 +1410,16 @@ static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
   return true;
 }
 
+static bool auxiliary_pipe_scope_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY ||
+         kind == SG_EFFECT_COMMAND_AUX_PIPE_FROM;
+}
+
+static bool receiving_pipe_scope_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM ||
+         kind == SG_EFFECT_COMMAND_AUX_PIPE_FROM;
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
@@ -1947,10 +1957,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY)
-    return c->peer_policy && !c->owner_policy && !c->path && !c->path_length &&
-           !c->operand_model && !c->required_umask &&
-           !c->inherited_output_destinations &&
+  if (auxiliary_pipe_scope_kind(c->kind))
+    return c->peer_policy &&
+           (receiving_pipe_scope_kind(c->kind) ? c->owner_policy != NULL
+                                               : !c->owner_policy) &&
+           !c->path && !c->path_length && !c->operand_model &&
+           !c->required_umask && !c->inherited_output_destinations &&
            c->pipe_producer_descriptor <= 2u &&
            c->pipe_receiver_descriptor >= 3u &&
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
@@ -2413,7 +2425,7 @@ static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (environment_pipe_kind(rule->second.kind) ||
           nonpipe_output_kind(rule->second.kind) ||
-          rule->second.kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY) &&
+          auxiliary_pipe_scope_kind(rule->second.kind)) &&
          rule->join == SG_EFFECT_JOIN_OWNER;
 }
 
@@ -2976,12 +2988,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (umask_kind(r->first.kind) || setup_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if ((r->first.kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY ||
-       r->second.kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY) &&
-      !scoped_origin_rule(r))
+  if (auxiliary_pipe_scope_kind(r->first.kind) ||
+      (auxiliary_pipe_scope_kind(r->second.kind) && !scoped_origin_rule(r)))
     return false;
   if (scoped_origin_rule(r))
-    return (r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+    return (receiving_pipe_scope_kind(r->second.kind)
                 ? r->second.owner_policy == r->first.owner_policy
                 : !r->second.owner_policy) &&
            (nonpipe_output_kind(r->second.kind) || r->second.peer_policy) &&
@@ -8479,7 +8490,7 @@ static SHELL_NONNULL(1, 2, 3) const shell_dep_pipe_streams_t
     *origin_stream_prepare(const shell_dep_graph_t *graph,
                            pipe_endpoint_index_t *index,
                            const sg_effect_clause_t *sink) {
-  if (sink->kind != SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY) {
+  if (!auxiliary_pipe_scope_kind(sink->kind)) {
     pipe_endpoint_prepare(graph, index);
     return &index->streams;
   }
@@ -8494,7 +8505,7 @@ static SHELL_NONNULL(1, 2, 3) const shell_dep_pipe_streams_t
 
 static SHELL_NONNULL(1) unsigned origin_pipe_output_lane(
     const sg_effect_clause_t *sink) {
-  return sink->kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY
+  return auxiliary_pipe_scope_kind(sink->kind)
              ? sink->pipe_producer_descriptor == 2u
              : policy_pipe_output_lane(sink);
 }
@@ -10423,7 +10434,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     uint32_t *visits, sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *sink = &step->rule.second;
   bool nonpipe = nonpipe_output_kind(sink->kind);
-  bool reverse = sink->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
+  bool reverse = receiving_pipe_scope_kind(sink->kind);
   unsigned kind =
       nonpipe ? nonpipe_output_lane(sink->kind) : origin_pipe_output_lane(sink);
   const shell_dep_pipe_streams_t *streams = NULL;

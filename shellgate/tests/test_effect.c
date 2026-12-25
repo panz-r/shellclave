@@ -29372,6 +29372,41 @@ static void test_protected_diagnostic_origin(void) {
       gate,
       "record_diagnostics |& diagnose_fixture --message \"$PRIVATE_LABEL\"",
       buffer, bytes, SG_EFFECT_MATCH, 60240);
+  sg_effect_rule_t aux_receiver = receiver;
+  aux_receiver.id = 60319;
+  aux_receiver.second.kind = SG_EFFECT_COMMAND_AUX_PIPE_FROM;
+  aux_receiver.second.pipe_receiver_descriptor = 3;
+  aux_receiver.second.pipe_producer_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &aux_receiver, 1) == SG_OK);
+  check_source_fields(gate,
+                      "record_diagnostics | diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" 3<&0",
+                      buffer, bytes, SG_EFFECT_MATCH, 60319);
+  CHECK(result.effect.first_edge < graph.edge_count);
+  check_source_fields(gate,
+                      "record_diagnostics | diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" 4<&0",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "record_diagnostics | diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" 3<&0 3<input",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "inspect_diagnostics | diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" 3<&0",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  aux_receiver.second.pipe_producer_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &aux_receiver, 1) == SG_OK);
+  check_source_fields(gate,
+                      "record_diagnostics |& diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" 3<&0",
+                      buffer, bytes, SG_EFFECT_MATCH, 60319);
+  check_source_fields(gate,
+                      "record_diagnostics | diagnose_fixture --message "
+                      "\"$PRIVATE_LABEL\" 3<&0",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  aux_receiver.second.owner_policy = sink;
+  CHECK(sg_gate_set_effect_rules(gate, &aux_receiver, 1) == SG_ERR_INVALID);
   receiver.second.owner_policy = sink;
   CHECK(sg_gate_set_effect_rules(gate, &receiver, 1) == SG_ERR_INVALID);
   sg_effect_rule_t inherited = file;
