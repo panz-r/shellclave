@@ -200,20 +200,29 @@ static bool destination_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_DESTINATION_IS;
 }
 
-static bool helper_origin_kind(sg_effect_kind_t kind) {
+static bool helper_protected_origin_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER;
+}
+
+static bool helper_literal_origin_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL;
+}
+
+static bool helper_origin_kind(sg_effect_kind_t kind) {
+  return helper_protected_origin_kind(kind) || helper_literal_origin_kind(kind);
 }
 
 static bool protected_parameter_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER ||
-         helper_origin_kind(kind);
+         helper_protected_origin_kind(kind);
 }
 
 static bool literal_source_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL ||
-         kind == SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL;
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL ||
+         helper_literal_origin_kind(kind);
 }
 
 static bool source_tail_kind(sg_effect_kind_t kind) {
@@ -1150,8 +1159,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   bool scalar_window =
       c->kind == SG_EFFECT_COMMAND_KEY ||
       c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-      file_requirement_kind(c->kind) || literal_source_kind(c->kind) ||
-      (protected_parameter_kind(c->kind) && !helper_origin_kind(c->kind));
+      file_requirement_kind(c->kind) ||
+      ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
+       !helper_origin_kind(c->kind));
   if (model->helper_window_marker.length) {
     if (scalar_window) {
       sg_effect_operand_model_t layout = *model;
@@ -1221,8 +1231,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool origin = helper_origin_kind(c->kind);
     bool executable = c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
     bool valid_constraint =
-        origin ? valid_environment_name(c->protected_parameter,
-                                        c->protected_parameter_length)
+        helper_literal_origin_kind(c->kind)
+            ? !c->path && !c->path_length && c->helper_value_argument
+        : origin ? valid_environment_name(c->protected_parameter,
+                                          c->protected_parameter_length)
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
@@ -7078,7 +7090,9 @@ static SHELL_NONNULL(1,
         (sg_effect_operand_bytes_t){a->path, a->path_length},
         (sg_effect_operand_bytes_t){b->path, b->path_length});
   if (literal_source_kind(a->kind))
-    return true;
+    return !helper_literal_origin_kind(a->kind) ||
+           (a->peer_policy == b->peer_policy &&
+            a->helper_value_argument == b->helper_value_argument);
   if (protected_parameter_kind(a->kind))
     return (!helper_origin_kind(a->kind) ||
             (a->peer_policy == b->peer_policy &&

@@ -1189,6 +1189,12 @@ typedef enum {
    * Encode the profile as NAME[:NEXT...]=nonempty-default, as in
    * COMMAND_ENV_PRECEDENCE_DEFAULT. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY_DEFAULT,
+  /* REQUIRE source-literal provenance for the declared helper argument,
+   * selected by helper_value_argument. With helper_data_marker this
+   * position starts the option scan and the field after the marker is
+   * selected. peer_policy independently admits the exact helper argv;
+   * neither policy matching nor a literal origin certifies code safety. */
+  SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
 } sg_effect_kind_t;
 
 typedef struct {

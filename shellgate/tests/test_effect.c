@@ -23738,6 +23738,69 @@ static void test_scoped_helper_diagnostic_origin(void) {
   st_policy_free(sink);
 }
 
+static void test_helper_literal_code_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * *");
+  st_policy_t *helper = command_policy("interpret_fixture --code *");
+  add_command_pattern(helper, "interpret_fixture --note * --code *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60347,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_value_argument = 2,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -- interpret_fixture --code 'literal $CODE'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- interpret_fixture --code \"$CODE\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60347);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- interpret_fixture --code \"$CODE\"; done",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 60347);
+  check(gate, "delegate_fixture -- unrelated_fixture --code literal",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60347);
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--code");
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  rule.first.helper_value_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "delegate_fixture -- interpret_fixture --note \"$CODE\" "
+                      "--code literal; done",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "for item in one; do CODE=literal; "
+                      "delegate_fixture -- interpret_fixture --note --code "
+                      "--code \"$CODE\"; done",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, 60347);
+  rule.first.helper_value_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29607,6 +29670,7 @@ int main(void) {
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
   test_scoped_helper_diagnostic_origin();
+  test_helper_literal_code_origin();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
   test_matching_relative_staging_and_publish_operands();
