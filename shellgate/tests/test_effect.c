@@ -17811,6 +17811,9 @@ static void test_command_budget_raw_return_phase(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("publish_fixture *");
+  add_command_pattern(commands, "publish_fixture * *");
+  add_command_pattern(commands, "publish_fixture * * *");
+  add_command_pattern(commands, "publish_fixture * * * *");
   add_command_pattern(commands, "true");
   add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -17852,8 +17855,38 @@ static void test_command_budget_raw_return_phase(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
   check(gate, "! publish_fixture a && ! publish_fixture b && true",
         SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *framed = command_policy("publish_fixture -- *");
+  add_command_pattern(framed, "publish_fixture -- * *");
+  add_command_pattern(framed, "publish_fixture --note * -- *");
+  add_command_pattern(framed, "publish_fixture --note * *");
+  rules[0].first.owner_policy = framed;
+  sg_effect_operand_model_t marked = key;
+  marked.shape_policy = framed;
+  marked.key_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  marked.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  marked.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("job=");
+  marked.key_suffix = (sg_effect_operand_bytes_t)OPERAND_TEXT("@run");
+  marked.strip_key_suffix = true;
+  rules[0].first.operand_model = &marked;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate,
+        "! publish_fixture --note -- -- job=a@run && "
+        "! publish_fixture -- job=a@run && true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60275);
+  check(gate,
+        "! publish_fixture --note -- job=a@run && "
+        "! publish_fixture -- job=a@run && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "! publish_fixture -- job=b@run job=a@run && "
+        "! publish_fixture -- job=a@run && true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  marked.from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) != SG_OK);
   sg_gate_free(gate);
   st_policy_free(commands);
+  st_policy_free(framed);
   st_policy_free(owner);
 }
 

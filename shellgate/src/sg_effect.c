@@ -1099,7 +1099,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (!valid_operand_model(model))
     return false;
   if (model->helper_window_marker.length && !helper_argument_kind(c->kind) &&
-      !lexical_tail_window_kind(c->kind))
+      !lexical_tail_window_kind(c->kind) && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind) &&
@@ -1113,7 +1113,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
           c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
          c->argument_marker_length) ||
-        ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind)) &&
+        ((helper_argument_kind(c->kind) || lexical_tail_window_kind(c->kind) ||
+          c->kind == SG_EFFECT_COMMAND_KEY) &&
          model->helper_window_marker.length)))
     return false;
   if (!helper_last_setting_kind(c->kind) &&
@@ -1386,9 +1387,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->unresolved_prefix.length && valid_operand_bytes(marker) &&
            (!marker.length != !model->operand_prefix.length);
   }
-  if (c->kind == SG_EFFECT_COMMAND_KEY)
+  if (c->kind == SG_EFFECT_COMMAND_KEY) {
+    sg_effect_operand_model_t layout = *model;
+    layout.operand_prefix = (sg_effect_operand_bytes_t){0};
+    layout.key_suffix = (sg_effect_operand_bytes_t){0};
+    layout.unresolved_prefix = (sg_effect_operand_bytes_t){0};
     return c->owner_policy && !c->path && !c->path_length &&
-           (model->strip_key_suffix == (model->key_suffix.length != 0));
+           (model->strip_key_suffix == (model->key_suffix.length != 0)) &&
+           (!model->key_window_marker.length ||
+            valid_tail_marker_option(&layout, model->key_window_marker));
+  }
   if (destination_kind(c->kind))
     return c->owner_policy && c->destination_length && !model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
@@ -9152,6 +9160,46 @@ static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
   return strip_command_key_suffix(key, model->key_suffix);
 }
 
+/* Locate marked data in the exact admitted argv. Extraction prefixes are
+ * not option declarations. Keep the two interpretations separate. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8) fact_truth_t marked_data_field(
+    const shell_dep_node_t *node, const sg_effect_clause_t *selector,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    unsigned char argv[EFFECT_ARGV_CAPACITY], shell_netstring_view_t *field,
+    size_t *index, sg_error_t *error) {
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  effect_argv_cursor_t cursor = {0};
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope == EFFECT_ARGV_OUTSIDE)
+    return FACT_NO;
+  if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
+    return modeled_operand_subject(node, selector, SHAPE_UNPROVED, error,
+                                   subjects);
+  if (scope != EFFECT_ARGV_EXACT)
+    return FACT_UNKNOWN;
+  fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
+                                           cursor.used, subjects, error);
+  fact_truth_t subject =
+      selector->owner_policy == model->shape_policy
+          ? shape
+          : framed_command_test(node, selector->owner_policy, argv, cursor.used,
+                                subjects, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  if (subject == FACT_NO)
+    return FACT_NO;
+  if (subject != FACT_YES || shape != FACT_YES)
+    return FACT_UNKNOWN;
+  sg_effect_operand_model_t layout = *model;
+  layout.setting_option = (sg_effect_operand_bytes_t){0};
+  layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
+  return option_window_tail(&layout, argv, &cursor, field,
+                            model->key_window_marker, index) == FACT_YES
+             ? FACT_YES
+             : FACT_UNKNOWN;
+}
+
 /* A selected attempt without a proved key cannot discharge a retry
  * requirement. Keep outside-scope commands separate from unproved keys.
  * On a proved key, the optional slot identifies its actual logical field. */
@@ -9165,6 +9213,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       !node->cmd.token_count)
     return FACT_NO;
   const sg_effect_operand_model_t *model = selector->operand_model;
+  if (model->key_window_marker.length) {
+    unsigned char argv[EFFECT_ARGV_CAPACITY];
+    shell_netstring_view_t field;
+    size_t index;
+    fact_truth_t marked = marked_data_field(node, selector, storage, subjects,
+                                            argv, &field, &index, error);
+    if (marked != FACT_YES)
+      return marked;
+    if (field.payload_length > sizeof(storage->data) ||
+        memchr(field.payload, 0, field.payload_length))
+      return FACT_UNKNOWN;
+    memcpy(storage->data, field.payload, field.payload_length);
+    if (!project_command_key_bytes(model, storage->data, field.payload_length,
+                                   key))
+      return FACT_UNKNOWN;
+    if (slot)
+      *slot = (uint32_t)index;
+    return FACT_YES;
+  }
   operand_selection_t selection;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
                             &selection, (sg_effect_operand_bytes_t){0}, error,

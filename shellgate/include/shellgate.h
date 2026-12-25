@@ -1214,6 +1214,11 @@ typedef struct {
     sg_effect_operand_bytes_t helper_window_marker;
     /* Optional delimiter for lexical path-tail selectors. */
     sg_effect_operand_bytes_t path_window_marker;
+    /* COMMAND_KEY: locate the key in the first logical field after this
+     * independent delimiter, scanning from argument. A value consumed by
+     * window_value_options cannot delimit the data. Incompatible with
+     * from_end; missing delimiter/key leaves the key unproved. */
+    sg_effect_operand_bytes_t key_window_marker;
   };
   uint32_t argument;
   bool from_end;
