@@ -2556,8 +2556,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL);
     bool tail = c->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
                 ((prior_return_action(r->action) &&
-                  setup_path_selector_kind(r->first.kind) &&
-                  open_verifier_role(&r->second)) ||
+                  (file_observation_kind(r->second.kind) ||
+                   (setup_path_selector_kind(r->first.kind) &&
+                    open_verifier_role(&r->second)))) ||
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   setup_path_selector_kind(r->first.kind)) ||
                  batch_invocation_verification(r));
@@ -11651,6 +11652,59 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9, 10) sg_error_t
   return SG_OK;
 }
 
+/* Compare only a certified pathname field. Opaque or malformed inputs
+ * can touch either operand; an exact disjoint path disproves that role. */
+static SHELL_NONNULL(1, 3) bool metadata_write_touches(
+    const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
+    const sg_effect_clause_t *path, const sg_effect_clause_t *baseline) {
+  effect_file_key_t key = {.length = FILE_KEY_UNREAD};
+  resolve_file_key(graph, doc, &key);
+  return test_file_identity(key.bytes, key.length, key.has_parent_component,
+                            path) != FACT_NO ||
+         (baseline &&
+          test_file_identity(key.bytes, key.length, key.has_parent_component,
+                             baseline) != FACT_NO);
+}
+
+/* Exact argv framing owns the complete list. An independent delimiter
+ * selects the claimed write fields, never an option's consumed value. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
+    const shell_dep_graph_t *graph, const metadata_reset_query_t *query,
+    const sg_effect_clause_t *path, const sg_effect_clause_t *baseline,
+    operand_storage_t *storage, uint32_t *visits, uint8_t owner,
+    sg_error_t *error) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return false;
+  if (query->selector->kind != SG_EFFECT_COMMAND_FILE_TAIL) {
+    const shell_dep_doc_t *doc = NULL;
+    fact_truth_t match = selected_file_operand(
+        graph, owner, query->selector, storage, &doc, error, query->subjects);
+    return match != FACT_NO &&
+           (!doc || metadata_write_touches(graph, doc, path, baseline));
+  }
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  fact_truth_t role = select_file_tail(node, query->selector, storage,
+                                       query->subjects, argv, &tail, error);
+  if (role != FACT_YES || *error != SG_OK)
+    return role != FACT_NO;
+  shell_dep_doc_t doc;
+  fact_truth_t field;
+  while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+    if (*visits == SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return true;
+    }
+    ++*visits;
+    if (field != FACT_YES ||
+        metadata_write_touches(graph, &doc, path, baseline))
+      return true;
+  }
+  return false;
+}
+
 /* A possibly mutating call starts a fresh uncovered route, even when it
  * subsequently fails. Unknown writes cannot be substituted for an exact
  * path. A retained match without an invocation phase prevents any proof. */
@@ -11685,24 +11739,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
   for (; owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_command_next_possible(query->phases,
                                                 (uint8_t)(owner + 1u), limit)) {
-    const shell_dep_doc_t *doc = NULL;
     sg_error_t error = SG_OK;
-    fact_truth_t match = selected_file_operand(
-        graph, owner, query->selector, &storage, &doc, &error, query->subjects);
+    bool touches = metadata_writer_touches(graph, query, path, baseline,
+                                           &storage, visits, owner, &error);
     if (error != SG_OK)
       return error;
-    if (match == FACT_NO)
+    if (!touches)
       continue;
-    if (doc) {
-      effect_file_key_t key = {.length = FILE_KEY_UNREAD};
-      resolve_file_key(graph, doc, &key);
-      if (test_file_identity(key.bytes, key.length, key.has_parent_component,
-                             path) == FACT_NO &&
-          (!baseline ||
-           test_file_identity(key.bytes, key.length, key.has_parent_component,
-                              baseline) == FACT_NO))
-        continue;
-    }
     if (!shell_flow_command_is_invoked(query->phases, owner)) {
       *unanchored = true;
       return SG_OK;

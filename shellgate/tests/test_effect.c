@@ -32531,7 +32531,34 @@ static void test_declared_mutation_expires_prior_metadata(void) {
       gate, "[[ -f a ]] && { true >a; [[ -f a ]] && consume_fixture a; }",
       &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, guarded, &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *batch = command_policy("rewrite_batch -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, batch, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t batch_model = {
+      .shape_policy = batch,
+      .command = OPERAND_TEXT("rewrite_batch"),
+      .argument = 1,
+      .path_window_marker = OPERAND_TEXT("--"),
+  };
+  const sg_effect_clause_t batch_reset = {
+      .kind = SG_EFFECT_COMMAND_FILE_TAIL,
+      .owner_policy = batch,
+      .operand_model = &batch_model,
+  };
+  rule.invalidator = &batch_reset;
+  rule.metadata_reset_on_output = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -f a ]] && { rewrite_batch -- b a; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  check(gate, "[[ -f a ]] && { rewrite_batch -- b c; consume_fixture a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ -f a ]] && { rewrite_batch -- a b; [[ -f a ]] && consume_fixture "
+        "a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && { rewrite_batch -- b ''; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
   sg_gate_free(gate);
+  st_policy_free(batch);
   st_policy_free(commands);
   st_policy_free(readers);
   st_policy_free(writers);
