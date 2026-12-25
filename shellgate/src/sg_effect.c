@@ -1484,6 +1484,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_setup_path_scope(c);
   if (c->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return c->owner_policy && c->path &&
+           !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
            c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
            valid_path_components(c->path, c->path_length,
                                  c->file_path_match != SG_EFFECT_PATH_EXACT);
@@ -10630,7 +10631,8 @@ static SHELL_NONNULL(1,
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
          (a->kind == SG_EFFECT_COMMAND ||
           (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
-               ? scope_path_match(a) == scope_path_match(b)
+               ? scope_path_match(a) == scope_path_match(b) &&
+                     a->path_open_modes == b->path_open_modes
            : auxiliary_route_binding_kind(a->kind)
                ? a->auxiliary_descriptor == b->auxiliary_descriptor &&
                      a->auxiliary_open_modes == b->auxiliary_open_modes
@@ -10819,6 +10821,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     if (writer == UINT32_MAX && !projected)
       continue;
     ++seen[owner];
+    uint16_t modes = scope_selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
+                         ? scope_selector->path_open_modes
+                         : 0;
+    uint8_t open_mode = graph->nodes[doc].doc.path_open_mode;
+    if (modes && open_mode != SHELL_DEP_PATH_OPEN_NONE &&
+        !(modes & (1u << open_mode)))
+      continue;
     effect_file_key_t scratch;
     document_key_view_t view =
         retained_document_key(graph, doc, keys, &scratch);
@@ -10829,7 +10838,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     if (scope == FACT_NO)
       continue;
     fact_truth_t conflict =
-        scope == FACT_UNKNOWN
+        scope == FACT_UNKNOWN ||
+                (modes && open_mode == SHELL_DEP_PATH_OPEN_NONE)
             ? FACT_UNKNOWN
             : background_record_key(view, owner, read, paths, memo);
     if (conflict == FACT_YES)

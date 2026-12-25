@@ -1398,7 +1398,8 @@ typedef struct {
     uint32_t minimum_setup_soft_limit;
     /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
     uint8_t auxiliary_descriptor;
-    /* PATHNAME_OPEN_BUDGET and its CWD-tree variant only. Zero selects
+    /* PATHNAME_OPEN_BUDGET, its CWD-tree variant and
+     * BACKGROUND_OPEN_IN_SCOPE. Zero selects
      * every original mode;
      * otherwise use bits 1u << SHELL_DEP_PATH_OPEN_{READ,APPEND,
      * TRUNCATE,READ_WRITE}. Declared argv roles are separate attempts

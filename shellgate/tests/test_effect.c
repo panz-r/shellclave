@@ -21976,6 +21976,27 @@ static void test_background_captured_access_for_independent_roles(void) {
   check_with_limits(gate,
                     "write_fixture >private/a & read_fixture <private/a &",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
+  rule.first = rule.second;
+  rule.first.owner_policy = writer;
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  rule.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "write_fixture >>private/a & read_fixture <private/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >private/a & read_fixture <private/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
+  check_with_limits(gate,
+                    "write_fixture >private/a & read_fixture <>private/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.path_open_modes |= 1u << SHELL_DEP_PATH_OPEN_READ_WRITE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "write_fixture >private/a & read_fixture <>private/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
+  rule.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_NONE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
