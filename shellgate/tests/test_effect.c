@@ -18451,6 +18451,22 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
   rule.first.path = "/project";
   rule.first.path_length = sizeof("/project") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path = "log";
+  rule.first.path_length = sizeof("log") - 1u;
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd ./job && { worker_fixture >>log/a; publish_fixture log/b; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60184);
+  check_with_limits(
+      gate, "cd ./job && { worker_fixture >>log/a; publish_fixture logs/b; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd ./job && { worker_fixture >>a; publish_fixture log/b; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "../log";
+  rule.first.path_length = sizeof("../log") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);

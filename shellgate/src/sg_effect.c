@@ -695,6 +695,13 @@ static bool valid_path(const char *p, size_t n) {
   return valid_path_components(p, n, false);
 }
 
+static bool valid_relative_setup_path(const char *path, size_t len) {
+  return path && len && len <= SG_EFFECT_MAX_PATH && path[0] != '/' &&
+         !memchr(path, 0, len) &&
+         ((len == 1 && path[0] == '.') ||
+          valid_path_suffix(path, len, 0, true));
+}
+
 static SHELL_NONNULL(1) bool valid_setup_path_scope(
     const sg_effect_clause_t *clause) {
   sg_effect_path_match_t mode = scope_path_match(clause);
@@ -709,12 +716,7 @@ static SHELL_NONNULL(1) bool valid_setup_path_scope(
                ? valid_path_components(clause->path, clause->path_length,
                                        mode != SG_EFFECT_PATH_EXACT)
                : !clause->path_length && mode == SG_EFFECT_PATH_EXACT;
-  const char *path = clause->path;
-  size_t len = clause->path_length;
-  return path && len && len <= SG_EFFECT_MAX_PATH && path[0] != '/' &&
-         !memchr(path, 0, len) &&
-         ((len == 1 && path[0] == '.') ||
-          valid_path_suffix(path, len, 0, true));
+  return valid_relative_setup_path(clause->path, clause->path_length);
 }
 
 static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
@@ -1071,7 +1073,9 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
       (c->path_open_modes & ~OPEN_BUDGET_MODES))
     return false;
   if (c->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE)
-    return !c->path && !c->path_length && !c->file_path_match;
+    return !c->file_path_match &&
+           (c->path ? valid_relative_setup_path(c->path, c->path_length)
+                    : !c->path_length);
   sg_effect_path_match_t match = scope_path_match(c);
   if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
     return false;
@@ -5189,6 +5193,33 @@ static SHELL_NONNULL(1, 2) void prepare_open_scope(
   memset(index->path_truth, 0, sizeof index->path_truth);
 }
 
+/* Instantiate a relative lexical scope without requiring the cwd or root
+ * to exist on disk. Dot and the omitted suffix denote the cwd itself. */
+static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
+    sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *selector,
+    char root[SG_EFFECT_MAX_PATH + 1u], sg_effect_clause_t *absolute) {
+  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+    return false;
+  *absolute = *selector;
+  if (!selector->path ||
+      (selector->path_length == 1u && selector->path[0] == '.')) {
+    absolute->path = cwd.data;
+    absolute->path_length = cwd.length;
+    return true;
+  }
+  size_t slash = cwd.length != 1u;
+  size_t length = cwd.length + slash + selector->path_length;
+  if (length > SG_EFFECT_MAX_PATH)
+    return false;
+  memcpy(root, cwd.data, cwd.length);
+  if (slash)
+    root[cwd.length] = '/';
+  memcpy(root + cwd.length + slash, selector->path, selector->path_length);
+  absolute->path = root;
+  absolute->path_length = length;
+  return true;
+}
+
 /* The document owns the original open's CWD. Do not rebase a shell
  * redirect using any later descriptor handoff or command-local path. */
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
@@ -5200,27 +5231,12 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
       file.length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
   const char *cwd = graph->cwd_buf.data + doc->cwd_offset;
-  size_t n = strlen(cwd);
-  if (!valid_path_components(cwd, n, true))
-    return FACT_UNKNOWN;
-  sg_effect_clause_t absolute = *selector;
+  sg_effect_clause_t absolute;
   char root[SG_EFFECT_MAX_PATH + 1u];
-  if (selector->path_length == 1u && selector->path[0] == '.') {
-    absolute.path = cwd;
-    absolute.path_length = n;
-  } else {
-    size_t slash = n != 1u;
-    size_t length = n + slash + selector->path_length;
-    if (length > SG_EFFECT_MAX_PATH)
-      return FACT_UNKNOWN;
-    memcpy(root, cwd, n);
-    if (slash)
-      root[n] = '/';
-    memcpy(root + n + slash, selector->path, selector->path_length);
-    absolute.path = root;
-    absolute.path_length = length;
-  }
-  return test_file_identity(file.path, file.length, false, &absolute);
+  return relative_open_selector((sg_effect_operand_bytes_t){cwd, strlen(cwd)},
+                                selector, root, &absolute)
+             ? test_file_identity(file.path, file.length, false, &absolute)
+             : FACT_UNKNOWN;
 }
 
 /* A document stores one immutable lexical identity even when a read-write
@@ -5245,18 +5261,10 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     }
     if (!index->path_truth[document]) {
       const shell_dep_doc_t *doc = &graph->nodes[document].doc;
-      fact_truth_t truth;
-      if (cwd_tree) {
-        sg_effect_clause_t lexical = *clause;
-        lexical.path = ".";
-        lexical.path_length = 1u;
-        truth = test_setup_relative_scope(graph, doc, view, &lexical);
-      } else {
-        truth = clause->setup_path_at_open_cwd
-                    ? test_setup_relative_scope(graph, doc, view, clause)
-                    : test_file_identity(view.path, view.length, view.parent,
-                                         clause);
-      }
+      fact_truth_t truth =
+          cwd_tree || clause->setup_path_at_open_cwd
+              ? test_setup_relative_scope(graph, doc, view, clause)
+              : test_file_identity(view.path, view.length, view.parent, clause);
       index->path_truth[document] = 1u + truth;
     }
   }
@@ -11546,14 +11554,18 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       bool verify_bindings = binding && mode == OPEN_STREAM_VERIFY_BINDINGS;
       sg_effect_clause_t budget_cwd;
-      const sg_effect_clause_t *budget_scope = NULL;
-      if (binding && flow && !verify_bindings &&
-          has_retained_binding_choices(node, operand)) {
-        if (!cwd_scope)
-          budget_scope = clause;
-        else if (launch_cwd_tree(graph, &node->cmd, &budget_cwd))
-          budget_scope = &budget_cwd;
-      }
+      char relative_root[SG_EFFECT_MAX_PATH + 1u];
+      const sg_effect_clause_t *scope = clause;
+      if (cwd_scope)
+        scope = relative_open_selector(command_cwd_bytes(graph, &node->cmd),
+                                       clause, relative_root, &budget_cwd)
+                    ? &budget_cwd
+                    : NULL;
+      const sg_effect_clause_t *budget_scope =
+          binding && flow && !verify_bindings &&
+                  has_retained_binding_choices(node, operand)
+              ? scope
+              : NULL;
       if (verify_bindings || budget_scope) {
         /* Project both scopes before charging a binding. Per-key queries
          * retain each candidate; aggregate queries retain one possible use. */
@@ -11605,10 +11617,6 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      sg_effect_clause_t lexical;
-      const sg_effect_clause_t *scope = clause;
-      if (cwd_scope)
-        scope = launch_cwd_tree(graph, &node->cmd, &lexical) ? &lexical : NULL;
       uint64_t invocation_keys[ROUTE_KEY_PLANES] = {0};
       for (;;) {
         shell_dep_doc_t field;

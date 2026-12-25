@@ -885,7 +885,9 @@ typedef enum {
   /* PATHNAME_OPEN_BUDGET, scoped to each represented setup owner's lexical
    * working tree. A declared operand joins in its own invocation's lexical
    * working tree; a retained binding keeps the identity of the original
-   * open. Omit path and file_path_match. Unknown CWD cannot prove an event
+   * open. Omit file_path_match. Omit path for the entire CWD tree, or
+   * supply one canonical relative subtree such as "logs/archive".
+   * Unknown CWD cannot prove an event
    * outside the scope; aggregate budgets can count bounded possible members. */
   SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
   /* Unary REQUIRE or DENY_IF: count file-bearing slots among the tracked
