@@ -8835,6 +8835,24 @@ static void read_only_directory_terminator_routes(void) {
   unproved_builtin_report("dirs -- \"$index\"");
 }
 
+static void expect_declaration_environment_role(const char *source,
+                                                uint16_t role) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  uint32_t commands = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type != SHELL_NODE_CMD)
+      continue;
+    ++commands;
+    CHECK(graph.nodes[i].cmd.status_env == role);
+  }
+  CHECK(commands == 1u);
+}
+
 static void read_only_named_declaration_routes(void) {
   literal_builtin_route("declare", "( declare -p X | [[ x == x ]] )",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
@@ -8843,6 +8861,11 @@ static void read_only_named_declaration_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("declare", "builtin declare -px NAME || fallback",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  expect_declaration_environment_role("declare -x",
+                                      SHELL_DEP_ENV_EXPORT_REPORT);
+  expect_declaration_environment_role("export -p", SHELL_DEP_ENV_EXPORT_REPORT);
+  expect_declaration_environment_role("declare -px NAME",
+                                      SHELL_DEP_ENV_PRESERVE);
   unproved_builtin_report("declare -x NAME");
   unproved_builtin_report("export -p NAME");
   unproved_builtin_report("declare -p \"$name\"");

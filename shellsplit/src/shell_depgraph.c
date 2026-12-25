@@ -13846,6 +13846,14 @@ static SHELL_NONNULL(1) bool dep_is_export_declaration(
          dep_token_static_equals(target, "typeset");
 }
 
+static SHELL_NONNULL(1) bool dep_declaration_query_name(
+    const dep_token_t *word) {
+  shell_builtin_variable_scan_t name = {.valid = true};
+  return shell_source_visit_static_argument(
+             word->start, word->len, shell_builtin_variable_byte, &name) &&
+         name.length && name.valid;
+}
+
 /* Bash declare/typeset -p queries named variables without applying
  * attributes. Export and readonly with names do not share that behavior.
  * Retain only literal identifiers, never array references or assignments. */
@@ -13870,10 +13878,7 @@ static SHELL_NONNULL(1) bool dep_named_declaration_report(
     if (!(flags & (UINT32_C(1) << ('p' - 'a'))))
       return false;
     options = false;
-    shell_builtin_variable_scan_t name = {.valid = true};
-    if (!shell_source_visit_static_argument(
-            word->start, word->len, shell_builtin_variable_byte, &name) ||
-        !name.length || !name.valid)
+    if (!dep_declaration_query_name(word))
       return false;
     ++names;
   }
@@ -13956,10 +13961,11 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
-static SHELL_NONNULL(1, 2) uint8_t
+static SHELL_NONNULL(1, 2, 4) uint8_t
     dep_static_builtin_argv_return(const dep_token_t *target,
                                    const dep_token_list_t *tokens,
-                                   uint32_t command) {
+                                   uint32_t command, bool *export_listing) {
+  *export_listing = false;
   if (dep_token_static_equals(target, "cd")) {
     const dep_token_t *operand;
     bool physical;
@@ -14044,18 +14050,22 @@ static SHELL_NONNULL(1, 2) uint8_t
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "unset"))
     return dep_empty_unset_return(tokens, command);
-  /* Without names, export -n lists the current exported variables;
-   * with a name it instead removes that variable's export attribute. */
-  if (dep_token_static_equals(target, "export") &&
-      dep_builtin_flags_without_operands(tokens, command, "np", 0))
+  /* Only an operand-free export listing has that effect role.
+   * Named variable reports and function-definition reports can emit, but
+   * they neither enumerate the environment nor establish export reads. */
+  if ((dep_token_static_equals(target, "export") &&
+       dep_builtin_flags_without_operands(tokens, command, "np", 0)) ||
+      (dep_is_export_declaration(target) &&
+       dep_builtin_flags_without_operands(tokens, command, "px",
+                                          UINT32_C(1) << ('x' - 'a')))) {
+    *export_listing = true;
     return SHELL_DEP_RETURN_EITHER;
+  }
   if (dep_token_static_equals(target, "readonly") &&
       dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_is_export_declaration(target) &&
-      (dep_builtin_flags_without_operands(tokens, command, "px",
-                                          UINT32_C(1) << ('x' - 'a')) ||
-       dep_named_declaration_report(tokens, command)))
+      dep_named_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "pwd")) {
     if (dep_bad_short_options(tokens, command, "LP", false, NULL))
@@ -15087,7 +15097,7 @@ static SHELL_NONNULL(1) uint16_t
 }
 
 static SHELL_NONNULL(1) uint16_t
-    dep_environment_stage(const shell_dep_cmd_t *cmd) {
+    dep_environment_stage(const shell_dep_cmd_t *cmd, bool export_listing) {
   if (!dep_foreground_observation(cmd) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
     return SHELL_DEP_ENV_OPAQUE;
@@ -15098,19 +15108,8 @@ static SHELL_NONNULL(1) uint16_t
       if (cmd->status_builtin_return != SHELL_DEP_RETURN_FAILURE &&
           dep_token_static_equals(&target, "cd"))
         return SHELL_DEP_ENV_CWD;
-      if (cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER) {
-        if (dep_token_static_equals(&target, "export"))
-          return SHELL_DEP_ENV_EXPORT_REPORT;
-        if (dep_is_export_declaration(&target)) {
-          /* A certified named query ends in an identifier. Only a listing
-           * ends in an option or its terminator. */
-          uint32_t last = cmd->token_count - 1u;
-          dep_token_t tail = {cmd->tokens[last], cmd->token_lens[last]};
-          if (dep_static_short_flags(&tail, "px") ||
-              dep_token_static_equals(&tail, "--"))
-            return SHELL_DEP_ENV_EXPORT_REPORT;
-        }
-      }
+      if (export_listing)
+        return SHELL_DEP_ENV_EXPORT_REPORT;
     }
     return SHELL_DEP_ENV_PRESERVE;
   }
@@ -35116,7 +35115,7 @@ typedef struct {
   uint32_t word, token, document_cursor;
   uint32_t cd_next_cwd_offset;
   uint8_t argv_presence, builtin_return;
-  bool search_external;
+  bool search_external, builtin_export_listing;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
   bool isolated_setup, dynamic_command, exec_persistent, current_redirects;
@@ -36650,10 +36649,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &current_redirects, NULL);
     bool is_cd =
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
+    locals->command_resume.builtin_export_listing = false;
     locals->command_resume.builtin_return =
         effective_builtin && !is_cd
-            ? dep_static_builtin_argv_return(effective_builtin, tokens,
-                                             effective_command)
+            ? dep_static_builtin_argv_return(
+                  effective_builtin, tokens, effective_command,
+                  &locals->command_resume.builtin_export_listing)
             : SHELL_DEP_RETURN_UNPROVED;
     shell_test_program_t *builtin_test = NULL;
     if (effective_builtin && !dynamic_command &&
@@ -37335,6 +37336,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .cd_next_cwd_offset = cd_next_cwd_offset,
         .argv_presence = argv_presence,
         .builtin_return = command_resume->builtin_return,
+        .builtin_export_listing = command_resume->builtin_export_listing,
         .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
         .cd_target_kind = cd_target_kind,
@@ -38320,7 +38322,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            (exec_analysis.kind == DEP_EXEC_NONE &&
             dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                       expansion_outcomes)))) {
-        uint16_t status = dep_environment_stage(&node->cmd);
+        uint16_t status = dep_environment_stage(
+            &node->cmd, command_resume->builtin_export_listing);
         if (capture_env || status == SHELL_DEP_ENV_EXPORT_REPORT)
           node->cmd.status_env = status;
       }
@@ -47405,8 +47408,9 @@ static SHELL_NONNULL(1) unsigned dep_retained_test_literal_return(
 
 /* Validate this positive certificate only at the retained-graph boundary.
  * Wrapper coherence is checked by the existing effective-target validator. */
-static SHELL_NONNULL(1) bool dep_validation_builtin_return(
-    const shell_dep_node_t *node) {
+static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
+    const shell_dep_node_t *node, bool *export_listing) {
+  *export_listing = false;
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (node->execution_ordinal || cmd->status_shell_exit ||
       !dep_foreground_observation(cmd) ||
@@ -47451,8 +47455,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "readonly")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           cmd->status_builtin_return ==
-               dep_static_builtin_argv_return(&target, &argv, i);
+           cmd->status_builtin_return == dep_static_builtin_argv_return(
+                                             &target, &argv, i, export_listing);
   }
   return cmd->status_builtin_return ==
          dep_exact_builtin_return(dep_static_command_status(&target));
@@ -54719,13 +54723,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))
         dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
+      bool export_listing = false;
+      if (n->cmd.status_builtin_return &&
+          !dep_validation_builtin_return(n, &export_listing))
+        dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_env &&
           (n->execution_ordinal || n->cmd.status_pipeline ||
-           n->cmd.status_env != dep_environment_stage(&n->cmd)))
+           n->cmd.status_env != dep_environment_stage(&n->cmd, export_listing)))
         dep_validation_error(&r, "CMD node %u: invalid environment transition",
                              i);
-      if (n->cmd.status_builtin_return && !dep_validation_builtin_return(n))
-        dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_search_return &&
           (n->execution_ordinal || n->cmd.status_builtin_return ||
            n->cmd.status_shell_exit ||
