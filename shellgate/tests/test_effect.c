@@ -17234,7 +17234,30 @@ static void test_disjoint_captured_background_outputs(void) {
   check_with_limits(gate, overwritten, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 4887);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4887);
+  st_policy_t *no_operands = command_policy("assemble_redirects");
+  CHECK(sg_gate_add_policy_borrowed(gate, no_operands, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  captured.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND,
+                                        .owner_policy = no_operands};
+  CHECK(sg_gate_set_effect_rules(gate, &captured, 1) == SG_OK);
+  check_with_limits(gate, "assemble_redirects >one & assemble_redirects >two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_redirects >shared >last & "
+                    "assemble_redirects >>./shared &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
+  check_with_limits(gate,
+                    "assemble_redirects >shared & "
+                    "assemble_capture -- a b >>./shared &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_redirects >$destination & "
+                    "assemble_redirects >two &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4887);
+  captured.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS;
+  CHECK(sg_gate_set_effect_rules(gate, &captured, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(no_operands);
   st_policy_free(shape);
 }
 

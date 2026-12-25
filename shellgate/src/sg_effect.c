@@ -1187,7 +1187,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (background_output_action(r->action))
-    return first_operand && !r->first.path && unary_effect_rule(r);
+    return (first_operand ||
+            (r->action ==
+                 SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED &&
+             r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy)) &&
+           !r->first.path && unary_effect_rule(r);
   if (distinct_target_cap(r->action))
     return (first_operand || r->first.kind == SG_EFFECT_COMMAND_KEY) &&
            !r->first.path && unary_effect_rule(r);
@@ -7502,6 +7506,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
     return SG_OK;
   background_paths_t paths;
   route_keys_init(&paths.keys);
+  bool capture_only = selector->kind == SG_EFFECT_COMMAND;
   bool multiple = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX;
@@ -7519,7 +7524,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
       continue;
     fact_truth_t selection;
     bool unresolved;
-    if (multiple) {
+    if (capture_only) {
+      selection =
+          memoized_command_test(subjects, node, selector->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      unresolved = selection == FACT_UNKNOWN;
+    } else if (multiple) {
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       path_tail_t tail;
       selection = select_file_tail(node, selector, &storage, subjects, argv,

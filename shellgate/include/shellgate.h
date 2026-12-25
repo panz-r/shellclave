@@ -1220,6 +1220,8 @@ typedef enum {
    * (including redirects that are later replaced). With multiple possible
    * owners, require captured opens and complete bounded setup evidence;
    * absent or unproved candidate paths do not establish disjointness.
+   * A unary COMMAND selector with an owner policy checks shell-owned
+   * output opens only; no command-owned outputs are inferred or checked.
    * The scope excludes any claim of actual timing, success or file identity. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED,
 
