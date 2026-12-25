@@ -310,6 +310,33 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
   return (set->bits[id / 8u] & (1u << (id % 8u))) != 0;
 }
 
+/* Original standalone passive unary file-metadata checks whose body is
+ * reached. Each row for an owner below dep->node_count is either one
+ * PREDICATE point plus its retained FILE_TEST dependency edge, or
+ * SHELL_FLOW_NO_POINT and UINT16_MAX. Setup failure, actual filesystem
+ * identity, and continued validity of the observed property are separate.
+ * The document preserves its own pathname and CWD; callers may render its
+ * lexical identity with shell_dep_doc_file_identity_write. */
+typedef struct {
+  uint16_t point[SHELL_DEP_MAX_NODES];
+  uint16_t edge[SHELL_DEP_MAX_NODES];
+} shell_flow_file_predicate_index_t;
+
+/* Build from the same immutable dep/flow pair and entry-reached set. out
+ * is disjoint writable storage. No source parsing or execution is needed;
+ * O(points + dependency edges + owners), with no heap allocation. */
+void shell_flow_file_predicate_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
+/* For an indexed owner and its PREDICATE point, return the original unary
+ * file test's result on a valid outgoing edge, before both forms of !.
+ * EITHER means neither result is established by taking that edge. */
+uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
+                                              const shell_flow_point_t *point,
+                                              uint8_t edge) SHELL_NONNULL(1, 2);
+
 /* Union the immediate successors of at into an initialized set for graph.
  * Does not include at unless it is its own successor or is already in set.
  * A terminal point leaves set unchanged. */

@@ -8323,6 +8323,70 @@ static void predicate_edge_result_masks(void) {
   }
 }
 
+static void indexed_file_predicate_paths_and_polarity(void) {
+  static const struct {
+    const char *source, *path;
+    uint32_t role;
+    uint8_t first_result;
+  } cases[] = {
+      {"[[ -f asset ]] && next", "/project/asset",
+       SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR, SHELL_STATUS_SUCCESS},
+      {"[[ ! -e './artifact' ]] && next", "/project/artifact",
+       SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS, SHELL_STATUS_FAILURE},
+      {"! [[ -e artifact ]] && next", "/project/artifact",
+       SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS, SHELL_STATUS_FAILURE},
+      {"! [[ ! -e artifact ]] && next", "/project/artifact",
+       SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS, SHELL_STATUS_SUCCESS},
+      {"[[ -e artifact ]] <input && next", "/project/artifact",
+       SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS, SHELL_STATUS_SUCCESS},
+      {"[[ -e artifact ]]; next", "/project/artifact",
+       SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS, SHELL_STATUS_EITHER},
+      {"[[ -e '' ]] && next", NULL, 0, 0},
+      {"false && [[ -e asset ]]", NULL, 0, 0},
+      {"[[ -e a && -f b ]] && next", NULL, 0, 0},
+      {"[[ -e asset ]] | [[ a == a ]]", NULL, 0, 0},
+      {"test -e asset && next", NULL, 0, 0},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_file_predicate_index_t index;
+    shell_flow_file_predicate_index_build(&dep, &flow, &reached, &index);
+    unsigned matched = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      if (index.point[owner] == SHELL_FLOW_NO_POINT) {
+        CHECK(index.edge[owner] == UINT16_MAX);
+        continue;
+      }
+      ++matched;
+      CHECK(cases[i].path && index.edge[owner] < dep.edge_count);
+      const shell_dep_edge_t *edge = &dep.edges[index.edge[owner]];
+      CHECK(edge->from == owner && edge->type == SHELL_EDGE_FILE_TEST &&
+            (edge->flags & cases[i].role));
+      char path[64];
+      shell_dep_file_identity_t identity;
+      CHECK(shell_dep_doc_file_identity_write(&dep, &dep.nodes[edge->to].doc,
+                                              path, sizeof path, &identity));
+      CHECK(!strcmp(path, cases[i].path));
+      const shell_flow_point_t *point = &flow.points[index.point[owner]];
+      CHECK(point->owner == owner);
+      CHECK(shell_flow_file_predicate_edge_status(&dep.nodes[owner].cmd, point,
+                                                  0) == cases[i].first_result);
+      if (point->successor_count == 2)
+        CHECK(shell_flow_file_predicate_edge_status(
+                  &dep.nodes[owner].cmd, point, 1) != cases[i].first_result);
+    }
+    CHECK(matched == (cases[i].path ? 1u : 0u));
+  }
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -12835,6 +12899,7 @@ int main(void) {
   literal_local_predicate();
   ordered_document_predicate_routes();
   predicate_edge_result_masks();
+  indexed_file_predicate_paths_and_polarity();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();

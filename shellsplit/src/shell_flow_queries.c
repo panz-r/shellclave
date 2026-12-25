@@ -229,6 +229,52 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+void shell_flow_file_predicate_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out) {
+  memset(out->point, 0xff, dep->node_count * sizeof out->point[0]);
+  memset(out->edge, 0xff, dep->node_count * sizeof out->edge[0]);
+  bool any = false;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_PREDICATE ||
+        !shell_flow_point_contains(reached, at))
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+        cmd->conditional_operand_count != 1 ||
+        !shell_conditional_file(cmd->conditional_predicate))
+      continue;
+    out->point[point->owner] = at;
+    any = true;
+  }
+  if (!any)
+    return;
+  for (uint16_t e = 0; e < dep->edge_count; ++e) {
+    const shell_dep_edge_t *test = &dep->edges[e];
+    if (test->type != SHELL_EDGE_FILE_TEST ||
+        out->point[test->from] == SHELL_FLOW_NO_POINT)
+      continue;
+    const shell_dep_doc_t *doc = &dep->nodes[test->to].doc;
+    if (!(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                        SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)))
+      out->edge[test->from] = e;
+  }
+  for (uint32_t owner = 0; owner < dep->node_count; ++owner)
+    if (out->edge[owner] == UINT16_MAX)
+      out->point[owner] = SHELL_FLOW_NO_POINT;
+}
+
+uint8_t shell_flow_file_predicate_edge_status(const shell_dep_cmd_t *cmd,
+                                              const shell_flow_point_t *point,
+                                              uint8_t edge) {
+  uint8_t status = shell_flow_predicate_edge_status(point, edge);
+  return cmd->pipeline_negated != cmd->conditional_negated
+             ? shell_status_invert(status)
+             : status;
+}
+
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {
