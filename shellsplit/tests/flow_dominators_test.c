@@ -4421,6 +4421,33 @@ static void cwd_command_route(void) {
                   j == 3 ? "/project" : "/project/workspace"));
   }
 
+  const char *const logical_defaults[] = {
+      "HOME=/project/home cd && next_step",
+      "OLDPWD=/project/home builtin cd -- - && next_step",
+      "HOME=work cd && next_step",
+      "cd - && next_step",
+      "cd && next_step",
+  };
+  for (size_t j = 0; j < sizeof logical_defaults / sizeof *logical_defaults;
+       ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(
+              logical_defaults[j], strlen(logical_defaults[j]), "/project",
+              NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == 2);
+    owner = flow.points[phases.invocation[0]].owner;
+    next = flow.points[phases.invocation[1]].owner;
+    CHECK(dep.nodes[owner].cmd.status_builtin_return ==
+          SHELL_DEP_RETURN_EITHER);
+    CHECK(dep.nodes[next].cmd.cwd_known == (j < 2));
+    if (j < 2)
+      CHECK(!strcmp(dep.cwd_buf.data + dep.nodes[next].cmd.cwd_offset,
+                    "/project/home"));
+  }
+
   const char *const root[] = {"cd -P / && next_step",
                               "cd -P '/./../.' && next_step",
                               "builtin cd -Pe /.././ && next_step"};

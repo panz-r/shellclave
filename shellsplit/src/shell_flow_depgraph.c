@@ -51,8 +51,8 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
 }
 
-/* Literal temporary CDPATH is an input to cd, not an export
- * transfer. No expression effects or other temporary names are admitted
+/* Literal temporary CDPATH, HOME and OLDPWD are inputs to cd, not export
+ * transfers. No expression effects or other temporary names are admitted
  * by this exception. PWD/OLDPWD remain owned by the cd stage. */
 static SHELL_NONNULL(1,
                      2) bool control_cd_prefix(const shell_dep_node_t *from,
@@ -62,8 +62,12 @@ static SHELL_NONNULL(1,
       !shell_source_word_static_equals(
           owner->tokens[owner->effective_command_token],
           owner->token_lens[owner->effective_command_token], "cd") ||
-      !shell_dep_doc_env_name_equals(&from->doc, "CDPATH",
-                                     sizeof("CDPATH") - 1u))
+      !(shell_dep_doc_env_name_equals(&from->doc, "CDPATH",
+                                      sizeof("CDPATH") - 1u) ||
+        shell_dep_doc_env_name_equals(&from->doc, "HOME",
+                                      sizeof("HOME") - 1u) ||
+        shell_dep_doc_env_name_equals(&from->doc, "OLDPWD",
+                                      sizeof("OLDPWD") - 1u)))
     return false;
   uintptr_t start = (uintptr_t)from->doc.name;
   uintptr_t value = (uintptr_t)from->doc.value;

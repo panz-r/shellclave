@@ -43,6 +43,11 @@ check_return(0 FALSE [==[set +p; export CDPATH=search; CDPATH=search CDPATH='' c
 check_return(0 FALSE [==[cd / && builtin cd -Pe ./../. && [[ "$PWD" == / ]]]==])
 check_return(0 FALSE [==[cd -P . && [[ -d "$PWD" ]]]==])
 
+check_return(0 FALSE [==[HOME="$PWD/workspace" cd && [[ "$PWD" == "$OLDPWD/workspace" ]]]==])
+check_return(0 FALSE [==[OLDPWD="$PWD/workspace" builtin cd -- - && [[ "$PWD" == */workspace ]]]==])
+check_return(1 TRUE [==[unset HOME; cd]==])
+check_return(1 TRUE [==[unset OLDPWD; cd -]==])
+
 check_return(1 FALSE [==[test ready '<' ready]==])
 check_return(1 FALSE [==[[ 'work tree' '>' 'work tree' ]]==])
 check_return(0 FALSE [==[test B '<' a]==])

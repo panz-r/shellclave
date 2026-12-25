@@ -3487,6 +3487,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
 
 typedef enum {
   DEP_CD_HOME,
+  DEP_CD_OLDPWD,
   DEP_CD_OPERAND,
   DEP_CD_DYNAMIC,
   DEP_CD_INVALID,
@@ -3586,7 +3587,6 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
     cd_target(const dep_token_list_t *tokens, uint32_t command,
               const dep_token_t **operand, bool *physical) {
   bool end_options = false;
-  bool dynamic = false;
   bool ambiguous = false;
   bool maybe_extra = false;
   const dep_token_t *found = NULL;
@@ -3601,15 +3601,14 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
     /* Once the first operand is known, any later word that must emit an
      * argument proves failure. An intervening optional word does not stop
      * this proof: it either disappears or adds another excess argument. */
-    if (dynamic || found) {
+    if (found) {
       if (!maybe_extra && ambiguous &&
           !(found && (cd_quoted_path_prefix(found) ||
                       (end_options && shell_builtin_word_guarantees_argument(
                                           found->start, found->len)))))
         return cd_definite_excess_paths(tokens, i) ? DEP_CD_INVALID
                                                    : DEP_CD_DYNAMIC;
-      if ((!dynamic && !shell_source_argument_has_dynamic_syntax(token->start,
-                                                                 token->len)) ||
+      if (!shell_source_argument_has_dynamic_syntax(token->start, token->len) ||
           shell_builtin_word_guarantees_argument(token->start, token->len))
         return DEP_CD_INVALID;
       maybe_extra = true;
@@ -3625,7 +3624,7 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
       continue;
     }
     if (dep_token_static_equals(token, "-")) {
-      dynamic = true; /* The OLDPWD operand remains special after `--`. */
+      found = token; /* The OLDPWD operand remains special after `--`. */
       continue;
     }
     if (!end_options && !dynamic_word) {
@@ -3647,10 +3646,12 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
     found = token;
   }
 
-  if (dynamic || maybe_extra)
+  if (maybe_extra)
     return DEP_CD_DYNAMIC;
   if (!found)
     return DEP_CD_HOME;
+  if (dep_token_static_equals(found, "-"))
+    return DEP_CD_OLDPWD;
   *operand = found;
   return DEP_CD_OPERAND;
 }
@@ -3689,6 +3690,8 @@ static SHELL_NONNULL(1) bool dep_cd_root_or_dot_literal(
  * unknown. The CWD transfer independently retains that uncertainty. */
 static uint8_t dep_cd_path_return(dep_cd_target_t kind, const dep_token_t *path,
                                   bool physical) {
+  if (!physical && (kind == DEP_CD_HOME || kind == DEP_CD_OLDPWD))
+    return SHELL_DEP_RETURN_EITHER;
   if (kind != DEP_CD_OPERAND)
     return SHELL_DEP_RETURN_UNPROVED;
   if (physical)
@@ -3879,13 +3882,14 @@ static SHELL_NONNULL(1) bool cwd_operand_uses_cdpath(const char *destination) {
   return destination[dots] != '/' && destination[dots] != '\0';
 }
 
-/* Only the final command-local value can remove CDPATH selection.
- * Scan prepared prefix tokens, not the retained argv: a redirection
- * operand is not an environment assignment. Do not model inherited values
- * or assume that a nonliteral/append forms an empty value. */
-static SHELL_NONNULL(1) bool dep_cd_prefix_disables_search(
-    const dep_token_list_t *tokens, uint32_t command) {
-  bool empty = false;
+/* Use only the final literal command-local binding of the requested
+ * name. A redirect operand is not an environment assignment. No proof is
+ * borrowed from earlier shadowed, inherited, or appended values. */
+static SHELL_NONNULL(1, 3, 4, 6) bool dep_cd_prefix_value(
+    const dep_token_list_t *tokens, uint32_t command, const char *selected,
+    char *bytes, size_t capacity, size_t *written) {
+  const char *value = NULL;
+  size_t value_length = 0;
   for (uint32_t i = 0; i < command; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -3895,18 +3899,23 @@ static SHELL_NONNULL(1) bool dep_cd_prefix_disables_search(
                                                    &assignment))
       return false;
     dep_token_t name = {word->start, (uint32_t)assignment.name_end};
-    if (!dep_token_static_equals(&name, "CDPATH"))
+    if (!dep_token_static_equals(&name, selected))
       continue;
     size_t start = assignment.equals + 1u;
-    char unused[1];
-    size_t length;
-    empty = !assignment.append &&
-            shell_word_write_assignment_literal(word->start + start,
-                                                word->len - start, unused,
-                                                sizeof unused, &length) &&
-            !length;
+    value = assignment.append ? NULL : word->start + start;
+    value_length = word->len - start;
   }
-  return empty;
+  return value && shell_word_write_assignment_literal(value, value_length,
+                                                      bytes, capacity, written);
+}
+
+static SHELL_NONNULL(1) bool dep_cd_prefix_disables_search(
+    const dep_token_list_t *tokens, uint32_t command) {
+  char unused[1];
+  size_t length;
+  return dep_cd_prefix_value(tokens, command, "CDPATH", unused, sizeof unused,
+                             &length) &&
+         !length;
 }
 
 /* A dot-only path starting at the filesystem root cannot encounter a
@@ -36212,11 +36221,28 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
        * dynamic operand. Share this phase fact with PWD/OLDPWD effects. */
       range_cd_failure_writes[si] =
           cd_target_kind == DEP_CD_DYNAMIC || cd_target_kind == DEP_CD_HOME ||
+          cd_target_kind == DEP_CD_OLDPWD ||
           (cd_physical && cd_target_kind == DEP_CD_OPERAND);
-      if (cd_target_kind == DEP_CD_OPERAND && !cwd_isolated) {
+      bool local_destination =
+          cd_target_kind == DEP_CD_HOME || cd_target_kind == DEP_CD_OLDPWD;
+      if ((cd_target_kind == DEP_CD_OPERAND || local_destination) &&
+          !cwd_isolated) {
         shell_source_stack_mark_t word_mark = shell_source_stack_mark();
         size_t mark = shell_source_scratch_mark();
-        const char *arg_buf = decode_static_cwd_operand(cd_operand);
+        char literal[257];
+        const char *arg_buf = NULL;
+        if (!local_destination) {
+          arg_buf = decode_static_cwd_operand(cd_operand);
+        } else {
+          const char *name = cd_target_kind == DEP_CD_HOME ? "HOME" : "OLDPWD";
+          size_t length;
+          if (dep_cd_prefix_value(tokens, command, name, literal,
+                                  sizeof literal - 1u, &length) &&
+              length && literal[0] == '/') {
+            literal[length] = '\0';
+            arg_buf = literal;
+          }
+        }
         if (shell_source_allocation_failed())
           return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
         /* Physical resolution can follow symlinks in any non-root path.
@@ -36228,6 +36254,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (!arg_buf ||
             (cd_physical && !cwd_root_dot_path(arg_buf, entry_is_root))) {
           cd_next_cwd_known = false;
+          if (local_destination)
+            cd_next_cwd_absolute = false;
           range_cd_failure_writes[si] = true;
         } else if ((cwd_operand_uses_cdpath(arg_buf) &&
                     !dep_cd_prefix_disables_search(tokens, command)) ||
@@ -36249,9 +36277,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         }
         shell_source_scratch_release(mark);
         shell_source_stack_rewind(word_mark);
-      } else if (cd_target_kind == DEP_CD_HOME && !cwd_isolated) {
-        cd_next_cwd_known = false;
-        cd_next_cwd_absolute = false;
       } else if (cd_target_kind == DEP_CD_DYNAMIC && !cwd_isolated &&
                  cd_next_cwd_known) {
         cd_next_cwd_known = false;
