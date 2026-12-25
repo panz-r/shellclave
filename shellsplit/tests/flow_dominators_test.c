@@ -8549,7 +8549,26 @@ static void read_only_registry_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("trap", "( ! trap )", SHELL_DEP_RETURN_EITHER, 1, 0,
                         true, true);
+  literal_builtin_route("enable", "( command -- enable -anps -- >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("enable", "( ! enable -n )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("complete", "( complete )", SHELL_DEP_RETURN_EITHER, 1,
+                        0, true, true);
+  literal_builtin_route("complete",
+                        "( builtin complete -p -- missing >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   const char *rejected[] = {
+      "enable -n printf",
+      "enable -f ./extension demo",
+      "enable -d demo",
+      "enable -p -- demo",
+      "enable \"$mode\"",
+      "complete -c demo",
+      "complete -r demo",
+      "complete -p -r demo",
+      "complete demo",
+      "complete -p \"$name\"",
       "alias -p x=true",
       "alias \"$entry\"",
       "alias x'='true",

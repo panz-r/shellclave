@@ -13868,8 +13868,7 @@ static SHELL_NONNULL(1) shell_source_builtin_kind_t
 static SHELL_NONNULL(1) bool dep_registry_report(
     const dep_token_list_t *tokens, uint32_t command,
     shell_source_builtin_kind_t kind) {
-  shell_builtin_registry_query_t query = {.trap = kind ==
-                                                  SHELL_SOURCE_BUILTIN_TRAP};
+  shell_builtin_registry_query_t query = {.kind = kind};
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;

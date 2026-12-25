@@ -1533,7 +1533,7 @@ static const struct {
     {"printf '%s' LC_ALL", true},
     /* Completion word lists are expanded again, callbacks execute source, and
      * Readline key bindings can run registered code during noninteractive read.
-     * Reject the builtin family until those separate runtime grammars exist. */
+     * Reject those forms, not certified read-only registry displays. */
     {"compgen -W '$(printf nested)'", false},
     {"compgen -C 'printf callback' ordinary", false},
     {"compgen -W '$((fd=2))'", false},
@@ -1544,7 +1544,7 @@ static const struct {
     {"compgen", false},
     {"complete -W '$(printf nested)' ordinary", false},
     {"complete -C 'printf callback' ordinary", false},
-    {"com'plete' -p", false},
+    {"com'plete' -p", true},
     {"compopt -o nospace ordinary", false},
     {"co'mpopt' -p", false},
     {"bind -x '\"\\C-x\":exec 2>&1'", false},

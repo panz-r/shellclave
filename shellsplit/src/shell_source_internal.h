@@ -9222,21 +9222,24 @@ typedef enum {
 } shell_source_builtin_kind_t;
 
 /* Admission and retained-graph certificates share these decoded argv
- * transitions. Alias assignments and non-query trap operands never pass. */
+ * transitions. They admit read-only registries, not mutations or loading. */
 typedef struct {
-  bool trap, named, ended, print;
+  shell_source_builtin_kind_t kind;
+  bool named, ended, print;
 } shell_builtin_registry_query_t;
 
 static inline bool
 shell_source_registry_builtin(shell_source_builtin_kind_t kind) {
   return kind == SHELL_SOURCE_BUILTIN_ALIAS ||
-         kind == SHELL_SOURCE_BUILTIN_TRAP;
+         kind == SHELL_SOURCE_BUILTIN_TRAP ||
+         kind == SHELL_SOURCE_BUILTIN_ENABLE ||
+         kind == SHELL_SOURCE_BUILTIN_COMPLETE;
 }
 
 typedef struct {
   unsigned char first[2];
   size_t length;
-  bool name;
+  bool name, enable_flags;
 } shell_registry_word_t;
 
 static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
@@ -9246,13 +9249,15 @@ static inline SHELL_NONNULL(2) bool shell_registry_word_byte(unsigned char byte,
     word->first[word->length] = byte;
   word->name &= shell_ascii_alnum(byte) || shell_ascii_in("_.+@%", byte) ||
                 (word->length != 0 && byte == '-');
+  word->enable_flags &=
+      word->length ? shell_ascii_in("anps", byte) : byte == '-';
   ++word->length;
   return true;
 }
 
 static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
     shell_builtin_registry_query_t *query, const char *raw, size_t length) {
-  shell_registry_word_t word = {.name = true};
+  shell_registry_word_t word = {.name = true, .enable_flags = true};
   if (!shell_source_visit_static_argument(raw, length, shell_registry_word_byte,
                                           &word) ||
       !word.length)
@@ -9268,8 +9273,11 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
       return true;
     }
   }
+  if (query->kind == SHELL_SOURCE_BUILTIN_ENABLE)
+    return !query->ended && word.length > 1u && word.enable_flags;
   query->named = true;
-  return word.name && (!query->trap || query->print);
+  return word.name &&
+         (query->kind == SHELL_SOURCE_BUILTIN_ALIAS || query->print);
 }
 
 typedef struct {
