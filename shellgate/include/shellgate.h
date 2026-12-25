@@ -902,6 +902,13 @@ typedef enum {
    * successful scheduling, total CPU usage or elapsed wall-clock time. */
   SG_EFFECT_COMMAND_RTPRIO_SOFT_LIMIT,
   SG_EFFECT_COMMAND_RTTIME_SOFT_LIMIT,
+  /* Unary REQUIRE or DENY_IF: a selected explicit executable request must
+   * be strictly inside at least one root in the effective environment_name
+   * colon list. Like EXECUTABLE_REQUEST_IN_ENV_TREE, this does not evaluate
+   * PATH, aliases or file identity. Every list entry must be nonempty and
+   * canonical; opt in to CWD-relative entries with relative_environment_root.
+   * Inherited values require retained launch-environment capture. */
+  SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

@@ -81,9 +81,14 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
          effective_env_profile_kind(kind);
 }
 
+static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
+         executable_environment_roots_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
@@ -6288,6 +6293,30 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
+/* A value is an authored list of roots, not PATH lookup. The entire
+ * declaration must be valid; a matching early entry cannot mask malformed
+ * later entries. A relative entry borrows only the known launch CWD. */
+static fact_truth_t executable_in_environment_roots(
+    document_key_view_t request, sg_effect_operand_bytes_t roots,
+    sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+  bool matched = false, opaque = false;
+  size_t start = 0;
+  for (size_t i = 0; i <= roots.length; ++i) {
+    if (i < roots.length && roots.data[i] != ':')
+      continue;
+    launch_environment_root_t root = project_environment_root(
+        (sg_effect_operand_bytes_t){roots.data + start, i - start}, cwd,
+        relative_enabled);
+    if (root.valid == FACT_NO)
+      return FACT_NO;
+    fact_truth_t member = launch_path_in_env_tree(request, root, true);
+    opaque |= member == FACT_UNKNOWN;
+    matched |= member == FACT_YES;
+    start = i + 1u;
+  }
+  return opaque ? FACT_UNKNOWN : matched ? FACT_YES : FACT_NO;
+}
+
 /* Universal proof and a known mismatch are dual here. If a join retains
  * both passing and failing values, report uncertainty, not either verdict. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -6302,7 +6331,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     shell_flow_env_literal_t value = actual->literals[j];
     sg_effect_operand_bytes_t bytes = {value.data, value.length};
     fact_truth_t predicate =
-        env_workspace_kind(clause->kind)
+        clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST
+            ? executable_in_environment_roots(
+                  path, bytes,
+                  (sg_effect_operand_bytes_t){wanted, wanted_length},
+                  clause->relative_environment_root)
+        : env_workspace_kind(clause->kind)
             ? launch_path_in_env_tree(
                   path,
                   project_environment_root(
@@ -6638,7 +6672,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
       if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
         path = (document_key_view_t){cwd.data, cwd.length, false};
-    } else if (c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE) {
+    } else if (executable_environment_roots_kind(c->kind)) {
       size_t length;
       fact_truth_t request = executable_request_identity(
           graph, &node->cmd, false, scratch.bytes, &length);
