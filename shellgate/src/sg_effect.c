@@ -1515,7 +1515,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   bool scalar_window =
       c->kind == SG_EFFECT_COMMAND_KEY ||
       c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-      file_requirement_kind(c->kind) ||
+      file_requirement_kind(c->kind) || env_workspace_operand_kind(c->kind) ||
       ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
        !helper_origin_kind(c->kind));
   bool marked_word_fields =

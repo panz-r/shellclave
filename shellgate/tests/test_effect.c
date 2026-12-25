@@ -30951,8 +30951,10 @@ static void test_launch_files_under_effective_workspace(void) {
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "export *");
+  add_command_pattern(owner, "emit_fixture --label * * *");
+  add_command_pattern(commands, "emit_fixture --label * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t model = {
+  sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("emit_fixture"),
       .argument = 1,
@@ -31074,6 +31076,33 @@ static void test_launch_files_under_effective_workspace(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
   check_with_limits(gate, "JOB_ROOT=stage/a emit_fixture x <stage/./a", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  model.data_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  model.setting_stop_at_operand = true;
+  model.window_positional_data = true;
+  model.data_window_offset = 1u;
+  rules[0].first.workspace_root_precedence = true;
+  rules[0].first.environment_precedence = "PRIMARY_ROOT:JOB_ROOT";
+  rules[0].first.environment_precedence_length =
+      sizeof("PRIMARY_ROOT:JOB_ROOT") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PRIMARY_ROOT=stage/a JOB_ROOT=stage/b emit_fixture "
+                    "--label -- tag --output=stage/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PRIMARY_ROOT=stage/b JOB_ROOT=stage/a emit_fixture "
+                    "--label -- tag --output=stage/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate,
+                    "PRIMARY_ROOT=$opaque JOB_ROOT=stage/a emit_fixture "
+                    "--label -- tag --output=stage/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate,
+                    "PRIMARY_ROOT=stage/a emit_fixture "
+                    "--label -- -tag --output=stage/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
