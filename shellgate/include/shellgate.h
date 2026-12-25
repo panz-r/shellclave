@@ -1447,7 +1447,11 @@ typedef enum {
    * For INPUT_OPEN, a COMMAND_FILE_TAIL producer establishes every exact
    * declared output on raw success and potentially clobbers those outputs on
    * any attempt. An unresolved member can clobber any key but cannot prove
-   * that key was produced. */
+   * that key was produced. The same producer can supply a declared
+   * invocation operand, a final stdin binding, or every member of a
+   * declared invocation tail. A tail observer may also use a single
+   * declared producer or a surviving output binding. These observer roles
+   * test freshness at invocation, after any captured setup writes. */
   SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
 
   /* Unary, path-free COMMAND_FILE_OPERAND declares one output operand;

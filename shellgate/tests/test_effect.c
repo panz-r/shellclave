@@ -16164,6 +16164,84 @@ static void test_fresh_input_opens_from_batch_producer(void) {
   st_policy_free(invalidator);
 }
 
+static void test_batch_freshness_of_invocation_input_keys(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("assemble_fixture * *");
+  add_command_pattern(commands, "submit_fixture");
+  add_command_pattern(commands, "submit_fixture *");
+  add_command_pattern(commands, "submit_fixture * *");
+  add_command_pattern(commands, ":");
+  st_policy_t *producer = command_policy("assemble_fixture * *");
+  st_policy_t *consumer = command_policy("submit_fixture");
+  add_command_pattern(consumer, "submit_fixture *");
+  add_command_pattern(consumer, "submit_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t produce = {
+      .shape_policy = producer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t consume = {
+      .shape_policy = consumer,
+      .command = OPERAND_TEXT("submit_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60193,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = consumer,
+                .operand_model = &consume},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = producer,
+                 .operand_model = &produce},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture b ./a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "assemble_fixture a b && submit_fixture a c",
+                        &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  CHECK(hit.first_edge == UINT32_MAX);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture a b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture a b >b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  check_with_limits(gate,
+                    "assemble_fixture a b && { : >c; submit_fixture a b; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "assemble_fixture a b && { assemble_fixture c a; submit_fixture a b; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .owner_policy = consumer,
+      .path = "/project",
+      .path_length = sizeof("/project") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture <c <b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a b && submit_fixture <b <c",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(producer);
+  st_policy_free(consumer);
+}
+
 static void test_attempt_budget_filters_modeled_completions(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -25083,6 +25161,7 @@ int main(void) {
   test_batch_cleanup_of_captured_paths();
   test_fresh_input_open();
   test_fresh_input_opens_from_batch_producer();
+  test_batch_freshness_of_invocation_input_keys();
   test_final_file_binding_requires_prior_verification();
   test_cleanup_of_selected_launch_binding();
   test_lexical_route_exclusion_uses_final_file_bindings();

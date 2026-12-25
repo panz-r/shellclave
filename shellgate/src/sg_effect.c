@@ -1179,6 +1179,18 @@ static bool fresh_file_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
 }
 
+/* A batch demand or producer uses the shared sparse observation stream
+ * at invocation. Unlike an INPUT_OPEN demand, it follows successful setup. */
+static SHELL_NONNULL(1) bool batch_invocation_freshness(
+    const sg_effect_rule_t *r) {
+  return r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+         (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+          (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->first.path) ||
+            launch_input_binding_kind(r->first.kind))));
+}
+
 static SHELL_NONNULL(1) bool exact_open_scope(
     const sg_effect_clause_t *clause) {
   return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
@@ -1339,7 +1351,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                    output_open_kind(r->first.kind)) &&
                   open_verifier_role(&r->second)) ||
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-                  r->first.kind == SG_EFFECT_INPUT_OPEN));
+                  r->first.kind == SG_EFFECT_INPUT_OPEN) ||
+                 batch_invocation_freshness(r));
     if ((!file && !key && !output && !tail) ||
         (!output && (c->path || c->path_length)) || !valid_clause(c))
       return false;
@@ -1425,6 +1438,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       lexical_route_role(&r->first))
     return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
+  if (batch_invocation_freshness(r))
+    return r->join == SG_EFFECT_JOIN_FILE &&
+           ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->second.path) ||
+            r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+            launch_output_binding_kind(r->second.kind)) &&
+           valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
       !combined_open_budget(r) &&
       r->first.kind != SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
@@ -1831,6 +1851,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (batch_invocation_freshness(rule))
+    return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (rule->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
       pathname_budget_kind(rule->first.kind) ||
@@ -10326,23 +10348,33 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         open_route_index_t *memo, flow_schedule_cache_t *schedule,
         uint32_t *visits, sg_effect_result_t *best, int *rank,
         command_subject_index_t *subjects) {
+  bool invocation = batch_invocation_freshness(&step->rule);
   bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
-  if (!(input ? graph->input_opens_captured : graph->output_opens_captured) ||
-      (fresh && !graph->output_opens_captured)) {
+  if (!invocation &&
+      (!(input ? graph->input_opens_captured : graph->output_opens_captured) ||
+       (fresh && !graph->output_opens_captured))) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
   }
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+  uint32_t census_charge =
+      invocation ? (flow ? commands->invocation_count : graph->node_count)
+                 : graph->edge_count;
+  if (invocation && step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    census_charge += SHELL_DEP_MAX_NODES;
+  if (census_charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  sg_error_t error =
-      prepare_open_route_index(graph, flow, commands, &step->rule.first, opens,
-                               subjects, memo, NULL, false, NULL, 0);
+  *visits += census_charge;
+  sg_error_t error = prepare_open_route_index(
+      graph, flow, commands, &step->rule.first, opens, subjects, memo,
+      invocation ? &step->rule.first : NULL, false, NULL, 0);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
+  if (flow && edge == UINT16_MAX && memo->stream.count && invocation &&
+      !graph->output_opens_captured)
+    edge = memo->stream.edges[0];
   if (flow && edge == UINT16_MAX && memo->stream.count) {
     const sg_effect_clause_t *verifier = &step->rule.second;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
@@ -10374,10 +10406,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     }
     edge = memo->verifier_witness;
   }
-  if (edge != UINT16_MAX)
-    consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-             input ? graph->edges[edge].to : graph->edges[edge].from,
-             UINT32_MAX);
+  if (edge != UINT16_MAX) {
+    if (invocation)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               edge & ~OPEN_STREAM_INVOKE, UINT32_MAX);
+    else
+      consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
+               input ? graph->edges[edge].to : graph->edges[edge].from,
+               UINT32_MAX);
+  }
   return SG_OK;
 }
 
