@@ -614,6 +614,12 @@ typedef enum {
    * This neither resolves filesystem identity nor constrains a utility's
    * later working directory. */
   SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE,
+  /* Unary REQUIRE. Compare stdout or stderr's common final write document
+   * with a policy-declared file operand. Select fd 1 or 2, omit path, and
+   * request capture_launch_output_files on a retained graph. A setup open,
+   * an uncertain binding or lexical identity, and a non-file sink cannot
+   * discharge this requirement. This does not claim that bytes are written. */
+  SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -706,7 +712,7 @@ typedef struct {
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
-    /* fd 1 or 2 for COMMAND_OUTPUT_FILE_IN_TREE. */
+    /* fd 1 or 2 for COMMAND_OUTPUT_FILE_IN_TREE or _IS_OPERAND. */
     uint16_t output_descriptor;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
      * Tree modes require a canonical absolute root without parent

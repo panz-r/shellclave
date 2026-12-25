@@ -104,6 +104,7 @@ static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
 static bool file_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IS ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
          file_tree_requirement_kind(kind);
 }
 
@@ -562,6 +563,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE)
     return c->owner_policy && !model->no_file.length && !c->path &&
            !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
+    return c->owner_policy && !c->path && !c->path_length &&
+           !model->no_file.length &&
+           (c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
     return c->owner_policy && !c->path && !c->path_length &&
            !model->no_file.length;
@@ -763,7 +768,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
-        r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) &&
+        r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
+        r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
@@ -1348,7 +1354,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
     bool layered =
         step->rule.action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
@@ -2584,25 +2591,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
 /* Both lexical identities use the CWD of their own occurrence. In
  * particular, an earlier redirected descriptor does not move when a
  * later invocation changes working directory. */
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    stdin_matches_operand(const shell_dep_graph_t *graph,
-                          const shell_dep_cmd_t *cmd,
-                          const file_projection_t *operand) {
-  if (!cmd->launch_stdin_file)
-    return launch_stdin_allowed(cmd->launch_stdin_routes,
-                                SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
-               ? FACT_NO
-               : FACT_UNKNOWN;
+static SHELL_NONNULL(1, 3) fact_truth_t
+    launch_file_matches_operand(const shell_dep_graph_t *graph, uint16_t file,
+                                const file_projection_t *operand) {
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return FACT_NO;
+  if (!file)
+    return FACT_UNKNOWN;
   if (operand->length == FILE_KEY_UNKNOWN || operand->parent)
     return FACT_UNKNOWN;
-  effect_file_key_t input;
-  input.length = FILE_KEY_UNREAD;
-  resolve_file_key(graph, &graph->nodes[cmd->launch_stdin_file - 1u].doc,
-                   &input);
-  if (input.length == FILE_KEY_UNKNOWN || input.has_parent_component)
+  effect_file_key_t binding;
+  binding.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &graph->nodes[file - 1u].doc, &binding);
+  if (binding.length == FILE_KEY_UNKNOWN || binding.has_parent_component)
     return FACT_UNKNOWN;
   return equal_operand_bytes(
-             (sg_effect_operand_bytes_t){input.bytes, input.length},
+             (sg_effect_operand_bytes_t){binding.bytes, binding.length},
              (sg_effect_operand_bytes_t){operand->path, operand->length})
              ? FACT_YES
              : FACT_NO;
@@ -2637,7 +2641,15 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                       projected.path, projected.length, false)
                : FACT_UNKNOWN;
   } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
-    path = stdin_matches_operand(g, &node->cmd, &projected);
+    uint16_t file = node->cmd.launch_stdin_file;
+    if (!file && launch_stdin_allowed(node->cmd.launch_stdin_routes,
+                                      SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO)
+      file = SHELL_DEP_LAUNCH_FILE_NONE;
+    path = launch_file_matches_operand(g, file, &projected);
+  } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
+    path = launch_file_matches_operand(
+        g, node->cmd.launch_output_files[c->output_descriptor - 1u],
+        &projected);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
