@@ -319,6 +319,11 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
          helper_path_pair_kind(kind);
 }
 
+static bool helper_proof_only_kind(sg_effect_kind_t kind) {
+  return helper_protected_origin_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX;
+}
+
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
@@ -2498,10 +2503,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
-  if (helper_origin_kind(r->first.kind))
+  if (helper_origin_kind(r->first.kind) ||
+      r->first.kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
     return (r->action == SG_EFFECT_REQUIRE ||
             (r->action == SG_EFFECT_DENY_IF &&
-             helper_protected_origin_kind(r->first.kind))) &&
+             helper_proof_only_kind(r->first.kind))) &&
            unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
@@ -2838,6 +2844,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       numeric_argv_bounds(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
+      rule->first.kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
       source_tail_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
@@ -7034,7 +7041,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         locate_helper_field(clause->operand_model, head, tail_length,
                             clause->helper_value_argument, &field, NULL);
     if (located != FACT_YES)
-      return located;
+      return proved_helper_only ? FACT_UNKNOWN : located;
     return framed_prefix_test(
         field.record, tail_length - (size_t)(field.record - head->record),
         clause->operand_model->helper_value_prefix);
@@ -7404,10 +7411,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                            const shell_dep_node_t *node, uint32_t owner,
                            operand_storage_t *storage, sg_error_t *error,
                            command_subject_index_t *subjects, bool deny_if) {
-  /* A wrong helper or missing marker can fail REQUIRE, but only an
-   * admitted helper and a contributing protected source prove DENY_IF. */
-  bool proved_helper_only =
-      deny_if && helper_protected_origin_kind(clause->kind);
+  /* A wrong helper or missing marker can fail REQUIRE. DENY_IF needs
+   * an admitted helper and a proved violation of its selected data rule. */
+  bool proved_helper_only = deny_if && helper_proof_only_kind(clause->kind);
   if (!memo->clause || memo->proved_helper_only != proved_helper_only ||
       !same_argv_property(memo->clause, clause)) {
     memo->proved_helper_only = proved_helper_only;

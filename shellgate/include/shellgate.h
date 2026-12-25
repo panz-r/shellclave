@@ -1273,12 +1273,13 @@ typedef enum {
    * to have literal source provenance. Earlier helper options are not in
    * scope. Does not certify safe contents, execution, or helper semantics. */
   SG_EFFECT_COMMAND_HELPER_ARG_TAIL_SOURCE_LITERAL,
-  /* REQUIRE: after borrowing an exact helper argv policy, require all
-   * selected logical fields after helper_data_marker to lack the declared
+  /* REQUIRE or DENY_IF: after borrowing an exact helper argv policy, require
+   * all selected logical fields after helper_data_marker to lack the declared
    * helper_value_prefix. helper_value_argument starts the helper option scan;
    * helper_data_window_offset selects the first data field to inspect.
    * The modeled delimiter does not, by itself, prove option grammar or
-   * safety. Unproved argv or a missing selected field cannot pass. */
+   * safety. Unproved argv or a missing selected field cannot pass REQUIRE;
+   * DENY_IF needs an admitted helper and a witnessed prefix in its data. */
   SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX,
 } sg_effect_kind_t;
 

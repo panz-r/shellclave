@@ -24556,6 +24556,38 @@ static void test_helper_no_option_prefix_in_selected_data(void) {
       gate,
       "delegate_fixture -- archive_fixture --label --data --data -prefix safe",
       SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data --data safe -flag",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61121);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data --data safe "
+        "\"$field\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "delegate_fixture -- alternate_fixture --label --data --data safe -flag",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "delegate_fixture -- archive_fixture --label --data --data -prefix safe",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_window_offset = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label safe --data -flag safe",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t strict = rule;
+  strict.action = SG_EFFECT_REQUIRE;
+  strict.id = 61124;
+  sg_effect_rule_t both[] = {rule, strict};
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(
+      gate,
+      "delegate_fixture -- alternate_fixture --label --data --data safe -flag",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 61124);
   model.helper_value_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
