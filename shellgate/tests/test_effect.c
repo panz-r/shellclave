@@ -15259,6 +15259,72 @@ static void test_final_file_binding_requires_prior_verification(void) {
   st_policy_free(commands);
 }
 
+static void test_verify_every_surviving_binding_candidate(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("verify_batch -- *");
+  add_command_pattern(commands, "verify_batch -- * *");
+  add_command_pattern(commands, "transfer_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  add_command_pattern(commands, ":");
+  st_policy_t *transfer = command_policy("transfer_fixture");
+  const sg_effect_operand_model_t batch = {
+      .shape_policy = commands,
+      .command = OPERAND_TEXT("verify_batch"),
+      .argument = 2,
+  };
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60247,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                .owner_policy = transfer,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = commands,
+                 .operand_model = &batch},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_output_opens = true;
+  const char verified[] =
+      "verify_batch -- private/a private/b || exit 1; "
+      "if probe; then exec <private/a || exit 1; "
+      "else exec <private/b || exit 1; fi; transfer_fixture";
+  check_with_limits(gate, verified, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_batch -- private/a || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60247);
+  check_with_limits(gate,
+                    "verify_batch -- private/a || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <outside/b || exit 1; fi; transfer_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, verified, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_batch -- private/a private/b || exit 1; "
+                    "if probe; then exec <private/a || exit 1; "
+                    "else exec <private/b || exit 1; fi; "
+                    ": >private/b; transfer_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60247);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(transfer);
+}
+
 static void test_cleanup_of_selected_launch_binding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26333,6 +26399,7 @@ int main(void) {
   test_fresh_input_opens_from_batch_producer();
   test_batch_freshness_of_invocation_input_keys();
   test_final_file_binding_requires_prior_verification();
+  test_verify_every_surviving_binding_candidate();
   test_cleanup_of_selected_launch_binding();
   test_lexical_route_exclusion_uses_final_file_bindings();
   test_batch_route_exclusion();

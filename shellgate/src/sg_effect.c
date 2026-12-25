@@ -10179,6 +10179,18 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
   return label ? label : ROUTE_KEY_UNRESOLVED;
 }
 
+typedef enum {
+  OPEN_STREAM_PER_KEY,
+  OPEN_STREAM_TOTAL,
+  OPEN_STREAM_VERIFY_BINDINGS,
+} open_stream_mode_t;
+
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                          const sg_effect_clause_t *selector,
+                          route_keys_t *keys, command_subject_index_t *subjects,
+                          sg_error_t *error);
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
@@ -10187,8 +10199,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
     setup_open_index_t *opens, command_subject_index_t *subjects,
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
-    bool aggregate, bool distinct_invocation_paths,
+    open_stream_mode_t mode, bool distinct_invocation_paths,
     const shell_flow_point_set_t *completion_live) {
+  bool aggregate = mode == OPEN_STREAM_TOTAL;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   uint8_t captures = open_budget_captures(clause);
@@ -10339,6 +10352,29 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         invocation_count[owner] = slots;
         continue;
       }
+      if (binding && mode == OPEN_STREAM_VERIFY_BINDINGS) {
+        /* Universal verification observes every retained candidate.
+         * These are not multiple attempts by the same invocation and
+         * must never spill into the attempt-count stream. */
+        uint16_t labels = possible_binding_keys(
+            graph, owner, operand, &stream->keys, subjects, &error);
+        if (error != SG_OK)
+          return error;
+        if (!labels)
+          continue;
+        uint8_t count = (labels >> 8) ? 2 : 1;
+        if (!flow || labels == UINT16_MAX ||
+            count > SHELL_DEP_MAX_NODES - stream->count) {
+          stream->unproved = OPEN_STREAM_INVOKE | owner;
+          return SG_OK;
+        }
+        invocation_start[owner] = (uint8_t)stream->count;
+        invocation_count[owner] = count;
+        source_labels[stream->count++] = (uint8_t)labels;
+        if (count == 2)
+          source_labels[stream->count++] = (uint8_t)(labels >> 8);
+        continue;
+      }
       path_tail_t tail;
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       const shell_dep_doc_t *doc = NULL;
@@ -10483,7 +10519,8 @@ typedef struct {
   open_route_stream_t stream;
   open_attempt_memo_t attempts;
   uint8_t distinct_known;
-  bool aggregate, distinct_invocation_paths;
+  uint8_t mode;
+  bool distinct_invocation_paths;
   uint16_t cleanup_witness, verifier_witness;
   bool cleanup_requires_success, verifier_fresh;
   uint16_t distinct_conflicts[3];
@@ -10498,10 +10535,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     const shell_flow_command_index_t *commands,
     const sg_effect_clause_t *clause, setup_open_index_t *opens,
     command_subject_index_t *subjects, open_route_index_t *memo,
-    const sg_effect_clause_t *operand, bool aggregate,
+    const sg_effect_clause_t *operand, open_stream_mode_t mode,
     bool distinct_invocation_paths,
     const shell_flow_point_set_t *completion_live, uint8_t completion_mask) {
-  if (memo->selector && memo->aggregate == aggregate &&
+  if (memo->selector && memo->mode == mode &&
       memo->distinct_invocation_paths == distinct_invocation_paths &&
       memo->attempts.exit_mask == completion_mask &&
       same_phase_selector(memo->selector, clause) &&
@@ -10509,12 +10546,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     return SG_OK;
   sg_error_t error = project_open_route_stream(
       graph, flow, commands, clause, opens, subjects, &memo->stream, operand,
-      aggregate, distinct_invocation_paths, completion_live);
+      mode, distinct_invocation_paths, completion_live);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
   memo->operand = operand;
-  memo->aggregate = aggregate;
+  memo->mode = (uint8_t)mode;
   memo->distinct_invocation_paths = distinct_invocation_paths;
   memo->attempts.tightest_proved = memo->attempts.total_limit = 0;
   memo->attempts.exit_mask = completion_mask;
@@ -10601,7 +10638,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   const sg_effect_clause_t *clause = &step->rule.first;
   bool total = total_budget_action(step->rule.action);
   sg_error_t error = prepare_open_route_index(
-      graph, flow, commands, clause, opens, subjects, memo, operand, total,
+      graph, flow, commands, clause, opens, subjects, memo, operand,
+      total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY,
       step->rule.distinct_invocation_paths, completion_live,
       completion_live ? step->rule.budget_exits : 0u);
   if (error != SG_OK)
@@ -10996,9 +11034,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
-  sg_error_t error =
-      prepare_open_route_index(graph, flow, commands, &step->rule.first, opens,
-                               subjects, memo, NULL, false, false, NULL, 0);
+  sg_error_t error = prepare_open_route_index(
+      graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL,
+      OPEN_STREAM_PER_KEY, false, NULL, 0);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -11224,7 +11262,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   *visits += census_charge;
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo,
-      invocation ? &step->rule.first : NULL, false, false, NULL, 0);
+      invocation ? &step->rule.first : NULL,
+      invocation ? OPEN_STREAM_VERIFY_BINDINGS : OPEN_STREAM_PER_KEY, false,
+      NULL, 0);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
