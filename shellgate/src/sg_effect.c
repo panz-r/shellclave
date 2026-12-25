@@ -11305,6 +11305,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
   shell_flow_edge_cuts_t cuts = {0};
   bool group = false;
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
+  uint8_t tail_group[SHELL_DEP_MAX_NODES];
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     uint16_t at = memo->index.point[owner];
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
@@ -11321,6 +11322,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
           shell_flow_point_insert(&cuts.edge[e], at);
       }
     }
+    tail_group[owner] = shell_flow_pipeline_file_metadata_group_body_results(
+        graph, pipeline, (uint8_t)owner, outcomes);
+    group |= tail_group[owner] != 0;
     uint16_t tail_edge = memo->pipeline_edges[owner];
     if (tail_edge != UINT16_MAX &&
         prior_file_test_matches(graph, keys, &memo->operands,
@@ -11344,13 +11348,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10) sg_error_t prior_file_test_cut(
       const shell_dep_edge_t *edge = &graph->edges[i];
       uint32_t owner = edge->from;
       uint16_t at = memo->index.point[owner];
-      if (at == SHELL_FLOW_NO_POINT || memo->index.edge[owner] != UINT16_MAX ||
+      bool standalone =
+          at != SHELL_FLOW_NO_POINT && memo->index.edge[owner] == UINT16_MAX;
+      if ((!standalone && !tail_group[owner]) ||
           edge->type !=
               (comparison ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST) ||
           !shell_flow_file_metadata_literal_edge(graph, edge, &memo->operands,
                                                  true) ||
           !prior_file_test_matches(graph, keys, &memo->operands, edge, path,
                                    test, comparison))
+        continue;
+      if (tail_group[owner] & SHELL_STATUS_SUCCESS)
+        shell_flow_owner_insert(&raw_success, (uint8_t)owner);
+      if (tail_group[owner] & SHELL_STATUS_FAILURE)
+        shell_flow_owner_insert(&raw_failure, (uint8_t)owner);
+      if (!standalone)
         continue;
       const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
       const shell_flow_point_t *point = &flow->points[at];

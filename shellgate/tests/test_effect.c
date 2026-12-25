@@ -31902,6 +31902,48 @@ static void test_compound_metadata_prerequisite_requires_full_lane(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 60306,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "true | [[ -f marker && -f artifact ]] && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "! true | [[ -f marker && -f artifact ]] || worker <artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ -f marker && -f artifact ]] | true && worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(gate,
+                    "true | [[ -f marker || -f artifact ]] && worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "true | [[ -f marker || -f artifact ]] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "true | [[ -f marker || -f artifact ]] <fixture || worker <artifact",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_ordered_file_comparison_before_open(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32752,6 +32794,7 @@ int main(void) {
   test_file_observation_before_declared_operand();
   test_file_observation_before_path_list();
   test_compound_metadata_prerequisite_requires_full_lane();
+  test_pipeline_metadata_group_keeps_body_and_setup_distinct();
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();
   test_guard_before_truncating_setup();
