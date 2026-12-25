@@ -14976,8 +14976,16 @@ static SHELL_NONNULL(1) uint16_t
   if (remaining >= 3 && cmd->tokens[head + 1u] && cmd->token_lens[head + 1u]) {
     const dep_token_t option = {cmd->tokens[head + 1u],
                                 cmd->token_lens[head + 1u]};
-    if (export_target && dep_token_static_equals(&option, "-n"))
-      return dep_environment_operands(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+    if (export_target) {
+      /* With actual names -p doesn't turn an export into a listing.
+       * A packed -n controls the attribute change regardless of flag order. */
+      uint32_t flags = dep_static_short_flags(&option, "np");
+      if (flags)
+        return dep_environment_operands(
+            cmd, flags & (UINT32_C(1) << ('n' - 'a'))
+                     ? SHELL_DEP_ENV_REMOVE_EXPORT
+                     : SHELL_DEP_ENV_EXPORT | SHELL_DEP_ENV_EXPORT_MODE);
+    }
     /* Attribute-only declarations and scalar -x initializations use the
      * existing transfer path. +x assignments would also change the scalar;
      * its ordinary-name operand contract deliberately excludes them. */
