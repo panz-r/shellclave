@@ -13268,6 +13268,8 @@ static void test_launch_output_file_in_tree(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("emit_fixture");
   add_command_pattern(commands, "echo *");
+  add_command_pattern(commands, "export -p");
+  add_command_pattern(commands, "readonly -p");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60127,
@@ -13296,6 +13298,10 @@ static void test_launch_output_file_in_tree(void) {
                     0);
   CHECK(shell_dep_graph_validate(&graph).valid);
   check_with_limits(gate, "emit_fixture 2>logs/err", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60127);
+  check_with_limits(gate, "export -p >logs/exported", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "readonly -p >outside", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60127);
   rule.first.output_descriptor = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -18706,6 +18712,18 @@ static void test_declared_setting_environment_fallback(void) {
   check_with_limits(gate,
                     "export PRIMARY=on PRIMARY MISSING && verify_layered peer",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=on && export -p >report && "
+                    "verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off && readonly -p >report && "
+                    "verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(gate,
+                    "export PRIMARY=on && export -p PRIMARY=off && "
+                    "verify_layered peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
   check_with_limits(gate,
                     "export PRIMARY=off && export OTHER && verify_layered peer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);

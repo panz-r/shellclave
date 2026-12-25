@@ -13724,6 +13724,28 @@ static SHELL_NONNULL(1) bool dep_dirs_invalid_first(
 static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
     const dep_token_list_t *tokens, uint32_t command);
 
+/* A declaration report is side-effect-free only when it has no
+ * operands. Bash can execute assignments supplied with -p, so the
+ * option alone is not a report certificate. */
+static SHELL_NONNULL(1) bool dep_declaration_report(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool printed = false, terminated = false;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (terminated)
+      return false;
+    if (dep_token_static_equals(word, "--"))
+      terminated = true;
+    else if (!printed && dep_token_static_equals(word, "-p"))
+      printed = true;
+    else
+      return false;
+  }
+  return true;
+}
+
 /* These output-producing queries preserve shell state, but their raw
  * return is not a proof of successful output. Keep both return lanes. */
 static SHELL_NONNULL(1, 2) uint8_t
@@ -13801,6 +13823,10 @@ static SHELL_NONNULL(1, 2) uint8_t
   }
   if (dep_token_static_equals(target, "set") &&
       dep_set_option_report(tokens, command))
+    return SHELL_DEP_RETURN_EITHER;
+  if ((dep_token_static_equals(target, "export") ||
+       dep_token_static_equals(target, "readonly")) &&
+      dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "pwd")) {
     if (dep_bad_short_options(tokens, command, "LP", false, NULL))
@@ -20405,9 +20431,9 @@ static SHELL_NONNULL(1) bool dep_builtin_output_command(
     return false;
   uint32_t target = cmd->effective_command_token;
   dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
-  static const char *const emitters[] = {"echo",  "printf", "pwd",  "times",
-                                         "umask", "ulimit", "set",  "type",
-                                         "help",  "caller", "dirs", "hash"};
+  static const char *const emitters[] = {
+      "echo", "printf", "pwd",    "times", "umask", "ulimit", "set",
+      "type", "help",   "caller", "dirs",  "hash",  "export", "readonly"};
   for (size_t j = 0; j < sizeof emitters / sizeof emitters[0]; ++j)
     if (dep_token_static_equals(&word, emitters[j]))
       return true;
@@ -47130,7 +47156,9 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "help") ||
       dep_token_static_equals(&target, "caller") ||
       dep_token_static_equals(&target, "dirs") ||
-      dep_token_static_equals(&target, "hash")) {
+      dep_token_static_equals(&target, "hash") ||
+      dep_token_static_equals(&target, "export") ||
+      dep_token_static_equals(&target, "readonly")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==
