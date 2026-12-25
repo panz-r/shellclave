@@ -27000,6 +27000,25 @@ static void test_declared_last_setting_set(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
   model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-p");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_equals_only = false;
+  model.setting_short_alias = (sg_effect_operand_bytes_t){0};
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "PROFILE=modern transport_fixture peer --profile=old --inherit",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "PROFILE=modern transport_fixture peer --inherit --profile=old",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --profile --inherit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate, "PROFILE=old transport_fixture peer -- --inherit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,6:modern,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -27253,6 +27272,17 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline=30",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  deadline.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline=2m --inherit",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline --inherit",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  deadline.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
   deadline.decimal_units = (sg_effect_operand_bytes_t){0};
   deadline.helper_value_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
