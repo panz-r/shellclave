@@ -486,7 +486,10 @@ typedef enum {
    * PIPE_STDERR_TO_STDIN filters the producer of a represented direct pipe.
    * Leave the pipe clause's owner_policy unset and optionally select the
    * receiver with peer_policy. The same producer scope applies to prefix-only
-   * literal and effective precedence checks; an output path is not a pipe. */
+   * literal and effective precedence checks; an output path is not a pipe.
+   * For checks at the receiving launch, use COMMAND_STDIN_PIPE_FROM instead,
+   * sharing the first clause's owner_policy and selecting the producer with
+   * peer_policy. The same incoming scope can test environment absence. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
   /* Unary REQUIRE or DENY_IF. environment_precedence encodes two to four
    * distinct colon-separated names, then '=' and a nonempty exact value.

@@ -5434,6 +5434,72 @@ static void test_effective_environment_on_pipe_producer(void) {
   st_policy_free(consumer);
 }
 
+static void test_effective_environment_on_pipe_receiver(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "receive_fixture");
+  add_command_pattern(commands, "inspect_fixture");
+  st_policy_t *producer = command_policy("emit_fixture");
+  st_policy_t *consumer = command_policy("receive_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60192,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
+                .owner_policy = consumer,
+                .environment_assignment = "FORMAT_LOCALE=C",
+                .environment_assignment_length =
+                    sizeof("FORMAT_LOCALE=C") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
+                 .owner_policy = consumer,
+                 .peer_policy = producer},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "emit_fixture | FORMAT_LOCALE=C receive_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit = check(
+      gate,
+      "FORMAT_LOCALE=C emit_fixture | FORMAT_LOCALE=POSIX receive_fixture",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 60192);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner &&
+        graph.edges[hit.first_edge].from == hit.second_owner);
+  check(gate, "FORMAT_LOCALE=C emit_fixture | receive_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60192);
+  check(gate, "inspect_fixture | FORMAT_LOCALE=POSIX receive_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture | FORMAT_LOCALE=POSIX receive_fixture <other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.pipe_producer_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "emit_fixture | FORMAT_LOCALE=POSIX receive_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  hit = check(gate, "emit_fixture |& FORMAT_LOCALE=POSIX receive_fixture",
+              SG_EFFECT_MATCH, SG_VERDICT_DENY, 60192);
+  CHECK(graph.edges[hit.first_edge].source_fd == 2);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+      .owner_policy = consumer,
+      .environment_name = "TOKEN",
+      .environment_name_length = 5,
+  };
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "TOKEN=present emit_fixture |& receive_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture |& TOKEN=present receive_fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60192);
+  rule.second.owner_policy = producer;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(producer);
+  st_policy_free(consumer);
+}
+
 static void test_pipe_environment_literal(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -24967,6 +25033,7 @@ int main(void) {
   test_proved_launch_environment_presence();
   test_proved_environment_literal_mismatch();
   test_effective_environment_on_pipe_producer();
+  test_effective_environment_on_pipe_receiver();
   test_pipe_environment_literal();
   test_pipe_environment_selected_descriptor_lane();
   test_pipe_environment_precedence();

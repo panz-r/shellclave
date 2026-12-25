@@ -1248,6 +1248,16 @@ static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
 }
 
+static bool environment_pipe_kind(sg_effect_kind_t kind) {
+  return direct_pipe_output_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
+}
+
+static bool environment_pipe_subject_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_ABSENT || env_literal_kind(kind) ||
+         effective_env_profile_kind(kind);
+}
+
 static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_STDERR_FILE_ROUTE ||
          kind == SG_EFFECT_STDERR_INHERITED_ROUTE;
@@ -1578,7 +1588,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return lexical_route_role(&r->first) && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
-      stdin_requirement_kind(r->second.kind) ||
+      (stdin_requirement_kind(r->second.kind) &&
+       !(r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM &&
+         environment_pipe_subject_kind(r->first.kind))) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
       umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
@@ -1680,12 +1692,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second);
   if (unary_env_kind(r->second.kind))
     return false;
-  if ((r->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-       env_literal_kind(r->first.kind) ||
-       effective_env_profile_kind(r->first.kind)) &&
-      direct_pipe_output_kind(r->second.kind))
+  if (environment_pipe_subject_kind(r->first.kind) &&
+      environment_pipe_kind(r->second.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
-           r->join == SG_EFFECT_JOIN_OWNER && !r->second.owner_policy &&
+           r->join == SG_EFFECT_JOIN_OWNER &&
+           (r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+                ? r->second.owner_policy == r->first.owner_policy
+                : !r->second.owner_policy) &&
            valid_clause(&r->second);
   if (env_absence_kind(r->first.kind) && r->second.kind != SG_EFFECT_NONE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -5603,7 +5616,7 @@ typedef struct {
   const st_policy_t *environment_peer;
   uint16_t environment_edge[SHELL_DEP_MAX_NODES];
   uint8_t environment_lane;
-  bool environment_ready;
+  bool environment_ready, environment_reverse;
 } pipe_endpoint_index_t;
 
 enum { ENV_PIPE_SCOPE_UNKNOWN = UINT16_C(0x8000) };
@@ -6406,24 +6419,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
                              uint32_t *visits) {
   const shell_dep_graph_t *graph = ctx->graph;
   pipe_endpoint_prepare(graph, pipes);
-  uint8_t lane = scope->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+  bool reverse = scope->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
+  uint8_t lane = reverse ? scope->pipe_producer_descriptor == 2
+                         : scope->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
   uint16_t count = pipes->streams.count[lane];
   if (count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += count;
   if (pipes->environment_ready &&
       pipes->environment_peer == scope->peer_policy &&
-      pipes->environment_lane == lane)
+      pipes->environment_lane == lane && pipes->environment_reverse == reverse)
     return SG_OK;
   pipes->environment_peer = scope->peer_policy;
   pipes->environment_ready = true;
   pipes->environment_lane = lane;
+  pipes->environment_reverse = reverse;
   memset(pipes->environment_edge, 0,
          graph->node_count * sizeof(*pipes->environment_edge));
   for (uint16_t pos = 0; pos < count; ++pos) {
     uint16_t id = shell_dep_pipe_stream_edge(&pipes->streams, lane, pos);
     const shell_dep_edge_t *edge = &graph->edges[id];
-    uint16_t *old = &pipes->environment_edge[edge->from];
+    uint32_t owner = reverse ? edge->to : edge->from;
+    uint32_t other = reverse ? edge->from : edge->to;
+    uint16_t *old = &pipes->environment_edge[owner];
     if ((*old && !(*old & ENV_PIPE_SCOPE_UNKNOWN)) ||
         (ctx->reachable && (shell_flow_command_invocation_status(
                                 ctx->reachable, (uint8_t)edge->to) ==
@@ -6433,7 +6451,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
                                 SHELL_FLOW_INVOCATION_UNREACHED)))
       continue;
     sg_error_t error = SG_OK;
-    fact_truth_t peer = memoized_command_test(subjects, &graph->nodes[edge->to],
+    fact_truth_t peer = memoized_command_test(subjects, &graph->nodes[other],
                                               scope->peer_policy, &error);
     if (error != SG_OK)
       return error;
@@ -6471,7 +6489,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
   const char *value = NULL;
   size_t value_length = 0;
   sg_error_t error;
-  bool pipe_scope = direct_pipe_output_kind(step->rule.second.kind);
+  bool pipe_scope = environment_pipe_kind(step->rule.second.kind);
   if (pipe_scope) {
     error = prepare_environment_pipe(ctx, &step->rule.second, pipes, subjects,
                                      visits);
@@ -6541,7 +6559,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
         continue;
       scope = witness & ENV_PIPE_SCOPE_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
       edge = (uint32_t)(witness & ~ENV_PIPE_SCOPE_UNKNOWN) - 1u;
-      peer = graph->edges[edge].to;
+      peer = pipes->environment_reverse ? graph->edges[edge].from
+                                        : graph->edges[edge].to;
     } else if (need_absence && step->rule.second.kind != SG_EFFECT_NONE) {
       scope =
           property_test(graph, &step->rule.second, i, subjects->document_keys);
