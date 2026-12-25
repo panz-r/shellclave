@@ -14480,6 +14480,8 @@ static void test_fresh_input_open(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("inspect_fixture");
   add_command_pattern(commands, "produce_path *");
+  add_command_pattern(commands, "emit_fixture");
+  add_command_pattern(commands, "update_path *");
   add_command_pattern(commands, ":");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *produce = command_policy("produce_path *");
@@ -14531,7 +14533,56 @@ static void test_fresh_input_open(void) {
                     "produce_path artifacts/a && { : >artifacts/a >public; "
                     "inspect_fixture <artifacts/a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  st_policy_t *embedded = command_policy("emit_fixture");
+  st_policy_t *update = command_policy("update_path *");
+  const sg_effect_operand_model_t updater = {
+      .shape_policy = update,
+      .command = OPERAND_TEXT("update_path"),
+      .argument = 1,
+  };
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = update,
+      .operand_model = &updater,
+  };
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && update_path artifacts/a && "
+                    "inspect_fixture <artifacts/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+      .path = "/project/artifacts",
+      .path_length = sizeof("/project/artifacts") - 1u,
+      .owner_policy = embedded,
+      .output_descriptor = 2,
+  };
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "emit_fixture 2>artifacts/a && "
+                    "inspect_fixture <artifacts/a <public",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "emit_fixture 2>artifacts/a 2>artifacts/b && "
+                    "inspect_fixture <artifacts/a <public",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  check_with_limits(gate,
+                    "emit_fixture 2>artifacts/a && update_path artifacts/b && "
+                    "inspect_fixture <artifacts/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "emit_fixture 2>artifacts/a && update_path artifacts/a && "
+                    "inspect_fixture <artifacts/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  check_with_limits(gate,
+                    "emit_fixture 2>artifacts/a && { : >artifacts/a >public; "
+                    "inspect_fixture <artifacts/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
   sg_gate_free(gate);
+  st_policy_free(update);
+  st_policy_free(embedded);
   st_policy_free(produce);
   st_policy_free(commands);
 }

@@ -1168,7 +1168,9 @@ typedef enum {
    * same lexical path may invalidate freshness at setup even when a later
    * redirect fails. An INPUT_OPEN first clause instead consumes at setup;
    * scope it by path if needed and use a path-free COMMAND_FILE_OPERAND
-   * as producer, joined by JOIN_FILE. Request both input and output capture.
+   * or a final COMMAND_OUTPUT_FILE_IN_TREE role as producer, joined by
+   * JOIN_FILE. Request both input and output open capture, and final output
+   * capture for a final binding producer.
    * Output setup at the same modeled phase is conservatively a possible
    * clobber. A failed producer attempt may also invalidate the key.
    * No selected consumer needs no proof. This does not

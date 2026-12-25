@@ -1018,9 +1018,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              valid_clause(&r->second);
     if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
         r->first.kind == SG_EFFECT_INPUT_OPEN)
-      return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-             !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
-             valid_clause(&r->second);
+      return ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+               !r->second.path) ||
+              r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
+             r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     if (open_budget_action(r->action))
       return unary_effect_rule(r);
     if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
@@ -1678,7 +1679,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
        * verifier's first clause instead scopes a set of lexical paths: the
        * invalidator must keep its own path-free operand projection. */
       if (fresh_file_action(step->rule.action) &&
-          step->rule.first.kind != SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
+          step->rule.first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+          step->rule.first.path) {
         extra->path = step->rule.first.path;
         extra->path_length = step->rule.first.path_length;
       }
