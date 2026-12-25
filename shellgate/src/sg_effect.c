@@ -1576,6 +1576,71 @@ static SHELL_NONNULL(1, 3) void resolve_file_key(const shell_dep_graph_t *graph,
   key->has_parent_component = identity.has_parent_component;
 }
 
+/* One bounded demand-driven store for retained FILE occurrences. A view
+ * borrows either this evaluation's compact arena or the supplied scratch.
+ * Non-graph operand projections have their own lifetime and never enter it. */
+enum { DOCUMENT_KEY_BYTES = 8192, DOCUMENT_KEY_PARENT = 1u << 15 };
+typedef struct {
+  uint16_t offset, length_tag;
+} document_key_slot_t;
+
+typedef struct {
+  document_key_slot_t slots[SHELL_DEP_MAX_NODES];
+  uint16_t used;
+  char bytes[DOCUMENT_KEY_BYTES];
+} document_key_arena_t;
+
+typedef struct {
+  document_key_arena_t *arena;
+  bool attempted;
+} document_key_context_t;
+
+typedef struct {
+  const char *path;
+  size_t length;
+  bool parent;
+} document_key_view_t;
+
+_Static_assert(SG_EFFECT_MAX_PATH < DOCUMENT_KEY_PARENT - 1u &&
+                   DOCUMENT_KEY_BYTES < UINT16_MAX,
+               "retained lexical file cache widths");
+
+static SHELL_NONNULL(1, 3, 4) document_key_view_t
+    retained_document_key(const shell_dep_graph_t *graph, uint32_t document,
+                          document_key_context_t *ctx,
+                          effect_file_key_t *scratch) {
+  if (!ctx->attempted) {
+    ctx->attempted = true;
+    ctx->arena = calloc(1, sizeof(*ctx->arena));
+  }
+  document_key_arena_t *arena = ctx->arena;
+  document_key_slot_t *slot = arena ? &arena->slots[document] : NULL;
+  if (slot && slot->length_tag) {
+    if (slot->length_tag == UINT16_MAX)
+      return (document_key_view_t){scratch->bytes, FILE_KEY_UNKNOWN, false};
+    return (document_key_view_t){arena->bytes + slot->offset,
+                                 slot->length_tag & ~DOCUMENT_KEY_PARENT,
+                                 (slot->length_tag & DOCUMENT_KEY_PARENT) != 0};
+  }
+  scratch->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &graph->nodes[document].doc, scratch);
+  if (slot) {
+    if (scratch->length == FILE_KEY_UNKNOWN) {
+      slot->length_tag = UINT16_MAX;
+    } else if (scratch->length <= (size_t)DOCUMENT_KEY_BYTES - arena->used) {
+      memcpy(arena->bytes + arena->used, scratch->bytes, scratch->length);
+      *slot = (document_key_slot_t){
+          arena->used,
+          (uint16_t)(scratch->length |
+                     (scratch->has_parent_component ? DOCUMENT_KEY_PARENT
+                                                    : 0))};
+      arena->used += (uint16_t)scratch->length;
+    }
+  }
+  return (document_key_view_t){scratch->bytes, scratch->length,
+                               scratch->has_parent_component};
+}
+
 /* Both operands are normalized absolute paths without parent components.
  * The filesystem is not consulted. The canonical slash root has no next
  * separator to check. */
@@ -1639,6 +1704,18 @@ static fact_truth_t path_test(const shell_dep_graph_t *g,
                               const shell_dep_doc_t *doc,
                               const sg_effect_clause_t *c) {
   return cached_path_test(g, doc, c, NULL);
+}
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    retained_path_test(const shell_dep_graph_t *graph,
+                       const sg_effect_clause_t *clause, uint32_t document,
+                       document_key_context_t *keys) {
+  if (!clause->path)
+    return FACT_YES;
+  effect_file_key_t scratch;
+  document_key_view_t view =
+      retained_document_key(graph, document, keys, &scratch);
+  return test_file_identity(view.path, view.length, view.parent, clause);
 }
 
 static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
@@ -1846,6 +1923,7 @@ typedef struct {
   const shell_command_arguments_t *arguments;
   source_reference_memo_t *source_references;
   scalar_origin_context_t *scalar_origins;
+  document_key_context_t *document_keys;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -2227,7 +2305,8 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
 
 static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
                                      const shell_dep_cmd_t *cmd,
-                                     const sg_effect_clause_t *c) {
+                                     const sg_effect_clause_t *c,
+                                     document_key_context_t *keys) {
   bool unknown = false;
   bool lacks = c->kind == SG_EFFECT_AUX_FD_LACKS_FILE ||
                c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
@@ -2244,7 +2323,7 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
     if (shell_flow_owner_contains(&checked, document))
       continue;
     shell_flow_owner_insert(&checked, document);
-    fact_truth_t matches = path_test(g, &g->nodes[document].doc, c);
+    fact_truth_t matches = retained_path_test(g, c, document, keys);
     if (matches == FACT_YES)
       return lacks ? FACT_NO : FACT_YES;
     unknown |= matches == FACT_UNKNOWN;
@@ -2274,10 +2353,11 @@ static SHELL_NONNULL(1) uint16_t
              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     lexical_launch_files_distinct(const shell_dep_graph_t *graph,
                                   const shell_dep_cmd_t *cmd,
-                                  const sg_effect_clause_t *clause) {
+                                  const sg_effect_clause_t *clause,
+                                  document_key_context_t *keys) {
   uint16_t input = common_launch_input_document(cmd);
   uint16_t output = cmd->launch_output_files[clause->output_descriptor - 1u];
   if (input == SHELL_DEP_LAUNCH_FILE_NONE ||
@@ -2287,15 +2367,16 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     return FACT_UNKNOWN;
   if (input == output)
     return FACT_NO;
-  effect_file_key_t a, b;
-  a.length = b.length = FILE_KEY_UNREAD;
-  resolve_file_key(graph, &graph->nodes[input - 1u].doc, &a);
-  resolve_file_key(graph, &graph->nodes[output - 1u].doc, &b);
+  effect_file_key_t a_scratch, b_scratch;
+  document_key_view_t a =
+      retained_document_key(graph, input - 1u, keys, &a_scratch);
+  document_key_view_t b =
+      retained_document_key(graph, output - 1u, keys, &b_scratch);
   if (a.length == FILE_KEY_UNKNOWN || b.length == FILE_KEY_UNKNOWN ||
-      a.has_parent_component || b.has_parent_component)
+      a.parent || b.parent)
     return FACT_UNKNOWN;
-  return a.length != b.length || memcmp(a.bytes, b.bytes, a.length) ? FACT_YES
-                                                                    : FACT_NO;
+  return a.length != b.length || memcmp(a.path, b.path, a.length) ? FACT_YES
+                                                                  : FACT_NO;
 }
 
 /* Shellsplit owns wrapper selection and lexical normalization. This
@@ -2354,11 +2435,12 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
 }
 
 static fact_truth_t property_test(const shell_dep_graph_t *g,
-                                  const sg_effect_clause_t *c, uint32_t owner) {
+                                  const sg_effect_clause_t *c, uint32_t owner,
+                                  document_key_context_t *keys) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
     if (cmd->launch_stdin_file)
-      return path_test(g, &g->nodes[cmd->launch_stdin_file - 1u].doc, c);
+      return retained_path_test(g, c, cmd->launch_stdin_file - 1u, keys);
     return launch_stdin_allowed(cmd->launch_stdin_routes,
                                 SHELL_DEP_LAUNCH_STDIN_FILE) == FACT_NO
                ? FACT_NO
@@ -2372,7 +2454,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
-    return lexical_launch_files_distinct(g, cmd, c);
+    return lexical_launch_files_distinct(g, cmd, c, keys);
   if (launch_output_file_kind(c->kind)) {
     uint16_t file = cmd->launch_output_files[c->output_descriptor - 1u];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
@@ -2384,7 +2466,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
         doc->path_open_mode != SHELL_DEP_PATH_OPEN_APPEND)
       return doc->path_open_mode == SHELL_DEP_PATH_OPEN_NONE ? FACT_UNKNOWN
                                                              : FACT_NO;
-    return path_test(g, doc, c);
+    return retained_path_test(g, c, file - 1u, keys);
   }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;
@@ -2397,7 +2479,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (c->kind == SG_EFFECT_ASYNC_COMMAND)
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))
-    return launch_file_test(g, cmd, c);
+    return launch_file_test(g, cmd, c, keys);
   sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, cmd);
   if (!cwd.data)
     return FACT_UNKNOWN;
@@ -2653,22 +2735,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
 /* Both lexical identities use the CWD of their own occurrence. In
  * particular, an earlier redirected descriptor does not move when a
  * later invocation changes working directory. */
-static SHELL_NONNULL(1, 3) fact_truth_t
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
     launch_file_matches_operand(const shell_dep_graph_t *graph, uint16_t file,
-                                const file_projection_t *operand) {
+                                const file_projection_t *operand,
+                                document_key_context_t *keys) {
   if (file == SHELL_DEP_LAUNCH_FILE_NONE)
     return FACT_NO;
   if (!file)
     return FACT_UNKNOWN;
   if (operand->length == FILE_KEY_UNKNOWN || operand->parent)
     return FACT_UNKNOWN;
-  effect_file_key_t binding;
-  binding.length = FILE_KEY_UNREAD;
-  resolve_file_key(graph, &graph->nodes[file - 1u].doc, &binding);
-  if (binding.length == FILE_KEY_UNKNOWN || binding.has_parent_component)
+  effect_file_key_t scratch;
+  document_key_view_t binding =
+      retained_document_key(graph, file - 1u, keys, &scratch);
+  if (binding.length == FILE_KEY_UNKNOWN || binding.parent)
     return FACT_UNKNOWN;
   return equal_operand_bytes(
-             (sg_effect_operand_bytes_t){binding.bytes, binding.length},
+             (sg_effect_operand_bytes_t){binding.path, binding.length},
              (sg_effect_operand_bytes_t){operand->path, operand->length})
              ? FACT_YES
              : FACT_NO;
@@ -2703,12 +2786,13 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                       projected.path, projected.length, false)
                : FACT_UNKNOWN;
   } else if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
-    path = launch_file_matches_operand(
-        g, common_launch_input_document(&node->cmd), &projected);
+    path =
+        launch_file_matches_operand(g, common_launch_input_document(&node->cmd),
+                                    &projected, subjects->document_keys);
   } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
     path = launch_file_matches_operand(
-        g, node->cmd.launch_output_files[c->output_descriptor - 1u],
-        &projected);
+        g, node->cmd.launch_output_files[c->output_descriptor - 1u], &projected,
+        subjects->document_keys);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
@@ -2747,8 +2831,9 @@ static fact_truth_t requirement_test(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, sg_error_t *error,
                                      command_subject_index_t *subjects) {
-  return launch_requirement_violation(g, c, owner, property_test(g, c, owner),
-                                      error, subjects);
+  return launch_requirement_violation(
+      g, c, owner, property_test(g, c, owner, subjects->document_keys), error,
+      subjects);
 }
 
 /* False dominates an unknown in a conjunction. */
@@ -2759,7 +2844,7 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
                                 command_subject_index_t *subjects) {
   fact_truth_t result = FACT_YES;
   if (total_property(c->kind))
-    result = property_test(g, c, fact->owner);
+    result = property_test(g, c, fact->owner, subjects->document_keys);
   else if (file_kind(c->kind))
     result = cached_path_test(g, fact->document, c, key);
   if (fact->certainty < result)
@@ -5866,7 +5951,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
         memoized_command_test(subjects, node, input->owner_policy, error);
     if (*error != SG_OK || selected == FACT_NO)
       return selected;
-    fact_truth_t path = property_test(graph, input, edge->from);
+    fact_truth_t path =
+        property_test(graph, input, edge->from, subjects->document_keys);
     if (path < selected)
       selected = path;
     if (node->cmd.launch_stdin_file)
@@ -8766,11 +8852,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
              UINT32_MAX, witness, UINT32_MAX);
   return SG_OK;
 }
-static SHELL_NONNULL(1, 2, 3) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 6) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
-                scalar_origin_context_t *scalar_origins) {
+                scalar_origin_context_t *scalar_origins,
+                document_key_context_t *document_keys) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -8818,7 +8905,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   command_subject_index_t subjects = {.graph = graph,
                                       .arguments = arguments,
                                       .source_references = &origin_references,
-                                      .scalar_origins = scalar_origins};
+                                      .scalar_origins = scalar_origins,
+                                      .document_keys = document_keys};
   background_output_memo_t background_outputs = {0};
   argv_property_memo_t data_form = {0};
   setting_projection_memo_t declared_setting;
@@ -9292,14 +9380,16 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   /* No argument expansion view means the effect evaluator cannot prove an
    * exact dynamic field, even when the retained graph owns a scalar journal. */
   /* CASE marks retained exact dispatch observations, not missing coverage. */
-  if (!plan->scalar_origins || !arguments || !graph->sair_source ||
-      !graph->scalar_assignment_count ||
-      (graph->status & ~SHELL_DEP_STATUS_SAIR_CASE))
-    return effect_eval(plan, graph, out, arguments, NULL);
+  document_key_context_t keys = {.attempted = plan->count < 2u};
   scalar_origin_context_t context;
   context.events = NULL;
   context.command_view.owner = SHELL_FLOW_NO_OWNER;
-  sg_error_t error = effect_eval(plan, graph, out, arguments, &context);
+  bool can_trace = plan->scalar_origins && arguments && graph->sair_source &&
+                   graph->scalar_assignment_count &&
+                   !(graph->status & ~SHELL_DEP_STATUS_SAIR_CASE);
+  sg_error_t error = effect_eval(plan, graph, out, arguments,
+                                 can_trace ? &context : NULL, &keys);
+  free(keys.arena);
   free(context.events);
   return error;
 }
