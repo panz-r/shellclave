@@ -10597,6 +10597,37 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
                                             : stream->edges[observation];
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    flow_schedule_cache_t *schedule, open_route_index_t *memo, uint8_t limit,
+    bool total, const shell_flow_point_set_t *completion_live) {
+  open_attempt_memo_t *attempts = &memo->attempts;
+  if (attempts->tightest_proved && limit >= attempts->tightest_proved)
+    return UINT16_MAX;
+  uint16_t edge;
+  if (total) {
+    /* Wide aggregate caps use one memo slot, not a row per numeric cap. */
+    if (attempts->total_limit != limit) {
+      attempts->conflicts[0] = scoped_open_attempt_edge(
+          flow, reached, schedule, &memo->stream, limit, true, completion_live);
+      attempts->total_limit = limit;
+    }
+    edge = attempts->conflicts[0];
+  } else {
+    unsigned slot = limit - 1u, bit = 1u << slot;
+    if (!(attempts->known & bit)) {
+      attempts->conflicts[slot] =
+          scoped_open_attempt_edge(flow, reached, schedule, &memo->stream,
+                                   limit, false, completion_live);
+      attempts->known |= (uint8_t)bit;
+    }
+    edge = attempts->conflicts[slot];
+  }
+  if (edge == UINT16_MAX)
+    attempts->tightest_proved = limit;
+  return edge;
+}
+
 /* Return the selected captured open that crosses the modeled bound.
  * Cache the result by selector and cap, not by the outcome or rule ID. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
@@ -10664,31 +10695,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       edge = memo->distinct_conflicts[slot];
     }
   } else if (edge == UINT16_MAX && any) {
-    open_attempt_memo_t *attempts = &memo->attempts;
-    uint8_t limit = step->rule.max_attempts;
-    if (attempts->tightest_proved && limit >= attempts->tightest_proved)
-      return SG_OK;
-    if (total) {
-      /* Wide aggregate caps use one memo slot, not a row per numeric cap. */
-      if (attempts->total_limit != limit) {
-        attempts->conflicts[0] =
-            scoped_open_attempt_edge(flow, reached, schedule, &memo->stream,
-                                     limit, true, completion_live);
-        attempts->total_limit = limit;
-      }
-      edge = attempts->conflicts[0];
-    } else {
-      unsigned slot = limit - 1u, bit = 1u << slot;
-      if (!(attempts->known & bit)) {
-        attempts->conflicts[slot] =
-            scoped_open_attempt_edge(flow, reached, schedule, &memo->stream,
-                                     limit, false, completion_live);
-        attempts->known |= (uint8_t)bit;
-      }
-      edge = attempts->conflicts[slot];
-    }
-    if (edge == UINT16_MAX)
-      attempts->tightest_proved = limit;
+    edge = cached_open_attempt_edge(flow, reached, schedule, memo,
+                                    step->rule.max_attempts, total,
+                                    completion_live);
   }
   if (edge != UINT16_MAX) {
     bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
@@ -11547,17 +11556,16 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
-    eval_route_requirement(const sg_effect_step_t *step,
-                           const shell_dep_graph_t *graph,
-                           const shell_flow_graph_t *flow,
-                           const shell_flow_command_index_t *commands,
-                           const shell_flow_point_set_t *reached,
-                           route_label_index_t *index,
-                           flow_schedule_cache_t *schedule, uint32_t *visits,
-                           sg_effect_result_t *best, int *rank,
-                           command_subject_index_t *subjects,
-                           const shell_flow_point_set_t *completion_live) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14) sg_error_t
+    eval_route_requirement(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, route_label_index_t *index,
+        flow_schedule_cache_t *schedule, uint32_t *visits,
+        sg_effect_result_t *best, int *rank, command_subject_index_t *subjects,
+        const shell_flow_point_set_t *completion_live,
+        setup_open_index_t *opens, open_route_index_t *open_memo) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -11585,9 +11593,34 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       if (retries || above_cap)
         witness = index->ambiguous_owner;
     } else if (index->ambiguous_owner != SHELL_FLOW_NO_OWNER &&
-               (retries || above_cap))
-      witness = index->ambiguous_owner;
-    else if (retries)
+               (retries || above_cap)) {
+      if (retries) {
+        /* One invocation can reach either key, but it can contribute
+         * at most once to any individual key. Use the existing sparse
+         * per-key upper bound; never use this stream for total attempts. */
+        uint32_t charge = flow->point_count + commands->invocation_count;
+        if (charge > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += charge;
+        sg_error_t error = prepare_open_route_index(
+            graph, flow, commands, selector, opens, subjects, open_memo,
+            selector, OPEN_STREAM_VERIFY_BINDINGS, false, completion_live,
+            completion_mask);
+        if (error != SG_OK)
+          return error;
+        uint16_t edge = open_memo->stream.unproved;
+        if (edge == UINT16_MAX && open_memo->stream.count) {
+          uint8_t limit =
+              (uint8_t)(1u + step->route_query - ROUTE_LABEL_REPEAT);
+          edge = cached_open_attempt_edge(flow, reached, schedule, open_memo,
+                                          limit, false, completion_live);
+        }
+        if (edge != UINT16_MAX)
+          witness = (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
+      } else {
+        witness = index->ambiguous_owner;
+      }
+    } else if (retries)
       conflict = memoized_route_repeat(flow, reached, index, schedule,
                                        (route_query_t)step->route_query);
     else if (above_cap)
@@ -13417,10 +13450,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_ROUTE) {
-      error =
-          eval_route_requirement(step, graph, modeled ? &flow : NULL, &commands,
-                                 &reached, &route_labels, &schedule, &visits,
-                                 &best, &rank, &subjects, completion_live);
+      error = eval_route_requirement(
+          step, graph, modeled ? &flow : NULL, &commands, &reached,
+          &route_labels, &schedule, &visits, &best, &rank, &subjects,
+          completion_live, &setup_opens, &open_attempts);
       if (error != SG_OK)
         return error;
       continue;

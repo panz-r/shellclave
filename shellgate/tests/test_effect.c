@@ -15816,6 +15816,33 @@ static void test_live_file_binding_route_budgets(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncaptured) ==
         SG_OK);
   CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60152);
+  rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, alternatives, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <logs/a || exit 1; "
+                    "else exec <logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture <logs/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  check_with_limits(gate,
+                    "if probe; then exec <logs/a || exit 1; "
+                    "else exec <logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture <logs/c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <logs/a || exit 1; "
+                    "else exec <logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS;
+  rule.max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec <logs/a || exit 1; "
+                    "else exec <logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.max_attempts = 1;
   rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, alternatives, &limits, SG_EFFECT_NO_MATCH, 0, 0);
