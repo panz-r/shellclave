@@ -360,6 +360,10 @@ typedef enum {
    * or equal to an allowed literal. Missing, unsupported or unresolved
    * origin is unproved. Use the command policy to restrict the literal's
    * content separately; this does not establish that its contents are safe. */
+  /* With JOIN_OWNER, REQUIRE can limit the literal operand or literal
+   * suffix requirement to an observed pipe or stderr sink. A
+   * COMMAND_STDIN_PIPE_FROM second clause selects the same invocation
+   * and a producer policy; the pipe does not establish argv provenance. */
   SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
   /* Unary REQUIRE or DENY_IF with a declared invocation owner. Check the
    * inclusive inherited soft CPU range [minimum_soft_limit,

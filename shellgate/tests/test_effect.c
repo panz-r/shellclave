@@ -21486,6 +21486,55 @@ static void test_declared_code_literal_origin(void) {
   st_policy_free(commands);
 }
 
+static void test_literal_origin_on_selected_input_pipe(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *interpreter = command_policy("interpret_fixture --code *");
+  st_policy_t *upstream = command_policy("feed_fixture");
+  st_policy_t *others = command_policy("other_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, interpreter, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, upstream, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, others, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = interpreter,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60346,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = interpreter,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
+                 .owner_policy = interpreter,
+                 .peer_policy = upstream},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got =
+      check(gate, "feed_fixture | interpret_fixture --code \"$program\"",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60346);
+  CHECK(got.first_edge < graph.edge_count);
+  CHECK(graph.edges[got.first_edge].to == got.first_owner);
+  CHECK(graph.edges[got.first_edge].from == got.second_owner);
+  check(gate, "feed_fixture | interpret_fixture --code 'literal program'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "other_fixture | interpret_fixture --code \"$program\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "feed_fixture | interpret_fixture --code \"$program\" <local",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(interpreter);
+  st_policy_free(upstream);
+  st_policy_free(others);
+}
+
 static void test_expanded_code_literal_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29577,6 +29626,7 @@ int main(void) {
   test_declared_source_tail_fields();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
+  test_literal_origin_on_selected_input_pipe();
   test_expanded_code_literal_origin();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();
