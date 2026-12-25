@@ -201,7 +201,8 @@ static SHELL_NONNULL(1) control_stage_t
               (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
     uint8_t raw = SHELL_STATUS_EITHER;
     if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS ||
-        node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER)
+        (node->cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER &&
+         !(node->cmd.status_umask & SHELL_DEP_UMASK_REPORT)))
       raw = SHELL_STATUS_SUCCESS;
     else if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_FAILURE)
       raw = SHELL_STATUS_FAILURE;

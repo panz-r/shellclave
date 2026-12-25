@@ -9675,8 +9675,14 @@ static void test_umask_policy(void) {
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4791);
 
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
-  check(gate, "umask 077; command -p umask -S 022; create", SG_EFFECT_UNKNOWN,
+  check(gate, "umask 077; command -p umask -S 022; create", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4791);
+  check(gate, "umask 000; builtin umask -S 077 || create", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "umask 000; builtin umask -S 077 >report || create",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  check(gate, "( umask 000; builtin umask -S 077 || create )",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "command -p umask -S 022; builtin umask 077; create",
         SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);

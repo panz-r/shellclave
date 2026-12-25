@@ -12484,19 +12484,19 @@ static SHELL_NONNULL(1) dep_umask_mode_t
       return (dep_umask_mode_t){.bad_operand = true};
     if (!operand.numeric)
       dep_umask_action_boundary(&operand.symbolic);
-    if (presentation || operand.value > SHELL_DEP_UMASK_BITS ||
-        operand.symbolic.opaque)
+    if (operand.value > SHELL_DEP_UMASK_BITS || operand.symbolic.opaque)
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
     /* The first mask ends option parsing. Bash ignores later argv
      * fields, but a dynamic expansion is not an inert suffix. */
     if (!dep_static_argv_tail(tokens, i))
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
-    if (operand.numeric)
-      return (dep_umask_mode_t){
-          .transition = dep_umask_transfer(operand.value, SHELL_DEP_UMASK_BITS ^
-                                                              operand.value)};
+    uint32_t transfer =
+        operand.numeric
+            ? dep_umask_transfer(operand.value,
+                                 SHELL_DEP_UMASK_BITS ^ operand.value)
+            : dep_umask_symbolic_transfer(&operand.symbolic);
     return (dep_umask_mode_t){
-        .transition = dep_umask_symbolic_transfer(&operand.symbolic)};
+        .transition = transfer | (presentation ? SHELL_DEP_UMASK_REPORT : 0u)};
   }
   return (dep_umask_mode_t){.query = true};
 }
@@ -14048,7 +14048,8 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
 static SHELL_NONNULL(1, 2, 4) uint8_t
     dep_static_builtin_argv_return(const dep_token_t *target,
                                    const dep_token_list_t *tokens,
-                                   uint32_t command, bool *export_listing) {
+                                   uint32_t command, bool *export_listing,
+                                   uint32_t *umask_transfer) {
   *export_listing = false;
   if (dep_token_static_equals(target, "cd")) {
     const dep_token_t *operand;
@@ -14058,11 +14059,13 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
   }
   if (dep_token_static_equals(target, "umask")) {
     dep_umask_mode_t mode = dep_umask_mode(tokens, command);
+    if (umask_transfer)
+      *umask_transfer = mode.transition;
     if (mode.bad_operand ||
         (mode.transition == SHELL_DEP_UMASK_UNKNOWN &&
          dep_bad_short_options(tokens, command, "Sp", false, NULL)))
       return SHELL_DEP_RETURN_FAILURE;
-    if (mode.query)
+    if (mode.query || (mode.transition & SHELL_DEP_UMASK_REPORT))
       return SHELL_DEP_RETURN_EITHER;
   }
   if (dep_token_static_equals(target, "ulimit")) {
@@ -35244,7 +35247,7 @@ typedef struct {
   uint32_t si, group_cursor, cmd_node;
   uint32_t command, effective_command, readonly_stop, assignment_stop;
   uint32_t word, token, document_cursor;
-  uint32_t cd_next_cwd_offset;
+  uint32_t cd_next_cwd_offset, umask_transfer;
   uint8_t argv_presence, builtin_return;
   int8_t builtin_file_test_polarity;
   bool search_external, builtin_export_listing;
@@ -36782,12 +36785,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool is_cd =
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     locals->command_resume.builtin_export_listing = false;
+    locals->command_resume.umask_transfer = 0;
     locals->command_resume.builtin_file_test_polarity = 0;
     locals->command_resume.builtin_return =
         effective_builtin && !is_cd
             ? dep_static_builtin_argv_return(
                   effective_builtin, tokens, effective_command,
-                  &locals->command_resume.builtin_export_listing)
+                  &locals->command_resume.builtin_export_listing,
+                  &locals->command_resume.umask_transfer)
             : SHELL_DEP_RETURN_UNPROVED;
     shell_test_program_t *builtin_test = NULL;
     if (effective_builtin && !dynamic_command &&
@@ -37475,6 +37480,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .builtin_file_test_polarity =
             command_resume->builtin_file_test_polarity,
         .builtin_export_listing = command_resume->builtin_export_listing,
+        .umask_transfer = command_resume->umask_transfer,
         .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
         .cd_target_kind = cd_target_kind,
@@ -38493,14 +38499,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       bool umask = effective_builtin &&
                    dep_token_static_equals(effective_builtin, "umask");
-      /* The positive query certificate already excludes a state transfer.
-       * Other forms still need the ordinary mask or operand-error analysis. */
-      dep_umask_mode_t mode =
-          umask && command_resume->builtin_return != SHELL_DEP_RETURN_EITHER
-              ? dep_umask_mode(tokens, effective_command)
-              : (dep_umask_mode_t){0};
+      uint32_t mask = command_resume->umask_transfer;
       bool child_mask =
-          mode.transition >= SHELL_DEP_UMASK_TRANSFER &&
+          mask >= SHELL_DEP_UMASK_TRANSFER &&
           dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                     expansion_outcomes);
       if (umask && !depth && !cwd_isolated && !in_pipeline &&
@@ -38509,8 +38510,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           (child_mask ||
            (dep_foreground_transfer(&node->cmd) &&
             dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)))) {
-        node->cmd.status_umask = mode.transition;
-        if (mode.transition >= SHELL_DEP_UMASK_TRANSFER)
+        node->cmd.status_umask = mask;
+        if (mask >= SHELL_DEP_UMASK_TRANSFER &&
+            !(mask & SHELL_DEP_UMASK_REPORT))
           outcomes = DEP_STATUS_MAY_SUCCEED;
       }
       if (effective_builtin &&
@@ -47606,8 +47608,9 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "readonly")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           cmd->status_builtin_return == dep_static_builtin_argv_return(
-                                             &target, &argv, i, export_listing);
+           cmd->status_builtin_return ==
+               dep_static_builtin_argv_return(&target, &argv, i, export_listing,
+                                              NULL);
   }
   return cmd->status_builtin_return ==
          dep_exact_builtin_return(dep_static_command_status(&target));

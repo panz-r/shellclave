@@ -10244,10 +10244,10 @@ static void joined_umask_facts(void) {
       {"umask 072; umask u=,g=u; create", 0702, 0075},
       {"umask 222; umask go=u,o+x; create", 0222, 0555},
       {"umask 077; umask u=,u=u; create", 0077, 0700},
-      {"umask 077; umask -S 027; create", 0, 0},
+      {"umask 077; umask -S 027; create", 0027, 0750},
       {"umask 077; umask -p 027; create", 0027, 0750},
       {"umask -pp 'go-rwx'; create", 0077, 0000},
-      {"umask 077; umask -pS u=; create", 0, 0},
+      {"umask 077; umask -pS u=; create", 0777, 0},
       {"umask 077; umask g+u; create", 0, 0},
       {"umask 077; umask go+rX; create", 0, 0},
       {"umask 077; umask g=ur; create", 0, 0},
@@ -10354,7 +10354,6 @@ static void umask_preserves_scope(void) {
   CHECK(!got.set && !got.clear);
   const char *const scripts[] = {
       "( umask \"$mode\"; create )",
-      "( umask -S 077; create )",
       "( umask 077 | create )",
       "( command -- ulimit -H -t 7; create )",
       "( builtin ulimit -S -t 7 <\"$config\"; create )",
@@ -10768,10 +10767,9 @@ static void mask_cycle_open(void) {
               expected, &expected);
 }
 
-static void mask_cycle_opaque(void) {
-
+static void mask_cycle_reporting(void) {
   cyclic_mask("umask 077 && { create; umask -S 022; }", "create",
-              (shell_flow_umask_bits_t){0, 0}, NULL);
+              (shell_flow_umask_bits_t){022, 0700}, NULL);
 }
 
 static void budget_from_inner_component(void) {
@@ -10966,7 +10964,11 @@ static void wrapped_mask_opaque_then_reset(void) {
 
   shell_flow_umask_bits_t got =
       last_umask("umask 077; command -p umask -S 022; create");
-  CHECK(got.set == 0 && got.clear == 0);
+  CHECK(got.set == 022 && got.clear == 0755);
+  got = last_umask("umask 077; builtin umask -S 027 || create");
+  CHECK(got.set == 027 && got.clear == 0750);
+  got = last_umask("umask 077; builtin umask -S 027 && create");
+  CHECK(got.set == 027 && got.clear == 0750);
   got = last_umask("command -p umask -S 022; builtin umask 077; create");
   CHECK(got.set == 077 && got.clear == 0700);
 }
@@ -10975,7 +10977,9 @@ static void wrapped_mask_redirect_failure(void) {
 
   shell_flow_umask_bits_t got =
       last_umask("umask 077; command -p umask -S 022 >log; create");
-  CHECK(got.set == 0 && got.clear == 0);
+  CHECK(got.set == 022 && got.clear == 0700);
+  got = last_umask("umask 077; command -p umask -S 022 >log || create");
+  CHECK(got.set == 022 && got.clear == 0700);
   got = last_umask("umask 077; builtin umask 022 >log || create");
   CHECK(got.set == 077 && got.clear == 0700);
 }
@@ -13676,7 +13680,7 @@ int main(void) {
   mask_cycle_reset();
   mask_cycle_copy();
   mask_cycle_open();
-  mask_cycle_opaque();
+  mask_cycle_reporting();
   budget_from_inner_component();
   env_cycle_unreached_setter();
   mask_cycle_copy_class();

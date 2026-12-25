@@ -1427,11 +1427,16 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
                                         const shell_flow_point_t *point,
                                         uint32_t before) {
   if (point->kind != SHELL_FLOW_INVOKE &&
-      point->kind != SHELL_FLOW_RETURN_SUCCESS)
+      point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+      point->kind != SHELL_FLOW_RETURN_FAILURE)
     return before;
   uint32_t effect = dep->nodes[point->owner].cmd.status_umask;
   if (point->kind == SHELL_FLOW_INVOKE)
     return effect == SHELL_DEP_UMASK_UNKNOWN ? 0 : before;
+  if (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+      !(effect & SHELL_DEP_UMASK_REPORT))
+    return before;
+  effect &= ~((uint32_t)SHELL_DEP_UMASK_REPORT);
   if (effect < SHELL_DEP_UMASK_TRANSFER)
     return before;
   if (effect & SHELL_DEP_UMASK_COPY)
@@ -1496,9 +1501,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
   /* Unknown entry cannot gain bits through an unchanged or opaque
    * transition, a certified identity, or a copy without any constants. */
   uint16_t j = 0;
-  for (; j < commands->success_count; ++j) {
-    uint8_t owner = graph->points[commands->success[j]].owner;
-    uint32_t transfer = dep->nodes[owner].cmd.status_umask;
+  for (; j < commands->invocation_count; ++j) {
+    uint8_t owner = graph->points[commands->invocation[j]].owner;
+    uint32_t transfer = dep->nodes[owner].cmd.status_umask &
+                        ~((uint32_t)SHELL_DEP_UMASK_REPORT);
     /* In a copy selector, only FORCE_SET/CLEAR have the third bit set.
      * The leading format bit is outside this nine-selector mask. */
     if (transfer & SHELL_DEP_UMASK_COPY) {
@@ -1508,7 +1514,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
       break;
     }
   }
-  if (j == commands->success_count) {
+  if (j == commands->invocation_count) {
     flow_umask_project(graph, commands->invocation, commands->invocation_count,
                        NULL, out->launch);
     if (setup)
