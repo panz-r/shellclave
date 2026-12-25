@@ -912,7 +912,13 @@ typedef enum {
    * own modeled CWD. A path-free COMMAND_FILE_OPERAND invalidator can
    * reset a possible matching identity. Shell output opens are not implicit
    * invalidators for the prerequisite. This compares declared operands,
-   * not runtime identity, contents or artifact versions. */
+   * not runtime identity, contents or artifact versions.
+   * For COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE first,
+   * observe the final lexical binding at invocation, after descriptor
+   * setup. The second clause declares a path-free verifier operand with
+   * JOIN_FILE. An optional invalidator has the same path-free grammar.
+   * Request the corresponding launch capture on retained graphs. This
+   * is separate from checking verification before an earlier open. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   /* first describes creation, second cleanup. For COMMAND_FILE_OPERAND,
    * join must be JOIN_FILE. After a matched creator's successful return,

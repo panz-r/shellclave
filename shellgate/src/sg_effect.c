@@ -258,6 +258,11 @@ static bool launch_output_file_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_APPEND;
 }
 
+static bool route_binding_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+}
+
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
@@ -905,7 +910,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                  (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
                   (output_open_kind(r->first.kind) ||
                    r->first.kind == SG_EFFECT_INPUT_OPEN ||
-                   r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND) &&
+                   r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                   route_binding_kind(r->first.kind)) &&
                   r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
                 r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
@@ -1070,6 +1076,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+      route_binding_kind(r->first.kind))
+    return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+           !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+           valid_clause(&r->second);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       launch_output_file_kind(r->first.kind) ||
@@ -7191,7 +7202,10 @@ static SHELL_NONNULL(1,
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
          (a->kind == SG_EFFECT_COMMAND ||
-          equal_operand_model(a->operand_model, b->operand_model));
+          (route_binding_kind(a->kind)
+               ? (a->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+                  a->output_descriptor == b->output_descriptor)
+               : equal_operand_model(a->operand_model, b->operand_model)));
 }
 
 typedef struct {
@@ -7965,7 +7979,43 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
   return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
 }
 
-/* Called only for a validated COMMAND_KEY or path-free FILE_OPERAND role.
+/* A selected invocation observes its post-setup lexical binding. This is
+ * not the origin open phase. NULL keys only asks whether the rule can apply
+ * on a graph without complete control-flow evidence. */
+static SHELL_NONNULL(1, 3, 5, 6) uint8_t
+    bound_route_key(const shell_dep_graph_t *graph, uint8_t owner,
+                    const sg_effect_clause_t *selector, route_keys_t *keys,
+                    command_subject_index_t *subjects, sg_error_t *error) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return 0;
+  uint16_t file =
+      selector->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+          ? common_launch_input_document(&node->cmd)
+          : node->cmd.launch_output_files[selector->output_descriptor - 1u];
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return 0;
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, selector->owner_policy, error);
+  if (*error != SG_OK || subject == FACT_NO)
+    return 0;
+  if (!file)
+    return ROUTE_KEY_UNRESOLVED;
+  effect_file_key_t scratch;
+  document_key_view_t view = retained_document_key(
+      graph, file - 1u, subjects->document_keys, &scratch);
+  fact_truth_t scope =
+      test_file_identity(view.path, view.length, view.parent, selector);
+  if (scope == FACT_NO)
+    return 0;
+  if (scope == FACT_UNKNOWN || subject != FACT_YES || !keys)
+    return ROUTE_KEY_UNRESOLVED;
+  uint8_t key = route_key_label(keys, view.path, (uint16_t)view.length);
+  return key ? key : ROUTE_KEY_UNRESOLVED;
+}
+
+/* Called only for a validated byte key or modeled lexical file role.
  * Exact byte and lexical file keys intentionally use different decoders. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
     classified_route_key(const shell_dep_graph_t *graph, uint8_t owner,
@@ -7975,6 +8025,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   if (selector->kind == SG_EFFECT_COMMAND_KEY)
     return classified_command_key(&graph->nodes[owner], selector, keys, storage,
                                   error, subjects, create);
+  if (route_binding_kind(selector->kind))
+    return bound_route_key(graph, owner, selector, keys, subjects, error);
   const shell_dep_doc_t *doc;
   fact_truth_t match = selected_file_operand(graph, owner, selector, storage,
                                              &doc, error, subjects);
@@ -8325,6 +8377,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
     return selected_command_key(&graph->nodes[owner], selector, storage, &bytes,
                                 error, subjects, NULL);
   }
+  if (route_binding_kind(selector->kind))
+    return bound_route_key(graph, owner, selector, NULL, subjects, error)
+               ? FACT_UNKNOWN
+               : FACT_NO;
   const shell_dep_doc_t *doc;
   return selected_file_operand(graph, owner, selector, storage, &doc, error,
                                subjects);
