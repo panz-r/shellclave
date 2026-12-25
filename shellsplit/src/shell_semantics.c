@@ -225,7 +225,6 @@ static SHELL_NONNULL(1, 3) bool token_is_unmodeled_current_shell_builtin(
   case SHELL_SOURCE_BUILTIN_PUSHD:
   case SHELL_SOURCE_BUILTIN_READARRAY:
   case SHELL_SOURCE_BUILTIN_SOURCE:
-  case SHELL_SOURCE_BUILTIN_TRAP:
   case SHELL_SOURCE_BUILTIN_UNALIAS:
     return true;
   default:
@@ -826,6 +825,7 @@ static SHELL_NONNULL(1, 3, 4) bool semantic_set_builtin_target(
   shell_source_builtin_kind_t kind =
       token_static_builtin_kind(input, input_length, token);
   state->registry_report = shell_source_registry_builtin(kind);
+  state->registry.trap = kind == SHELL_SOURCE_BUILTIN_TRAP;
   state->declaration = kind == SHELL_SOURCE_BUILTIN_DECLARE ||
                        kind == SHELL_SOURCE_BUILTIN_TYPESET ||
                        kind == SHELL_SOURCE_BUILTIN_LOCAL ||

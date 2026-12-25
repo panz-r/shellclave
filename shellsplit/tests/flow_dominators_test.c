@@ -8544,11 +8544,21 @@ static void read_only_registry_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("alias", "( alias -- known missing )",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("trap",
+                        "( command -- trap -p -- EXIT SIGTERM >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("trap", "( ! trap )", SHELL_DEP_RETURN_EITHER, 1, 0,
+                        true, true);
   const char *rejected[] = {
       "alias -p x=true",
       "alias \"$entry\"",
       "alias x'='true",
+      "trap true EXIT",
+      "trap - EXIT",
+      "trap -p \"$signal\"",
       "command builtin alias -p x=true",
+      "builtin trap -- - EXIT",
+      "trap -p EXIT; trap : SIGTERM",
   };
   static shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i)
@@ -9384,6 +9394,8 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -Sn32 && { trap -p EXIT >report; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
   expect_scoped_limit("ulimit -St7 && { alias release_tool || worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("ulimit -Sn32 && { jobs -lp >report; worker; }",

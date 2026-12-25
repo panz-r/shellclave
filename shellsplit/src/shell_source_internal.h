@@ -9222,14 +9222,15 @@ typedef enum {
 } shell_source_builtin_kind_t;
 
 /* Admission and retained-graph certificates share these decoded argv
- * transitions. Reject alias assignments. */
+ * transitions. Alias assignments and non-query trap operands never pass. */
 typedef struct {
-  bool named, ended;
+  bool trap, named, ended, print;
 } shell_builtin_registry_query_t;
 
 static inline bool
 shell_source_registry_builtin(shell_source_builtin_kind_t kind) {
-  return kind == SHELL_SOURCE_BUILTIN_ALIAS;
+  return kind == SHELL_SOURCE_BUILTIN_ALIAS ||
+         kind == SHELL_SOURCE_BUILTIN_TRAP;
 }
 
 typedef struct {
@@ -9262,11 +9263,13 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
       query->ended = true;
       return true;
     }
-    if (word.first[1] == 'p')
+    if (word.first[1] == 'p') {
+      query->print = true;
       return true;
+    }
   }
   query->named = true;
-  return word.name;
+  return word.name && (!query->trap || query->print);
 }
 
 typedef struct {

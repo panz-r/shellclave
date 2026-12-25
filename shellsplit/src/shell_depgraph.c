@@ -13865,9 +13865,11 @@ static SHELL_NONNULL(1) shell_source_builtin_kind_t
   return shell_source_registry_builtin(kind) ? kind : SHELL_SOURCE_BUILTIN_NONE;
 }
 
-static SHELL_NONNULL(1) bool dep_registry_report(const dep_token_list_t *tokens,
-                                                 uint32_t command) {
-  shell_builtin_registry_query_t query = {0};
+static SHELL_NONNULL(1) bool dep_registry_report(
+    const dep_token_list_t *tokens, uint32_t command,
+    shell_source_builtin_kind_t kind) {
+  shell_builtin_registry_query_t query = {.trap = kind ==
+                                                  SHELL_SOURCE_BUILTIN_TRAP};
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -13955,8 +13957,9 @@ static SHELL_NONNULL(1, 2) uint8_t
   }
   shell_source_builtin_kind_t registry = dep_registry_report_kind(target);
   if (registry != SHELL_SOURCE_BUILTIN_NONE)
-    return dep_registry_report(tokens, command) ? SHELL_DEP_RETURN_EITHER
-                                                : SHELL_DEP_RETURN_UNPROVED;
+    return dep_registry_report(tokens, command, registry)
+               ? SHELL_DEP_RETURN_EITHER
+               : SHELL_DEP_RETURN_UNPROVED;
   if (dep_token_static_equals(target, "jobs") &&
       dep_builtin_flags_without_operands(tokens, command, "lpnrs", 0))
     return SHELL_DEP_RETURN_SUCCESS;
@@ -34812,7 +34815,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
             dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
           goto failed;
       } else if (dep_registry_report_kind(&tokens.tokens[command_word])) {
-        if (!dep_registry_report(&tokens, command_word))
+        if (!dep_registry_report(
+                &tokens, command_word,
+                dep_registry_report_kind(&tokens.tokens[command_word])))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "history")) {
@@ -51344,7 +51349,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (registry != SHELL_SOURCE_BUILTIN_NONE) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_registry_report(&argv, 0);
+           dep_registry_report(&argv, 0, registry);
   }
   if (dep_token_static_equals(&target, "history")) {
     dep_token_list_t argv;
