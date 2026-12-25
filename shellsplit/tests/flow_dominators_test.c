@@ -12446,6 +12446,62 @@ static void pipeline_passive_tail_continuations(void) {
   }
 }
 
+static void pipeline_fixed_upstream_body_cuts(void) {
+  static const struct {
+    const char *source;
+    uint8_t raw;
+    bool matched, uncovered;
+  } scripts[] = {
+      {"(( 1 )) | [[ -e probe ]]; deploy", SHELL_STATUS_SUCCESS, true, false},
+      {"(( 0 )) | [[ a == a ]] && deploy", SHELL_STATUS_FAILURE, true, false},
+      {"! (( 0 )) | [[ a == a ]] || deploy", SHELL_STATUS_FAILURE, true, false},
+      {"(( 1 )) <input | [[ a == a ]] && deploy", SHELL_STATUS_SUCCESS, true,
+       true},
+      {"[[ -e probe ]] | [[ a == a ]] && deploy", SHELL_STATUS_SUCCESS, false,
+       true},
+      {"[[ -e probe ]] | [[ a == a ]] && deploy", SHELL_STATUS_FAILURE, false,
+       true},
+      {"(( 0 )) | [[ a == a ]] && deploy", SHELL_STATUS_SUCCESS, false, true},
+      {"worker | [[ a == a ]] && deploy", SHELL_STATUS_SUCCESS, false, true},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
+    const char *source = scripts[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached, entry = {0}, uncovered;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_point_insert(&entry, SHELL_FLOW_ENTRY_ID);
+    shell_flow_pipeline_status_index_t index;
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &index);
+    shell_flow_owner_set_t owners = {0};
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner)
+      if (index.head[owner] == owner)
+        shell_flow_owner_insert(&owners, owner);
+    shell_flow_edge_cuts_t cuts = {0};
+    CHECK(shell_flow_pipeline_passive_body_cuts(&dep, &graph, &reached, &index,
+                                                &owners, scripts[j].raw,
+                                                &cuts) == scripts[j].matched);
+    shell_flow_forward_edge_cut_index(&graph, &entry, &cuts, &uncovered);
+    bool found = false;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->kind != SHELL_FLOW_INVOKE)
+        continue;
+      const shell_dep_cmd_t *command = &dep.nodes[point->owner].cmd;
+      if (command->token_lens[0] == 6 &&
+          !memcmp(command->tokens[0], "deploy", 6)) {
+        found = true;
+        CHECK(shell_flow_point_contains(&uncovered, at) ==
+              scripts[j].uncovered);
+      }
+    }
+    CHECK(found);
+  }
+}
+
 static void pipeline_status_continuation_cuts(void) {
   const struct {
     const char *source;
@@ -13513,6 +13569,7 @@ int main(void) {
   pipeline_status_continuation_roots();
   pipeline_status_continuation_cuts();
   pipeline_passive_tail_continuations();
+  pipeline_fixed_upstream_body_cuts();
   pipeline_passive_body_phase_status();
   pipeline_phase_continuation_roots();
   pipeline_phase_continuation_cuts();
