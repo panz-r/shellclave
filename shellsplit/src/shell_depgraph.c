@@ -13522,6 +13522,8 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
   return true;
 }
 
+enum { DEP_ULIMIT_UNTRACKED = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
+
 /* Keep the exact resource spelling distinct from clustered flags:
  * Bash can interpret bytes after the resource letter as its amount. */
 static unsigned dep_ulimit_resource_code(unsigned char selector) {
@@ -13542,6 +13544,10 @@ static unsigned dep_ulimit_resource_code(unsigned char selector) {
   };
   if (selector == 'R')
     return SHELL_FLOW_SOFT_LIMIT_RTTIME;
+  /* Platform-dependent Bash resources still own an optional amount.
+   * Reports cannot mutate either way; no typed bound is inferred. */
+  if (shell_ascii_in("PTbkmpwx", selector))
+    return DEP_ULIMIT_UNTRACKED;
   if (selector < 'a' || selector > 'z')
     return SHELL_FLOW_SOFT_LIMIT_COUNT;
   uint8_t resource = resources[selector - 'a'];
@@ -13719,6 +13725,8 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
                           ? SHELL_FLOW_SOFT_LIMIT_FSIZE
                           : selector.resource;
+  if (resource == DEP_ULIMIT_UNTRACKED)
+    return opaque;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
   dep_ulimit_amount_t amount = selector.attached;
   if (!attached &&

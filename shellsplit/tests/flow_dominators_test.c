@@ -9179,6 +9179,11 @@ static void read_only_limit_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("ulimit", "ulimit -S -t -n | [[ x == x ]]",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
+  literal_builtin_route("ulimit", "( ulimit -Sp -m -x >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("ulimit", "( builtin ulimit -a -p512 -mw )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  unproved_builtin_report("ulimit -Sp512");
 }
 
 static void isolated_status_route(const char *source, unsigned mask,
@@ -9979,6 +9984,8 @@ static void expect_scoped_limit(const char *source,
 }
 
 static void limit_queries_preserve_launch_state(void) {
+  expect_scoped_limit("ulimit -St7 && { ulimit -m -p -x; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("ulimit -St7 && { ulimit -St3bad || worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
 
