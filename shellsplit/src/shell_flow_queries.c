@@ -1860,24 +1860,34 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
   return seeds;
 }
 
-void shell_flow_soft_limit_index_build_phases(
+void shell_flow_resource_limit_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, uint32_t seeds,
     shell_flow_soft_limit_resource_t resource,
-    shell_flow_soft_limit_index_t *out,
-    shell_flow_soft_limit_setup_index_t *setup) {
-  memset(out->launch, 0, dep->node_count * sizeof(out->launch[0]));
-  if (setup)
-    memset(setup->setup, 0, dep->node_count * sizeof(setup->setup[0]));
-  const shell_flow_soft_limit_range_t unknown = {1,
-                                                 SHELL_DEP_SOFT_LIMIT_UNKNOWN};
+    shell_flow_resource_limit_range_t *soft_launch,
+    shell_flow_resource_limit_range_t *hard_launch,
+    shell_flow_resource_limit_range_t *soft_setup) {
+  size_t bytes = dep->node_count * sizeof(shell_flow_resource_limit_range_t);
+  if (soft_launch)
+    memset(soft_launch, 0, bytes);
+  if (hard_launch)
+    memset(hard_launch, 0, bytes);
+  if (soft_setup)
+    memset(soft_setup, 0, bytes);
+  const shell_flow_resource_limit_range_t unknown = {
+      1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
   if (!(seeds & (UINT32_C(1) << resource))) {
-    for (uint16_t j = 0; j < commands->invocation_count; ++j)
-      out->launch[graph->points[commands->invocation[j]].owner] = unknown;
-    if (setup)
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint8_t owner = graph->points[commands->invocation[j]].owner;
+      if (soft_launch)
+        soft_launch[owner] = unknown;
+      if (hard_launch)
+        hard_launch[owner] = unknown;
+    }
+    if (soft_setup)
       for (uint16_t j = 0; j < commands->setup_count; ++j)
-        setup->setup[graph->points[commands->setup[j]].owner] = unknown;
+        soft_setup[graph->points[commands->setup[j]].owner] = unknown;
     return;
   }
   flow_resource_bounds_t incoming[SHELL_FLOW_MAX_POINTS];
@@ -1898,13 +1908,29 @@ void shell_flow_soft_limit_index_build_phases(
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t id = commands->invocation[j];
-    out->launch[graph->points[id].owner] = incoming[id].soft;
+    uint8_t owner = graph->points[id].owner;
+    if (soft_launch)
+      soft_launch[owner] = incoming[id].soft;
+    if (hard_launch)
+      hard_launch[owner] = incoming[id].hard;
   }
-  if (setup)
+  if (soft_setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
       uint16_t id = commands->setup[j];
-      setup->setup[graph->points[id].owner] = incoming[id].soft;
+      soft_setup[graph->points[id].owner] = incoming[id].soft;
     }
+}
+
+void shell_flow_soft_limit_index_build_phases(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_soft_limit_index_t *out,
+    shell_flow_soft_limit_setup_index_t *setup) {
+  shell_flow_resource_limit_index_build(dep, graph, commands, schedule, seeds,
+                                        resource, out->launch, NULL,
+                                        setup ? setup->setup : NULL);
 }
 
 void shell_flow_soft_limit_index_build(

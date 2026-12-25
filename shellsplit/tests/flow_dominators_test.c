@@ -10189,15 +10189,17 @@ static void scoped_umask_places_restore_ports_only_for_mutations(void) {
   CHECK(entries == 1 && restores == 2 && success && failure);
 }
 
-static void expect_scoped_limit(const char *source,
-                                shell_flow_soft_limit_resource_t resource,
-                                uint32_t lower, uint32_t upper) {
+static void expect_resource_limits(const char *source,
+                                   shell_flow_soft_limit_resource_t resource,
+                                   uint32_t lower, uint32_t upper,
+                                   uint32_t hard_lower, uint32_t hard_upper) {
   static shell_dep_graph_t graph;
   shell_flow_graph_t cfg;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t phases;
   shell_flow_schedule_t schedule;
-  shell_flow_soft_limit_index_t facts;
+  shell_flow_soft_limit_index_t facts, hard;
+  bool want_hard = hard_upper != 0;
   CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
                                         NULL, &graph) == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&graph).valid);
@@ -10206,8 +10208,13 @@ static void expect_scoped_limit(const char *source,
   shell_flow_command_index_build(&cfg, &reached, &phases);
   shell_flow_schedule_build(&cfg, &reached, &schedule);
   uint32_t seeds = shell_flow_soft_limit_seed_mask(&graph, &cfg, &phases);
-  shell_flow_soft_limit_index_build(&graph, &cfg, &phases, &schedule, seeds,
-                                    resource, &facts);
+  if (want_hard)
+    shell_flow_resource_limit_index_build(&graph, &cfg, &phases, &schedule,
+                                          seeds, resource, facts.launch,
+                                          hard.launch, NULL);
+  else
+    shell_flow_soft_limit_index_build(&graph, &cfg, &phases, &schedule, seeds,
+                                      resource, &facts);
   unsigned found = 0;
   for (uint16_t i = 0; i < phases.invocation_count; ++i) {
     uint8_t owner = cfg.points[phases.invocation[i]].owner;
@@ -10221,9 +10228,37 @@ static void expect_scoped_limit(const char *source,
               upper);
     CHECK(facts.launch[owner].lower == lower);
     CHECK(facts.launch[owner].upper == upper);
+    if (want_hard) {
+      CHECK(hard.launch[owner].lower == hard_lower);
+      CHECK(hard.launch[owner].upper == hard_upper);
+    }
     ++found;
   }
   CHECK(found == 1);
+}
+
+static void expect_scoped_limit(const char *source,
+                                shell_flow_soft_limit_resource_t resource,
+                                uint32_t lower, uint32_t upper) {
+  expect_resource_limits(source, resource, lower, upper, 0, 0);
+}
+
+static void hard_resource_limits_share_soft_flow(void) {
+  expect_resource_limits("ulimit -t9 && ulimit -St4 && worker",
+                         SHELL_FLOW_SOFT_LIMIT_CPU, 5, 5, 10, 10);
+  expect_resource_limits("ulimit -St7 && ulimit -St3 && worker",
+                         SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4, 8, UINT32_MAX);
+  expect_resource_limits("ulimit -St3 && ulimit -Ht7 && worker",
+                         SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4, 8, 8);
+  expect_resource_limits("ulimit -t9 && { ( ulimit -t6 ); worker; }",
+                         SHELL_FLOW_SOFT_LIMIT_CPU, 10, 10, 10, 10);
+  expect_resource_limits(
+      "if probe; then ulimit -t7; else ulimit -t9; fi && worker",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 10, 8, 10);
+  expect_resource_limits("ulimit -Sn32 && worker", SHELL_FLOW_SOFT_LIMIT_NOFILE,
+                         33, 33, 1, UINT32_MAX);
+  expect_resource_limits("worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, UINT32_MAX, 1,
+                         UINT32_MAX);
 }
 
 static void limit_queries_preserve_launch_state(void) {
@@ -10425,6 +10460,7 @@ static void numeric_umask_facts(void) {
   hard_resource_updates_belong_to_their_child();
   explicit_soft_to_hard_copy_replaces_stale_cap();
   finite_soft_write_raises_proved_hard_minimum();
+  hard_resource_limits_share_soft_flow();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);

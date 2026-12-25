@@ -899,7 +899,9 @@ void shell_flow_umask_index_build_scheduled(
  * range. Two zero fields mean the owner has no reached invocation. */
 typedef struct {
   uint32_t lower, upper;
-} shell_flow_soft_limit_range_t;
+} shell_flow_resource_limit_range_t;
+
+typedef shell_flow_resource_limit_range_t shell_flow_soft_limit_range_t;
 
 typedef struct {
   shell_flow_soft_limit_range_t launch[SHELL_DEP_MAX_NODES];
@@ -933,6 +935,22 @@ void shell_flow_soft_limit_index_build(
 typedef struct {
   shell_flow_soft_limit_range_t setup[SHELL_DEP_MAX_NODES];
 } shell_flow_soft_limit_setup_index_t;
+
+/* Project any requested caller-owned per-owner arrays in one flow pass.
+ * Each non-NULL span holds dep->node_count entries, disjoint from all other
+ * storage, and at least one span is supplied. Unreached owners receive zero.
+ * Hard bounds describe the same resource in the same units as soft bounds.
+ * Legacy Bash backends (FSIZE and NOFILE) do not certify hard endpoints.
+ * Setup still precedes the call's own resource mutation. Graph, phases,
+ * seeds and schedule meet the same contract as the soft-only index. */
+void shell_flow_resource_limit_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_resource_limit_range_t *soft_launch,
+    shell_flow_resource_limit_range_t *hard_launch,
+    shell_flow_resource_limit_range_t *soft_setup) SHELL_NONNULL(1, 2, 3, 4);
 
 /* The same transfer and schedule, also projecting the inherited bound
  * at each reached FILE_SETUP phase into optional caller storage. The
