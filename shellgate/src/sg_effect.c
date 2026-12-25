@@ -1661,6 +1661,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           scalar_window) &&
          model->helper_window_marker.length)))
     return false;
+  if (model->helper_data_positional &&
+      (c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
+       !model->helper_data_stop_at_operand))
+    return false;
   if ((model->helper_data_stop_at_operand ||
        model->helper_data_short_option_clusters)) {
     sg_effect_operand_bytes_t marker = model->helper_data_marker;
@@ -1727,7 +1731,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint =
           !c->path && !c->path_length && model->helper_data_marker.length &&
           !model->helper_value_prefix.length &&
-          c->helper_marked_field_argument > c->helper_value_argument &&
+          c->helper_marked_field_argument >=
+              c->helper_value_argument + !model->helper_data_positional &&
           c->helper_marked_field_argument < SHELL_DEP_MAX_TOKENS;
     if (c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
       valid_constraint = !c->path && !c->path_length &&
@@ -3369,6 +3374,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->window_positional_data == b->window_positional_data &&
           a->window_short_option_clusters == b->window_short_option_clusters &&
           a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
+          a->helper_data_positional == b->helper_data_positional &&
           a->helper_data_short_option_clusters ==
               b->helper_data_short_option_clusters &&
           a->setting_allowed_prefixes == b->setting_allowed_prefixes &&
@@ -8056,6 +8062,7 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   sg_effect_operand_model_t inner = {
       .window_value_options = model->helper_data_value_options,
       .setting_stop_at_operand = model->helper_data_stop_at_operand,
+      .window_positional_data = model->helper_data_positional,
       .window_short_option_clusters = model->helper_data_short_option_clusters,
   };
   const unsigned char *end = head->record + length;

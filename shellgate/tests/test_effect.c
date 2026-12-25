@@ -25535,6 +25535,45 @@ static void test_helper_selected_field_is_postmarker_data(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
   rule.first.helper_marked_field_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.helper_marked_field_argument = 4;
+  model.helper_data_positional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "delegate_fixture -xL -- -- archive_fixture -xT --data first -item last",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -xL -- -- archive_fixture -xT --data -x -item -last",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(gate,
+        "delegate_fixture -xL -- archive_fixture -xT --data first -item last",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  const char source[] =
+      "delegate_fixture -xL -- -- archive_fixture -xT --data $fields";
+  const size_t size = sg_gate_evaluate_size_hint(160);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  field_resolution_t fields = {.argv = "5:first,5:-item,4:last,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH &&
+        result.verdict == SG_VERDICT_ALLOW);
+  fields.argv = "2:-x,5:-item,5:-last,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == rule.id && result.verdict == SG_VERDICT_DENY);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 61125);
+  rule.first.helper_marked_field_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -xL -- -- archive_fixture first -x a b c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_stop_at_operand = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
