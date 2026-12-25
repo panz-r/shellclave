@@ -25427,6 +25427,7 @@ static void test_helper_no_option_prefix_in_selected_data(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture * * * * * * *");
   st_policy_t *helper = command_policy("archive_fixture --label * --data * *");
+  add_command_pattern(helper, "archive_fixture --label * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -25504,6 +25505,19 @@ static void test_helper_no_option_prefix_in_selected_data(void) {
       gate,
       "delegate_fixture -- alternate_fixture --label --data --data safe -flag",
       SG_EFFECT_MATCH, SG_VERDICT_DENY, 61124);
+  model.helper_data_window_offset = 1u;
+  model.helper_data_stop_at_operand = true;
+  model.helper_data_positional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label -metadata first safe next",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data first -flag next",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61124);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data first --data next",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61124);
   model.helper_value_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
@@ -25999,6 +26013,7 @@ static void test_direct_option_prefix_after_selected_data_offset(void) {
   st_policy_t *owner = command_policy("archive_fixture * * * * *");
   add_command_pattern(owner, "archive_fixture * * *");
   add_command_pattern(owner, "archive_fixture *");
+  add_command_pattern(owner, "archive_fixture * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -26032,6 +26047,14 @@ static void test_direct_option_prefix_after_selected_data_offset(void) {
   check(gate, "archive_fixture --label -- -- -role safe", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 62203);
   model.data_window_offset = 1;
+  model.setting_stop_at_operand = true;
+  model.window_positional_data = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "archive_fixture --label -- role safe", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_fixture --label -- role -flag", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 62203);
+  check(gate, "archive_fixture --label -- role -- safe", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 62203);
   rule.first.argument_marker = NULL;
   rule.first.argument_marker_length = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

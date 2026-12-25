@@ -1522,13 +1522,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       source_field_bounds(c->kind) && model->data_window_marker.length;
   bool direct_data_window =
       marked_data_kind(c->kind) || marked_word_fields ||
+      (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX &&
+       c->argument_marker_length) ||
       ((lexical_tail_window_kind(c->kind) || scalar_window) &&
        model->data_window_marker.length);
   if (((model->window_positional_data &&
         (!direct_data_window || !model->setting_stop_at_operand)) ||
        (model->window_stop_at_double_dash && !direct_data_window &&
-        !((c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
-           c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+        !((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
            c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
           c->argument_marker_length) &&
         !(helper_argument_kind(c->kind) &&
@@ -1682,6 +1683,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->helper_data_positional &&
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
         !helper_path_kind(c->kind) && !helper_origin_kind(c->kind)) ||
        !model->helper_data_stop_at_operand))
     return false;

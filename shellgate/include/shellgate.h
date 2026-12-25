@@ -1561,7 +1561,8 @@ typedef struct {
    * an operand or provenance selector, never to the wrapper's window.
    * For last-setting helper clauses use setting_stop_at_operand instead. */
   bool helper_data_stop_at_operand;
-  /* Helper argument placement, pathname and source-origin requirements
+  /* Helper argument placement, suffix prefix restrictions, pathname and
+   * source-origin requirements
    * can begin their declared data window at the first unconsumed positional
    * field. Requires helper_data_stop_at_operand. It never changes wrapper
    * selection or a separately fixed helper root. */
