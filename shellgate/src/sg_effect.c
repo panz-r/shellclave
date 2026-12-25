@@ -2213,8 +2213,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return prior_return_action(r->action) && !r->invalidator && !r->join &&
            (r->first.kind == SG_EFFECT_COMMAND ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
-            r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
-            r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
+            output_open_kind(r->first.kind)) &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return false;
@@ -2224,8 +2223,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
-            r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
-            r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
+            output_open_kind(r->first.kind)) &&
            valid_clause(&r->second);
   if (file_observation_kind(r->first.kind))
     return false;
@@ -2355,7 +2353,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            equal_operand_bytes(root->command, target->command);
   }
 
-  if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
+  if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE) {
+    if (prior_return_action(r->action))
+      return r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+             !r->join && !r->invalidator && valid_clause(&r->second);
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            (unary_effect_rule(r) ||
@@ -2365,6 +2366,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
               auxiliary_route_binding_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
+  }
   if (setup_path_selector_kind(r->first.kind) &&
       r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
     if (route_binding_kind(r->second.kind) ||
@@ -10436,10 +10438,16 @@ static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
                        const sg_effect_clause_t *clause, uint16_t slot,
                        effect_file_key_t *key) {
   const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
-  return clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
-                 output_edge_appends(edge)
-             ? FACT_NO
-             : cached_open_scope_key(graph, opens, clause, slot, key);
+  fact_truth_t mode = clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE
+                          ? output_truncation(graph, edge)
+                      : clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND &&
+                              output_edge_appends(edge)
+                          ? FACT_NO
+                          : FACT_YES;
+  if (mode == FACT_NO)
+    return FACT_NO;
+  fact_truth_t scope = cached_open_scope_key(graph, opens, clause, slot, key);
+  return mode < scope ? mode : scope;
 }
 
 /* Legacy unkeyed phase queries need only one representative edge per

@@ -342,7 +342,10 @@ typedef enum {
    * no scoped alternative equals the open. With missing capture the
    * review form is UNKNOWN and no
    * proof-only match is made. Neither a successful open nor filesystem
-   * identity is established. */
+   * identity is established.
+   * Prior-return prerequisites can also select this setup, including
+   * a proved pipeline result or an exact lexical metadata observation.
+   * Appending and read/write setup remain outside that requirement. */
   SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
   /* Unary REQUIRE or DENY_IF with an owner policy. Every modeled
    * launch must keep stdout and stderr on separate write routes (or have
