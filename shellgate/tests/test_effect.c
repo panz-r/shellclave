@@ -8770,6 +8770,9 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ true signed; } 8<<<receipt 0<&8- 8<<<again || deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "true signed >&receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true signed >&receipt || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "true signed <<<receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "true signed <<<receipt || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
@@ -17385,6 +17388,12 @@ static void test_disjoint_captured_background_outputs(void) {
   CHECK(sg_gate_set_effect_rules(gate, &captured, 1) == SG_OK);
   check_with_limits(gate, "assemble_redirects >one & assemble_redirects >two &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_redirects >&one & assemble_redirects >two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "assemble_redirects >&shared & assemble_redirects >>shared &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4887);
   check_with_limits(gate,
                     "assemble_redirects >shared >last & "
                     "assemble_redirects >>./shared &",

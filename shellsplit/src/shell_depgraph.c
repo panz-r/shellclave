@@ -1824,6 +1824,9 @@ static dep_setup_bindings_t dep_status_file_binding(uint32_t fd) {
   return (dep_setup_bindings_t)(1u << fd);
 }
 
+static bool dep_redirect_is_legacy_combined_output(const dep_token_t *redirect,
+                                                   const dep_token_t *target);
+
 /* Return the numbered descriptors bound by a certified static pathname
  * open, or zero for any other setup. Combined output binds both descriptors
  * with the same open; this mask does not claim two file operations. */
@@ -1844,9 +1847,14 @@ static SHELL_NONNULL(1, 3) dep_setup_bindings_t
   }
   case DEP_REDIRECT_BOTH:
   case DEP_REDIRECT_BOTH_APPEND:
-    /* Modern combined output opens one pathname; legacy >&word can denote
-     * a descriptor copy. */
     if (op->start[0] != '&')
+      return 0;
+    bindings = (1u << 1) | (1u << 2);
+    break;
+  case DEP_REDIRECT_DUP:
+    /* Bash's unnumbered >&word opens a pathname only in the distinct
+     * legacy form. Numeric, close and opaque operands remain transfers. */
+    if (!dep_redirect_is_legacy_combined_output(op, target))
       return 0;
     bindings = (1u << 1) | (1u << 2);
     break;
@@ -1866,9 +1874,6 @@ dep_redirect_target_is_process_substitution(const dep_token_t *target) {
   return target &&
          shell_source_word_is_process_substitution(target->start, target->len);
 }
-
-static bool dep_redirect_is_legacy_combined_output(const dep_token_t *redirect,
-                                                   const dep_token_t *target);
 
 /* A process-substitution path creates a stream when the redirect opens its
  * matching descriptor side: `< <(...)` consumes the producer's stdout, while
@@ -7467,27 +7472,25 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
 static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
     dep_status_ordered_binding(const char *cmd, const dep_token_list_t *tokens,
                                dep_redirect_t kind, uint32_t *index, bool local,
-                               dep_setup_file_access_t *files) {
-  if (kind == DEP_REDIRECT_DUP && local && (files->read || files->write))
-    return dep_status_file_binding_operation(cmd, tokens, index, files);
+                               dep_setup_file_access_t *files,
+                               uint32_t *output_opens) {
   dep_setup_bindings_t bindings =
       *index + 1 < tokens->count
           ? dep_status_file_bindings(&tokens->tokens[*index], kind,
                                      &tokens->tokens[*index + 1])
           : 0;
+  if (!bindings) {
+    if (kind == DEP_REDIRECT_DUP && local && (files->read || files->write))
+      return dep_status_file_binding_operation(cmd, tokens, index, files);
+    return 0;
+  }
   if (local)
     dep_status_record_file_bindings(files, kind, bindings);
-  if (bindings)
-    ++*index;
+  /* Only actual pathname opens contribute. A transfer returns above. */
+  if (output_opens && kind != DEP_REDIRECT_IN)
+    *output_opens += shell_popcount64(bindings);
+  ++*index;
   return bindings;
-}
-
-/* A local descriptor copy, close or move creates no pathname open. */
-static uint32_t dep_status_output_binding_count(dep_redirect_t kind,
-                                                dep_setup_bindings_t affected) {
-  return kind == DEP_REDIRECT_IN || kind == DEP_REDIRECT_DUP
-             ? 0
-             : shell_popcount64(affected);
 }
 
 /* Advance a mixed setup's ordinary cursor as far as the next document.
@@ -7501,12 +7504,9 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
          (!limit || tokens->tokens[*next].start < limit)) {
     dep_redirect_t kind = classify_redirect(&tokens->tokens[*next]);
     if (kind != DEP_REDIRECT_NONE) {
-      dep_setup_bindings_t affects =
-          dep_status_ordered_binding(cmd, tokens, kind, next, true, files);
-      if (!affects)
+      if (!dep_status_ordered_binding(cmd, tokens, kind, next, true, files,
+                                      output_opens))
         return false;
-      if (output_opens)
-        *output_opens += dep_status_output_binding_count(kind, affects);
     }
     ++*next;
   }
@@ -36528,14 +36528,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.has_redirections = true;
       if (file_redirections) {
         dep_setup_bindings_t affected = dep_status_ordered_binding(
-            cmd, tokens, kind, &t, local_file_bindings, &files);
+            cmd, tokens, kind, &t, local_file_bindings, &files,
+            setup_background ? &background_output_bindings : NULL);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
-        /* A local dup, move or close can preserve a complete census
-         * but never creates a new pathname open. */
-        if (setup_background)
-          background_output_bindings +=
-              dep_status_output_binding_count(kind, affected);
       }
     }
     node->cmd.status_file_redirections =

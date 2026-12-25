@@ -2007,7 +2007,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | 2<input 0<&2-",
       "[[ a == a ]] | <fixture 0<&-",
       "[[ a == a ]] | true >receipt 1<fixture 2>&1",
-      "[[ a == a ]] | true >&receipt",
       "[[ a == a ]] &>first | &>>second",
       "[[ a == a ]] | worker <<<\"$payload\"",
       "time worker | [[ a == a ]]",
@@ -2021,6 +2020,16 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
     shell_flow_graph_t graph;
     CHECK(!shell_flow_graph_build(&dep, &graph) && !graph.point_count);
   }
+  const char legacy[] = "[[ a == a ]] | true >&receipt";
+  CHECK(shellsplit_test_dep_graph_parse(legacy, sizeof legacy - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t legacy_flow;
+  CHECK(shell_flow_graph_build(&dep, &legacy_flow));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&legacy_flow, SHELL_FLOW_ENTRY_ID, &reached);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
   const char empty[] = "[[ a == a ]] | &>''";
   CHECK(shellsplit_test_dep_graph_parse(empty, sizeof empty - 1u, "/project",
                                         NULL, &dep) == SHELL_DEP_EUNMODELED);
