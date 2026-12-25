@@ -857,6 +857,29 @@ static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
   }
 }
 
+/* The bounded list is borrowed from the installed model. Validate its
+ * framing and option/marker disjointness once at installation. */
+static bool valid_window_value_options(sg_effect_operand_bytes_t options,
+                                       sg_effect_operand_bytes_t marker) {
+  if (!options.length)
+    return !options.data;
+  if (!valid_setting_set(options))
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)options.data,
+                            options.length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    size_t n = field.payload_length;
+    if (n < 2u || field.payload[0] != '-' ||
+        (n == 2u && field.payload[1] == '-') || memchr(field.payload, '=', n) ||
+        (marker.length >= n && !memcmp(marker.data, field.payload, n) &&
+         (marker.length == n || marker.data[n] == '=')))
+      return false;
+  }
+  return true;
+}
+
 /* A value-taking option can consume the would-be marker. Reject a
  * declaration whose marker is itself an option spelling, attached alias,
  * or a named option with an attached value. The admitted shape owns all
@@ -865,7 +888,8 @@ static SHELL_NONNULL(1) bool valid_tail_marker_option(
     const sg_effect_operand_model_t *model, sg_effect_operand_bytes_t marker) {
   sg_effect_operand_bytes_t option = model->setting_option;
   sg_effect_operand_bytes_t alias = model->setting_short_alias;
-  if (model->setting_stop_marker.length || !valid_setting_alias(model))
+  if (model->setting_stop_marker.length || !valid_setting_alias(model) ||
+      !valid_window_value_options(model->window_value_options, marker))
     return false;
   sg_effect_operand_model_t layout = *model;
   layout.setting_option = (sg_effect_operand_bytes_t){0};
@@ -932,6 +956,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind))
+    return false;
+  if (model->window_value_options.length &&
+      !(c->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+        ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+          c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
+         c->argument_marker_length) ||
+        (helper_argument_kind(c->kind) && model->helper_window_marker.length)))
     return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
@@ -2058,7 +2089,7 @@ _Static_assert(_Alignof(sg_effect_operand_model_t) >=
 static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
          m->unresolved_prefix.length + m->helper_window_marker.length +
-         m->helper_second_path_prefix.length;
+         m->helper_second_path_prefix.length + m->window_value_options.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -2075,7 +2106,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->helper_window_marker,
                               b->helper_window_marker) &&
           equal_operand_bytes(a->helper_second_path_prefix,
-                              b->helper_second_path_prefix));
+                              b->helper_second_path_prefix) &&
+          equal_operand_bytes(a->window_value_options,
+                              b->window_value_options));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -2313,6 +2346,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     copy_operand_bytes(&model->helper_window_marker, next_text);
     copy_operand_bytes(&model->helper_second_path_prefix, next_text);
+    copy_operand_bytes(&model->window_value_options, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -5738,6 +5772,18 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, field.record,
                             cursor->used - (size_t)(field.record - argv));
+  sg_effect_operand_bytes_t extra[EFFECT_SETTING_SET_LIMIT];
+  size_t extra_count = 0;
+  if (model->window_value_options.length) {
+    shell_netstring_iter_t options;
+    shell_netstring_iter_init(
+        &options, (const unsigned char *)model->window_value_options.data,
+        model->window_value_options.length);
+    shell_netstring_view_t option;
+    while (shell_netstring_iter_next(&options, &option) == SHELL_NETSTRING_OK)
+      extra[extra_count++] = (sg_effect_operand_bytes_t){
+          (const char *)option.payload, option.payload_length};
+  }
   bool expect_value = false;
   size_t index = start;
   for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
@@ -5746,11 +5792,13 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       expect_value = false;
       continue;
     }
-    if (option_takes_next_value(&field, model->setting_option,
-                                model->setting_short_alias)) {
-      expect_value = true;
+    expect_value = option_takes_next_value(&field, model->setting_option,
+                                           model->setting_short_alias);
+    for (size_t j = 0; !expect_value && j < extra_count; ++j)
+      expect_value =
+          same_operand_word(field.payload, field.payload_length, extra[j]);
+    if (expect_value)
       continue;
-    }
     if (same_operand_word(field.payload, field.payload_length, marker)) {
       if (field_index)
         *field_index = index + 1u;

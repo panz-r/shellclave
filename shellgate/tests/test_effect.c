@@ -21618,6 +21618,28 @@ static void test_helper_declared_absolute_path_tail(void) {
         "delegate_fixture -l -- -- publish_fixture --emit "
         "--file=/project/stage/a diagnostic-label",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60246);
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--title,5:--log,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture --title -- -- publish_fixture --emit "
+        "--file=/project/stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture --log -- -- publish_fixture --emit "
+        "--file=/project/stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture --log -- publish_fixture --emit "
+        "--file=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--title,2:--,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--title,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.window_value_options = (sg_effect_operand_bytes_t){0};
   rule.first.helper_path_argument = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

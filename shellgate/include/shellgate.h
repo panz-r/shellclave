@@ -1111,6 +1111,12 @@ typedef struct {
   /* Optional distinct prefix for helper_second_path_argument in a paired
    * helper path clause. If absent, both fields use helper_path_prefix. */
   sg_effect_operand_bytes_t helper_second_path_prefix;
+  /* Extra exact value-taking options for a marked argument window.
+   * Up to eight nonempty netstrings spelling independent options, such
+   * as 7:--label,7:--title,. Each exact field consumes the next argv
+   * field. Attached values and other spellings remain the shape policy's
+   * responsibility. A consumed field never establishes the delimiter. */
+  sg_effect_operand_bytes_t window_value_options;
 } sg_effect_operand_model_t;
 
 typedef enum {
