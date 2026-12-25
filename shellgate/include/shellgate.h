@@ -235,11 +235,14 @@ typedef enum {
    * placement as data (not, for example, a marker consumed as an option
    * value). No utility grammar or data provenance is inferred. */
   SG_EFFECT_COMMAND_ARG_IS_DATA,
-  /* REQUIRE only. Bound the exact number of final argv fields contributed
+  /* Unary REQUIRE or DENY_IF. Grade the exact number of final argv fields
+   * contributed
    * by one parser command word. The model's argument/from_end identifies
    * that SOURCE word, not a flattened argv index. The shape and owner
    * policies still see the final argv, including when that word disappears.
-   * No filesystem query is performed. */
+   * DENY_IF matches only a proved out-of-range count. An ambiguous literal
+   * fallback is not proof of a missed glob. No filesystem query is performed.
+   */
   SG_EFFECT_COMMAND_WORD_FIELDS,
   /* Unary REQUIRE or DENY_IF. REQUIRE needs all required umask bits
    * set on every modeled route to a selected launch. DENY_IF instead
@@ -436,8 +439,9 @@ typedef enum {
    * than maximum_processes. This is a configured numeric bound, not a count
    * of running processes or a result from the live kernel. */
   SG_EFFECT_COMMAND_NPROC_SOFT_LIMIT,
-  /* Unary REQUIRE. In an admitted invocation, require a nonempty ASCII
-   * decimal operand in [minimum_decimal, maximum_decimal], inclusive.
+  /* Unary REQUIRE or DENY_IF. Grade a nonempty ASCII decimal operand
+   * against [minimum_decimal, maximum_decimal], inclusive. DENY_IF
+   * needs a proved out-of-range decimal, not a syntax or shape miss.
    * Leading zeroes are allowed. Signs, suffixes, and missing or unresolved
    * values are unproved. The operand model may strip a declared prefix.
    * Units and interpretation belong to the policy, not the evaluator. */

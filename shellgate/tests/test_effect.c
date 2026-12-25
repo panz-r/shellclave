@@ -18652,6 +18652,16 @@ static void test_declared_deadline_operand(void) {
   fields.argv = "12:--seconds=31,";
   check_source_fields(gate, "deadline_fixture $fields build", buffer, bytes,
                       SG_EFFECT_MATCH, 4892);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_source_fields(gate, "deadline_fixture $fields build", buffer, bytes,
+                      SG_EFFECT_MATCH, 4892);
+  fields.argv = "14:--seconds=31ms,";
+  check_source_fields(gate, "deadline_fixture $fields build", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check(gate, "deadline_fixture --seconds=00 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --other=9 build", SG_EFFECT_NO_MATCH, 0, 0);
   free(buffer);
 
   sg_gate_free(gate);
@@ -21399,8 +21409,18 @@ static void test_declared_source_fields(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.source_spelling = spelling;
   rule.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 840);
+  fields.fields = NULL;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 840);
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.unresolved = true;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.unresolved = false;
   rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 3) == SG_OK);
   fields.fields = "11:./a.fixture,11:./b.fixture,";
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 843);
   rule.first.maximum_fields = SIZE_MAX;

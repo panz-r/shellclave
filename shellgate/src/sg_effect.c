@@ -1232,6 +1232,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second);
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
+      numeric_argv_bounds(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -1486,6 +1487,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+      numeric_argv_bounds(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
       source_tail_kind(rule->first.kind))
