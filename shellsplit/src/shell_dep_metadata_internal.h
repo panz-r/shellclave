@@ -124,7 +124,8 @@ enum { SHELL_DEP_ENV_MAX_OPERANDS = 4 };
 
 /* Look up only the requested name. Lists have already been validated
  * by lowering; match the identifier boundary without parsing any RHS.
- * Bash processes duplicate assignments in order, so the last wins. */
+ * An export of a bare name changes only its attribute and does not undo
+ * an earlier assignment in the same list. Prefer the last assignment. */
 static inline SHELL_NONNULL(1, 3) uint32_t
     shell_dep_env_matching_operand(const shell_dep_cmd_t *cmd,
                                    uint16_t operation, const char *name,
@@ -135,27 +136,32 @@ static inline SHELL_NONNULL(1, 3) uint32_t
     return cached == length && !memcmp(cmd->tokens[first], name, length)
                ? first
                : cmd->token_count;
+  uint32_t bare = cmd->token_count;
   for (uint32_t i = cmd->token_count; i-- > first;) {
     uint32_t size = cmd->token_lens[i];
     const char *word = cmd->tokens[i];
-    bool exact = operation == SHELL_DEP_ENV_EXPORT
-                     ? length < size && word[length] == '='
-                     : length == size;
-    if (exact && !memcmp(word, name, length))
+    if (length < size && operation == SHELL_DEP_ENV_EXPORT &&
+        word[length] == '=' && !memcmp(word, name, length))
       return i;
+    if (length == size && !memcmp(word, name, length)) {
+      if (operation != SHELL_DEP_ENV_EXPORT)
+        return i;
+      bare = i;
+    }
   }
-  return cmd->token_count;
+  return bare;
 }
 
 /* Assignment edges retain the exact source position of an operand's name.
  * A replay of the builtin parser is unnecessary at the flow boundary. */
 static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
-    const shell_dep_cmd_t *cmd, const char *name) {
+    const shell_dep_cmd_t *cmd, const char *name, size_t length) {
   if ((cmd->status_env & ~SHELL_DEP_ENV_NAME_BITS) != SHELL_DEP_ENV_EXPORT)
     return false;
   uint32_t first = shell_dep_env_operand_index(cmd, SHELL_DEP_ENV_EXPORT);
   for (uint32_t i = first; i < cmd->token_count; ++i)
-    if (cmd->tokens[i] == name)
+    if (cmd->tokens[i] == name && cmd->token_lens[i] > length &&
+        name[length] == '=')
       return true;
   return false;
 }

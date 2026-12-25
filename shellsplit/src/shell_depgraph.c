@@ -14814,6 +14814,8 @@ static SHELL_NONNULL(1) uint16_t
     operand = operation == SHELL_DEP_ENV_EXPORT
                   ? dep_environment_assignment(cmd, i)
                   : dep_environment_removal(cmd, i, operation);
+    if (!operand && operation == SHELL_DEP_ENV_EXPORT)
+      operand = dep_environment_removal(cmd, i, operation);
     if (!operand)
       return SHELL_DEP_ENV_OPAQUE;
   }

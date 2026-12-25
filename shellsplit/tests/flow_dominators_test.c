@@ -10194,7 +10194,6 @@ static void wrapped_env_dynamic_boundary(void) {
   CHECK(wrapper_env_fact("builtin unset -v \"$name\"", true) == 0);
   CHECK(wrapper_env_fact("command \"$builtin\" TRACK=demo", true) == 0);
   CHECK(wrapper_env_fact("export TRACK=demo OTHER=$value", true) == 0);
-  CHECK(wrapper_env_fact("export TRACK=demo OTHER", true) == 0);
   CHECK(wrapper_env_fact("export TRACK=demo OTHER+=x", true) == 0);
   CHECK(wrapper_env_fact("export TRACK=demo PATH=bin", true) == 0);
   CHECK(wrapper_env_fact("export -n TRACK -p", true) == 0);
@@ -10212,6 +10211,8 @@ static void wrapped_env_bounded_forms(void) {
   CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) ==
         SHELL_DEP_ENV_REMOVE_EXPORT);
   CHECK(wrapper_env_fact("command export TRACK=demo OTHER=value", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("export TRACK=demo OTHER", true) ==
         SHELL_DEP_ENV_EXPORT);
   CHECK(wrapper_env_fact("builtin unset -v TRACK OTHER", true) ==
         SHELL_DEP_ENV_UNSET);

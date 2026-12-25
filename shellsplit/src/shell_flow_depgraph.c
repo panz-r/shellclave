@@ -461,7 +461,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_ENV && !e->flags &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD &&
-        shell_dep_env_owns_assignment(&to->cmd, from->doc.name) &&
+        shell_dep_env_owns_assignment(&to->cmd, from->doc.name,
+                                      from->doc.name_len) &&
         stage[e->to] == CONTROL_STAGE)
       continue;
     /* Present byte routes do not define control ordering inside a certified

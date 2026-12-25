@@ -1095,9 +1095,12 @@ void shell_flow_cpu_limit_index_build(
 
 /* An exact ID is a refinement of present. Two different known values
  * still prove presence, but a route where it is absent loses that fact. */
-enum { FLOW_ENV_EXACT = SHELL_FLOW_ENV_UNKNOWN + 1u };
-_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <= UINT8_MAX,
-               "environment value IDs fit in one byte");
+enum {
+  FLOW_ENV_EXACT = SHELL_FLOW_ENV_UNKNOWN + 1u,
+  FLOW_ENV_EXPORT_NAME = UINT8_MAX, /* A transfer tag, never a value. */
+};
+_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <= FLOW_ENV_EXPORT_NAME,
+               "environment value IDs exclude the transfer tag");
 
 static inline uint8_t flow_env_join(uint8_t left, uint8_t right) {
   if (!left || left == right)
@@ -1167,11 +1170,20 @@ static uint32_t flow_env_exact_join(uint32_t left, uint32_t right) {
  * for the matching scalar only. Reaching an open cannot commit a change. */
 static inline uint32_t flow_env_after(const shell_flow_point_t *point,
                                       const uint8_t *actions, uint32_t before) {
-  if (point->kind == SHELL_FLOW_INVOKE)
-    return actions[point->owner] ? SHELL_FLOW_ENV_UNKNOWN : before;
+  if (point->kind == SHELL_FLOW_INVOKE) {
+    uint8_t action = actions[point->owner];
+    if (action == FLOW_ENV_EXPORT_NAME) {
+      /* A previously exported value stays unchanged. An absent entry
+       * might acquire an untracked local scalar, even on partial failure. */
+      return flow_env_has(before, SHELL_FLOW_ENV_ABSENT)
+                 ? SHELL_FLOW_ENV_UNKNOWN
+                 : before;
+    }
+    return action ? SHELL_FLOW_ENV_UNKNOWN : before;
+  }
   if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
     uint8_t action = actions[point->owner];
-    if (action)
+    if (action && action != FLOW_ENV_EXPORT_NAME)
       return action;
   }
   return before;
@@ -1268,10 +1280,17 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         shell_dep_env_matching_operand(cmd, operation, name, length);
     if (operand == cmd->token_count)
       continue;
-    actions[owner] = operation == SHELL_DEP_ENV_EXPORT ? SHELL_FLOW_ENV_PRESENT
-                                                       : SHELL_FLOW_ENV_ABSENT;
-    if (exact && operation == SHELL_DEP_ENV_EXPORT)
-      export_operand[owner] = (uint8_t)operand;
+    if (operation == SHELL_DEP_ENV_EXPORT) {
+      if (cmd->token_lens[operand] == length) {
+        actions[owner] = FLOW_ENV_EXPORT_NAME;
+      } else {
+        actions[owner] = SHELL_FLOW_ENV_PRESENT;
+        if (exact)
+          export_operand[owner] = (uint8_t)operand;
+      }
+    } else {
+      actions[owner] = SHELL_FLOW_ENV_ABSENT;
+    }
   }
 
   if (exact)
@@ -1283,7 +1302,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
     uint8_t action = actions[owner];
-    if (!action || action == SHELL_FLOW_ENV_UNKNOWN)
+    if (!action || action == SHELL_FLOW_ENV_UNKNOWN ||
+        action == FLOW_ENV_EXPORT_NAME)
       continue;
     generates = true;
     if (!exact)

@@ -18668,6 +18668,19 @@ static void test_declared_setting_environment_fallback(void) {
   check_with_limits(gate, "export FALLBACK=on && verify_layered peer", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
   check_with_limits(
+      gate, "export PRIMARY=on && export PRIMARY && verify_layered peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=on PRIMARY MISSING && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off && export OTHER && verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate,
+      "unset -v PRIMARY && export PRIMARY FALLBACK=on && verify_layered peer",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(
       gate, "export PRIMARY=off FALLBACK=on && PRIMARY='' verify_layered peer",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
