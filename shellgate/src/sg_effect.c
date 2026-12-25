@@ -239,6 +239,7 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE;
 }
 
@@ -925,11 +926,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (helper_argument_kind(c->kind)) {
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
+    bool executable = c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
     bool valid_constraint =
-        helper_path_kind(c->kind)
+        (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
-    if (!c->owner_policy || !c->peer_policy || !c->helper_path_argument ||
+    if (!c->owner_policy || !c->peer_policy ||
+        (executable
+             ? c->helper_path_argument || model->helper_path_prefix.length
+             : !c->helper_path_argument) ||
         !valid_constraint)
       return false;
     if (!marker.length)
@@ -5670,6 +5675,17 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
     return policy;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE) {
+    const char *path = (const char *)head->payload;
+    size_t length = head->payload_length;
+    if (!length || path[0] != '/')
+      return FACT_NO;
+    if (!valid_path_components(path, length, true))
+      return FACT_UNKNOWN;
+    return path_in_lexical_tree(path, length, clause->path, clause->path_length)
+               ? FACT_YES
+               : FACT_NO;
+  }
   shell_netstring_view_t field;
   if (!framed_operand_view((const char *)head->record, tail_length,
                            clause->helper_path_argument, &field, NULL))
@@ -5822,7 +5838,8 @@ static SHELL_NONNULL(1,
            a->helper_value_argument == b->helper_value_argument &&
            a->minimum_decimal == b->minimum_decimal &&
            a->maximum_decimal == b->maximum_decimal;
-  if (helper_path_kind(a->kind))
+  if (helper_path_kind(a->kind) ||
+      a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
            equal_operand_bytes(
@@ -5880,6 +5897,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE:
     case SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE:
+    case SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:

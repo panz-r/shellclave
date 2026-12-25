@@ -984,6 +984,11 @@ typedef enum {
    * Strip helper_value_prefix if present. Fixed or marked helper location
    * behaves as above. This constrains a request, not runtime enforcement. */
   SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE,
+  /* Unary REQUIRE: the independently admitted helper's argv[0] must be
+   * an explicit canonical absolute executable request inside path. Use
+   * a fixed helper offset or helper_window_marker. This does not resolve
+   * the executable or allow search-based requests. */
+  SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

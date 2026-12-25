@@ -21602,6 +21602,57 @@ static void test_helper_declared_decimal_interval(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_executable_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * *");
+  st_policy_t *helper = command_policy("/opt/tools/release publish");
+  add_command_pattern(helper, "release publish");
+  add_command_pattern(helper, "/opt/tools-old/release publish");
+  add_command_pattern(helper, "/opt/tools/../release publish");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .setting_option = OPERAND_TEXT("--label"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60269,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .path = "/opt/tools",
+                .path_length = sizeof("/opt/tools") - 1u,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture --label -- -- /opt/tools/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- release publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60269);
+  check(gate, "delegate_fixture -- /opt/tools-old/release publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60269);
+  check(gate, "delegate_fixture -- /opt/tools/../release publish",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60269);
+  check(gate, "delegate_fixture -- \"$helper\" publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60269);
+  check(gate, "delegate_fixture -- /opt/tools/release delete", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60269);
+  rule.first.helper_path_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26709,6 +26760,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_decimal_interval();
+  test_helper_declared_executable_scope();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
   test_declared_octal_mode_mask_scoped_to_permission_target();
