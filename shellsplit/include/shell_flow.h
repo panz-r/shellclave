@@ -585,6 +585,13 @@ void shell_flow_pipeline_passive_body_masking_build(
     const shell_flow_point_set_t *reached, shell_flow_pipeline_masking_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+typedef enum {
+  SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS,
+  SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
+  SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS,
+  SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+} shell_flow_pipeline_phase_t;
+
 /* Demand-built membership and normal-completion status of certified
  * synchronous pipelines. head maps each represented member to its source
  * head; other owners have NO_OWNER. normal_return stores the union of

@@ -328,10 +328,30 @@ shell_flow_command_next_possible(const shell_flow_command_index_t *index,
 }
 
 typedef enum {
-  PIPE_MASK_RAW,
-  PIPE_MASK_INVOKED_SETUP,
-  PIPE_MASK_PASSIVE_SETUP,
-} pipeline_mask_phase_t;
+  PIPE_MEMBER_ANY,
+  PIPE_MEMBER_INVOKED,
+  PIPE_MEMBER_PASSIVE,
+} pipeline_member_t;
+
+typedef struct {
+  const uint16_t *points;
+  uint16_t count;
+} pipeline_phase_points_t;
+
+static SHELL_NONNULL(1) pipeline_phase_points_t
+    flow_pipeline_phase_points(const shell_flow_command_index_t *commands,
+                               shell_flow_pipeline_phase_t phase) {
+  switch (phase) {
+  case SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS:
+    return (pipeline_phase_points_t){commands->success,
+                                     commands->success_count};
+  case SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE:
+    return (pipeline_phase_points_t){commands->failure,
+                                     commands->failure_count};
+  default:
+    return (pipeline_phase_points_t){commands->setup, commands->setup_count};
+  }
+}
 
 static SHELL_NONNULL(3) void flow_pipeline_record_masking(
     uint8_t owner, uint8_t status, shell_flow_owner_set_t *possible,
@@ -342,54 +362,73 @@ static SHELL_NONNULL(3) void flow_pipeline_record_masking(
     shell_flow_owner_insert(proved, owner);
 }
 
-/* A passive pipeline member has a distinct failure successor only if
- * its successful setup has a different completion mask. Otherwise the
- * sole successor is the same pipeline observation for either outcome.
- * All projections stop at that observation, never later recovery. */
-static inline SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phases(
+/* Follow only the ports of the chosen pipeline member; later recovery
+ * in another stage or an enclosing AND-OR list never contributes. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    flow_pipeline_phase_result(const shell_dep_graph_t *dep,
+                               const shell_flow_graph_t *graph,
+                               const shell_flow_point_t *point,
+                               shell_flow_pipeline_phase_t phase,
+                               pipeline_member_t member) {
+  const shell_dep_node_t *node = &dep->nodes[point->owner];
+  if (node->type != SHELL_NODE_CMD ||
+      node->cmd.status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
+      node->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER)
+    return 0;
+  bool invoked = shell_dep_pipeline_invocation(&node->cmd);
+  if (member == PIPE_MEMBER_INVOKED ? !invoked
+                                    : member == PIPE_MEMBER_PASSIVE && invoked)
+    return 0;
+  unsigned edge =
+      phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE &&
+              point->successor_count == SHELL_FLOW_PIPE_SETUP_EDGE_COUNT
+          ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
+          : 0u;
+  const shell_flow_point_t *port = &graph->points[point->successor[edge]];
+  if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked)
+    return port->returning_status;
+  /* Successful setup enters invocation, then up to two raw returns.
+   * Their direct successors carry the same normalized status facts used
+   * when the index selects an individual raw return. */
+  uint8_t status = 0;
+  for (uint8_t j = 0; j < port->successor_count; ++j) {
+    const shell_flow_point_t *raw = &graph->points[port->successor[j]];
+    status |= graph->points[raw->successor[0]].returning_status;
+  }
+  return status;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phase(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
-    const uint16_t *points, uint16_t count, pipeline_mask_phase_t kind,
+    const shell_flow_command_index_t *commands,
+    shell_flow_pipeline_phase_t phase, pipeline_member_t member,
     shell_flow_owner_set_t *out, shell_flow_owner_set_t *proved) {
   memset(out->bits, 0, sizeof out->bits);
   if (proved)
     memset(proved->bits, 0, sizeof proved->bits);
-  for (uint16_t j = 0; j < count; ++j) {
-    const shell_flow_point_t *phase = &graph->points[points[j]];
-    uint8_t owner = phase->owner;
-    const shell_dep_node_t *node = &dep->nodes[owner];
-    if (node->type != SHELL_NODE_CMD)
-      continue;
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    bool invokes = shell_dep_pipeline_invocation(cmd);
-    if (kind == PIPE_MASK_PASSIVE_SETUP
-            ? invokes || cmd->status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
-                  cmd->status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER
-            : !invokes)
-      continue;
-    unsigned edge =
-        kind != PIPE_MASK_RAW &&
-                phase->successor_count == SHELL_FLOW_PIPE_SETUP_EDGE_COUNT
-            ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
-            : 0u;
-    uint8_t status = graph->points[phase->successor[edge]].returning_status;
-    flow_pipeline_record_masking(owner, status, out, proved);
+  pipeline_phase_points_t span = flow_pipeline_phase_points(commands, phase);
+  for (uint16_t j = 0; j < span.count; ++j) {
+    const shell_flow_point_t *point = &graph->points[span.points[j]];
+    uint8_t status =
+        flow_pipeline_phase_result(dep, graph, point, phase, member);
+    flow_pipeline_record_masking(point->owner, status, out, proved);
   }
 }
 
 void shell_flow_pipeline_masked_failures(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
-  flow_pipeline_masked_phases(dep, graph, commands->failure,
-                              commands->failure_count, PIPE_MASK_RAW, out,
-                              NULL);
+  flow_pipeline_masked_phase(dep, graph, commands,
+                             SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
+                             PIPE_MEMBER_INVOKED, out, NULL);
 }
 
 void shell_flow_pipeline_masked_setup_failures(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, shell_flow_owner_set_t *out) {
-  flow_pipeline_masked_phases(dep, graph, commands->setup,
-                              commands->setup_count, PIPE_MASK_INVOKED_SETUP,
-                              out, NULL);
+  flow_pipeline_masked_phase(dep, graph, commands,
+                             SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+                             PIPE_MEMBER_INVOKED, out, NULL);
 }
 
 void shell_flow_pipeline_masking_build(
@@ -397,23 +436,20 @@ void shell_flow_pipeline_masking_build(
     const shell_flow_command_index_t *commands,
     shell_flow_pipeline_failure_phase_t phase,
     shell_flow_pipeline_masking_t *out) {
-  if (phase == SHELL_FLOW_PIPELINE_SETUP_FAILURE)
-    flow_pipeline_masked_phases(dep, graph, commands->setup,
-                                commands->setup_count, PIPE_MASK_INVOKED_SETUP,
-                                &out->possible, &out->proved);
-  else
-    flow_pipeline_masked_phases(dep, graph, commands->failure,
-                                commands->failure_count, PIPE_MASK_RAW,
-                                &out->possible, &out->proved);
+  flow_pipeline_masked_phase(dep, graph, commands,
+                             phase == SHELL_FLOW_PIPELINE_SETUP_FAILURE
+                                 ? SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE
+                                 : SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
+                             PIPE_MEMBER_INVOKED, &out->possible, &out->proved);
 }
 
 void shell_flow_pipeline_passive_setup_masking_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     shell_flow_pipeline_masking_t *out) {
-  flow_pipeline_masked_phases(dep, graph, commands->setup,
-                              commands->setup_count, PIPE_MASK_PASSIVE_SETUP,
-                              &out->possible, &out->proved);
+  flow_pipeline_masked_phase(dep, graph, commands,
+                             SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+                             PIPE_MEMBER_PASSIVE, &out->possible, &out->proved);
 }
 
 /* The certified source members of a run are consecutive among the command
