@@ -521,9 +521,14 @@ static uint8_t distinct_target_cap(sg_effect_action_t action) {
   }
 }
 
+static bool total_command_budget_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
+         action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
+}
+
 static bool total_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
-         action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS;
+         total_command_budget_action(action);
 }
 
 static bool attempt_budget_action(sg_effect_action_t action) {
@@ -1718,7 +1723,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
            unary_effect_rule(r);
-  if (r->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS)
+  if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
            !r->first.path_length;
@@ -2279,7 +2284,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
-  if (rule->action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
+  if (total_command_budget_action(rule->action) ||
       pathname_budget_kind(rule->first.kind) ||
       (rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        open_budget_action(rule->action)) ||
@@ -10978,6 +10983,7 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
 typedef enum {
   OPEN_STREAM_PER_KEY,
   OPEN_STREAM_TOTAL,
+  OPEN_STREAM_PROVED_TOTAL,
   OPEN_STREAM_VERIFY_BINDINGS,
 } open_stream_mode_t;
 
@@ -11008,7 +11014,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
     open_stream_mode_t mode, bool distinct_invocation_paths,
     const shell_flow_point_set_t *completion_live) {
-  bool aggregate = mode == OPEN_STREAM_TOTAL;
+  bool proof_only = mode == OPEN_STREAM_PROVED_TOTAL;
+  bool aggregate = mode == OPEN_STREAM_TOTAL || proof_only;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   uint8_t captures = open_budget_captures(clause);
@@ -11140,7 +11147,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                 : FACT_UNKNOWN;
         if (error != SG_OK)
           return error;
-        if (subject == FACT_NO)
+        if (subject == FACT_NO || (proof_only && subject != FACT_YES))
           continue;
         uint8_t slots = aux_slots
                             ? launch_file_slot_span(graph, &node->cmd, operand,
@@ -11482,6 +11489,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects,
                      const shell_flow_point_set_t *completion_live) {
+  bool proof_only =
+      step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
+  if (proof_only && !flow)
+    return SG_OK;
   uint8_t captures = open_budget_captures(&step->rule.first);
   bool only_operands = !captures;
   if (((captures & SG_CAPTURE_INPUT_OPENS) && !graph->input_opens_captured) ||
@@ -11513,7 +11524,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   bool total = total_budget_action(step->rule.action);
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand,
-      total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY,
+      proof_only ? OPEN_STREAM_PROVED_TOTAL
+      : total    ? OPEN_STREAM_TOTAL
+                 : OPEN_STREAM_PER_KEY,
       step->rule.distinct_invocation_paths, completion_live,
       completion_live ? step->rule.budget_exits : 0u);
   if (error != SG_OK)
@@ -11529,12 +11542,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                       step->rule.max_attempts, total,
                                       completion_live);
   }
-  if (edge != UINT16_MAX) {
+  if (edge != UINT16_MAX &&
+      (!proof_only || memo->stream.unproved == UINT16_MAX)) {
     bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
     uint32_t owner = invoked ? edge & ~OPEN_STREAM_INVOKE
                              : setup_edge_owner(graph, &graph->edges[edge]);
-    consider(best, rank, step, FACT_UNKNOWN, invoked ? UINT32_MAX : edge,
-             UINT32_MAX, owner, UINT32_MAX);
+    consider(best, rank, step, proof_only ? FACT_YES : FACT_UNKNOWN,
+             invoked ? UINT32_MAX : edge, UINT32_MAX, owner, UINT32_MAX);
   }
   return SG_OK;
 }

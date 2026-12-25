@@ -17518,6 +17518,22 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                     SG_VERDICT_DENY, 60189);
   check_with_limits(gate, ": >a; : >./a; false", &capture, SG_EFFECT_NO_MATCH,
                     0, 0);
+  limits[0].action = SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
+  limits[0].first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = owner};
+  limits[0].attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "publish_fixture a; publish_fixture b; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60189);
+  check(gate, "publish_fixture a; publish_fixture b; false", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "publish_fixture a; publish_fixture \"$dynamic\"; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then publish_fixture a; else publish_fixture b; fi; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_fixture a | publish_fixture b", SG_EFFECT_NO_MATCH, 0,
+        0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

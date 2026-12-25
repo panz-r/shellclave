@@ -1936,6 +1936,12 @@ typedef enum {
    * command keys or lexical file operands work as for PRIOR_RETURN. */
   SG_EFFECT_REQUIRE_PRIOR_FAILURE,
 
+  /* Use the total command-attempt budget but act only on a modeled walk
+   * exceeding it with exactly matched command invocations. Unproved
+   * argv or an unsupported CFG are not evidence of an excess. The
+   * optional completion selector limits which modeled walks count. */
+  SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
