@@ -15268,11 +15268,13 @@ static void test_verify_every_surviving_binding_candidate(void) {
   st_policy_t *commands = command_policy("verify_batch -- *");
   add_command_pattern(commands, "verify_batch -- * *");
   add_command_pattern(commands, "transfer_fixture");
+  add_command_pattern(commands, "rewrite_fixture");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, ":");
   st_policy_t *transfer = command_policy("transfer_fixture");
+  st_policy_t *writer = command_policy("rewrite_fixture");
   const sg_effect_operand_model_t batch = {
       .shape_policy = commands,
       .command = OPERAND_TEXT("verify_batch"),
@@ -15320,9 +15322,38 @@ static void test_verify_every_surviving_binding_candidate(void) {
                     "else exec <private/b || exit 1; fi; "
                     ": >private/b; transfer_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60247);
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
+      .owner_policy = writer,
+      .output_descriptor = 2,
+  };
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  rule.invalidator = &invalidator;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_batch -- private/a || exit 1; "
+                    "if probe; then exec 2>private/b || exit 1; "
+                    "else exec 2>private/c || exit 1; fi; "
+                    "rewrite_fixture; transfer_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_batch -- private/a || exit 1; "
+                    "if probe; then exec 2>private/b || exit 1; "
+                    "else exec 2>private/a || exit 1; fi; "
+                    "rewrite_fixture; transfer_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60247);
+  check_with_limits(gate,
+                    "verify_batch -- private/a || exit 1; "
+                    "if probe; then exec 2>private/a || exit 1; "
+                    "else exec 2>private/b || exit 1; fi; "
+                    "rewrite_fixture; verify_batch -- private/a && "
+                    "transfer_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(transfer);
+  st_policy_free(writer);
 }
 
 static void test_cleanup_of_selected_launch_binding(void) {

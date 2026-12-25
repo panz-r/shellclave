@@ -10189,7 +10189,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
                           const sg_effect_clause_t *selector,
                           route_keys_t *keys, command_subject_index_t *subjects,
-                          sg_error_t *error);
+                          sg_error_t *error, bool create);
 
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
@@ -10357,7 +10357,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
          * These are not multiple attempts by the same invocation and
          * must never spill into the attempt-count stream. */
         uint16_t labels = possible_binding_keys(
-            graph, owner, operand, &stream->keys, subjects, &error);
+            graph, owner, operand, &stream->keys, subjects, &error, true);
         if (error != SG_OK)
           return error;
         if (!labels)
@@ -11073,6 +11073,38 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   return SG_OK;
 }
 
+/* A possible invalidating file need not reset unrelated keys. Borrow
+ * the complete surviving descriptor alternatives if available. A missing
+ * alternative list or unproved path still has the all-key reset. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    project_open_binding_resets(
+        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const sg_effect_clause_t *selector, route_keys_t *keys,
+        command_subject_index_t *subjects,
+        uint64_t planes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
+        shell_flow_owner_set_t *unknown) {
+  memset(planes, 0, sizeof(*planes) * ROUTE_KEY_PLANES);
+  *unknown = (shell_flow_owner_set_t){0};
+  sg_error_t error = SG_OK;
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint8_t owner = flow->points[commands->invocation[j]].owner;
+    uint16_t labels = possible_binding_keys(graph, owner, selector, keys,
+                                            subjects, &error, false);
+    if (error != SG_OK)
+      return error;
+    if (labels == UINT16_MAX) {
+      shell_flow_owner_insert(unknown, owner);
+      continue;
+    }
+    for (; labels; labels >>= 8) {
+      unsigned bit = (uint8_t)labels - 1u;
+      planes[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
+    }
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
     setup_open_index_t *census, route_keys_t *keys,
@@ -11140,16 +11172,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } reset;
   shell_flow_owner_set_t opaque_reset;
-  bool multi = invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  bool binding_reset = invalidator && route_binding_kind(invalidator->kind);
+  bool multi =
+      binding_reset ||
+      (invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL);
   if (invalidator) {
-    error = multi ? project_open_tail_keys(graph, flow, commands->invocation,
-                                           commands->invocation_count,
-                                           invalidator, &stream->keys, subjects,
-                                           reset.tail, &opaque_reset)
-                  : project_open_key_phases(graph, flow, commands->invocation,
-                                            commands->invocation_count,
-                                            invalidator, &stream->keys,
-                                            subjects, reset.single, true);
+    error =
+        binding_reset
+            ? project_open_binding_resets(graph, flow, commands, invalidator,
+                                          &stream->keys, subjects, reset.tail,
+                                          &opaque_reset)
+        : multi ? project_open_tail_keys(graph, flow, commands->invocation,
+                                         commands->invocation_count,
+                                         invalidator, &stream->keys, subjects,
+                                         reset.tail, &opaque_reset)
+                : project_open_key_phases(graph, flow, commands->invocation,
+                                          commands->invocation_count,
+                                          invalidator, &stream->keys, subjects,
+                                          reset.single, true);
     if (error != SG_OK)
       return error;
   }
@@ -11345,9 +11385,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
                           const sg_effect_clause_t *selector,
                           route_keys_t *keys, command_subject_index_t *subjects,
-                          sg_error_t *error) {
+                          sg_error_t *error, bool create) {
   uint8_t key =
-      bound_route_key(graph, owner, selector, keys, subjects, error, true);
+      bound_route_key(graph, owner, selector, keys, subjects, error, create);
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   const shell_dep_node_t *node = &graph->nodes[owner];
@@ -11370,10 +11410,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     if (scope == FACT_UNKNOWN)
       return UINT16_MAX;
     if (scope == FACT_YES) {
-      key = route_key_label(keys, view.path, (uint16_t)view.length);
-      if (!key)
+      key = create ? route_key_label(keys, view.path, (uint16_t)view.length)
+                   : route_key_lookup(keys, view.path, (uint16_t)view.length);
+      if (!key && create)
         return UINT16_MAX;
-      if (key != (uint8_t)labels)
+      if (key && key != (uint8_t)labels)
         labels = labels ? labels | ((uint16_t)key << 8) : key;
     }
     pack >>= 8;
@@ -11418,7 +11459,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     bool possible_alternatives = false;
     if (binding) {
       uint16_t possible = possible_binding_keys(graph, owner, selector, &keys,
-                                                subjects, &error);
+                                                subjects, &error, true);
       key = possible == UINT16_MAX ? ROUTE_KEY_UNRESOLVED : (uint8_t)possible;
       possible_alternatives = possible != UINT16_MAX && (possible >> 8) != 0;
     } else if (flow && !one_key) {
@@ -12353,7 +12394,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
       uint16_t possible;
       if (route_binding_kind(role[r]->kind)) {
         possible = possible_binding_keys(graph, owner, role[r], keys, subjects,
-                                         &error);
+                                         &error, true);
       } else {
         /* A command class has no per-operand key. One label represents any
          * possible member and uses the existing singleton cut fast path. */
@@ -12564,7 +12605,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
       uint16_t labels;
       if (route_binding_kind(selector->kind))
         labels = possible_binding_keys(graph, owner, selector, keys, subjects,
-                                       &error);
+                                       &error, true);
       else {
         uint8_t key =
             classified_operand_route_key(graph, owner, selector, keys, &storage,
