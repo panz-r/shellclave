@@ -24341,6 +24341,65 @@ static void test_helper_literal_code_tail(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_no_option_prefix_in_selected_data(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * * * * *");
+  st_policy_t *helper = command_policy("archive_fixture --label * --data * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+      .helper_value_prefix = OPERAND_TEXT("-"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61121,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_value_argument = 1,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data --data safe next",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data --data safe -flag",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61121);
+  check(gate,
+        "delegate_fixture -- archive_fixture --label --data --data safe "
+        "\"$field\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 61121);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "for item in one; do field=-flag; delegate_fixture -- "
+      "archive_fixture --label --data --data ordinary \"$field\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 61121);
+  model.helper_data_window_offset = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "delegate_fixture -- archive_fixture --label --data --data -prefix safe",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_value_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_origin_with_surviving_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -30440,6 +30499,7 @@ int main(void) {
   test_helper_literal_code_origin();
   test_helper_origin_offset_after_inner_marker();
   test_helper_literal_code_tail();
+  test_helper_no_option_prefix_in_selected_data();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
