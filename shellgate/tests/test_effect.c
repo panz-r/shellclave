@@ -17289,6 +17289,23 @@ static void test_cleanup_covers_each_member_of_declared_batch_creation(void) {
         "if probe; then create_fixture a odd/../b; false; "
         "else create_fixture a b; cleanup_fixture a b; true; fi",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.cleanup_exits = 0;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "create_fixture a b || cleanup_fixture a b", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "create_fixture a b && cleanup_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60191);
+  check(gate, "create_fixture a b || cleanup_fixture a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60191);
+  check(gate, "! create_fixture a b && cleanup_fixture b ./a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].id = 60192;
+  paired[1].action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate, "create_fixture a b || cleanup_fixture a b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60192);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(creator);

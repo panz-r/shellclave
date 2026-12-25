@@ -1505,7 +1505,8 @@ static SHELL_NONNULL(1) bool exact_open_scope(
 
 static bool creator_cleanup_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
-         action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+         action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN ||
+         action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
 }
 
 static bool background_output_action(sg_effect_action_t action) {
@@ -2390,6 +2391,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
   case SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN:
+  case SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE:
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
@@ -9639,8 +9641,8 @@ typedef struct {
 typedef struct {
   const sg_effect_clause_t *create, *cleanup;
   uint16_t spent;
-  uint8_t owner;
-  bool any_return, requires_success;
+  uint8_t owner, returns;
+  bool requires_success;
 } keyed_cleanup_memo_t;
 
 typedef struct {
@@ -9659,20 +9661,34 @@ static SHELL_NONNULL(1) cleanup_stop_span_t
 
 typedef struct {
   const shell_flow_command_index_t *commands;
-  uint16_t count;
+  uint16_t count, success_count;
 } cleanup_seed_view_t;
+
+static uint8_t cleanup_creator_returns(sg_effect_action_t action) {
+  switch (action) {
+  case SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE:
+    return PRIOR_RAW_FAILURE;
+  case SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN:
+    return PRIOR_RAW_SUCCESS | PRIOR_RAW_FAILURE;
+  default:
+    return PRIOR_RAW_SUCCESS;
+  }
+}
 
 /* A cleanup after a raw return cannot be satisfied by the creator
  * invocation itself, even when it also matches the cleanup role. */
 static SHELL_NONNULL(1) cleanup_seed_view_t
-    cleanup_seeds(const shell_flow_command_index_t *commands, bool any_return) {
-  return (cleanup_seed_view_t){commands,
-                               commands->success_count +
-                                   (any_return ? commands->failure_count : 0u)};
+    cleanup_seeds(const shell_flow_command_index_t *commands, uint8_t returns) {
+  uint16_t success =
+      (returns & PRIOR_RAW_SUCCESS) ? commands->success_count : 0;
+  uint16_t failure =
+      (returns & PRIOR_RAW_FAILURE) ? commands->failure_count : 0;
+  return (cleanup_seed_view_t){commands, (uint16_t)(success + failure),
+                               success};
 }
 
 static inline uint16_t cleanup_seed_at(cleanup_seed_view_t seeds, uint16_t j) {
-  uint16_t success = seeds.commands->success_count;
+  uint16_t success = seeds.success_count;
   return j < success ? seeds.commands->success[j]
                      : seeds.commands->failure[j - success];
 }
@@ -9908,9 +9924,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         index, subjects, &cut);
     if (error != SG_OK)
       return error;
-    cleanup_seed_view_t seeds = cleanup_seeds(
-        commands,
-        step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
+    cleanup_seed_view_t seeds =
+        cleanup_seeds(commands, cleanup_creator_returns(step->rule.action));
     for (uint16_t j = 0; j < seeds.count; ++j) {
       uint16_t i = cleanup_seed_at(seeds, j);
       const shell_flow_point_t *point = &flow->points[i];
@@ -12806,9 +12821,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const shell_flow_point_set_t *live = cleanup_uncut(flow, exits);
-  cleanup_seed_view_t seeds = cleanup_seeds(
-      commands,
-      step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
+  cleanup_seed_view_t seeds =
+      cleanup_seeds(commands, cleanup_creator_returns(step->rule.action));
   shell_flow_point_set_t active = {0};
   uint8_t starts[SHELL_DEP_MAX_NODES], counts[SHELL_DEP_MAX_NODES];
   memset(counts, UINT8_MAX, sizeof counts);
@@ -12928,9 +12942,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   uint8_t observe[SHELL_FLOW_MAX_POINTS], stop[SHELL_FLOW_MAX_POINTS];
   memset(observe, 0, size);
-  cleanup_seed_view_t seeds = cleanup_seeds(
-      commands,
-      step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN);
+  cleanup_seed_view_t seeds =
+      cleanup_seeds(commands, cleanup_creator_returns(step->rule.action));
   uint8_t owner_key[SHELL_DEP_MAX_NODES];
   memset(owner_key, UINT8_MAX - 1u, graph->node_count);
   /* Seed the selected reached return phases, never descriptor setup.
@@ -13095,10 +13108,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   const sg_effect_clause_t *create = &step->rule.first,
                            *clean = &step->rule.second;
   uint8_t witness;
-  bool any_return =
-      step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  uint8_t returns = cleanup_creator_returns(step->rule.action);
   bool requires_success = step->rule.cleanup_requires_success;
-  if (memo->create && any_return == memo->any_return &&
+  if (memo->create && returns == memo->returns &&
       requires_success == memo->requires_success &&
       equal_route_selector(create, memo->create) &&
       equal_route_selector(clean, memo->cleanup)) {
@@ -13113,9 +13125,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                               schedule, visits, &witness, subjects);
     if (error != SG_OK)
       return error;
-    *memo = (keyed_cleanup_memo_t){
-        create,  clean,      (uint16_t)(*visits - before),
-        witness, any_return, requires_success};
+    *memo =
+        (keyed_cleanup_memo_t){create,  clean,   (uint16_t)(*visits - before),
+                               witness, returns, requires_success};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,

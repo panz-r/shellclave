@@ -1979,6 +1979,11 @@ typedef enum {
    * an unproved key contributes nothing. Supports attempt_exits. */
   SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED,
 
+  /* Like CLEANUP_AFTER_CREATOR_RETURN, but only a raw failure seeds the
+   * obligation. A route that only sees a successful return or a failure
+   * before invocation has no obligation from that creator. */
+  SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
