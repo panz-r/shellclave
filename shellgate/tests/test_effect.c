@@ -15076,6 +15076,8 @@ static void test_declared_path_tail_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *owner = command_policy("discard_many -- *");
   add_command_pattern(owner, "discard_many -- * *");
   add_command_pattern(owner, "discard_many -- * * *");
@@ -15126,6 +15128,27 @@ static void test_declared_path_tail_route_budgets(void) {
       gate, "discard_many -- private/a private/./a public/a <private/a",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60136);
   CHECK(hit.first_edge == UINT32_MAX);
+  sg_effect_rule_t combined[] = {rule, rule};
+  combined[1].id = 60137;
+  combined[1].action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_with_limits(gate, "discard_many -- private/a private/b <private/c",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "discard_many -- private/a public/b <private/c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then discard_many -- private/a <private/b; "
+                    "else discard_many -- private/c <private/d; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  combined[1].first = tail;
+  combined[1].second = (sg_effect_clause_t){0};
+  combined[1].join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_OK);
+  check(gate, "discard_many -- a b; discard_many -- c", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60137);
+  check(gate, "discard_many -- a b", SG_EFFECT_NO_MATCH, 0, 0);
+  combined[1].max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

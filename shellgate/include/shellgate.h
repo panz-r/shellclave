@@ -1439,6 +1439,14 @@ typedef enum {
    * a conflict. An unproved other endpoint cannot erase a proved conflict. */
   SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH,
 
+  /* For a captured pathname-open budget or COMMAND_FILE_TAIL subject,
+   * count all selected attempts on one modeled route, across identities.
+   * Repeated paths still count; mutually exclusive branches do not add.
+   * max_attempts and optional mixed command roles work as for
+   * BOUNDED_ATTEMPTS. Unsupported setup or an unproved selection cannot
+   * discharge the obligation. This does not measure runtime I/O. */
+  SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among
@@ -1503,7 +1511,7 @@ typedef struct {
     const sg_effect_clause_t *invalidating_write;
     const sg_effect_clause_t *invalidator;
   };
-  /* Required for BOUNDED_ATTEMPTS: inclusive bound from 1 through
+  /* Required for BOUNDED_ATTEMPTS or TOTAL_PATH_ATTEMPTS: bound from 1 through
    * SG_EFFECT_MAX_ATTEMPTS. Ignored for other actions. */
   unsigned max_attempts;
   /* Only the two cleanup actions use this switch. Instead of cutting a

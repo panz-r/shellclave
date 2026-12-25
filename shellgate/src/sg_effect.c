@@ -365,9 +365,13 @@ static uint8_t distinct_target_cap(sg_effect_action_t action) {
   }
 }
 
-static bool open_budget_action(sg_effect_action_t action) {
+static bool attempt_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-         distinct_target_cap(action);
+         action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+}
+
+static bool open_budget_action(sg_effect_action_t action) {
+  return attempt_budget_action(action) || distinct_target_cap(action);
 }
 
 enum {
@@ -1072,8 +1076,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->cleanup_exits && (!creator_cleanup_action(r->action) ||
                            (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+  if (attempt_budget_action(r->action) &&
       (!r->max_attempts || r->max_attempts > SG_EFFECT_MAX_ATTEMPTS))
+    return false;
+  if (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+      !combined_open_budget(r) && r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL)
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
@@ -8686,13 +8693,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 }
 
 typedef struct {
+  uint8_t tightest_proved, known;
+  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
+} open_attempt_memo_t;
+
+typedef struct {
   const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator,
       *operand;
   open_route_stream_t stream;
-  uint8_t tightest_proved, known, distinct_known;
+  open_attempt_memo_t attempts[2];
+  uint8_t distinct_known;
   uint16_t cleanup_witness, verifier_witness;
   bool cleanup_requires_success, verifier_fresh;
-  uint16_t conflicts[SHELL_FLOW_MAX_ATTEMPT_LIMIT], distinct_conflicts[3];
+  uint16_t distinct_conflicts[3];
 } open_route_index_t;
 
 /* Rules that select the same immutable open scope share
@@ -8713,7 +8726,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     return error;
   memo->selector = clause;
   memo->operand = operand;
-  memo->known = memo->tightest_proved = memo->distinct_known = 0;
+  for (unsigned j = 0; j < 2; ++j)
+    memo->attempts[j].known = memo->attempts[j].tightest_proved = 0;
+  memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
 }
@@ -8722,9 +8737,10 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     scoped_open_attempt_edge(const shell_flow_graph_t *flow,
                              const shell_flow_point_set_t *reached,
                              flow_schedule_cache_t *schedule,
-                             const open_route_stream_t *stream, uint8_t limit) {
+                             const open_route_stream_t *stream, uint8_t limit,
+                             bool total) {
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
-    if (stream->keys.count == 1) {
+    if (total || stream->keys.count == 1) {
       if (stream->count > limit)
         return stream->edges[limit];
     } else {
@@ -8738,8 +8754,12 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
                : UINT16_MAX;
   }
   ensure_flow_schedule(flow, reached, schedule);
+  uint8_t one_group[SHELL_DEP_MAX_NODES];
+  if (total)
+    memset(one_group, 1, stream->count);
   uint16_t observation = shell_flow_sparse_label_attempt_limit(
-      flow, &schedule->value, stream->offsets, stream->labels, limit);
+      flow, &schedule->value, stream->offsets,
+      total ? one_group : stream->labels, limit);
   return observation == SHELL_FLOW_NO_POINT ? UINT16_MAX
                                             : stream->edges[observation];
 }
@@ -8784,8 +8804,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return error;
   uint16_t edge = memo->stream.unproved;
   bool any = flow && memo->stream.count != 0;
-  if (edge == UINT16_MAX && any &&
-      step->rule.action != SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) {
+  if (edge == UINT16_MAX && any && !attempt_budget_action(step->rule.action)) {
     uint8_t cap = distinct_target_cap(step->rule.action);
     if (memo->stream.keys.count > cap) {
       unsigned slot = cap - 1u, bit = 1u << slot;
@@ -8801,18 +8820,20 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       edge = memo->distinct_conflicts[slot];
     }
   } else if (edge == UINT16_MAX && any) {
+    bool total = step->rule.action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+    open_attempt_memo_t *attempts = &memo->attempts[total];
     uint8_t limit = step->rule.max_attempts;
-    if (memo->tightest_proved && limit >= memo->tightest_proved)
+    if (attempts->tightest_proved && limit >= attempts->tightest_proved)
       return SG_OK;
     unsigned slot = limit - 1u, bit = 1u << slot;
-    if (!(memo->known & bit)) {
-      memo->conflicts[slot] = scoped_open_attempt_edge(flow, reached, schedule,
-                                                       &memo->stream, limit);
-      memo->known |= (uint8_t)bit;
+    if (!(attempts->known & bit)) {
+      attempts->conflicts[slot] = scoped_open_attempt_edge(
+          flow, reached, schedule, &memo->stream, limit, total);
+      attempts->known |= (uint8_t)bit;
     }
-    edge = memo->conflicts[slot];
+    edge = attempts->conflicts[slot];
     if (edge == UINT16_MAX)
-      memo->tightest_proved = limit;
+      attempts->tightest_proved = limit;
   }
   if (edge != UINT16_MAX) {
     bool invoked = (edge & OPEN_STREAM_INVOKE) != 0;
