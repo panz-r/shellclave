@@ -12793,6 +12793,55 @@ static void test_output_open_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_scoped_input_open(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("inspect_fixture");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60113,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  sg_effect_result_t hit =
+      check_with_limits(gate, "inspect_fixture <private/sample <public",
+                        &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60113);
+  CHECK(graph.input_opens_captured && !graph.output_opens_captured);
+  CHECK(graph.edges[hit.first_edge].type == SHELL_EDGE_FD_OPEN);
+  CHECK(graph.edges[hit.first_edge].to == hit.first_owner);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60113);
+  check_with_limits(gate, "inspect_fixture <>private/sample", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60113);
+  check_with_limits(gate, "inspect_fixture >private/sample", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect_fixture <private-other/sample", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "false && inspect_fixture <private/sample", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  static const char uncaptured[] = "inspect_fixture <private/sample";
+  CHECK(shell_dep_graph_parse(uncaptured, sizeof(uncaptured) - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &hit) == SG_OK &&
+        hit.status == SG_EFFECT_NO_MATCH);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &hit) == SG_OK &&
+        hit.status == SG_EFFECT_UNKNOWN && hit.verdict == SG_VERDICT_REVIEW);
+  check_with_limits(gate, "inspect_fixture <private/../public", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60113);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_scoped_output_open(void) {
   sg_gate_t *gate = sg_gate_new();
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -19167,6 +19216,7 @@ int main(void) {
   test_proved_setup_umask();
   test_retained_file_tree_effects();
   test_scoped_output_open();
+  test_scoped_input_open();
   test_output_open_prior_success();
   test_scoped_open_verification();
   test_scoped_open_invalidation();

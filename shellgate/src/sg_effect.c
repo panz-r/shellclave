@@ -25,6 +25,7 @@ enum {
   SG_FLOW_OPEN_KEY_PRIOR = 1u << 10,
   SG_FLOW_DECLARED_SETTING = 1u << 11,
   SG_FLOW_DIAGNOSTIC_ORIGIN = 1u << 12,
+  SG_FLOW_INPUT_OPEN = 1u << 13,
 };
 
 typedef enum {
@@ -247,7 +248,8 @@ static bool output_open_kind(sg_effect_kind_t kind) {
 }
 
 static bool graph_file_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_FILE_OUTPUT ||
+  return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_INPUT_OPEN ||
+         kind == SG_EFFECT_FILE_OUTPUT ||
          kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND ||
          kind == SG_EFFECT_STDERR_FILE_ROUTE || output_open_kind(kind);
 }
@@ -709,6 +711,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       file_requirement_kind(r->second.kind) ||
       output_open_kind(r->second.kind) ||
+      r->second.kind == SG_EFFECT_INPUT_OPEN ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
@@ -731,6 +734,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            root->shape_policy == target->shape_policy &&
            equal_operand_bytes(root->command, target->command);
   }
+  if (r->first.kind == SG_EFFECT_INPUT_OPEN)
+    return (r->action == SG_EFFECT_DENY_IF ||
+            r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+           unary_effect_rule(r);
   if (r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -985,6 +992,8 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (rule->first.kind == SG_EFFECT_INPUT_OPEN)
+    return SG_FLOW_INPUT_OPEN;
   if (output_open_kind(rule->first.kind)) {
     if (rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         rule->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
@@ -1254,6 +1263,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.action ==
             SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
+    if (step->rule.first.kind == SG_EFFECT_INPUT_OPEN)
+      plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
@@ -1402,8 +1413,9 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
     *out = (effect_fact_t){.owner = e->to, .certainty = FACT_YES};
     return true;
   }
-  bool read = kind == SG_EFFECT_FILE_READ;
-  if (read ? e->type != SHELL_EDGE_READ
+  bool input_open = kind == SG_EFFECT_INPUT_OPEN;
+  bool read = kind == SG_EFFECT_FILE_READ || input_open;
+  if (read ? e->type != (input_open ? SHELL_EDGE_FD_OPEN : SHELL_EDGE_READ)
            : (e->type != SHELL_EDGE_WRITE && e->type != SHELL_EDGE_APPEND &&
               e->type != SHELL_EDGE_FD_OPEN))
     return false;
@@ -3026,6 +3038,54 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
                       const sg_effect_rule_t *rule,
                       const shell_dep_edge_t *edge, effect_file_key_t *open_key,
                       command_subject_index_t *subjects, sg_error_t *error);
+
+/* Use the same reached setup census and lexical document projection
+ * as the output side. No invocation or successful-open inference. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
+    eval_input_open(const sg_effect_step_t *step,
+                    const shell_dep_graph_t *graph,
+                    const shell_flow_command_index_t *phases,
+                    command_subject_index_t *subjects, uint32_t *visits,
+                    sg_effect_result_t *best, int *rank, bool *decided) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  if (!graph->input_opens_captured) {
+    if (!proof_only)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               UINT32_MAX, UINT32_MAX);
+    return SG_OK;
+  }
+  if (proof_only && !phases)
+    return SG_OK;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    effect_fact_t fact;
+    if (!project(graph, i, SG_EFFECT_INPUT_OPEN, &fact))
+      continue;
+    uint8_t phase =
+        phases ? phases->setup_status[fact.owner] : SHELL_FLOW_SETUP_UNMODELED;
+    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+      continue;
+    if (phase != SHELL_FLOW_SETUP_REACHED) {
+      if (proof_only)
+        continue;
+      fact.certainty = FACT_UNKNOWN;
+    }
+    sg_error_t error = SG_OK;
+    fact_truth_t truth =
+        clause_test(graph, clause, &fact, NULL, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    consider(best, rank, step, truth, i, UINT32_MAX, fact.owner, UINT32_MAX);
+    if (truth == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
 
 /* A setup point and an explicit open are joint evidence. The conditional
  * finding is about that modeled setup, not guaranteed kernel execution. */
@@ -8447,6 +8507,16 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
+      continue;
+    }
+    if (queries & SG_FLOW_INPUT_OPEN) {
+      bool decided = false;
+      error = eval_input_open(step, graph, modeled ? &commands : NULL,
+                              &subjects, &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
       continue;
     }
     if (queries & SG_FLOW_OUTPUT_OPEN) {

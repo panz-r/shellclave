@@ -21,6 +21,7 @@ enum {
   SG_CAPTURE_OUTPUT_OPENS = 1u << 2,
   SG_CAPTURE_LAUNCH_ENV = 1u << 3,
   SG_CAPTURE_LAUNCH_OUTPUT_RELATION = 1u << 4,
+  SG_CAPTURE_INPUT_OPENS = 1u << 5,
 };
 /* NULL denotes an empty plan, which needs no launch facts. */
 uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan);
