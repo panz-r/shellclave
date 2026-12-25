@@ -873,7 +873,8 @@ typedef enum {
    * index may begin with the supplied nonempty operand_prefix. This supports
    * data positions in shapes without an option terminator. With an explicit
    * argument_marker, begin after that independent delimiter instead; use
-   * window_value_options for separate value-taking flags. A proved empty
+   * window_value_options for separate value-taking flags and data_window_offset
+   * to skip known leading data fields in that window. A proved empty whole
    * suffix passes, but a missing delimiter does not. Unresolved argv or shape
    * is unknown. The shape owns the utility's actual option grammar. */
   SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX,

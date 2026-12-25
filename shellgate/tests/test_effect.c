@@ -25313,6 +25313,53 @@ static void test_literal_origin_on_selected_input_class(void) {
   st_policy_free(upstream);
 }
 
+static void test_direct_option_prefix_after_selected_data_offset(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("archive_fixture * * * * *");
+  add_command_pattern(owner, "archive_fixture * * *");
+  add_command_pattern(owner, "archive_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("archive_fixture"),
+      .operand_prefix = OPERAND_TEXT("-"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .argument = 1,
+      .data_window_offset = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62203,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "archive_fixture --label -- -- -role safe", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "archive_fixture --label -- -- safe -param", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 62203);
+  check(gate, "archive_fixture -- -role -param", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 62203);
+  check(gate, "archive_fixture --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 62203);
+  model.data_window_offset = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "archive_fixture --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_fixture --label -- -- -role safe", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 62203);
+  model.data_window_offset = 1;
+  rule.first.argument_marker = NULL;
+  rule.first.argument_marker_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31744,6 +31791,7 @@ int main(void) {
   test_origin_scope_on_binding_in_invocation_cwd();
   test_diagnostic_provenance_on_surviving_output_mode();
   test_literal_origin_on_selected_input_class();
+  test_direct_option_prefix_after_selected_data_offset();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();

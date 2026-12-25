@@ -1345,7 +1345,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        !helper_origin_kind(c->kind));
   if (model->data_window_offset) {
     bool marker =
-        scalar_window
+        c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX
+            ? c->argument_marker_length != 0
+        : scalar_window
             ? model->data_window_marker.length != 0
             : (helper_origin_kind(c->kind) ||
                c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX) &&
@@ -7616,12 +7618,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       layout.operand_prefix = (sg_effect_operand_bytes_t){0};
       proof =
           option_window_tail(&layout, argv, &cursor, &first, marker, &index);
-      if (proof == FACT_YES)
-        proof = framed_prefix_test(first.record,
-                                   cursor.used - (size_t)(first.record - argv),
-                                   model->operand_prefix);
-      else if (proof == FACT_NO && index == cursor.fields)
-        proof = FACT_YES; /* An explicit delimiter with an empty suffix. */
+      if (proof == FACT_YES) {
+        const unsigned char *end = argv + cursor.used;
+        proof =
+            advance_data_window_field(end, model->data_window_offset, &first)
+                ? framed_prefix_test(first.record, (size_t)(end - first.record),
+                                     model->operand_prefix)
+                : FACT_UNKNOWN;
+      } else if (proof == FACT_NO && index == cursor.fields) {
+        /* Only the zero offset denotes the proved empty whole suffix. */
+        proof = model->data_window_offset ? FACT_UNKNOWN : FACT_YES;
+      }
     } else {
       proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
       if (proved_helper_only && proof != FACT_YES)
