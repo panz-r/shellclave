@@ -633,14 +633,6 @@ static bool pipeline_setup_masking_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
 }
 
-static SHELL_NONNULL(1) bool passive_pipeline_open_rule(
-    const sg_effect_rule_t *rule) {
-  return pipeline_setup_masking_action(rule->action) &&
-         (rule->first.kind == SG_EFFECT_INPUT_OPEN ||
-          output_open_kind(rule->first.kind) ||
-          rule->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET);
-}
-
 static uint8_t distinct_target_cap(sg_effect_action_t action) {
   switch (action) {
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
@@ -691,6 +683,12 @@ static bool pathname_budget_kind(sg_effect_kind_t kind) {
 static bool setup_path_selector_kind(sg_effect_kind_t kind) {
   return pathname_budget_kind(kind) || kind == SG_EFFECT_INPUT_OPEN ||
          output_open_kind(kind);
+}
+
+static SHELL_NONNULL(1) bool passive_pipeline_open_rule(
+    const sg_effect_rule_t *rule) {
+  return pipeline_setup_masking_action(rule->action) &&
+         setup_path_selector_kind(rule->first.kind);
 }
 
 enum {
@@ -2503,7 +2501,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
            unary_effect_rule(r);
   if (passive_pipeline_open_rule(r))
-    return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
+    return (r->first.path ||
+            r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE) &&
+           !r->first.owner_policy && unary_effect_rule(r);
   if (prior_pipeline_role_kind(r->second.kind))
     return prior_return_action(r->action) && !r->invalidator && !r->join &&
            (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION ||
@@ -6286,13 +6286,19 @@ static inline SHELL_NONNULL(1) uint16_t
                           : SHELL_DEP_MAX_EDGES - 1u - (slot - index->count)];
 }
 
+static SHELL_NONNULL(1) bool open_scope_uses_cwd(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE ||
+         clause->setup_path_at_open_cwd;
+}
+
 /* Keep one lexical path's occurrence truth. The same document bytes
  * in another recorded CWD are not substituted for this occurrence. */
 static SHELL_NONNULL(1, 2) void prepare_open_scope(
     setup_open_index_t *index, const sg_effect_clause_t *clause) {
   if (index->scope && index->scope->path_length == clause->path_length &&
       scope_path_match(index->scope) == scope_path_match(clause) &&
-      index->scope->setup_path_at_open_cwd == clause->setup_path_at_open_cwd &&
+      open_scope_uses_cwd(index->scope) == open_scope_uses_cwd(clause) &&
       (index->scope->path == clause->path ||
        (index->scope->path && clause->path &&
         !memcmp(index->scope->path, clause->path, clause->path_length))))
@@ -6355,8 +6361,8 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                          setup_open_index_t *index,
                          const sg_effect_clause_t *clause, uint32_t document,
                          effect_file_key_t *key) {
-  bool cwd_tree = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
-  if (!clause->path && !cwd_tree)
+  bool at_open_cwd = open_scope_uses_cwd(clause);
+  if (!clause->path && !at_open_cwd)
     return FACT_YES;
   if (!index->path_truth[document] || key) {
     effect_file_key_t scratch;
@@ -6371,7 +6377,7 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     if (!index->path_truth[document]) {
       const shell_dep_doc_t *doc = &graph->nodes[document].doc;
       fact_truth_t truth =
-          cwd_tree || clause->setup_path_at_open_cwd
+          at_open_cwd
               ? test_setup_relative_scope(graph, doc, view, clause)
               : test_file_identity(view.path, view.length, view.parent, clause);
       index->path_truth[document] = 1u + truth;
@@ -16502,9 +16508,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     else
       index_setup_opens(graph, phases, opens);
     prepare_open_scope(opens, clause);
-    uint8_t modes = clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET
-                        ? clause->path_open_modes
-                        : 0u;
+    uint8_t modes =
+        pathname_budget_kind(clause->kind) ? clause->path_open_modes : 0u;
     for (unsigned input = 0; input < 2; ++input) {
       if (!(available &
             (input ? SG_CAPTURE_INPUT_OPENS : SG_CAPTURE_OUTPUT_OPENS)))
@@ -16525,11 +16530,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         fact_truth_t match =
             input ? cached_open_document(graph, opens, clause, doc, NULL)
                   : setup_open_matches(graph, opens, clause, slot, NULL);
-        if (clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE) {
-          fact_truth_t truncation = output_truncation(graph, edge);
-          if (truncation < match)
-            match = truncation;
-        }
         if (match == FACT_NO ||
             (proof_only &&
              (match != FACT_YES || opens->phase_truth[slot] != FACT_YES ||

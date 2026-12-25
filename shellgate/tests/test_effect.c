@@ -31873,6 +31873,55 @@ static void test_pipe_passive_setup_path_scope(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_setup_masking_in_open_working_tree(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *cd_policy = command_policy("cd /alternate");
+  CHECK(sg_gate_add_policy_borrowed(gate, cd_policy, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(NULL, SG_VERDICT_DENY, 60295);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
+      .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  rule.action = SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >>logs/receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "! [[ a == a ]] | >logs/receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ a == a ]] | >>/outside/receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "logs";
+  rule.first.path_length = sizeof("logs") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >>logs/receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "! [[ a == a ]] | >>logging/receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /alternate && ! [[ a == a ]] | >>/project/logs/receipt",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd /alternate && ! [[ a == a ]] | >>/alternate/logs/receipt",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  rule.action = SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | >>logs/receipt", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "[[ a == a ]] | >>logs/receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/logs";
+  rule.first.path_length = sizeof("/logs") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(cd_policy);
+  st_policy_free(commands);
+}
+
 static void test_pipe_setup_failure_preservation(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32483,6 +32532,7 @@ int main(void) {
   test_pipe_setup_failure_scope_separation();
   test_pipe_setup_failure_preservation();
   test_pipe_passive_setup_path_scope();
+  test_pipe_setup_masking_in_open_working_tree();
   test_pipeline_required_failure();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();
