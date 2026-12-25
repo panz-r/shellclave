@@ -313,14 +313,18 @@ static bool launch_route_class_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
 
-static bool truncation_stdin_kind(sg_effect_kind_t kind) {
+static bool launch_input_binding_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE;
 }
 
+static bool launch_output_binding_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
+}
+
 static bool route_binding_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  return launch_input_binding_kind(kind) || launch_output_binding_kind(kind);
 }
 
 static SHELL_NONNULL(1) bool lexical_route_role(
@@ -1139,7 +1143,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                r->second.kind == SG_EFFECT_COMMAND_KEY &&
                c->kind == SG_EFFECT_COMMAND_KEY;
     bool output = r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-                  c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE &&
+                  launch_output_binding_kind(c->kind) &&
                   (output_open_kind(r->first.kind) ||
                    r->first.kind == SG_EFFECT_INPUT_OPEN ||
                    lexical_route_role(&r->first)) &&
@@ -1168,7 +1172,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
           creator_cleanup_action(r->action) || combined_open_budget(r)) &&
-         r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
+         launch_output_binding_kind(r->second.kind)) &&
        !(env_absence_kind(r->first.kind) &&
          (r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
           r->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES))) ||
@@ -1212,7 +1216,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (unary_effect_rule(r) ||
             ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
               r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-              truncation_stdin_kind(r->second.kind)) &&
+              launch_input_binding_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET) {
@@ -1239,7 +1243,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_INPUT_OPEN)
       return ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
                !r->second.path) ||
-              r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
+              launch_output_binding_kind(r->second.kind)) &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     if (open_budget_action(r->action))
       return unary_effect_rule(r);
@@ -1266,8 +1270,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-      r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
-    return (r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+      launch_output_binding_kind(r->second.kind))
+    return (launch_input_binding_kind(r->first.kind) ||
             (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->first.path)) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
@@ -1352,7 +1356,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         creator_cleanup_action(r->action)) &&
        route_binding_kind(r->first.kind)) ||
       (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-       r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE))
+       launch_input_binding_kind(r->first.kind)))
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
@@ -1587,7 +1591,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_AUX_FD_FILES_IN_TREE ||
-      launch_cwd_file_kind(rule->first.kind) ||
+      (launch_cwd_file_kind(rule->first.kind) &&
+       (rule->action == SG_EFFECT_REQUIRE ||
+        rule->action == SG_EFFECT_DENY_IF)) ||
       launch_route_class_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_TREE ||
       (rule->action == SG_EFFECT_DENY_IF &&
@@ -1864,7 +1870,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (stdin_requirement_kind(step->rule.first.kind) ||
-        truncation_stdin_kind(step->rule.second.kind) ||
+        launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
@@ -1872,10 +1878,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
     if (launch_output_file_kind(step->rule.first.kind) ||
-        step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+        launch_output_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
-        (step->rule.invalidator && step->rule.invalidator->kind ==
-                                       SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) ||
+        (step->rule.invalidator &&
+         launch_output_binding_kind(step->rule.invalidator->kind)) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
@@ -7369,7 +7375,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   const shell_dep_node_t *node = &graph->nodes[edge->from];
   const shell_dep_doc_t *operand = NULL;
   fact_truth_t selected;
-  if (truncation_stdin_kind(input->kind)) {
+  if (launch_input_binding_kind(input->kind)) {
     if (node->type != SHELL_NODE_CMD)
       return FACT_UNKNOWN;
     selected =
@@ -8112,7 +8118,7 @@ static SHELL_NONNULL(1,
           (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
                ? scope_path_match(a) == scope_path_match(b)
            : route_binding_kind(a->kind)
-               ? (a->kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+               ? (!launch_output_binding_kind(a->kind) ||
                   a->output_descriptor == b->output_descriptor)
                : equal_operand_model(a->operand_model, b->operand_model)));
 }
@@ -8529,6 +8535,22 @@ static inline SHELL_NONNULL(1, 2) uint32_t
                                                          : edge->from;
 }
 
+/* Project the scope at the invocation, but compare the pathname
+ * normalized at its original open. A later cd never rebases a binding. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    bound_route_scope(const shell_dep_graph_t *graph,
+                      const shell_dep_cmd_t *cmd,
+                      const sg_effect_clause_t *selector,
+                      const document_key_view_t *view) {
+  sg_effect_clause_t lexical;
+  if (launch_cwd_file_kind(selector->kind)) {
+    if (!launch_cwd_tree(graph, cmd, &lexical))
+      return FACT_UNKNOWN;
+    selector = &lexical;
+  }
+  return test_file_identity(view->path, view->length, view->parent, selector);
+}
+
 /* Keep the document's lexical view tied to the caller's read scratch.
  * No scope may use an ambiguous route as its one concrete pathname. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
@@ -8541,7 +8563,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
       !node->cmd.token_count)
     return FACT_NO;
   uint16_t file =
-      selector->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+      launch_input_binding_kind(selector->kind)
           ? common_launch_input_document(&node->cmd)
           : node->cmd.launch_output_files[selector->output_descriptor - 1u];
   if (file == SHELL_DEP_LAUNCH_FILE_NONE)
@@ -8554,8 +8576,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
     return FACT_UNKNOWN;
   *view =
       retained_document_key(graph, file - 1u, subjects->document_keys, scratch);
-  fact_truth_t scope =
-      test_file_identity(view->path, view->length, view->parent, selector);
+  fact_truth_t scope = bound_route_scope(graph, &node->cmd, selector, view);
   return subject < scope ? subject : scope;
 }
 
@@ -9407,7 +9428,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   const shell_dep_node_t *node = &graph->nodes[owner];
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t pack =
-      selector->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+      launch_input_binding_kind(selector->kind)
           ? cmd->launch_stdin_alternatives
           : cmd->launch_output_alternatives[selector->output_descriptor - 1u];
   if (!pack || pack == UINT16_MAX ||
@@ -9420,8 +9441,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     effect_file_key_t scratch;
     document_key_view_t view = retained_document_key(
         graph, (uint8_t)pack - 1u, subjects->document_keys, &scratch);
-    fact_truth_t scope =
-        test_file_identity(view.path, view.length, view.parent, selector);
+    fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
     if (scope == FACT_UNKNOWN)
       return UINT16_MAX;
     if (scope == FACT_YES) {
@@ -10495,7 +10515,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       break;
     case SG_EFFECT_REQUIRE_FRESH_FILE:
     case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
-      if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
+      if (launch_input_binding_kind(step->rule.first.kind)) {
         witness = SHELL_FLOW_NO_OWNER;
         if (!flow || !graph->output_opens_captured)
           error = unmodeled_key_subject(graph, &step->rule.first, subjects,

@@ -14685,6 +14685,55 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
   st_policy_free(rewrite);
 }
 
+static void test_workspace_relative_route_keys(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify_fixture");
+  add_command_pattern(commands, "inspect_fixture");
+  add_command_pattern(commands, "cd *");
+  st_policy_t *verify = command_policy("verify_fixture");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60169,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
+                .owner_policy = inspect},
+      .second = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
+                 .output_descriptor = 2,
+                 .owner_policy = verify},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate,
+                    "cd ./job && verify_fixture 2>a && inspect_fixture <a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_fixture 2>a && cd ./job && inspect_fixture <a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60169);
+  check_with_limits(
+      gate, "cd ./job && verify_fixture 2>/project/a && inspect_fixture <a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60169);
+  check_with_limits(gate, "cd ./job && inspect_fixture </project/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].id = 60171;
+  rows[1].second.output_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && verify_fixture 2>a && inspect_fixture <a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60171);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
 static void test_freshness_uses_the_producers_final_output_binding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -23212,6 +23261,7 @@ int main(void) {
   test_lexical_route_exclusion_uses_final_file_bindings();
   test_live_file_binding_route_budgets();
   test_prior_success_uses_verifiers_final_binding();
+  test_workspace_relative_route_keys();
   test_freshness_uses_the_producers_final_output_binding();
   test_workspace_uses_invocation_cwd_for_file_bindings();
   test_workspace_accepts_multiple_in_tree_live_paths();

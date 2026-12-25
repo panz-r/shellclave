@@ -737,7 +737,10 @@ typedef enum {
    * setup CWD, even after a later cd. Request the corresponding launch
    * capture; this is not runtime filesystem containment. DENY_IF only
    * rejects proved outside-tree bindings and does not require a file.
-   * REQUIRE rejects both missing file evidence and unknown containment. */
+   * REQUIRE rejects both missing file evidence and unknown containment.
+   * May also replace the corresponding fixed-tree binding role in a
+   * same-path route rule. A reached non-file or provably outside binding
+   * supplies no lexical key; an uncertain selected binding is unproved. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
   /* Select a background simple-command class via owner_policy and limit
