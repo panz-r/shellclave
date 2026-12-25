@@ -20641,6 +20641,26 @@ dep_launch_file_for_route(const shell_dep_graph_t *graph,
   }
 }
 
+/* Different setup occurrences may supply the same ordinary lexical
+ * auxiliary capability. Preserve the representative only when original
+ * modes agree, since later policy can select that surviving mode. This
+ * equivalence does not make the opens a single occurrence. */
+static SHELL_NONNULL(1) bool dep_same_auxiliary_file(
+    const shell_dep_graph_t *graph, uint16_t left, uint16_t right) {
+  if (left == right)
+    return true;
+  if (left == SHELL_DEP_LAUNCH_FILE_NONE ||
+      left == SHELL_DEP_LAUNCH_FILE_UNKNOWN ||
+      right == SHELL_DEP_LAUNCH_FILE_NONE ||
+      right == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+    return false;
+  const shell_dep_doc_t *a = &graph->nodes[left - 1u].doc;
+  const shell_dep_doc_t *b = &graph->nodes[right - 1u].doc;
+  return a->path_open_mode == b->path_open_mode &&
+         shell_dep_launch_file_relation(graph, a, b) ==
+             SHELL_DEP_LAUNCH_OUTPUT_SHARED;
+}
+
 static uint16_t dep_launch_file_direction(const shell_dep_graph_t *graph,
                                           const shell_dep_edge_t *edges,
                                           uint32_t edge_count,
@@ -20650,8 +20670,10 @@ static uint16_t dep_launch_file_direction(const shell_dep_graph_t *graph,
   uint16_t value =
       dep_launch_file_for_route(graph, edges, edge_count, routes->routes[0]);
   for (uint32_t i = 1; i < routes->count; ++i)
-    if (dep_launch_file_for_route(graph, edges, edge_count,
-                                  routes->routes[i]) != value)
+    if (!dep_same_auxiliary_file(graph, value,
+                                 dep_launch_file_for_route(graph, edges,
+                                                           edge_count,
+                                                           routes->routes[i])))
       return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
   return value;
 }
@@ -21017,10 +21039,11 @@ static void dep_publish_launch_bindings(
       break;
     for (uint32_t todo = comparable; todo; todo &= todo - 1u) {
       unsigned i = (unsigned)shell_ctz32(todo);
-      if (cmd->launch_files[i] !=
-          dep_launch_file_at_root(
-              graph, edges, edge_count, journal, root,
-              dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i))) {
+      if (!dep_same_auxiliary_file(
+              graph, cmd->launch_files[i],
+              dep_launch_file_at_root(
+                  graph, edges, edge_count, journal, root,
+                  dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i)))) {
         cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
         comparable &= ~(UINT32_C(1) << i);
       }

@@ -15007,7 +15007,12 @@ static void test_exact_auxiliary_environment_path(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "unset -v *");
@@ -15042,6 +15047,22 @@ static void test_exact_auxiliary_environment_path(void) {
   check_with_limits(
       gate, "{ cd /project/build && ARTIFACT=./in worker_fixture; } 4<in",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(
+      gate,
+      "if probe; then exec 4<in || exit 1; "
+      "else exec 4<./in || exit 1; fi; ARTIFACT=./in worker_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check_with_limits(
+      gate,
+      "if probe; then exec 4<in || exit 1; "
+      "else exec 4<different || exit 1; fi; ARTIFACT=./in worker_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60295);
+  check_with_limits(
+      gate,
+      "if probe; then exec 4<in || exit 1; "
+      "else exec 4<>./in || exit 1; fi; ARTIFACT=./in worker_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60295);
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "ARTIFACT:DEFAULT_ARTIFACT";
   rule.first.environment_precedence_length =

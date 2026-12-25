@@ -956,7 +956,10 @@ typedef struct {
    * direct standalone asynchronous launches, without a lifetime claim.
    * NONE proves no script-established
    * FILE binding for that slot; UNKNOWN indicates uncollected or ambiguous
-   * state. An open in either direction can qualify, but is not a byte use.
+   * state. A representative may cover distinct ordinary pathname opens
+   * whose lexical identities and original modes agree. It is not proof
+   * of one original setup occurrence. An open in either direction can
+   * qualify, but is not a byte use.
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
