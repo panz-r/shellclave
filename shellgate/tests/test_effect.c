@@ -20180,6 +20180,25 @@ static void test_data_tail_marker_after_separate_option_values(void) {
         SG_VERDICT_DENY, 7315);
   rule.first.marked_field_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE;
+  rule.first.path = "/project/job";
+  rule.first.path_length = sizeof("/project/job") - 1u;
+  model.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --label -- -- job/a /project/job/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --label -- -- job/a job-old/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  check(gate, "collect_items --label -- job/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
+  rule.first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -L /outside -- job/a ./job/b", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "collect_items -L -- -- job/a /outside/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7314);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

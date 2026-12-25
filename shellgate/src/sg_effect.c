@@ -272,6 +272,11 @@ static bool helper_argument_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE;
 }
 
+static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE;
+}
+
 static bool marked_data_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
          kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
@@ -1005,7 +1010,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
-  if (model->helper_window_marker.length && !helper_argument_kind(c->kind))
+  if (model->helper_window_marker.length && !helper_argument_kind(c->kind) &&
+      !scoped_path_tail_kind(c->kind))
     return false;
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind) &&
@@ -1018,7 +1024,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         ((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
           c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
          c->argument_marker_length) ||
-        (helper_argument_kind(c->kind) && model->helper_window_marker.length)))
+        ((helper_argument_kind(c->kind) || scoped_path_tail_kind(c->kind)) &&
+         model->helper_window_marker.length)))
     return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
@@ -1082,14 +1089,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   }
   if (c->peer_policy)
     return false;
-  if (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
-      c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
+  if (scoped_path_tail_kind(c->kind) ||
       c->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     bool path_ok =
         c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
             : !c->path && !c->path_length;
-    return c->owner_policy && path_ok && plain_file_model(model);
+    return c->owner_policy && path_ok &&
+           (model->path_window_marker.length
+                ? valid_tail_marker_option(model, model->path_window_marker)
+                : plain_file_model(model));
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS) {
     sg_effect_operand_bytes_t accept = model->accepting_marker;
@@ -6305,6 +6314,23 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return proof;
 }
 
+/* Fixed and delimiter-based selectors impose the same lexical relation
+ * once the admitted nonempty tail has been projected. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    scoped_path_tail_test(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *clause,
+                          const shell_netstring_view_t *first, size_t length) {
+  sg_effect_operand_bytes_t root = {clause->path, clause->path_length};
+  if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE) {
+    root = command_cwd_bytes(graph, cmd);
+    if (!valid_path_components(root.data, root.length, true))
+      return FACT_UNKNOWN;
+  }
+  return path_tail_tree_test(graph, cmd, root.data, first, length, root.length,
+                             false);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -6329,7 +6355,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   fact_truth_t proof = FACT_UNKNOWN;
   bool helper_arguments = helper_argument_kind(clause->kind);
   sg_effect_operand_bytes_t marker =
-      helper_arguments
+      helper_arguments || scoped_path_tail_kind(clause->kind)
           ? model->helper_window_marker
           : (sg_effect_operand_bytes_t){clause->argument_marker,
                                         clause->argument_marker_length};
@@ -6338,8 +6364,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       marker.length;
   bool marked_prefix =
       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX && marker.length;
-  if (shape == FACT_YES &&
-      (marked_data_kind(clause->kind) || marked_helper || marked_prefix)) {
+  bool marked_path = scoped_path_tail_kind(clause->kind) && marker.length;
+  if (shape == FACT_YES && (marked_data_kind(clause->kind) || marked_helper ||
+                            marked_prefix || marked_path)) {
     shell_netstring_view_t first;
     size_t index = 0;
     if (marked_prefix) {
@@ -6361,6 +6388,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         (clause->marked_field_argument < index ||
          clause->marked_field_argument >= cursor.fields))
       proof = FACT_NO;
+    if (proof == FACT_YES && marked_path)
+      proof =
+          scoped_path_tail_test(subjects->graph, &node->cmd, clause, &first,
+                                cursor.used - (size_t)(first.record - argv));
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
       proof = helper_arguments
@@ -6391,16 +6422,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                                 clause->argument_marker_length})
                     ? FACT_YES
                     : FACT_NO;
-      else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE)
-        proof = path_tail_tree_test(subjects->graph, &node->cmd, clause->path,
-                                    &field, tail, clause->path_length, false);
-      else if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE) {
-        sg_effect_operand_bytes_t cwd =
-            command_cwd_bytes(subjects->graph, &node->cmd);
-        if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
-          proof = path_tail_tree_test(subjects->graph, &node->cmd, cwd.data,
-                                      &field, tail, cwd.length, false);
-      } else if (helper_argument_kind(clause->kind)) {
+      else if (scoped_path_tail_kind(clause->kind))
+        proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
+                                      &field, tail);
+      else if (helper_argument_kind(clause->kind)) {
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
             operand_slot_for_width(model, cursor.fields));

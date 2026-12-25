@@ -440,9 +440,10 @@ typedef enum {
    * from operand_model->argument through the end is a requested root.
    * Require at least one nonempty field and prove each is lexically in path
    * (the canonical absolute policy root, inclusive). The shape policy owns
-   * option grammar; no prefix, sentinel or from_end is used here. Relative
-   * targets use the invocation CWD. Unknown paths or parent components do
-   * not pass. This does not prove traversal behavior or file containment. */
+   * option grammar. A path_window_marker can locate the nonempty suffix
+   * after declared value-taking options instead of using a fixed index.
+   * Relative targets use the invocation CWD. Unknown paths or parent components
+   * do not pass. This does not prove traversal behavior or file containment. */
   SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
   /* With either disjoint background output action or as the first clause of
    * REQUIRE_FILE_OPERAND_BELOW_ROOT. The admitted direct shape declares
@@ -1153,8 +1154,12 @@ typedef struct {
      * covers the complete final argv and owns the delimiter's meaning. */
     sg_effect_operand_bytes_t setting_stop_marker;
   };
-  /* Optional wrapper delimiter for helper path and numeric predicates. */
-  sg_effect_operand_bytes_t helper_window_marker;
+  union {
+    /* Optional delimiter for helper path and numeric predicates. */
+    sg_effect_operand_bytes_t helper_window_marker;
+    /* Optional delimiter for PATH_TAIL_IN_{TREE,CWD_TREE}. */
+    sg_effect_operand_bytes_t path_window_marker;
+  };
   uint32_t argument;
   bool from_end;
   bool strip_key_suffix; /* COMMAND_KEY only; requires nonempty key_suffix. */
