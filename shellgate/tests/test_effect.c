@@ -21053,6 +21053,62 @@ static void test_declared_helper_after_option_window(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_absolute_path_tail(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture --run * --emit *");
+  add_command_pattern(owner, "delegate_fixture --run * --emit * *");
+  st_policy_t *helper = command_policy("publish_fixture --emit *");
+  add_command_pattern(helper, "publish_fixture --emit * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 2,
+      .helper_path_prefix = OPERAND_TEXT("--file="),
+  };
+  sg_effect_rule_t rule = {
+      .id = 60246,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_path_argument = 2,
+                .operand_model = &model,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture --run publish_fixture --emit --file=/project/stage/a "
+        "--file=/project/stage/b >caller.log",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture --run publish_fixture --emit "
+        "--file=/project/stage-old/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  check(gate, "delegate_fixture --run publish_fixture --emit --file=stage/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "delegate_fixture --run publish_fixture --emit "
+        "--file=/project/stage/../escape",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "delegate_fixture --run other_fixture --emit --file=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "delegate_fixture --run publish_fixture --emit --file=stage/a "
+        "--file=/outside/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  rule.first.helper_path_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26158,6 +26214,7 @@ int main(void) {
   test_declared_helper_argv_tail();
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
+  test_helper_declared_absolute_path_tail();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
   test_declared_octal_mode_mask_scoped_to_permission_target();

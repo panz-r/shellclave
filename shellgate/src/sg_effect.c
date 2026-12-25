@@ -238,6 +238,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
          declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
@@ -909,6 +910,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
+  if (c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE)
+    return c->owner_policy && c->peer_policy && c->helper_path_argument &&
+           valid_path_components(c->path, c->path_length, true) &&
+           !model->operand_prefix.length && !model->no_file.length;
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
       c->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
     if (!c->owner_policy || !c->peer_policy)
@@ -5625,6 +5630,48 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return FACT_YES;
 }
 
+/* A helper command policy must admit the exact logical suffix before any
+ * selected path bears its declared role. The helper's CWD is not known
+ * from the wrapper's CWD, so require canonical absolute requested paths. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    helper_path_tail_test(const sg_effect_clause_t *clause,
+                          const shell_netstring_view_t *head, sg_error_t *error,
+                          size_t tail_length) {
+  if (!head->payload_length)
+    return FACT_NO;
+  fact_truth_t policy =
+      match_effect_argv(clause->peer_policy, head->record, tail_length, error);
+  if (policy != FACT_YES)
+    return policy;
+  shell_netstring_view_t field;
+  if (!framed_operand_view((const char *)head->record, tail_length,
+                           clause->helper_path_argument, &field, NULL))
+    return FACT_UNKNOWN;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(
+      &iter, field.record, tail_length - (size_t)(field.record - head->record));
+  sg_effect_operand_bytes_t prefix = clause->operand_model->helper_path_prefix;
+  fact_truth_t proof = FACT_YES;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    const char *path = (const char *)field.payload;
+    if (field.payload_length <= prefix.length ||
+        (prefix.length &&
+         !operand_prefix(path, field.payload_length, prefix))) {
+      proof = FACT_UNKNOWN;
+      continue;
+    }
+    path += prefix.length;
+    size_t length = field.payload_length - prefix.length;
+    if (!valid_path_components(path, length, true)) {
+      proof = FACT_UNKNOWN;
+      continue;
+    }
+    if (!path_in_lexical_tree(path, length, clause->path, clause->path_length))
+      return FACT_NO;
+  }
+  return proof;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -5689,6 +5736,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
           proof = path_tail_tree_test(subjects->graph, &node->cmd, cwd.data,
                                       &field, tail, cwd.length, false);
+      } else if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) {
+        proof = helper_path_tail_test(clause, &field, error, tail);
       } else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
@@ -5717,6 +5766,12 @@ static SHELL_NONNULL(1,
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE)
+    return a->peer_policy == b->peer_policy &&
+           a->helper_path_argument == b->helper_path_argument &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->path, a->path_length},
+               (sg_effect_operand_bytes_t){b->path, b->path_length});
   if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
     return a->peer_policy == b->peer_policy &&
            equal_operand_bytes(
@@ -5766,6 +5821,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     fact_truth_t value;
     switch (clause->kind) {
     case SG_EFFECT_COMMAND_ARGV_TAIL:
+    case SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
