@@ -420,8 +420,9 @@ typedef enum {
   SHELL_DEP_EDGE_FLAG_FILE_TEST_OWNED_BY_USER = UINT32_C(1) << 19,
   SHELL_DEP_EDGE_FLAG_FILE_TEST_OWNED_BY_GROUP = UINT32_C(1) << 20,
   SHELL_DEP_EDGE_FLAG_FILE_TEST_MODIFIED_SINCE_READ = UINT32_C(1) << 21,
-  /* A covered compound [[ ]] body proves this particular FILE_TEST or
-   * FILE_COMPARE returned the indicated truth on a raw body outcome.
+  /* A covered compound [[ ]] body or bounded literal test/[ grammar proves
+   * this particular FILE_TEST or FILE_COMPARE has the indicated truth on
+   * a raw body outcome.
    * Neither field is evidence on failed setup or an unevaluated body.
    * These bits do not change the predicate kind or describe file state
    * outside the observed operation. */

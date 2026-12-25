@@ -3250,9 +3250,55 @@ static SHELL_NONNULL(1) int8_t
                                         : 0;
 }
 
+static uint8_t test_result_lane(unsigned result) {
+  return (result & SHELL_TEST_TRUE ? SHELL_STATUS_SUCCESS : 0u) |
+         (result & SHELL_TEST_FALSE ? SHELL_STATUS_FAILURE : 0u);
+}
+
+_Static_assert(4u * SHELL_TEST_STATIC_RETURN_WORDS <= 64u,
+               "literal test metadata lane width");
+
+static SHELL_NONNULL(1, 2) uint64_t
+    test_literal_metadata_lanes(const shell_test_program_t *p,
+                                const unsigned *results) {
+  uint8_t lanes[2][SHELL_DEP_MAX_TOKENS * 2 + 2] = {{0}};
+  lanes[0][p->root] = test_result_lane(results[p->root]) & SHELL_STATUS_SUCCESS;
+  lanes[1][p->root] = test_result_lane(results[p->root]) & SHELL_STATUS_FAILURE;
+  uint64_t retained = 0;
+  for (uint16_t i = p->count; i-- > 0;) {
+    shell_test_node_t n = p->nodes[i];
+    bool unary = n.operation >= TEST_FILE_EXISTS &&
+                 n.operation < TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT;
+    bool binary =
+        n.operation >= TEST_FILE_NEWER && n.operation <= TEST_FILE_SAME;
+    for (unsigned lane = 0; lane < 2; ++lane) {
+      uint8_t allowed = lanes[lane][i];
+      if (n.operation == TEST_NOT) {
+        lanes[lane][n.left] = shell_status_invert(allowed);
+      } else if (n.operation == TEST_AND || n.operation == TEST_OR) {
+        uint8_t enter = n.operation == TEST_AND ? SHELL_STATUS_SUCCESS
+                                                : SHELL_STATUS_FAILURE;
+        shell_metadata_child_lanes(allowed, enter,
+                                   test_result_lane(results[n.left]),
+                                   test_result_lane(results[n.right]), true,
+                                   &lanes[lane][n.left], &lanes[lane][n.right]);
+      } else if ((unary || binary) && p->words[n.left].value_length &&
+                 (!binary || p->words[n.right].value_length) &&
+                 (allowed == SHELL_STATUS_SUCCESS ||
+                  allowed == SHELL_STATUS_FAILURE)) {
+        retained |= (uint64_t)allowed << (4u * n.left + 2u * lane);
+      }
+    }
+  }
+  return retained;
+}
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
-                                   int8_t *file_polarity) {
+                                   int8_t *file_polarity,
+                                   uint64_t *metadata_lanes) {
   *file_polarity = 0;
+  if (metadata_lanes)
+    *metadata_lanes = 0;
   if (program->uncertain || program->proven_error ||
       program->word_count > SHELL_TEST_STATIC_RETURN_WORDS)
     return 0;
@@ -3306,6 +3352,8 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
   *file_polarity = test_literal_file_polarity(program, results, &multiple);
   if (multiple)
     *file_polarity = test_literal_metadata_group(program);
+  if (metadata_lanes && !*file_polarity)
+    *metadata_lanes = test_literal_metadata_lanes(program, results);
   return outcome;
 }
 

@@ -32904,6 +32904,9 @@ static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
   };
   st_policy_t *test_commands = command_policy("test * * * * *");
   add_command_pattern(test_commands, "[ * * * * * ]");
+  add_command_pattern(test_commands, "test * * * * * *");
+  add_command_pattern(test_commands, "[ * * * * * * ]");
+  add_command_pattern(test_commands, "test * * * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, test_commands, SG_VERDICT_ALLOW) ==
         SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -32940,6 +32943,14 @@ static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "test -f marker -o -f artifact && worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(gate, "test ! -f marker -a -f artifact && worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "test ! -f marker -o -f artifact && worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(gate,
+                    "[[ a == a ]] | [ ! -f marker -a -f artifact ] && "
+                    "worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -32961,6 +32972,15 @@ static void test_pipeline_metadata_group_keeps_body_and_setup_distinct(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "[[ a == a ]] | [ -f marker -o -f artifact ] <fixture || "
+                    "worker <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
+  check_with_limits(gate, "test ! -f marker -o -f artifact || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "! [ -f marker -a ! -f artifact ] || worker <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ a == a ]] | [ ! -f marker -o -f artifact ] <fixture || "
                     "worker <artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60306);
   sg_gate_free(gate);

@@ -35256,6 +35256,7 @@ typedef struct {
   uint32_t cd_next_cwd_offset, umask_transfer;
   uint8_t argv_presence, builtin_return;
   int8_t builtin_file_test_polarity;
+  uint64_t builtin_metadata_lanes;
   bool search_external, builtin_export_listing;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
@@ -36793,6 +36794,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     locals->command_resume.builtin_export_listing = false;
     locals->command_resume.umask_transfer = 0;
     locals->command_resume.builtin_file_test_polarity = 0;
+    locals->command_resume.builtin_metadata_lanes = 0;
     locals->command_resume.builtin_return =
         effective_builtin && !is_cd
             ? dep_static_builtin_argv_return(
@@ -36808,8 +36810,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_test_program(&route_workspace->tests, effective_builtin->start);
       locals->command_resume.builtin_return =
           dep_test_builtin_return(shell_test_literal_return(
-              builtin_test,
-              &locals->command_resume.builtin_file_test_polarity));
+              builtin_test, &locals->command_resume.builtin_file_test_polarity,
+              &locals->command_resume.builtin_metadata_lanes));
     }
     locals->command_resume.search_external =
         effective_builtin &&
@@ -37485,6 +37487,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .builtin_return = command_resume->builtin_return,
         .builtin_file_test_polarity =
             command_resume->builtin_file_test_polarity,
+        .builtin_metadata_lanes = command_resume->builtin_metadata_lanes,
         .builtin_export_listing = command_resume->builtin_export_listing,
         .umask_transfer = command_resume->umask_transfer,
         .search_external = command_resume->search_external,
@@ -38323,13 +38326,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (!conditional_command &&
           dep_owner_phase_active(&parse_context, cmd_node_idx,
                                  DEP_SNAPSHOT_BODY_WORD, UINT32_MAX)) {
-        dep_test_file_context_t context = {out,
-                                           max_nodes,
-                                           max_edges,
-                                           cmd_node_idx,
-                                           argument_values,
-                                           tokens,
-                                           parse_context.unresolved_paths};
+        dep_test_file_context_t context = {
+            out,
+            max_nodes,
+            max_edges,
+            cmd_node_idx,
+            argument_values,
+            tokens,
+            parse_context.unresolved_paths,
+            test_source->test->words,
+            command_resume->builtin_metadata_lanes};
         shell_test_observe_files(test_source->test, dep_observe_test_file,
                                  &context);
         shell_test_observe_comparisons(test_source->test,
@@ -48046,7 +48052,7 @@ static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
 typedef struct {
   const shell_dep_cmd_t *owner;
   bool prepared;
-  uint64_t files, comparisons;
+  uint64_t files, comparisons, metadata_lanes;
   unsigned file_predicates[SHELL_DEP_MAX_TOKENS];
   unsigned comparison_predicates[SHELL_DEP_MAX_TOKENS];
   uint32_t right[SHELL_DEP_MAX_TOKENS];
@@ -48123,9 +48129,15 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
                                      inventory);
       shell_test_observe_files(&program, dep_index_test_file, inventory);
     }
-    if (test_result)
-      test_result->outcomes =
-          shell_test_literal_return(&program, &test_result->file_polarity);
+    if (test_result || inventory) {
+      int8_t polarity;
+      unsigned outcomes = shell_test_literal_return(
+          &program, &polarity, inventory ? &inventory->metadata_lanes : NULL);
+      if (test_result) {
+        test_result->outcomes = outcomes;
+        test_result->file_polarity = polarity;
+      }
+    }
   } else {
     prepared = false;
   }
@@ -48168,12 +48180,12 @@ static bool dep_static_test_observation_valid(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *owner,
     const shell_dep_doc_t *left, const shell_dep_doc_t *right,
     unsigned predicates, uint32_t token, uint64_t *used_operands,
-    const uint64_t *used_comparisons,
+    const uint64_t *used_comparisons, uint32_t metadata_lanes,
     dep_test_observation_inventory_t *inventory) {
   if (inventory->owner != owner)
     dep_prepare_test_observations(graph, owner, inventory);
   if (!inventory->prepared)
-    return true;
+    return !metadata_lanes || (graph->status & SHELL_DEP_STATUS_TRUNCATED);
   if (!left)
     return !(inventory->files & ~*used_operands) &&
            !(inventory->comparisons & ~*used_comparisons);
@@ -48187,6 +48199,15 @@ static bool dep_static_test_observation_valid(
   if (!(candidates & bit) || expected[token] != predicates ||
       (*used_operands & bit))
     return false;
+  if (metadata_lanes) {
+    uint32_t word = token - (owner->effective_command_token + 1u);
+    uint32_t nibble = word < SHELL_TEST_STATIC_RETURN_WORDS
+                          ? (inventory->metadata_lanes >> (4u * word)) & 15u
+                          : 0u;
+    if (metadata_lanes &
+        ~(nibble * SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS))
+      return false;
+  }
   if (right) {
     uint32_t other = inventory->right[token];
     if (right->path != owner->tokens[other] ||
@@ -56013,9 +56034,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         e->type == SHELL_EDGE_FILE_TEST || e->type == SHELL_EDGE_FILE_COMPARE;
     if (metadata_lanes &&
         (!metadata_edge || g->nodes[e->from].type != SHELL_NODE_CMD ||
-         g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
-         g->nodes[e->from].cmd.conditional_operand_count ||
-         !g->nodes[e->from].cmd.conditional_status_covered ||
+         (g->nodes[e->from].cmd.kind != SHELL_COMMAND_SIMPLE &&
+          (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+           g->nodes[e->from].cmd.conditional_operand_count ||
+           !g->nodes[e->from].cmd.conditional_status_covered)) ||
          g->nodes[e->from].cmd.status_file_test_polarity ||
          (metadata_lanes & (metadata_lanes >> 1u) &
           (SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS |
@@ -56607,7 +56629,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                  &physical_test_file_operands[e->from], &token) &&
              dep_static_test_observation_valid(
                  g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, flags,
-                 token, &used_test_file_operands[e->from], NULL,
+                 token, &used_test_file_operands[e->from], NULL, metadata_lanes,
                  &test_inventory);
       }
       if (ok) {
@@ -56691,7 +56713,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                    g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
                    &g->nodes[right - 1].doc,
                    g->nodes[e->to].file_comparison.predicates, token,
-                   &used_test_compare_operands[e->from], NULL, &test_inventory);
+                   &used_test_compare_operands[e->from], NULL, metadata_lanes,
+                   &test_inventory);
         }
       }
       break;
@@ -56992,7 +57015,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             !dep_static_test_observation_valid(
                 g, cmd, NULL, NULL, 0, UINT32_MAX,
                 &used_test_file_operands[sole],
-                &used_test_compare_operands[sole], &test_inventory))
+                &used_test_compare_operands[sole], 0, &test_inventory))
           dep_validation_error(
               &r, "CMD node %u: missing test filesystem observation", sole);
       }

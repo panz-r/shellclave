@@ -179,9 +179,15 @@ enum {
  * admitted test grammar; zero if no raw-return certificate is available.
  * Replaces file_polarity with signed SHELL_DEP_TEST_FILE_* only if one
  * nonempty literal metadata primary determines the raw result. The
- * program still describes the original words, before argument refresh. */
+ * program still describes the original words, before argument refresh.
+ * Optional metadata_lanes receives four bits per original word (up to
+ * SHELL_TEST_STATIC_RETURN_WORDS), keyed by a file primary's left operand.
+ * The nibble uses the same order as SHELL_DEP_EDGE_FLAG_METADATA_LANES,
+ * without its shift. Only certain raw-return grammar supplies lanes. */
 unsigned shell_test_literal_return(const shell_test_program_t *program,
-                                   int8_t *file_polarity) SHELL_NONNULL(1, 2);
+                                   int8_t *file_polarity,
+                                   uint64_t *metadata_lanes)
+    SHELL_NONNULL(1, 2);
 /* Numeric operand slots of an already admitted concrete grammar. */
 uint64_t shell_test_numeric_operand_mask(const shell_test_program_t *program)
     SHELL_NONNULL(1);

@@ -317,8 +317,10 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_file_observation_index_build(
     if (!(flow_file_metadata_kind(cmd, include_certified) & kinds) &&
         !flow_file_metadata_group(cmd, kinds) &&
         !((kinds & FLOW_FILE_METADATA_GROUP) &&
-          point->kind == SHELL_FLOW_PREDICATE &&
-          cmd->conditional_status_covered))
+          ((point->kind == SHELL_FLOW_PREDICATE &&
+            cmd->conditional_status_covered) ||
+           (point->kind == SHELL_FLOW_INVOKE &&
+            cmd->status_builtin_return != SHELL_DEP_RETURN_UNPROVED))))
       continue;
     out->point[point->owner] = at;
     any = true;
@@ -494,9 +496,18 @@ uint8_t shell_flow_file_observation_edge_status(
   uint32_t lanes = observation->flags & SHELL_DEP_EDGE_FLAG_METADATA_LANES;
   if (!lanes)
     return shell_flow_file_test_edge_status(cmd, flow, at, edge);
-  uint8_t body = shell_flow_predicate_edge_status(&flow->points[at], edge);
-  if (cmd->pipeline_negated)
-    body = shell_status_invert(body);
+  const shell_flow_point_t *point = &flow->points[at];
+  uint8_t body;
+  if (point->kind == SHELL_FLOW_INVOKE) {
+    body =
+        flow->points[point->successor[edge]].kind == SHELL_FLOW_RETURN_SUCCESS
+            ? SHELL_STATUS_SUCCESS
+            : SHELL_STATUS_FAILURE;
+  } else {
+    body = shell_flow_predicate_edge_status(point, edge);
+    if (cmd->pipeline_negated)
+      body = shell_status_invert(body);
+  }
   return flow_metadata_lane_truth(lanes, body);
 }
 

@@ -78,7 +78,20 @@ typedef struct {
   const shell_dep_word_value_t *const *values;
   const dep_token_list_t *tokens;
   uint8_t *unresolved_paths;
+  const shell_test_value_t *words;
+  uint64_t metadata_lanes;
 } dep_test_file_context_t;
+
+static SHELL_NONNULL(1, 2) void dep_attach_test_metadata_lanes(
+    const dep_test_file_context_t *ctx, const shell_test_value_t *left,
+    uint32_t first_edge) {
+  if (!ctx->metadata_lanes || first_edge == ctx->graph->edge_count)
+    return;
+  size_t word = (size_t)(left - ctx->words);
+  uint32_t nibble = (uint32_t)(ctx->metadata_lanes >> (4u * word)) & 15u;
+  ctx->graph->edges[first_edge].flags |=
+      nibble * SHELL_DEP_EDGE_FLAG_METADATA_TRUE_ON_SUCCESS;
+}
 
 /* Grammar adapters supply expansion and empty-value facts for their own word
  * context. Source and optional captured value borrow operation-lived storage.
@@ -172,9 +185,11 @@ static SHELL_NONNULL(1, 2, 4) void dep_observe_test_comparison(
                                source.start, source.len),
         .empty = word->known && !word->value_length};
   }
+  uint32_t first_edge = ctx->graph->edge_count;
   dep_add_file_comparison(ctx->graph, ctx->max_nodes, ctx->max_edges,
                           ctx->owner, operands, predicates,
                           ctx->unresolved_paths);
+  dep_attach_test_metadata_lanes(ctx, left, first_edge);
 }
 
 static SHELL_NONNULL(1, 3) void dep_observe_test_file(
@@ -186,8 +201,10 @@ static SHELL_NONNULL(1, 3) void dep_observe_test_file(
   const shell_dep_word_value_t *value = ctx->values[word->token];
   bool dynamic =
       shell_source_argument_has_dynamic_syntax(source.start, source.len);
+  uint32_t first_edge = ctx->graph->edge_count;
   dep_add_file_test(ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->owner,
                     &source, value, dynamic, tests, ctx->unresolved_paths);
+  dep_attach_test_metadata_lanes(ctx, word, first_edge);
 }
 
 /* Keep this attachment in the construction loop even in large graph builds;
