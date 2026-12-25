@@ -1377,6 +1377,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY &&
       !helper_last_setting_kind(c->kind))
     return false;
+  if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
+    return false;
   if (model->setting_equals_only) {
     bool helper = helper_last_setting_kind(c->kind);
     sg_effect_operand_bytes_t option =
@@ -1529,7 +1532,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                         : valid_setting_set_with_empty(
                               (sg_effect_operand_bytes_t){
                                   c->setting_value, c->setting_value_length},
-                              model->setting_empty_is_value));
+                              model->setting_empty_is_value &&
+                                  !model->setting_allowed_prefixes));
     }
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
@@ -1631,7 +1635,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                           model->operand_prefix.length)
                             : !model->no_file.length;
     return c->owner_policy && !model->from_end && option_model &&
-           valid_setting_set_with_empty(values, model->setting_empty_is_value);
+           valid_setting_set_with_empty(values,
+                                        model->setting_empty_is_value &&
+                                            !model->setting_allowed_prefixes);
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS) {
@@ -2949,6 +2955,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->strip_key_suffix == b->strip_key_suffix &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
+          a->setting_allowed_prefixes == b->setting_allowed_prefixes &&
           a->setting_empty_is_value == b->setting_empty_is_value &&
           equal_operand_bytes(a->command, b->command) &&
           equal_operand_bytes(a->file_prefix, b->file_prefix) &&
@@ -5076,15 +5083,17 @@ static SHELL_NONNULL(1) int decimal_fraction_compare(const char *text,
   return remainder ? -1 : 0;
 }
 
-/* Both decimal sentinels and allowed settings use full byte identity. */
+/* Allowing lexical prefixes is explicit; sentinels always require
+ * full identity. Framing and nonempty prefixes were validated on install. */
 static bool setting_value_in_set(sg_effect_operand_bytes_t value,
-                                 sg_effect_operand_bytes_t set) {
+                                 sg_effect_operand_bytes_t set, bool prefixes) {
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, (const unsigned char *)set.data, set.length);
   shell_netstring_view_t field;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    if (value.length == field.payload_length &&
-        !memcmp(value.data, field.payload, value.length))
+    if (value.length >= field.payload_length &&
+        (prefixes || value.length == field.payload_length) &&
+        !memcmp(value.data, field.payload, field.payload_length))
       return true;
   return false;
 }
@@ -5098,8 +5107,8 @@ static SHELL_NONNULL(1) fact_truth_t
                           unsigned maximum_fraction_digits,
                           sg_effect_operand_bytes_t unbounded) {
   if (unbounded.length &&
-      setting_value_in_set((sg_effect_operand_bytes_t){text, length},
-                           unbounded))
+      setting_value_in_set((sg_effect_operand_bytes_t){text, length}, unbounded,
+                           false))
     return FACT_NO;
   if (!units.length && !maximum_fraction_digits)
     return decimal_interval(text, length, low, high);
@@ -5664,6 +5673,7 @@ typedef struct {
 typedef enum {
   SETTING_LITERAL,
   SETTING_SET,
+  SETTING_PREFIX_SET,
   SETTING_DECIMAL,
 } setting_test_kind_t;
 
@@ -5692,7 +5702,9 @@ static SHELL_NONNULL(1) setting_test_t
   return (setting_test_t){
       .kind = (setting_set_kind(clause->kind) ||
                clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
-                  ? SETTING_SET
+                  ? (clause->operand_model->setting_allowed_prefixes
+                         ? SETTING_PREFIX_SET
+                         : SETTING_SET)
                   : SETTING_LITERAL,
       .bytes = {clause->setting_value, clause->setting_value_length}};
 }
@@ -6805,7 +6817,10 @@ static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
                         : FACT_UNKNOWN;
   if (expected.kind == SETTING_LITERAL)
     return equal_operand_bytes(value, expected.bytes) ? FACT_YES : FACT_NO;
-  return setting_value_in_set(value, expected.bytes) ? FACT_YES : FACT_NO;
+  return setting_value_in_set(value, expected.bytes,
+                              expected.kind == SETTING_PREFIX_SET)
+             ? FACT_YES
+             : FACT_NO;
 }
 
 static SHELL_NONNULL(1, 2) setting_evidence_t
@@ -7381,6 +7396,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .maximum_fraction_digits = model->maximum_fraction_digits,
       .setting_marker_values = model->setting_marker_values,
       .setting_equals_only = model->setting_equals_only,
+      .setting_allowed_prefixes = model->setting_allowed_prefixes,
   };
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);

@@ -1496,6 +1496,11 @@ typedef struct {
    * request. These values never satisfy a finite bound, including
    * SIZE_MAX. Other command forms inherit no sentinel semantics. */
   sg_effect_operand_bytes_t decimal_unbounded_values;
+  /* A setting IN_SET may use exact byte prefixes instead of whole
+   * allowed values. Each authored prefix must be nonempty and include
+   * any required delimiter (such as the slash after a registry origin).
+   * This interprets neither URL components nor external tool behavior. */
+  bool setting_allowed_prefixes;
 } sg_effect_operand_model_t;
 
 typedef enum {

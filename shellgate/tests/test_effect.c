@@ -26976,6 +26976,40 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate,
         "launcher_fixture -- inspect_fixture --registry --registry=external",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  selector.setting_equals_only = false;
+  selector.setting_marker_values = (sg_effect_operand_bytes_t){0};
+  selector.setting_allowed_prefixes = true;
+  rule.first.setting_value = "16:https://private/,16:https://mirrorx/,";
+  rule.first.setting_value_length =
+      sizeof("16:https://private/,16:https://mirrorx/,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launcher_fixture -- inspect_fixture --registry=https://private/build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=https://mirrorx/build launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launcher_fixture -- inspect_fixture "
+        "--registry=https://private.other/build",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "REGISTRY=https://private launcher_fixture -- inspect_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  sg_effect_operand_model_t whole_only = selector;
+  whole_only.setting_allowed_prefixes = false;
+  sg_effect_rule_t different_matching[] = {rule, rule};
+  different_matching[1].first.operand_model = &whole_only;
+  different_matching[1].id = 60294;
+  CHECK(sg_gate_set_effect_rules(gate, different_matching, 2) == SG_OK);
+  check(gate,
+        "REGISTRY=https://private/build launcher_fixture -- inspect_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  selector.setting_empty_is_value = true;
+  rule.first.setting_value = "0:,";
+  rule.first.setting_value_length = sizeof("0:,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.setting_value = "8:internal,";
+  rule.first.setting_value_length = sizeof("8:internal,") - 1u;
   rule.first.operand_model = &model;
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   sg_effect_operand_model_t deadline = model;
