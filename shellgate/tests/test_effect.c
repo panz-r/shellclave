@@ -6492,6 +6492,28 @@ static void test_prior_command_key(void) {
         SG_VERDICT_DENY, 941);
   check(gate, "verify_job other.sig && publish_job report", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 941);
+  rule.invalidator = NULL;
+  rule.second.operand_model = &produce;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job 7 || publish_job 7", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job 7 || publish_job 8", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job 7 >result || publish_job 7", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "verify_job A || publish_job A; verify_job B || publish_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job 7; publish_job 7", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify_job 7 >result; publish_job 7", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job output; publish_job /project/output",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);

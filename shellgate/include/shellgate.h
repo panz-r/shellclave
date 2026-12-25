@@ -1886,13 +1886,16 @@ typedef enum {
    * selected command on every modeled route to the first invocation
    * or captured pathname open. An open is checked at its setup, not
    * at a later command return. Setup failure, group exit, and a pipeline's
-   * aggregate status are not returns from the selected command. No join. */
+   * aggregate status are not returns from the selected command. For a
+   * same-key prerequisite, use two COMMAND_KEY clauses, or path-free file
+   * operands joined by JOIN_FILE. No join is needed for command roles. */
   SG_EFFECT_REQUIRE_PRIOR_RETURN,
 
   /* Allow a fallback invocation or captured pathname open only after a
    * selected command has returned failure on every modeled route to it.
    * Raw failure is distinct from failure to set up or start that command,
-   * inversion of its status, and an aggregate pipeline result. No join. */
+   * inversion of its status, and an aggregate pipeline result. Same-key
+   * command keys or lexical file operands work as for PRIOR_RETURN. */
   SG_EFFECT_REQUIRE_PRIOR_FAILURE,
 
   /* The same route budget accepts COMMAND_KEY or path-free

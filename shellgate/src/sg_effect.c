@@ -1867,6 +1867,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
       (r->first.kind == SG_EFFECT_COMMAND_KEY &&
        (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
+        r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN ||
+        r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
         creator_cleanup_action(r->action))))
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
@@ -2135,6 +2137,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     break;
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
+    if (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+      return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->first.path && !r->second.path &&
+             r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && valid_clause(&r->second);
@@ -2287,7 +2293,6 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
-    return SG_FLOW_PRIOR;
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
     return rule->first.kind == SG_EFFECT_COMMAND ? SG_FLOW_PRIOR
                                                  : SG_FLOW_KEYED_PAIR;
@@ -12867,14 +12872,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
     route_missing_barrier(const shell_flow_graph_t *flow,
                           const shell_flow_command_index_t *commands,
                           const uint8_t *observe, const uint8_t *producer,
-                          uint8_t *barrier) {
+                          uint8_t *barrier, uint8_t return_mask) {
   bool repaired[SHELL_DEP_MAX_NODES + 1u] = {0};
-  for (uint16_t j = 0; j < commands->success_count; ++j) {
-    uint16_t at = commands->success[j];
-    uint8_t key = producer[flow->points[at].owner];
-    if (key && key != ROUTE_KEY_UNRESOLVED) {
-      barrier[at] = key;
-      repaired[key] = true;
+  const uint16_t *phases[] = {commands->success, commands->failure};
+  const uint16_t counts[] = {commands->success_count, commands->failure_count};
+  for (unsigned r = 0; r < 2; ++r) {
+    if (!(return_mask & (1u << r)))
+      continue;
+    for (uint16_t j = 0; j < counts[r]; ++j) {
+      uint16_t at = phases[r][j];
+      uint8_t key = producer[flow->points[at].owner];
+      if (key && key != ROUTE_KEY_UNRESOLVED) {
+        barrier[at] = key;
+        repaired[key] = true;
+      }
     }
   }
   /* Entry makes every key stale. No order or propagation is needed to
@@ -12894,10 +12905,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint16_t
                            const shell_flow_command_index_t *commands,
                            const shell_flow_point_set_t *roots,
                            const uint8_t *observe, const uint8_t *barrier,
-                           forward_cut_memo_t *cache) {
+                           forward_cut_memo_t *cache, uint8_t return_mask) {
   shell_flow_point_set_t cuts = {0}, targets = {0};
-  project_nonzero_phase(commands->success, barrier, commands->success_count,
-                        &cuts);
+  if (return_mask & PRIOR_RAW_SUCCESS)
+    project_nonzero_phase(commands->success, barrier, commands->success_count,
+                          &cuts);
+  if (return_mask & PRIOR_RAW_FAILURE)
+    project_nonzero_phase(commands->failure, barrier, commands->failure_count,
+                          &cuts);
   project_nonzero_phase(commands->invocation, observe,
                         commands->invocation_count, &targets);
   return forward_cut_witness(flow, roots, &cuts, &targets, cache);
@@ -13016,8 +13031,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         return error;
     }
   }
-  uint16_t missing =
-      route_missing_barrier(flow, commands, observe, producer, barrier);
+  uint16_t missing = route_missing_barrier(flow, commands, observe, producer,
+                                           barrier, PRIOR_RAW_SUCCESS);
   if (missing != SHELL_FLOW_NO_POINT) {
     witness = flow->points[missing].owner;
     goto done;
@@ -13037,8 +13052,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       if (writes[0][owner] || producer[owner] || invalidator[owner])
         shell_flow_point_insert(&roots, p);
     }
-    uint16_t p = project_single_key_cut(flow, commands, &roots, observe,
-                                        barrier, &index->forward);
+    uint16_t p =
+        project_single_key_cut(flow, commands, &roots, observe, barrier,
+                               &index->forward, PRIOR_RAW_SUCCESS);
     if (p != SHELL_FLOW_NO_POINT)
       witness = flow->points[p].owner;
     goto done;
@@ -13150,15 +13166,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
 
   uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_KEY;
-  error = classify_command_phases(
-      graph, flow, fresh ? commands->invocation : commands->success,
-      &step->rule.second, &keys, producer, subjects,
-      fresh ? commands->invocation_count : commands->success_count);
+  uint8_t return_mask = prior_return_mask(step->rule.action);
+  /* Both-return selection shares the one invocation projection. A
+   * success- or failure-only policy can start from the smaller raw set. */
+  bool all = fresh || return_mask == (PRIOR_RAW_SUCCESS | PRIOR_RAW_FAILURE);
+  bool only_failure = return_mask == PRIOR_RAW_FAILURE;
+  const uint16_t *phases = all            ? commands->invocation
+                           : only_failure ? commands->failure
+                                          : commands->success;
+  uint16_t count_phases = all            ? commands->invocation_count
+                          : only_failure ? commands->failure_count
+                                         : commands->success_count;
+  error = classify_command_phases(graph, flow, phases, &step->rule.second,
+                                  &keys, producer, subjects, count_phases);
   if (error != SG_OK)
     return error;
   uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
-  uint16_t p =
-      route_missing_barrier(flow, commands, observe, producer, barrier);
+  uint16_t p = route_missing_barrier(flow, commands, observe, producer, barrier,
+                                     return_mask);
   if (p == SHELL_FLOW_NO_POINT) {
     struct {
       uint16_t at;
@@ -13204,7 +13229,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       for (uint16_t j = 0; j < count; ++j)
         shell_flow_insert_successors(flow, resets[j].at, &roots);
       p = project_single_key_cut(flow, commands, &roots, observe, barrier,
-                                 cache);
+                                 cache, return_mask);
     } else {
       uint64_t seed[SHELL_FLOW_MAX_POINTS];
       memset(seed, 0, size * sizeof(*seed));
