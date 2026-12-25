@@ -7060,6 +7060,53 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return FACT_YES;
 }
 
+/* Exact command shape bounds all constituent cardinalities. Count only
+ * selected lexical words, but advance past every exact contribution when
+ * locating their starts in the declared final argv data window. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    source_tail_field_count(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause, size_t token,
+                            operand_storage_t *storage,
+                            command_subject_index_t *subjects, size_t first,
+                            size_t data_index) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  size_t lower = 0, upper = 0;
+  setting_test_t fallback = {.kind = SETTING_SET,
+                             .bytes = model->literal_fallback};
+  setting_test_t selected = {.kind = SETTING_SET,
+                             .bytes = model->source_spelling};
+  for (size_t t = token; t < node->cmd.token_count; ++t) {
+    sg_effect_operand_bytes_t raw = {node->cmd.tokens[t],
+                                     node->cmd.token_lens[t]};
+    bool included = !selected.bytes.length ||
+                    compare_setting_value(raw, selected) == FACT_YES;
+    if (!included && !data_index)
+      continue;
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, subjects->arguments, (uint32_t)t);
+    size_t count = shell_command_certified_field_count(value);
+    if (included) {
+      if (first < data_index)
+        return FACT_NO;
+      upper += count;
+      if (count != 1 || !fallback.bytes.length) {
+        lower += count;
+      } else {
+        sg_effect_operand_bytes_t field =
+            source_single_field(&node->cmd, (uint32_t)t, value, storage);
+        if (field.data && compare_setting_value(field, fallback) != FACT_YES)
+          lower += count;
+      }
+    }
+    first += count;
+  }
+  return lower >= clause->minimum_fields && upper <= clause->maximum_fields
+             ? FACT_YES
+         : upper < clause->minimum_fields || lower > clause->maximum_fields
+             ? FACT_NO
+             : FACT_UNKNOWN;
+}
+
 static fact_truth_t
 source_fields_requirement(const shell_dep_node_t *node,
                           const sg_effect_clause_t *clause,
@@ -7093,36 +7140,8 @@ source_fields_requirement(const shell_dep_node_t *node,
 
   fact_truth_t proved;
   if (tail) {
-    /* The matched command policy already certified that this exact frame
-     * fits its bounded buffer, so its constituent field counts cannot wrap. */
-    size_t lower = 0, upper = 0;
-    setting_test_t fallback = {.kind = SETTING_SET,
-                               .bytes = model->literal_fallback};
-    setting_test_t selected = {.kind = SETTING_SET,
-                               .bytes = model->source_spelling};
-    for (size_t i = token; i < node->cmd.token_count; ++i) {
-      sg_effect_operand_bytes_t raw = {node->cmd.tokens[i],
-                                       node->cmd.token_lens[i]};
-      if (selected.bytes.length &&
-          compare_setting_value(raw, selected) != FACT_YES)
-        continue;
-      const shell_dep_word_value_t *value =
-          shell_command_argument_value(node, subjects->arguments, (uint32_t)i);
-      size_t count = shell_command_certified_field_count(value);
-      upper += count;
-      if (count == 1 && fallback.bytes.length) {
-        sg_effect_operand_bytes_t field =
-            source_single_field(&node->cmd, (uint32_t)i, value, storage);
-        if (!field.data || compare_setting_value(field, fallback) == FACT_YES)
-          continue;
-      }
-      lower += count;
-    }
-    proved = lower >= clause->minimum_fields && upper <= clause->maximum_fields
-                 ? FACT_YES
-             : upper < clause->minimum_fields || lower > clause->maximum_fields
-                 ? FACT_NO
-                 : FACT_UNKNOWN;
+    proved =
+        source_tail_field_count(node, clause, token, storage, subjects, 0, 0);
   } else {
     const shell_dep_word_value_t *value = shell_command_argument_value(
         node, subjects->arguments, (uint32_t)token);
