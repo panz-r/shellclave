@@ -6059,7 +6059,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     source_labels[slot] = label;
     ++counts[edge->from];
   }
-  if (!stream->count)
+  if (!flow || !stream->count)
     return SG_OK;
   /* Shellsplit's setup census is in point order. Lay out one compact
    * range at each existing point, then scatter its canonical opens. */
@@ -6171,7 +6171,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
-  bool any = memo->stream.count != 0;
+  bool any = flow && memo->stream.count != 0;
   if (edge == UINT16_MAX && any &&
       step->rule.action != SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) {
     uint8_t cap =
@@ -6395,7 +6395,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
-  if (edge == UINT16_MAX && memo->stream.count) {
+  if (flow && edge == UINT16_MAX && memo->stream.count) {
     if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += flow->point_count;
@@ -6513,7 +6513,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
-  if (edge == UINT16_MAX && memo->stream.count) {
+  if (flow && edge == UINT16_MAX && memo->stream.count) {
     const sg_effect_clause_t *verifier = &step->rule.second;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
     uint32_t charge = flow->point_count;
@@ -6644,7 +6644,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       return error;
   }
   uint8_t witness = index->unresolved_owner;
-  if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
+  if (flow && witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
     if (step->route_query >= ROUTE_LABEL_REPEAT)
       conflict = memoized_route_repeat(flow, reached, index, schedule,
