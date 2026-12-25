@@ -8703,6 +8703,48 @@ static void indexed_file_comparison_order_and_polarity(void) {
   }
 }
 
+static void combined_metadata_index_census(void) {
+  const char source[] = "[[ -f artifact ]] || true; "
+                        "test draft -nt archive || true; "
+                        "[[ -t 0 && -e credential ]] || true; "
+                        "test -f not_standalone | [[ yes ]] || true; "
+                        "[[ ! ( source -ot staging && -n yes ) ]] || true";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_file_predicate_index_t mixed, unary, binary;
+  shell_flow_file_comparison_operands_t operands, binary_operands;
+  shell_flow_file_metadata_index_build(&dep, &flow, &reached, &mixed,
+                                       &operands);
+  shell_flow_file_test_index_build(&dep, &flow, &reached, &unary);
+  shell_flow_file_test_comparison_index_build(&dep, &flow, &reached, &binary,
+                                              &binary_operands);
+  CHECK(!memcmp(&operands, &binary_operands, sizeof operands));
+  unsigned count = 0, expected = 4;
+  for (uint32_t i = 0; i < dep.node_count; ++i) {
+    bool is_test = unary.point[i] != SHELL_FLOW_NO_POINT;
+    bool is_compare = binary.point[i] != SHELL_FLOW_NO_POINT;
+    if (dep.nodes[i].type == SHELL_NODE_CMD &&
+        dep.nodes[i].cmd.status_pipeline != SHELL_DEP_PIPE_STATUS_NONE &&
+        dep.nodes[i].cmd.status_file_test_polarity)
+      ++expected;
+    CHECK(!(is_test && is_compare));
+    CHECK(mixed.point[i] == (is_test ? unary.point[i] : binary.point[i]));
+    CHECK(mixed.edge[i] == (is_test ? unary.edge[i] : binary.edge[i]));
+    if (mixed.edge[i] == UINT16_MAX)
+      continue;
+    CHECK(dep.edges[mixed.edge[i]].type ==
+          (is_test ? SHELL_EDGE_FILE_TEST : SHELL_EDGE_FILE_COMPARE));
+    ++count;
+  }
+  CHECK(count == expected);
+}
+
 static void predicate_file_setup_points(void) {
   static const struct {
     const char *source;
@@ -13938,6 +13980,7 @@ int main(void) {
   indexed_file_predicate_paths_and_polarity();
   predicate_success_edge_cuts();
   indexed_file_comparison_order_and_polarity();
+  combined_metadata_index_census();
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();

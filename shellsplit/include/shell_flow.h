@@ -389,6 +389,18 @@ void shell_flow_file_test_comparison_index_build(
     shell_flow_file_comparison_operands_t *operands)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Build one shared census of unary and binary file metadata from standalone
+ * predicates and certified invocations with raw-return CFG ports. Select a
+ * row by its retained edge type; ordered comparison operands
+ * are written only in the common comparison table. No per-rule rebuild
+ * or additional point/edge table is needed when alternating rule kinds. */
+void shell_flow_file_metadata_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *reached,
+    shell_flow_file_predicate_index_t *out,
+    shell_flow_file_comparison_operands_t *operands)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* For an indexed owner and its PREDICATE point, return the original unary
  * file test or binary comparison result on a valid outgoing edge, before
  * both forms of !.
