@@ -824,12 +824,12 @@ static SHELL_NONNULL(1, 3) size_t
 }
 
 static bool valid_env_profile(const char *spec, size_t length) {
-  if (!spec || length < 3 ||
+  if (!spec || !length ||
       length > ENV_PREFIX_WIDTH * (SG_EFFECT_MAX_OPERAND_TEXT + 1u) - 1u)
     return false;
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count = split_env_profile(spec, length, names);
-  if (count < 2)
+  if (!count)
     return false;
   for (size_t i = 0; i < count; ++i) {
     if (!valid_environment_name(names[i].data, names[i].length))

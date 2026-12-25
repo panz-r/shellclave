@@ -303,7 +303,8 @@ typedef enum {
    * use a separate stream-isolation rule when needed. */
   SG_EFFECT_COMMAND_STDIN_PIPE_FROM,
   /* Name profile for REQUIRE_PIPE_ENV_PRECEDENCE (first clause) or
-   * REQUIRE_SETTING_WITH_ENV_FALLBACK (second clause). */
+   * REQUIRE_SETTING_WITH_ENV_FALLBACK (second clause). Use one to four
+   * distinct variable names, separated by colons when there are several. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE,
   /* Unary REQUIRE or DENY_IF for a declared file operand. path is a
    * canonical absolute lexical root without parent components. REQUIRE
@@ -502,7 +503,7 @@ typedef enum {
    * sharing the first clause's owner_policy and selecting the producer with
    * peer_policy. The same incoming scope can test environment absence. */
   SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
-  /* Unary REQUIRE or DENY_IF. environment_precedence encodes two to four
+  /* Unary REQUIRE or DENY_IF. environment_precedence encodes one to four
    * distinct colon-separated names, then '=' and a nonempty exact value.
    * Check the highest-priority nonempty known launch value. Proven absent
    * and literal empty settings fall through; an unknown setting or no
@@ -1716,7 +1717,7 @@ typedef enum {
    * subject contributes UNKNOWN with the configured outcome. This is not a
    * guarantee of successful retry, deduplication, or actual effects. */
   SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS,
-  /* First: COMMAND_ENV_PRECEDENCE with 2–4 priority-ordered names and
+  /* First: COMMAND_ENV_PRECEDENCE with 1–4 priority-ordered names and
    * the producer policy. Second: COMMAND with the consumer policy borrows
    * the same ordering, or COMMAND_ENV_PRECEDENCE declares its own order.
    * In the latter form the two lists have at most four names total,

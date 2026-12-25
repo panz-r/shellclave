@@ -5155,11 +5155,17 @@ static void test_effective_environment_precedence(void) {
       "unset -v PRIMARY FALLBACK THIRD && export LAST=on && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 61000u + many_count - 1u);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
-  const char *invalid[] = {"PRIMARY=on",         "PRIMARY:=on",
-                           "PRIMARY:PRIMARY=on", "1PRIMARY:FALLBACK=on",
-                           "A:B:C:D:E=on",       "PRIMARY:FALLBACK",
-                           "PRIMARY:FALLBACK="};
+  const char *invalid[] = {"PRIMARY:=on",          "PRIMARY:PRIMARY=on",
+                           "1PRIMARY:FALLBACK=on", "A:B:C:D:E=on",
+                           "PRIMARY:FALLBACK",     "PRIMARY:FALLBACK="};
   sg_effect_rule_t edited = rule;
+  edited.first.environment_precedence = "PRIMARY=on";
+  edited.first.environment_precedence_length = sizeof("PRIMARY=on") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &edited, 1) == SG_OK);
+  check_with_limits(gate, "PRIMARY=on publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=off publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60110);
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
     edited.first.environment_precedence = invalid[i];
     edited.first.environment_precedence_length = strlen(invalid[i]);
@@ -5867,7 +5873,7 @@ static void test_pipe_environment_precedence(void) {
   check(gate, "JOB_A\\\nLL=C sort_rows | JOB_ALL=C join_rows",
         SG_EFFECT_NO_MATCH, 0, 0);
   static const char *const invalid_profiles[] = {
-      "", "A", ":B", "A:", "A::B", "A:B:A", "9A:B", "A:B=C", "A:B:C:D:E"};
+      "", ":B", "A:", "A::B", "A:B:A", "9A:B", "A:B=C", "A:B:C:D:E"};
   sg_effect_rule_t invalid = rule;
   for (size_t j = 0; j < sizeof invalid_profiles / sizeof invalid_profiles[0];
        ++j) {
@@ -5903,6 +5909,12 @@ static void test_pipe_environment_precedence(void) {
   maximum.first.environment_precedence_length = sizeof("N1:N2") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &maximum, 1) == SG_OK);
   check(gate, "N1= N2=C sort_rows | N1=C join_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  maximum.first.environment_precedence = "A";
+  maximum.first.environment_precedence_length = sizeof("A") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &maximum, 1) == SG_OK);
+  check(gate, "A=C sort_rows | A=C join_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "A='' sort_rows | A=C join_rows", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 164);
   char scratch_names[] = "JOB_ALL:JOB_COLLATE:JOB_LANG";
   sg_effect_rule_t copied = rule;
   copied.first.environment_precedence = scratch_names;
@@ -25061,6 +25073,13 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate, "REGISTRY=external launcher_fixture -- publish_fixture",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "launcher_fixture -- inspect_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.environment_precedence = "REGISTRY";
+  rule.second.environment_precedence_length = sizeof("REGISTRY") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "REGISTRY=external launcher_fixture -- inspect_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "REGISTRY=internal launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   sg_effect_operand_model_t deadline = model;
   deadline.helper_value_prefix =
@@ -25470,6 +25489,14 @@ static void test_declared_setting_environment_fallback(void) {
                     "unset FALLBACK && { if probe; then export PRIMARY=on; "
                     "else unset PRIMARY; fi; } && verify_layered peer",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t single = rule;
+  single.second.environment_precedence = "PRIMARY=on";
+  single.second.environment_precedence_length = sizeof("PRIMARY=on") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &single, 1) == SG_OK);
+  check_with_limits(gate, "unset PRIMARY && verify_layered peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=off verify_layered peer", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60120);
   sg_effect_rule_t defaults[] = {rule, rule};
   defaults[1].id = 60121;
   defaults[1].second.environment_precedence = "PRIMARY:FALLBACK=off";
