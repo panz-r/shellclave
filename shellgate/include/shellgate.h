@@ -971,7 +971,9 @@ typedef enum {
    * peer_policy. Then inspect every field from helper_path_argument
    * through its end, stripping the optional helper_path_prefix. Require
    * canonical absolute paths in path's lexical tree. This does not use or
-   * claim the helper's runtime CWD, or attribute caller redirects to it. */
+   * claim the helper's runtime CWD, or attribute caller redirects to it.
+   * helper_window_marker optionally locates helper argv after an exact
+   * delimiter not consumed by a policy-declared value-taking option. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
 } sg_effect_kind_t;
 
@@ -1048,6 +1050,8 @@ typedef struct {
      * covers the complete final argv and owns the delimiter's meaning. */
     sg_effect_operand_bytes_t setting_stop_marker;
   };
+  /* Optional wrapper delimiter for COMMAND_HELPER_FILE_TAIL_IN_TREE. */
+  sg_effect_operand_bytes_t helper_window_marker;
   uint32_t argument;
   bool from_end;
   bool strip_key_suffix; /* COMMAND_KEY only; requires nonempty key_suffix. */

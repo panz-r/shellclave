@@ -21454,10 +21454,12 @@ static void test_helper_declared_absolute_path_tail(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture --run * --emit *");
   add_command_pattern(owner, "delegate_fixture --run * --emit * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * *");
   st_policy_t *helper = command_policy("publish_fixture --emit *");
   add_command_pattern(helper, "publish_fixture --emit * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t model = {
+  sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("delegate_fixture"),
       .argument = 2,
@@ -21497,6 +21499,26 @@ static void test_helper_declared_absolute_path_tail(void) {
         "delegate_fixture --run publish_fixture --emit --file=stage/a "
         "--file=/outside/b",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  model.argument = 1;
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--label");
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-l");
+  model.helper_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture --label -- -- publish_fixture --emit "
+        "--file=/project/stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -l -- -- publish_fixture --emit --file=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "delegate_fixture --label -- publish_fixture --emit "
+        "--file=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  model.helper_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--label");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.helper_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
   rule.first.helper_path_argument = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

@@ -584,7 +584,8 @@ static SHELL_NONNULL(1) bool valid_operand_model(
          valid_operand_bytes(m->command) &&
          valid_operand_bytes(m->file_prefix) &&
          valid_operand_bytes(m->no_file) &&
-         valid_operand_bytes(m->unresolved_prefix);
+         valid_operand_bytes(m->unresolved_prefix) &&
+         valid_operand_bytes(m->helper_window_marker);
 }
 
 static bool env_name_byte(unsigned char c) {
@@ -902,6 +903,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
+  if (model->helper_window_marker.length &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE)
+    return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
   if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
@@ -910,10 +914,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
-  if (c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE)
-    return c->owner_policy && c->peer_policy && c->helper_path_argument &&
-           valid_path_components(c->path, c->path_length, true) &&
-           !model->operand_prefix.length && !model->no_file.length;
+  if (c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) {
+    sg_effect_operand_bytes_t marker = model->helper_window_marker;
+    if (!c->owner_policy || !c->peer_policy || !c->helper_path_argument ||
+        !valid_path_components(c->path, c->path_length, true))
+      return false;
+    if (!marker.length)
+      return !model->operand_prefix.length && !model->no_file.length;
+    sg_effect_operand_model_t location = *model;
+    location.helper_path_prefix = (sg_effect_operand_bytes_t){0};
+    return valid_tail_marker_option(&location, marker);
+  }
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
       c->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
     if (!c->owner_policy || !c->peer_policy)
@@ -1984,7 +1995,7 @@ _Static_assert(_Alignof(sg_effect_operand_model_t) >=
 
 static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
-         m->unresolved_prefix.length;
+         m->unresolved_prefix.length + m->helper_window_marker.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -1997,7 +2008,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->command, b->command) &&
           equal_operand_bytes(a->file_prefix, b->file_prefix) &&
           equal_operand_bytes(a->no_file, b->no_file) &&
-          equal_operand_bytes(a->unresolved_prefix, b->unresolved_prefix));
+          equal_operand_bytes(a->unresolved_prefix, b->unresolved_prefix) &&
+          equal_operand_bytes(a->helper_window_marker,
+                              b->helper_window_marker));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -2233,6 +2246,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->file_prefix, next_text);
     copy_operand_bytes(&model->no_file, next_text);
     copy_operand_bytes(&model->unresolved_prefix, next_text);
+    copy_operand_bytes(&model->helper_window_marker, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -5575,22 +5589,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
 /* The admitted argv is exact. Whole fields, not source tokens, delimit
  * the declared option window and its nonempty data tail. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    option_window_tail(const sg_effect_clause_t *clause,
+    option_window_tail(const sg_effect_operand_model_t *model,
                        const unsigned char *argv,
                        const effect_argv_cursor_t *cursor,
-                       shell_netstring_view_t *first) {
+                       shell_netstring_view_t *first,
+                       sg_effect_operand_bytes_t marker) {
   shell_netstring_view_t field;
-  size_t start = clause->operand_model->argument;
+  size_t start = model->argument;
   if (start >= cursor->fields)
     return start == cursor->fields ? FACT_NO : FACT_UNKNOWN;
-  if (!framed_modeled_tail(clause->operand_model, argv, cursor, &field, NULL))
+  if (!framed_modeled_tail(model, argv, cursor, &field, NULL))
     return FACT_UNKNOWN;
-  sg_effect_operand_bytes_t marker = {clause->argument_marker,
-                                      clause->argument_marker_length};
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, field.record,
                             cursor->used - (size_t)(field.record - argv));
-  const sg_effect_operand_model_t *model = clause->operand_model;
   bool expect_value = false;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     if (expect_value) {
@@ -5696,19 +5708,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
-  bool marked_helper = clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
-                       clause->argument_marker_length;
+  bool helper_paths =
+      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
+  sg_effect_operand_bytes_t marker =
+      helper_paths
+          ? model->helper_window_marker
+          : (sg_effect_operand_bytes_t){clause->argument_marker,
+                                        clause->argument_marker_length};
+  bool marked_helper =
+      (helper_paths || clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+      marker.length;
   if (shape == FACT_YES &&
       (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
        marked_helper)) {
     shell_netstring_view_t first;
-    proof = option_window_tail(clause, argv, &cursor, &first);
-    if (proof == FACT_YES && marked_helper)
-      proof = first.payload_length
-                  ? match_effect_argv(
-                        clause->peer_policy, first.record,
-                        cursor.used - (size_t)(first.record - argv), error)
+    proof = option_window_tail(model, argv, &cursor, &first, marker);
+    if (proof == FACT_YES && marked_helper) {
+      size_t tail = cursor.used - (size_t)(first.record - argv);
+      proof = helper_paths ? helper_path_tail_test(clause, &first, error, tail)
+              : first.payload_length
+                  ? match_effect_argv(clause->peer_policy, first.record, tail,
+                                      error)
                   : FACT_NO;
+    }
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
     proof = tail_prefix_test(model, argv, &cursor);
@@ -8104,7 +8126,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   shell_netstring_view_t head;
   fact_truth_t located =
       helper->argument_marker_length
-          ? option_window_tail(helper, argv, &cursor, &head)
+          ? option_window_tail(
+                helper_model, argv, &cursor, &head,
+                (sg_effect_operand_bytes_t){helper->argument_marker,
+                                            helper->argument_marker_length})
       : framed_modeled_tail(helper_model, argv, &cursor, &head, NULL)
           ? FACT_YES
           : FACT_UNKNOWN;
