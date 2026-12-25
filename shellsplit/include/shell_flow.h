@@ -376,9 +376,10 @@ void shell_flow_file_comparison_index_build(
     shell_flow_file_comparison_operands_t *operands)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
-/* Include reached standalone test/[ invocations with a certified literal
- * binary comparison in the same FILE_COMPARE and ordered operand index.
- * Use shell_flow_file_test_edge_status for either source form. */
+/* Include reached standalone test/[ invocations and covered [[ ]]
+ * compounds whose possible result comes from a single literal comparison.
+ * Both use the same FILE_COMPARE and ordered operand index, and the same
+ * shell_flow_file_test_edge_status accessor. */
 void shell_flow_file_test_comparison_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_point_set_t *reached,

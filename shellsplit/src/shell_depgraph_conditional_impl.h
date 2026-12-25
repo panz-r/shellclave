@@ -58,12 +58,13 @@ dep_condition_metadata_primary(const shell_conditional_primary_t *primary,
     return (dep_condition_metadata_t){0};
   bool unary = shell_conditional_file(primary->predicate);
   bool comparison = shell_dep_conditional_file_comparison(primary->predicate);
-  return (dep_condition_metadata_t){
-      .observed = unary || comparison,
-      .polarity = unary && !known
-                      ? (primary->negated ? -SHELL_DEP_TEST_FILE_UNARY
-                                          : SHELL_DEP_TEST_FILE_UNARY)
-                      : 0};
+  int8_t kind = unary        ? SHELL_DEP_TEST_FILE_UNARY
+                : comparison ? SHELL_DEP_TEST_FILE_COMPARISON
+                             : 0;
+  return (dep_condition_metadata_t){.observed = kind != 0,
+                                    .polarity = known              ? 0
+                                                : primary->negated ? -kind
+                                                                   : kind};
 }
 
 static dep_condition_metadata_t
