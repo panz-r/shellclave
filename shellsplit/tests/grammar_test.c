@@ -7347,6 +7347,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
   static const char *const unmodeled[] = {
       "shopt -s nocasematch",
       "shopt -s -o braceexpand pipefail",
+      "shopt -s bad/name nullglob",
+      "shopt -so bad/name pipefail",
       "shopt -u nullglob globstar",
       "shopt -s expand_aliases",
       "shopt -u expand_aliases",
@@ -7526,6 +7528,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
   }
 
   static const char *const supported[] = {
+      "shopt -u nullglob bad/name failglob",
+      "command -- shopt -uo -- '' pipefail",
       "shopt -u nullglob failglob nocasematch",
       "builtin shopt -u -o pipefail",
       "printf eval . source",

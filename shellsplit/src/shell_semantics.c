@@ -1922,11 +1922,11 @@ semantic_command_step(semantic_command_task_t *command,
         builtin.shopt_options_closed = true;
         unsigned mutation = builtin.shopt_flags & SHELL_SHOPT_MUTATE;
         /* Bash rejects conflicting flags before it visits any names.
-         * A hyphenated operand cannot be an option name; never use the
-         * catalog's absence to admit a possible mutation. */
+         * A lexically impossible name is diagnosed, not changed. The
+         * catalog's absence alone does not admit a possible mutation. */
         if (!builtin.shopt_usage && mutation &&
             mutation != SHELL_SHOPT_MUTATE &&
-            (!word.length || word.name[0] != '-') &&
+            !shell_shopt_word_name_impossible(&word) &&
             !shell_shopt_setting_preserves_clean(
                 shell_shopt_operand_state(&word, builtin.shopt_flags,
                                           SHELL_BASH_OPTION_CLEAN_DEPENDENCY),

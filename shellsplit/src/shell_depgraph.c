@@ -13104,20 +13104,17 @@ static SHELL_NONNULL(1) bool dep_history_missing_position(
 
 typedef struct {
   bool seen;
-  bool impossible;
   bool dash;
-} dep_shopt_query_name_t;
+} dep_option_prefix_t;
 
-static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
-                                                       void *context) {
-  dep_shopt_query_name_t *name = context;
-  if (!name->seen)
-    name->dash = byte == '-';
-  name->seen = true;
-  /* A leading dash is never a name, but the set -o namespace admits
-   * internal hyphens (interactive-comments). This partial test must not
-   * rule out a valid name, even if a later word cannot be decoded. */
-  name->impossible |= name->dash || shell_ascii_in("/.=", byte);
+/* A complete literal operand may be empty; only its first decoded
+ * byte can make it an option. No builtin-specific name rules apply. */
+static SHELL_NONNULL(2) bool dep_option_prefix_byte(unsigned char byte,
+                                                    void *context) {
+  dep_option_prefix_t *prefix = context;
+  if (!prefix->seen)
+    prefix->dash = byte == '-';
+  prefix->seen = true;
   return true;
 }
 
@@ -13138,15 +13135,15 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
         continue;
     }
     /* A proved non-option starts operand parsing just like explicit --. */
-    dep_shopt_query_name_t name = {0};
+    shell_shopt_word_t name = {0};
     bool known = shell_source_visit_static_argument(
-        word->start, word->len, dep_shopt_query_name_byte, &name);
+        word->start, word->len, shell_shopt_word_byte, &name);
     if (!end_options) {
-      if (!known || name.dash)
+      if (!known || (name.length && name.name[0] == '-'))
         return false;
       end_options = true;
     }
-    if (known && (!name.seen || name.impossible))
+    if (known && shell_shopt_word_name_impossible(&name))
       return true;
   }
   return false;
@@ -13154,7 +13151,7 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 
 /* A usage failure has no option transfer. A mutating flag with names
  * certifies a result only when the fixed state is preserved or a proved
- * hyphenated non-name cannot mutate it. */
+ * lexical non-name cannot mutate it. */
 static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true;
@@ -13189,7 +13186,7 @@ static SHELL_NONNULL(1) uint8_t
     if (mutation) {
       if (shell_shopt_setting_preserves_clean(state, flags))
         any_setting = true;
-      else if (!word.length || word.name[0] != '-')
+      else if (!shell_shopt_word_name_impossible(&word))
         return SHELL_DEP_RETURN_UNPROVED;
       else
         any_failing = true;
@@ -13426,11 +13423,11 @@ static SHELL_NONNULL(1) bool dep_history_append_status(
       append = true;
       continue;
     }
-    dep_shopt_query_name_t name = {0};
+    dep_option_prefix_t name = {0};
     return append &&
            (dep_token_static_equals(word, "--") ||
             (shell_source_visit_static_argument(
-                 word->start, word->len, dep_shopt_query_name_byte, &name) &&
+                 word->start, word->len, dep_option_prefix_byte, &name) &&
              !name.dash));
   }
   return append;
@@ -13654,9 +13651,9 @@ static SHELL_NONNULL(1) bool dep_ulimit_query_words(
                         !option.attached.length;
       continue;
     }
-    dep_shopt_query_name_t operand = {0};
-    if (!shell_source_visit_static_argument(
-            word->start, word->len, dep_shopt_query_name_byte, &operand) ||
+    dep_option_prefix_t operand = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_option_prefix_byte, &operand) ||
         (operand.dash && !dep_token_static_equals(word, "-")))
       return false;
     if (!optional_amount)
@@ -14398,9 +14395,9 @@ static SHELL_NONNULL(1) uint8_t
     }
     if (options && dep_static_short_flags(word, "fn"))
       continue;
-    dep_shopt_query_name_t name = {0};
+    dep_option_prefix_t name = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_shopt_query_name_byte, &name) ||
+                                            dep_option_prefix_byte, &name) ||
         (options && name.dash))
       return SHELL_DEP_RETURN_UNPROVED;
     options = false;
@@ -14462,9 +14459,9 @@ static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
       if (!dep_token_static_equals(word, "--")) {
         /* Only the first byte can start an option for getopts itself.
          * All later bytes belong to the optstring, not builtin options. */
-        dep_shopt_query_name_t spec = {0};
+        dep_option_prefix_t spec = {0};
         if (!shell_source_visit_static_argument(
-                word->start, word->len, dep_shopt_query_name_byte, &spec) ||
+                word->start, word->len, dep_option_prefix_byte, &spec) ||
             spec.dash)
           return false;
         ++operand;
@@ -14784,11 +14781,11 @@ static SHELL_NONNULL(1) bool dep_history_bad_position(
     /* After its required -d operand, -- or a literal non-option (including -)
      * ends scanning. Later operands cannot select an earlier action. */
     if (phase == 2) {
-      dep_shopt_query_name_t tail = {0};
+      dep_option_prefix_t tail = {0};
       if (dep_token_static_equals(word, "--") ||
           dep_token_static_equals(word, "-") ||
-          (shell_source_visit_static_argument(
-               word->start, word->len, dep_shopt_query_name_byte, &tail) &&
+          (shell_source_visit_static_argument(word->start, word->len,
+                                              dep_option_prefix_byte, &tail) &&
            !tail.dash))
         break;
       return false;
@@ -14844,12 +14841,11 @@ static SHELL_NONNULL(1) bool dep_history_bad_attached_position(
       if (dep_skip_nonargument(tokens, &j))
         continue;
       const dep_token_t *tail_word = &tokens->tokens[j];
-      dep_shopt_query_name_t tail = {0};
+      dep_option_prefix_t tail = {0};
       if (!dep_token_static_equals(tail_word, "--") &&
           !dep_token_static_equals(tail_word, "-") &&
           (!shell_source_visit_static_argument(tail_word->start, tail_word->len,
-                                               dep_shopt_query_name_byte,
-                                               &tail) ||
+                                               dep_option_prefix_byte, &tail) ||
            tail.dash))
         return false;
       break;
