@@ -410,8 +410,25 @@ static inline SHELL_NONNULL(1) bool flow_file_metadata_body_negated(
                                         : cmd->status_file_test_polarity < 0;
 }
 
+static SHELL_NONNULL(1) uint8_t
+    flow_file_metadata_group_truth(const shell_dep_cmd_t *cmd) {
+  unsigned group = shell_dep_test_file_group(cmd->status_file_test_polarity);
+  return group == SHELL_DEP_TEST_FILE_ALL_TRUE    ? SHELL_STATUS_SUCCESS
+         : group == SHELL_DEP_TEST_FILE_ALL_FALSE ? SHELL_STATUS_FAILURE
+                                                  : 0;
+}
+
+static SHELL_NONNULL(1) uint8_t
+    flow_file_metadata_group_lane(const shell_dep_cmd_t *cmd) {
+  return cmd->status_file_test_polarity > 0 ? SHELL_STATUS_SUCCESS
+                                            : SHELL_STATUS_FAILURE;
+}
+
 uint8_t shell_flow_file_metadata_body_results(const shell_dep_cmd_t *cmd,
                                               uint8_t wanted) {
+  uint8_t group_truth = flow_file_metadata_group_truth(cmd);
+  if (group_truth)
+    return wanted & group_truth ? flow_file_metadata_group_lane(cmd) : 0;
   uint8_t body = flow_file_metadata_body_negated(cmd)
                      ? shell_status_invert(wanted)
                      : wanted;
@@ -426,15 +443,9 @@ uint8_t shell_flow_file_test_edge_status(const shell_dep_cmd_t *cmd,
     uint8_t status = shell_flow_predicate_edge_status(point, edge);
     if (cmd->pipeline_negated)
       status = shell_status_invert(status);
-    unsigned group = shell_dep_test_file_group(cmd->status_file_test_polarity);
-    if (group) {
-      uint8_t body = cmd->status_file_test_polarity > 0 ? SHELL_STATUS_SUCCESS
-                                                        : SHELL_STATUS_FAILURE;
-      if (status != body)
-        return 0;
-      return group == SHELL_DEP_TEST_FILE_ALL_TRUE ? SHELL_STATUS_SUCCESS
-                                                   : SHELL_STATUS_FAILURE;
-    }
+    uint8_t group_truth = flow_file_metadata_group_truth(cmd);
+    if (group_truth)
+      return status == flow_file_metadata_group_lane(cmd) ? group_truth : 0;
     if (status & ~flow_file_metadata_body_coverage(cmd))
       return 0;
     return flow_file_metadata_body_negated(cmd) ? shell_status_invert(status)
@@ -858,6 +869,21 @@ void shell_flow_pipeline_file_metadata_index_build(
     if (shell_flow_file_metadata_literal_edge(dep, edge, operands, true))
       edges_by_owner[edge->from] = e;
   }
+}
+
+uint8_t shell_flow_pipeline_file_metadata_group_body_results(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index, uint8_t owner,
+    uint8_t wanted) {
+  uint8_t head = index->head[owner];
+  if (head == SHELL_FLOW_NO_OWNER || !index->normal_return[head])
+    return 0;
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      !shell_dep_pipeline_tail(cmd->status_pipeline) ||
+      !(flow_file_metadata_group_truth(cmd) & wanted))
+    return 0;
+  return flow_file_metadata_group_lane(cmd);
 }
 
 void shell_flow_pipeline_passive_body_status_build(

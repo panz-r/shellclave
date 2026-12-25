@@ -414,7 +414,7 @@ bool shell_flow_file_metadata_literal_edge(
     SHELL_NONNULL(1, 2);
 
 /* For a passive conditional CMD with an indexed file metadata primary, map
- * wanted original primary outcomes (a SHELL_STATUS_* mask) to body results
+ * wanted original metadata outcomes (a SHELL_STATUS_* mask) to body results
  * that guarantee the primary ran and matched. Internal ! is included;
  * leading pipeline ! and setup failure are outside the body. Zero means no
  * body outcome proves the observation, even when it could hold. */
@@ -781,6 +781,17 @@ void shell_flow_pipeline_file_metadata_index_build(
     const shell_flow_pipeline_status_index_t *index, uint16_t *edges_by_owner,
     const shell_flow_file_comparison_operands_t *operands)
     SHELL_NONNULL(1, 2, 3, 4);
+
+/* Group metadata has no single edge row. Return the raw body lane that
+ * would prove the requested original truth for every observed metadata
+ * primary of a reached passive pipeline tail, or zero. owner belongs to
+ * dep and index. Immutable inputs match the preceding census contract.
+ * This is a body-qualified fact, not a proof of successful setup or a
+ * statement about which raw outcome reached a normal continuation. */
+uint8_t shell_flow_pipeline_file_metadata_group_body_results(
+    const shell_dep_graph_t *dep,
+    const shell_flow_pipeline_status_index_t *index, uint8_t owner,
+    uint8_t wanted) SHELL_NONNULL(1, 2);
 
 /* Completion masks conditional on the requested raw result of each
  * represented passive pipeline body. body_status is one of
