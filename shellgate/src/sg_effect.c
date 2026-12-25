@@ -6568,14 +6568,30 @@ static SHELL_NONNULL(2) fact_truth_t
   return proof;
 }
 
-static fact_truth_t launch_path_in_environment_roots(
-    document_key_view_t path, sg_effect_operand_bytes_t bytes,
-    sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+}
+
+/* The optional second path comes from the same widened descriptor summary.
+ * Resolve each environment value once, including its validation, before
+ * checking every candidate against that value. Mixed pairs stay unknown. */
+static fact_truth_t launch_paths_in_environment_roots(
+    document_key_view_t first, const document_key_view_t *second,
+    sg_effect_operand_bytes_t bytes, sg_effect_operand_bytes_t cwd,
+    bool relative_enabled, bool list) {
   launch_environment_root_list_t roots;
   fact_truth_t valid =
-      project_environment_root_list(bytes, cwd, relative_enabled, true, &roots);
-  return valid == FACT_YES ? path_in_environment_root_list(path, &roots)
-                           : valid;
+      project_environment_root_list(bytes, cwd, relative_enabled, list, &roots);
+  if (valid != FACT_YES)
+    return valid;
+  fact_truth_t proof = path_in_environment_root_list(first, &roots);
+  if (second && proof != FACT_UNKNOWN &&
+      path_in_environment_root_list(*second, &roots) != proof)
+    return FACT_UNKNOWN;
+  return proof;
 }
 
 /* Universal proof and a known mismatch are dual here. If a join retains
@@ -6583,8 +6599,9 @@ static fact_truth_t launch_path_in_environment_roots(
 static SHELL_NONNULL(1, 2) fact_truth_t
     launch_environment_predicate(const sg_effect_clause_t *clause,
                                  const shell_flow_env_alternatives_t *actual,
-                                 document_key_view_t path, const char *wanted,
-                                 size_t wanted_length) {
+                                 document_key_view_t path,
+                                 const document_key_view_t *other,
+                                 const char *wanted, size_t wanted_length) {
   unsigned grades = (actual->may_be_absent ? 1u << FACT_NO : 0u) |
                     (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
   for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
@@ -6597,14 +6614,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                   path, bytes,
                   (sg_effect_operand_bytes_t){wanted, wanted_length},
                   clause->relative_environment_root)
-        : (clause->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
-           clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
-           clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
-           clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST)
-            ? launch_path_in_environment_roots(
-                  path, bytes,
+        : (other || env_workspace_single_path_list_kind(clause->kind))
+            ? launch_paths_in_environment_roots(
+                  path, other, bytes,
                   (sg_effect_operand_bytes_t){wanted, wanted_length},
-                  clause->relative_environment_root)
+                  clause->relative_environment_root,
+                  env_workspace_single_path_list_kind(clause->kind))
         : env_workspace_kind(clause->kind)
             ? launch_path_in_env_tree(
                   path,
@@ -6633,20 +6648,17 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     const shell_flow_env_alternatives_t *roots, uint16_t alternatives,
     document_key_context_t *keys, sg_effect_operand_bytes_t cwd) {
-  effect_file_key_t scratch;
-  document_key_view_t first =
-      retained_document_key(graph, (uint8_t)alternatives - 1u, keys, &scratch);
-  fact_truth_t verdict =
-      launch_environment_predicate(clause, roots, first, cwd.data, cwd.length);
+  effect_file_key_t first_scratch, second_scratch;
+  document_key_view_t first = retained_document_key(
+      graph, (uint8_t)alternatives - 1u, keys, &first_scratch);
   uint8_t second = (uint8_t)(alternatives >> 8);
-  if (!second || verdict == FACT_UNKNOWN)
-    return verdict;
+  if (!second)
+    return launch_environment_predicate(clause, roots, first, NULL, cwd.data,
+                                        cwd.length);
   document_key_view_t other =
-      retained_document_key(graph, second - 1u, keys, &scratch);
-  return launch_environment_predicate(clause, roots, other, cwd.data,
-                                      cwd.length) == verdict
-             ? verdict
-             : FACT_UNKNOWN;
+      retained_document_key(graph, second - 1u, keys, &second_scratch);
+  return launch_environment_predicate(clause, roots, first, &other, cwd.data,
+                                      cwd.length);
 }
 
 /* Keep alternative roots separate: two roots can reject different fields
@@ -7003,8 +7015,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
               ? workspace_binding_alternatives(graph, c, &actual,
                                                path_alternatives,
                                                subjects->document_keys, wanted)
-              : launch_environment_predicate(c, &actual, path, wanted.data,
-                                             wanted.length);
+              : launch_environment_predicate(c, &actual, path, NULL,
+                                             wanted.data, wanted.length);
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
