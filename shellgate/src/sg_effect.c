@@ -237,13 +237,18 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
 }
 
+static bool helper_argument_kind(sg_effect_kind_t kind) {
+  return helper_path_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE;
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-         helper_path_kind(kind) || declared_setting_kind(kind) ||
+         helper_argument_kind(kind) || declared_setting_kind(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
          protected_parameter_kind(kind) || source_field_bounds(kind) ||
@@ -254,6 +259,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
 static bool numeric_argv_bounds(sg_effect_kind_t kind) {
   return source_field_bounds(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
          kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
 }
@@ -907,7 +913,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
-  if (model->helper_window_marker.length && !helper_path_kind(c->kind))
+  if (model->helper_window_marker.length && !helper_argument_kind(c->kind))
     return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
@@ -917,10 +923,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
-  if (helper_path_kind(c->kind)) {
+  if (helper_argument_kind(c->kind)) {
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
+    bool valid_constraint =
+        helper_path_kind(c->kind)
+            ? valid_path_components(c->path, c->path_length, true)
+            : c->minimum_decimal <= c->maximum_decimal;
     if (!c->owner_policy || !c->peer_policy || !c->helper_path_argument ||
-        !valid_path_components(c->path, c->path_length, true))
+        !valid_constraint)
       return false;
     if (!marker.length)
       return !model->operand_prefix.length && !model->no_file.length;
@@ -5648,12 +5658,12 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 }
 
 /* A helper command policy must admit the exact logical suffix before any
- * selected path bears its declared role. The helper's CWD is not known
+ * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    helper_path_test(const sg_effect_clause_t *clause,
-                     const shell_netstring_view_t *head, sg_error_t *error,
-                     size_t tail_length) {
+    helper_argument_test(const sg_effect_clause_t *clause,
+                         const shell_netstring_view_t *head, sg_error_t *error,
+                         size_t tail_length) {
   if (!head->payload_length)
     return FACT_NO;
   fact_truth_t policy =
@@ -5664,6 +5674,17 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!framed_operand_view((const char *)head->record, tail_length,
                            clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE) {
+    sg_effect_operand_bytes_t prefix =
+        clause->operand_model->helper_value_prefix;
+    const char *value = (const char *)field.payload;
+    if (field.payload_length <= prefix.length ||
+        (prefix.length && !operand_prefix(value, field.payload_length, prefix)))
+      return FACT_UNKNOWN;
+    return decimal_interval(value + prefix.length,
+                            field.payload_length - prefix.length,
+                            clause->minimum_decimal, clause->maximum_decimal);
+  }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(
       &iter, field.record + field.record_length,
@@ -5715,14 +5736,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
-  bool helper_paths = helper_path_kind(clause->kind);
+  bool helper_arguments = helper_argument_kind(clause->kind);
   sg_effect_operand_bytes_t marker =
-      helper_paths
+      helper_arguments
           ? model->helper_window_marker
           : (sg_effect_operand_bytes_t){clause->argument_marker,
                                         clause->argument_marker_length};
   bool marked_helper =
-      (helper_paths || clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+      (helper_arguments || clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
       marker.length;
   if (shape == FACT_YES &&
       (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
@@ -5731,11 +5752,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     proof = option_window_tail(model, argv, &cursor, &first, marker);
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
-      proof = helper_paths ? helper_path_test(clause, &first, error, tail)
-              : first.payload_length
-                  ? match_effect_argv(clause->peer_policy, first.record, tail,
-                                      error)
-                  : FACT_NO;
+      proof =
+          helper_arguments ? helper_argument_test(clause, &first, error, tail)
+          : first.payload_length ? match_effect_argv(clause->peer_policy,
+                                                     first.record, tail, error)
+                                 : FACT_NO;
     }
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
@@ -5766,8 +5787,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
           proof = path_tail_tree_test(subjects->graph, &node->cmd, cwd.data,
                                       &field, tail, cwd.length, false);
-      } else if (helper_path_kind(clause->kind)) {
-        proof = helper_path_test(clause, &field, error, tail);
+      } else if (helper_argument_kind(clause->kind)) {
+        proof = helper_argument_test(clause, &field, error, tail);
       } else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
@@ -5796,6 +5817,11 @@ static SHELL_NONNULL(1,
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE)
+    return a->peer_policy == b->peer_policy &&
+           a->helper_value_argument == b->helper_value_argument &&
+           a->minimum_decimal == b->minimum_decimal &&
+           a->maximum_decimal == b->maximum_decimal;
   if (helper_path_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
@@ -5853,6 +5879,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_ARGV_TAIL:
     case SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE:
+    case SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:

@@ -21547,6 +21547,61 @@ static void test_helper_declared_absolute_path_tail(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_decimal_interval(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("schedule_fixture * * *");
+  add_command_pattern(owner, "schedule_fixture * * * * *");
+  st_policy_t *helper = command_policy("time_limit_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("schedule_fixture"),
+      .setting_option = OPERAND_TEXT("--label"),
+      .helper_value_prefix = OPERAND_TEXT("--seconds="),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60267,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .minimum_decimal = 1,
+                .maximum_decimal = 60,
+                .helper_value_argument = 1,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=060",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "schedule_fixture --label -- -- time_limit_fixture --seconds=30",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=0",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60267);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --seconds=99999999999999999999",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60267);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=61s",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60267);
+  check(gate, "schedule_fixture -- other_fixture --seconds=10", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60267);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[1].id = 60268;
+  both[1].first.maximum_decimal = 20;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "schedule_fixture -- time_limit_fixture --seconds=30",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60268);
+  rule.first.minimum_decimal = 61;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26653,6 +26708,7 @@ int main(void) {
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
   test_helper_declared_absolute_path_tail();
+  test_helper_declared_decimal_interval();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
   test_declared_octal_mode_mask_scoped_to_permission_target();

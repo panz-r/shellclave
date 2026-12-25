@@ -979,6 +979,11 @@ typedef enum {
    * only the declared helper_path_argument. Later helper fields may be
    * non-path data if admitted by peer_policy. */
   SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE,
+  /* Unary REQUIRE: prove the admitted helper's helper_value_argument is
+   * an exact nonempty decimal in [minimum_decimal, maximum_decimal].
+   * Strip helper_value_prefix if present. Fixed or marked helper location
+   * behaves as above. This constrains a request, not runtime enforcement. */
+  SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1044,6 +1049,7 @@ typedef struct {
     /* Optional prefix on COMMAND_HELPER_KEY's selected helper field. */
     sg_effect_operand_bytes_t helper_key_prefix;
     sg_effect_operand_bytes_t helper_path_prefix;
+    sg_effect_operand_bytes_t helper_value_prefix;
     /* Optional exact parser word spelling for WORD_FIELDS, without
      * removing quotes. A mismatch leaves the obligation unproved. For
      * SOURCE_TAIL_FIELDS this is an optional netstring spelling set. */
@@ -1054,7 +1060,7 @@ typedef struct {
      * covers the complete final argv and owns the delimiter's meaning. */
     sg_effect_operand_bytes_t setting_stop_marker;
   };
-  /* Optional wrapper delimiter for COMMAND_HELPER_FILE_TAIL_IN_TREE. */
+  /* Optional wrapper delimiter for helper path and numeric predicates. */
   sg_effect_operand_bytes_t helper_window_marker;
   uint32_t argument;
   bool from_end;
@@ -1097,6 +1103,7 @@ typedef struct {
     /* COMMAND_HELPER_KEY only: nonzero index within the helper argv. */
     uint32_t helper_key_argument;
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
+    uint32_t helper_value_argument;
     /* Nonempty subset of explicit, inherited and no-read stdin classes. */
     uint16_t allowed_stdin_routes;
     /* fd 1 or 2 for output and stdin/output descriptor predicates. */
