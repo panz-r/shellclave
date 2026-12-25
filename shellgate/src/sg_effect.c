@@ -7671,6 +7671,36 @@ static inline SHELL_NONNULL(1, 2) uint32_t
                                                          : edge->from;
 }
 
+/* Keep the document's lexical view tied to the caller's read scratch.
+ * No scope may use an ambiguous route as its one concrete pathname. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
+    bound_route_view(const shell_dep_graph_t *graph, uint8_t owner,
+                     const sg_effect_clause_t *selector,
+                     command_subject_index_t *subjects, sg_error_t *error,
+                     effect_file_key_t *scratch, document_key_view_t *view) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  uint16_t file =
+      selector->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+          ? common_launch_input_document(&node->cmd)
+          : node->cmd.launch_output_files[selector->output_descriptor - 1u];
+  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+    return FACT_NO;
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, selector->owner_policy, error);
+  if (*error != SG_OK || subject == FACT_NO)
+    return FACT_NO;
+  if (!file)
+    return FACT_UNKNOWN;
+  *view =
+      retained_document_key(graph, file - 1u, subjects->document_keys, scratch);
+  fact_truth_t scope =
+      test_file_identity(view->path, view->length, view->parent, selector);
+  return subject < scope ? subject : scope;
+}
+
 /* A selected invocation may offer one operand or a complete suffix. All
  * consume the same scope and label interner as setup opens. A NULL
  * document means an unresolved operand, not a proved outside path. */
@@ -8077,30 +8107,13 @@ static SHELL_NONNULL(1, 3, 5, 6) uint8_t
                     const sg_effect_clause_t *selector, route_keys_t *keys,
                     command_subject_index_t *subjects, sg_error_t *error,
                     bool create) {
-  const shell_dep_node_t *node = &graph->nodes[owner];
-  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !node->cmd.token_count)
-    return 0;
-  uint16_t file =
-      selector->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
-          ? common_launch_input_document(&node->cmd)
-          : node->cmd.launch_output_files[selector->output_descriptor - 1u];
-  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
-    return 0;
-  fact_truth_t subject =
-      memoized_command_test(subjects, node, selector->owner_policy, error);
-  if (*error != SG_OK || subject == FACT_NO)
-    return 0;
-  if (!file)
-    return ROUTE_KEY_UNRESOLVED;
   effect_file_key_t scratch;
-  document_key_view_t view = retained_document_key(
-      graph, file - 1u, subjects->document_keys, &scratch);
-  fact_truth_t scope =
-      test_file_identity(view.path, view.length, view.parent, selector);
-  if (scope == FACT_NO)
+  document_key_view_t view;
+  fact_truth_t match = bound_route_view(graph, owner, selector, subjects, error,
+                                        &scratch, &view);
+  if (match == FACT_NO)
     return 0;
-  if (scope == FACT_UNKNOWN || subject != FACT_YES || !keys)
+  if (match != FACT_YES || !keys)
     return ROUTE_KEY_UNRESOLVED;
   if (!create)
     return route_key_lookup(keys, view.path, (uint16_t)view.length);
