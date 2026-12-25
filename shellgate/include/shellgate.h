@@ -1114,6 +1114,9 @@ typedef enum {
    * binding can act as a resource key in route policies or a required
    * capability on the selected launch. Request capture_launch_fds for a
    * retained graph. This does not claim that the program uses the fd. */
+  /* With a source-provenance first clause and JOIN_OWNER, the same
+   * selected owner can additionally be scoped by this slot, lexical path,
+   * and original mode. Overwritten or closed bindings do not select it. */
   SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
   /* Unary REQUIRE or DENY_IF. At a selected pathname open, evaluate the
    * inherited descriptor soft limit, not a count of open file descriptors.

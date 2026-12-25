@@ -24564,6 +24564,67 @@ static void test_helper_origin_with_surviving_output_scope(void) {
   st_policy_free(helper);
 }
 
+static void test_origin_scope_on_selected_auxiliary_binding(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("report_fixture --label *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("report_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61122,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .owner_policy = owner,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+                 .owner_policy = owner,
+                 .path = "/project/report",
+                 .path_length = sizeof("/project/report") - 1u,
+                 .auxiliary_descriptor = 4,
+                 .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "report_fixture --label \"$PRIVATE_LABEL\" 4>>report/log",
+                      buffer, bytes, SG_EFFECT_MATCH, 61122);
+  check_source_fields(gate,
+                      "report_fixture --label \"$PRIVATE_LABEL\" 4>report/log",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "report_fixture --label \"$PRIVATE_LABEL\" 3>>report/log 4>&3 3>&-",
+      buffer, bytes, SG_EFFECT_MATCH, 61122);
+  check_source_fields(
+      gate, "report_fixture --label \"$PRIVATE_LABEL\" 4>>report/log 4>&-",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" 4>>report/log 4>>scratch",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" 4>report/log 3>>report/log",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "report_fixture --label literal 4>>report/log",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -30689,6 +30750,7 @@ int main(void) {
   test_helper_origin_offset_after_inner_marker();
   test_helper_literal_code_tail();
   test_helper_no_option_prefix_in_selected_data();
+  test_origin_scope_on_selected_auxiliary_binding();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
