@@ -613,6 +613,11 @@ static bool passive_pipeline_body_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PIPE_ARITHMETIC_BODY;
 }
 
+static bool prior_pipeline_role_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION ||
+         passive_pipeline_body_kind(kind);
+}
+
 static bool pipeline_completion_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS ||
          action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE ||
@@ -2370,8 +2375,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (passive_pipeline_open_rule(r))
     return r->first.path && !r->first.owner_policy && unary_effect_rule(r);
-  if (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
+  if (prior_pipeline_role_kind(r->second.kind))
     return prior_return_action(r->action) && !r->invalidator && !r->join &&
+           (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION ||
+            r->action != SG_EFFECT_REQUIRE_PRIOR_RETURN) &&
            (r->first.kind == SG_EFFECT_COMMAND ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
             output_open_kind(r->first.kind)) &&
@@ -3035,7 +3042,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
   if (file_observation_kind(rule->second.kind) ||
-      rule->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
+      prior_pipeline_role_kind(rule->second.kind))
     return SG_FLOW_PRIOR;
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
@@ -10713,7 +10720,8 @@ static SHELL_NONNULL(1,
          (!a->path_length || !memcmp(a->path, b->path, a->path_length));
 }
 
-static SHELL_NONNULL(1, 2, 3) prior_success_result_t *prior_result_for(
+/* A built-in passive body role has no borrowed command policy. */
+static SHELL_NONNULL(1, 2) prior_success_result_t *prior_result_for(
     prior_success_results_t *results, const sg_effect_clause_t *target,
     const st_policy_t *verifier, uint8_t return_mask) {
   for (uint8_t i = 0; i < PRIOR_RESULT_SLOTS; ++i)
@@ -11161,6 +11169,7 @@ _Static_assert(SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS == 1 &&
 typedef struct {
   const st_policy_t *selector;
   shell_flow_point_set_t uncovered;
+  sg_effect_kind_t kind;
   uint8_t outcomes, phase;
 } prior_pipeline_memo_t;
 
@@ -11173,20 +11182,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
                                const shell_flow_point_set_t *reached,
                                const shell_flow_pipeline_status_index_t *status,
                                command_subject_index_t *subjects,
-                               const st_policy_t *selector, uint8_t outcomes,
+                               const sg_effect_clause_t *role, uint8_t outcomes,
                                const shell_flow_command_index_t *commands,
                                const shell_flow_reverse_t *reverse,
                                prior_pipeline_memo_t *memo, uint8_t phase) {
+  const st_policy_t *selector = role->owner_policy;
+  bool passive = passive_pipeline_body_kind(role->kind);
   if (memo->selector == selector && memo->outcomes == outcomes &&
-      memo->phase == phase)
+      memo->phase == phase && memo->kind == role->kind)
     return SG_OK;
   shell_flow_owner_set_t selected = {0};
   sg_error_t error = SG_OK;
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     uint8_t head = status->head[i];
     const shell_dep_node_t *node = &graph->nodes[i];
-    if (head == SHELL_FLOW_NO_OWNER ||
-        !(status->normal_return[head] & outcomes) ||
+    if (head == SHELL_FLOW_NO_OWNER)
+      continue;
+    if (passive) {
+      shell_command_kind_t kind = role->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY
+                                      ? SHELL_COMMAND_ARITHMETIC
+                                      : SHELL_COMMAND_CONDITIONAL;
+      if (node->cmd.kind == kind)
+        shell_flow_owner_insert(&selected, (uint8_t)i);
+      continue;
+    }
+    if (!(status->normal_return[head] & outcomes) ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     uint8_t owner = phase ? (uint8_t)i : head;
@@ -11198,7 +11218,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
       return error;
   }
   shell_flow_edge_cuts_t cuts = {0};
-  if (phase)
+  if (passive)
+    shell_flow_pipeline_passive_body_cuts(graph, flow, reached, status,
+                                          &selected, outcomes, &cuts);
+  else if (phase)
     shell_flow_pipeline_phase_continuation_cuts(
         graph, flow, commands, reverse, &selected,
         pipeline_completion_phase[phase - 1u], outcomes, &cuts);
@@ -11209,6 +11232,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
   memo->selector = selector;
+  memo->kind = role->kind;
   memo->outcomes = outcomes;
   memo->phase = phase;
   return SG_OK;
@@ -11241,13 +11265,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
              UINT32_MAX);
     return SG_OK;
   }
-  bool pipeline_guard =
-      step->rule.second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
+  sg_effect_kind_t role = step->rule.second.kind;
+  bool pipeline_guard = prior_pipeline_role_kind(role);
   uint8_t return_mask = prior_return_mask(step->rule.action);
-  enum { PRIOR_PIPELINE_COMPLETION = 1u << 2 };
+  enum {
+    PRIOR_PIPELINE_COMPLETION = 1u << 2,
+    PRIOR_PASSIVE_CONDITIONAL = 1u << 6,
+    PRIOR_PASSIVE_ARITHMETIC = 1u << 7,
+  };
   uint8_t memo_mask = return_mask |
                       (pipeline_guard ? PRIOR_PIPELINE_COMPLETION : 0u) |
                       ((uint8_t)step->rule.pipeline_completion_phase << 3u);
+  if (passive_pipeline_body_kind(role))
+    memo_mask |= role == SG_EFFECT_PIPE_CONDITIONAL_BODY
+                     ? PRIOR_PASSIVE_CONDITIONAL
+                     : PRIOR_PASSIVE_ARITHMETIC;
   prior_success_result_t *memo =
       prior_result_for(results, target, verifier, memo_mask);
   uint8_t witness;
@@ -11296,8 +11328,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
             (return_mask & PRIOR_RAW_SUCCESS ? SHELL_STATUS_SUCCESS : 0u) |
             (return_mask & PRIOR_RAW_FAILURE ? SHELL_STATUS_FAILURE : 0u);
         sg_error_t error = prepare_prior_pipeline_cut(
-            g, flow, reached, pipeline, subjects, verifier, outcomes, phases,
-            reverse, pipeline_memo, step->rule.pipeline_completion_phase);
+            g, flow, reached, pipeline, subjects, &step->rule.second, outcomes,
+            phases, reverse, pipeline_memo,
+            step->rule.pipeline_completion_phase);
         if (error != SG_OK)
           return error;
         const uint16_t *points =
@@ -16611,8 +16644,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     /* Raw invocation prior-success needs only its cut trace. Setup
      * targets additionally bind to the shared reached-setup census. */
     bool predicate_guard = file_observation_kind(step->rule.second.kind);
-    bool pipeline_guard =
-        step->rule.second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
+    bool pipeline_guard = prior_pipeline_role_kind(step->rule.second.kind);
     if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard ||
          pipeline_guard) &&
         modeled && !commands_indexed) {

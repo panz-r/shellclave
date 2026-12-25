@@ -1210,7 +1210,12 @@ typedef enum {
    * runtime execution or a failed predicate.
    * The normal-completion actions also accept these selectors, either
    * unconditional or after the selected raw body success or failure.
-   * Raw body conditions exclude failed setup. */
+   * Raw body conditions exclude failed setup.
+   * As the second role of REQUIRE_PRIOR_SUCCESS or REQUIRE_PRIOR_FAILURE
+   * with no join, select an earlier passive pipeline body whose raw
+   * result is proved on every route to the scoped invocation or setup.
+   * An upstream body needs an independently fixed raw result. Failed
+   * setup supplies no body proof. */
   SG_EFFECT_PIPE_CONDITIONAL_BODY,
   SG_EFFECT_PIPE_ARITHMETIC_BODY,
   /* REQUIRE or DENY_IF: a specific auxiliary descriptor (3–9) must

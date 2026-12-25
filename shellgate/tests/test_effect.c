@@ -31033,6 +31033,47 @@ static void test_guard_before_truncating_setup(void) {
   st_policy_free(worker);
 }
 
+static void test_prior_passive_tail_result(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  st_policy_t *proceed = command_policy("proceed");
+  sg_effect_rule_t rule = {
+      .id = 60706,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = proceed},
+      .second = {.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ -e probe ]] && proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! worker | [[ -e probe ]] || proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ -e probe ]]; proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60706);
+  check(gate, "[[ -e probe ]] | worker && proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60706);
+  check(gate, "[[ a == a ]] | worker && proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a != a ]] | worker && proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60706);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ -e probe ]] || proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "true | [[ -e probe ]] <receipt || proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60706);
+  rule.second.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | (( 0 )) || proceed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ -e probe ]] || proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60706);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(proceed);
+}
+
 static void test_pipeline_normal_completion_policy(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -32059,6 +32100,7 @@ int main(void) {
   test_ordered_file_comparison_before_open();
   test_prior_pipeline_original_phase();
   test_guard_before_truncating_setup();
+  test_prior_passive_tail_result();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
   test_pipe_failure_not_byteflow();
