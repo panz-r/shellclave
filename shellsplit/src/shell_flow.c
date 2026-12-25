@@ -89,7 +89,7 @@ static SHELL_NONNULL(1, 7) void control_defer_body(
 static SHELL_NONNULL(1) void control_pipeline_setup_links(
     shell_flow_graph_t *out, uint16_t at, uint16_t failed) {
   shell_flow_point_t *setup = &out->points[at];
-  setup->successor[SHELL_FLOW_PIPE_SETUP_INVOCATION_EDGE] = at + 1u;
+  setup->successor[SHELL_FLOW_PIPE_SETUP_SUCCESS_EDGE] = at + 1u;
   setup->successor[SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE] = failed;
   setup->successor_count = SHELL_FLOW_PIPE_SETUP_EDGE_COUNT;
 }

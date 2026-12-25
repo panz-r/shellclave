@@ -25,11 +25,13 @@ static inline SHELL_NONNULL(1) shell_flow_adjacency_t
       (uint16_t)(reverse->offsets[point + 1u] - first)};
 }
 
-/* For a certified pipeline's invoked member (not passive setup), its
- * FILE_SETUP successors are invocation and its own completion after
- * failed setup. Neither is evidence about any particular open. */
+/* For a certified pipeline FILE_SETUP with two successors, the first is
+ * the successful setup path (invocation or passive body observation);
+ * the second is pipeline completion after failed setup. A passive setup
+ * with a common completion mask can have a single shared successor.
+ * Neither edge is evidence about any particular open. */
 enum {
-  SHELL_FLOW_PIPE_SETUP_INVOCATION_EDGE,
+  SHELL_FLOW_PIPE_SETUP_SUCCESS_EDGE,
   SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE,
   SHELL_FLOW_PIPE_SETUP_EDGE_COUNT,
 };

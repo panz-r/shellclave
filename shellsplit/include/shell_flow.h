@@ -561,6 +561,17 @@ void shell_flow_pipeline_masking_build(
     shell_flow_pipeline_failure_phase_t phase,
     shell_flow_pipeline_masking_t *out) SHELL_NONNULL(1, 2, 3, 5);
 
+/* Classify only noninvoked, reached pipeline setups (a local predicate,
+ * checked arithmetic or redirect-only pathname setup). Like the invoked
+ * projection, this is conditional on setup failure and pipeline completion:
+ * neither raw failure of the body nor recovery after the pipe counts.
+ * Input identity and disjointness follow shell_flow_pipeline_masking_build.
+ * No invocation or raw-return observation is implied. */
+void shell_flow_pipeline_passive_setup_masking_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_pipeline_masking_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
  * Only owners in the supplied command-phase index have initialized facts. */
