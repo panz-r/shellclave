@@ -5917,6 +5917,34 @@ static SHELL_NONNULL(1) bool option_takes_next_value(
          same_operand_word(field->payload, field->payload_length, alias);
 }
 
+typedef struct {
+  sg_effect_operand_bytes_t options[EFFECT_SETTING_SET_LIMIT];
+  size_t count;
+} window_option_view_t;
+
+static SHELL_NONNULL(2) void window_option_view(
+    sg_effect_operand_bytes_t options, window_option_view_t *out) {
+  out->count = 0;
+  if (!options.length)
+    return;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)options.data,
+                            options.length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    out->options[out->count++] = (sg_effect_operand_bytes_t){
+        (const char *)field.payload, field.payload_length};
+}
+
+static SHELL_NONNULL(1, 2) bool window_takes_value(
+    const window_option_view_t *extra, const shell_netstring_view_t *field) {
+  for (size_t j = 0; j < extra->count; ++j)
+    if (same_operand_word(field->payload, field->payload_length,
+                          extra->options[j]))
+      return true;
+  return false;
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
@@ -6201,18 +6229,8 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   shell_netstring_view_t field;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, data, length);
-  sg_effect_operand_bytes_t extra[EFFECT_SETTING_SET_LIMIT];
-  size_t extra_count = 0;
-  if (model->window_value_options.length) {
-    shell_netstring_iter_t options;
-    shell_netstring_iter_init(
-        &options, (const unsigned char *)model->window_value_options.data,
-        model->window_value_options.length);
-    shell_netstring_view_t option;
-    while (shell_netstring_iter_next(&options, &option) == SHELL_NETSTRING_OK)
-      extra[extra_count++] = (sg_effect_operand_bytes_t){
-          (const char *)option.payload, option.payload_length};
-  }
+  window_option_view_t extra;
+  window_option_view(model->window_value_options, &extra);
   bool expect_value = false;
   size_t index = start;
   for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
@@ -6222,10 +6240,8 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       continue;
     }
     expect_value = option_takes_next_value(&field, model->setting_option,
-                                           model->setting_short_alias);
-    for (size_t j = 0; !expect_value && j < extra_count; ++j)
-      expect_value =
-          same_operand_word(field.payload, field.payload_length, extra[j]);
+                                           model->setting_short_alias) ||
+                   window_takes_value(&extra, &field);
     if (expect_value)
       continue;
     if (same_operand_word(field.payload, field.payload_length, marker)) {
