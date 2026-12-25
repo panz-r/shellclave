@@ -8193,10 +8193,10 @@ static SHELL_NONNULL(4, 5) fact_truth_t
   return FACT_YES;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
     background_record_path(const shell_dep_graph_t *graph,
                            const shell_dep_doc_t *doc, uint32_t owner,
-                           background_paths_t *paths,
+                           bool read, background_paths_t *paths,
                            background_output_memo_t *memo) {
   effect_file_key_t scratch;
   scratch.length = FILE_KEY_UNREAD;
@@ -8204,7 +8204,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return background_record_key(
       (document_key_view_t){scratch.bytes, scratch.length,
                             scratch.has_parent_component},
-      owner, false, paths, memo);
+      owner, read, paths, memo);
 }
 
 /* YES initializes a nonempty tail borrowing argv. NO excludes the owner;
@@ -8312,6 +8312,57 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t
   return SG_OK;
 }
 
+/* Projection is identical for the two declared roles. Only the writer
+ * inserts keys; the reader consults the writer arena without growing it. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
+    background_declared_role(const shell_dep_graph_t *graph,
+                             const sg_effect_clause_t *selector, uint32_t owner,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits, background_paths_t *paths,
+                             bool read, background_output_memo_t *memo,
+                             bool *unresolved, sg_error_t *error) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  operand_storage_t storage;
+  if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL) {
+    const shell_dep_doc_t *doc;
+    fact_truth_t selected = selected_file_operand(
+        graph, (uint8_t)owner, selector, &storage, &doc, error, subjects);
+    *unresolved = selected == FACT_UNKNOWN ||
+                  (selected == FACT_YES &&
+                   background_record_path(graph, doc, owner, read, paths,
+                                          memo) == FACT_UNKNOWN);
+    return selected;
+  }
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  fact_truth_t selected =
+      select_file_tail(node, selector, &storage, subjects, argv, &tail, error);
+  *unresolved = selected == FACT_UNKNOWN;
+  if (selected == FACT_YES) {
+    shell_dep_doc_t doc;
+    fact_truth_t field;
+    while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
+      if (++*visits > SG_EFFECT_MAX_VISITS) {
+        *error = SG_ERR_TRUNC;
+        return FACT_UNKNOWN;
+      }
+      fact_truth_t conflict =
+          field == FACT_YES
+              ? background_record_path(graph, &doc, owner, read, paths, memo)
+              : FACT_UNKNOWN;
+      if (conflict == FACT_YES)
+        break;
+      *unresolved |= conflict == FACT_UNKNOWN;
+    }
+  }
+  return selected;
+}
+
+static bool background_simple_invocation(const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_CMD && node->cmd.backgrounded &&
+         node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count;
+}
+
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
@@ -8326,66 +8377,31 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t background_output_conflict(
   route_keys_init(&paths.keys);
   bool capture_only = selector->kind == SG_EFFECT_COMMAND ||
                       selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
-  bool multiple = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL;
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
   *memo =
       (background_output_memo_t){.selector = selector, .captures = captures};
-  operand_storage_t storage;
   sg_error_t error = SG_OK;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     const shell_dep_node_t *node = &graph->nodes[owner];
-    if (node->type != SHELL_NODE_CMD || !node->cmd.backgrounded ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+    if (!background_simple_invocation(node))
       continue;
     fact_truth_t selection;
     bool unresolved;
     if (capture_only) {
       selection =
           memoized_command_test(subjects, node, selector->owner_policy, &error);
-      if (error != SG_OK)
-        return error;
       unresolved = selection == FACT_UNKNOWN;
-    } else if (multiple) {
-      unsigned char argv[EFFECT_ARGV_CAPACITY];
-      path_tail_t tail;
-      selection = select_file_tail(node, selector, &storage, subjects, argv,
-                                   &tail, &error);
-      if (error != SG_OK)
-        return error;
-      unresolved = selection == FACT_UNKNOWN;
-      if (selection == FACT_YES) {
-        shell_dep_doc_t doc;
-        fact_truth_t field;
-        while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-          if (++*visits > SG_EFFECT_MAX_VISITS)
-            return SG_ERR_TRUNC;
-          fact_truth_t conflict =
-              field == FACT_YES
-                  ? background_record_path(graph, &doc, owner, &paths, memo)
-                  : FACT_UNKNOWN;
-          if (conflict == FACT_YES)
-            return SG_OK;
-          unresolved |= conflict == FACT_UNKNOWN;
-        }
-      }
     } else {
-      const shell_dep_doc_t *doc;
-      selection = selected_file_operand(graph, (uint8_t)owner, selector,
-                                        &storage, &doc, &error, subjects);
-      if (error != SG_OK)
-        return error;
-      fact_truth_t conflict =
-          selection == FACT_YES
-              ? background_record_path(graph, doc, owner, &paths, memo)
-              : FACT_UNKNOWN;
-      if (conflict == FACT_YES)
-        return SG_OK;
-      unresolved = conflict == FACT_UNKNOWN;
+      selection =
+          background_declared_role(graph, selector, owner, subjects, visits,
+                                   &paths, false, memo, &unresolved, &error);
     }
+    if (error != SG_OK || memo->conflict == FACT_YES)
+      return error;
     if (selection == FACT_NO)
       continue;
     if (captures && selection == FACT_YES)
