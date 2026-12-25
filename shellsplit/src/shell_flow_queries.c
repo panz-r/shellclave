@@ -267,7 +267,8 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_file_observation_index_build(
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
     if (point->kind == SHELL_FLOW_INVOKE) {
-      if (!cmd->status_file_test_polarity)
+      if (cmd->status_file_test_polarity != SHELL_DEP_TEST_FILE_UNARY &&
+          cmd->status_file_test_polarity != -SHELL_DEP_TEST_FILE_UNARY)
         continue;
     } else if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
                (comparison

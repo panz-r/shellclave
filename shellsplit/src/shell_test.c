@@ -3193,12 +3193,15 @@ int8_t shell_test_literal_file_polarity(const shell_test_program_t *program) {
     polarity = -polarity;
     node = program->nodes[node.left];
   }
-  return node.operation >= TEST_FILE_EXISTS &&
-                 node.operation <
-                     TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT &&
-                 program->words[node.left].value_length
-             ? polarity
-             : 0;
+  if (node.operation >= TEST_FILE_EXISTS &&
+      node.operation < TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT &&
+      program->words[node.left].value_length)
+    return polarity * SHELL_DEP_TEST_FILE_UNARY;
+  if (node.operation >= TEST_FILE_NEWER && node.operation <= TEST_FILE_SAME &&
+      program->words[node.left].value_length &&
+      program->words[node.right].value_length)
+    return polarity * SHELL_DEP_TEST_FILE_COMPARISON;
+  return 0;
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,

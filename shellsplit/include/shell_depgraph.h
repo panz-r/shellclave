@@ -672,6 +672,14 @@ typedef enum {
   SHELL_DEP_RETURN_EITHER,
 } shell_dep_return_status_t;
 
+/* The magnitude of a standalone literal test/[ metadata orientation.
+ * Sign denotes whether the raw result is the primary's own truth or its
+ * opposite. Zero has no primary observation certificate. */
+enum {
+  SHELL_DEP_TEST_FILE_UNARY = 1,
+  SHELL_DEP_TEST_FILE_COMPARISON = 2,
+};
+
 /* Current-shell umask effect of a certified reached builtin invocation.
  * A precise transfer contains disjoint forced-set and forced-clear bits.
  * Untouched bits keep their incoming values. A copy transfer may also
@@ -870,10 +878,10 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
-  /* A certified standalone test/[ has one nonempty literal file test,
-   * optionally under ! in its argv. Signed orientation relates its raw
-   * result to that single metadata observation, not to an on-disk fact. */
-  int8_t status_file_test_polarity; /* 0 unproved, +1 same, -1 opposite. */
+  /* One nonempty literal file-metadata primary of a certified standalone
+   * test/[, optionally under ! in argv. Signed SHELL_DEP_TEST_FILE_*
+   * describes the raw result, not an on-disk fact. */
+  int8_t status_file_test_polarity;
   /* A foreground stage made solely of certified pathname and descriptor setup.
    * There is no assignment, argument evaluation, or command invocation.
    * Commandless pipeline redirects to fd 0 are not certified: Bash may detach
