@@ -14248,6 +14248,53 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
   st_policy_free(inspect);
 }
 
+static void test_workspace_uses_invocation_cwd_for_file_bindings(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "probe");
+  st_policy_t *worker = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rules[] = {
+      {.id = 60161,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
+                 .owner_policy = worker}},
+      {.id = 60162,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
+                 .output_descriptor = 2,
+                 .owner_policy = worker}},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate, "cd ./work && worker_fixture <input 2>audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./work && worker_fixture <input 2>/project/audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60162);
+  check_with_limits(gate,
+                    "exec 3<input && cd ./work && worker_fixture <&3 2>audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60161);
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then cd ./work; fi; worker_fixture 2>audit",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60162);
+  rules[1].first.output_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_workspace_accepts_multiple_in_tree_live_paths(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -21718,6 +21765,7 @@ int main(void) {
   test_live_file_binding_route_budgets();
   test_prior_success_uses_verifiers_final_binding();
   test_freshness_uses_the_producers_final_output_binding();
+  test_workspace_uses_invocation_cwd_for_file_bindings();
   test_workspace_accepts_multiple_in_tree_live_paths();
   test_combined_open_and_live_binding_budget();
   test_cleanup_binds_the_final_file_used_by_its_command();

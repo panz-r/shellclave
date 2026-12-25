@@ -213,6 +213,7 @@ static bool stdin_requirement_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
          kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
          kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
 }
 
@@ -255,6 +256,7 @@ static bool executable_path_kind(sg_effect_kind_t kind) {
 
 static bool launch_output_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_APPEND ||
          kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
@@ -821,6 +823,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
            (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
+      c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE)
+    return c->owner_policy && !c->path && !c->path_length &&
+           (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
+            c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -2746,10 +2753,40 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return first == other ? first : FACT_UNKNOWN;
 }
 
+/* The invocation owns the lexical root, while the retained FILE owns the
+ * CWD in which the binding was opened. Apply the same bounded file-tree
+ * predicate as for a fixed declared root; do not rebase inherited files. */
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    cwd_launch_binding_test(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd, bool input, unsigned fd,
+                            document_key_context_t *keys) {
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+    return FACT_UNKNOWN;
+  uint16_t docs =
+      input ? launch_binding_documents(common_launch_input_document(cmd),
+                                       cmd->launch_stdin_alternatives)
+            : launch_binding_documents(cmd->launch_output_files[fd],
+                                       cmd->launch_output_alternatives[fd]);
+  if (!docs)
+    return FACT_NO;
+  sg_effect_clause_t lexical = {
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .path = cwd.data,
+      .path_length = cwd.length,
+  };
+  return retained_path_alternatives(graph, &lexical, docs, keys);
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner,
                                   document_key_context_t *keys) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE)
+    return cwd_launch_binding_test(g, cmd, true, 0, keys);
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE)
+    return cwd_launch_binding_test(g, cmd, false, c->output_descriptor - 1u,
+                                   keys);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
     if (cmd->launch_stdin_file)
       return retained_path_test(g, c, cmd->launch_stdin_file - 1u, keys);
