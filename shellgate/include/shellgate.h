@@ -748,6 +748,12 @@ typedef enum {
    * in at least one approved tree. This selects directory spellings,
    * not whether an executable or directory actually exists. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES,
+  /* Unary REQUIRE or DENY_IF. Grade an explicit absolute or CWD-relative
+   * executable request against the effective canonical absolute root
+   * named by environment_name. The request must be strictly below that
+   * root. Capture launch env on retained graphs. A bare name is not an
+   * explicit path, and no executable lookup or identity is inferred. */
+  SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

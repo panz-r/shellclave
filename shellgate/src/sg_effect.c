@@ -82,6 +82,7 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
 
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
@@ -2792,10 +2793,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 
 /* Shellsplit owns wrapper selection and lexical normalization. This
  * checks a requested path before executable lookup, not the result of it. */
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    executable_request_test(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
-                            const sg_effect_clause_t *clause) {
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    executable_request_identity(const shell_dep_graph_t *graph,
+                                const shell_dep_cmd_t *cmd, bool absolute_only,
+                                char path[SG_EFFECT_MAX_PATH + 1u],
+                                size_t *path_length) {
   if (!cmd->effective_command_known)
     return FACT_UNKNOWN;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_BUILTIN)
@@ -2808,28 +2810,42 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!length)
     return FACT_NO;
   if (word[0] != '/') {
-    if (clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
-        !memchr(word, '/', length))
+    if (absolute_only || !memchr(word, '/', length))
       return FACT_NO;
     if (!cmd->cwd_known || !cmd->cwd_absolute)
       return FACT_UNKNOWN;
   }
   shell_dep_doc_t request = operand_file_document(cmd, word, (uint32_t)length);
-  char path[SG_EFFECT_MAX_PATH + 1u];
   shell_dep_file_identity_t identity;
   if (!resolved_effect_path(graph, &request, path, &identity) ||
       identity.has_parent_component)
     return FACT_UNKNOWN;
   if (identity.requires_directory)
     return FACT_NO;
+  *path_length = identity.length;
+  return FACT_YES;
+}
+
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    executable_request_test(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause) {
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  size_t path_length;
+  fact_truth_t proof = executable_request_identity(
+      graph, cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE,
+      path, &path_length);
+  if (proof != FACT_YES)
+    return proof;
+
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
-    return identity.length == clause->path_length &&
-                   !memcmp(path, clause->path, identity.length)
+    return path_length == clause->path_length &&
+                   !memcmp(path, clause->path, path_length)
                ? FACT_YES
                : FACT_NO;
-  if (identity.length <= clause->path_length)
+  if (path_length <= clause->path_length)
     return FACT_NO;
-  return path_in_lexical_tree(path, identity.length, clause->path,
+  return path_in_lexical_tree(path, path_length, clause->path,
                               clause->path_length)
              ? FACT_YES
              : FACT_NO;
@@ -5432,13 +5448,14 @@ static SHELL_NONNULL(2, 3) fact_truth_t
 }
 
 static fact_truth_t launch_path_in_env_tree(document_key_view_t path,
-                                            sg_effect_operand_bytes_t root) {
+                                            sg_effect_operand_bytes_t root,
+                                            bool strict) {
   if (!root.length || !valid_path_components(root.data, root.length, true))
     return FACT_NO;
   if (path.length == FILE_KEY_UNKNOWN || path.parent)
     return FACT_UNKNOWN;
   return file_tree_membership(path.path, path.length, false, root.data,
-                              root.length, false);
+                              root.length, strict);
 }
 
 /* Universal proof and a known mismatch are dual here. If a join retains
@@ -5455,7 +5472,11 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     shell_flow_env_literal_t value = actual->literals[j];
     sg_effect_operand_bytes_t bytes = {value.data, value.length};
     fact_truth_t predicate =
-        env_workspace_kind(clause->kind) ? launch_path_in_env_tree(path, bytes)
+        env_workspace_kind(clause->kind)
+            ? launch_path_in_env_tree(
+                  path, bytes,
+                  clause->kind ==
+                      SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
         : env_path_list_kind(clause->kind)
             ? env_path_list_test(bytes, clause, wanted, wanted_length)
         : equal_operand_bytes(
@@ -5678,6 +5699,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                     !inherited && (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     effect_file_key_t scratch;
+    bool path_disproved = false;
     if (has_operand) {
       file_projection_t projected =
           memo_file_projection(graph, c->operand_model, i, &operands, &scratch,
@@ -5698,8 +5720,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
       if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
         path = (document_key_view_t){cwd.data, cwd.length, false};
+    } else if (c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE) {
+      size_t length;
+      fact_truth_t request = executable_request_identity(
+          graph, &node->cmd, false, scratch.bytes, &length);
+      path_disproved = request == FACT_NO;
+      if (request == FACT_YES)
+        path = (document_key_view_t){scratch.bytes, length, false};
     }
-    bool no_file_binding = false;
     uint16_t path_alternatives = 0;
     bool input_workspace = c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE;
     if (input_workspace ||
@@ -5708,19 +5736,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           input_workspace
               ? common_launch_input_document(&node->cmd)
               : node->cmd.launch_output_files[c->output_descriptor - 1u];
-      no_file_binding = file == SHELL_DEP_LAUNCH_FILE_NONE;
-      if (file && !no_file_binding)
+      path_disproved = file == SHELL_DEP_LAUNCH_FILE_NONE;
+      if (file && !path_disproved)
         path = retained_document_key(graph, file - 1u, subjects->document_keys,
                                      &scratch);
-      else if (!no_file_binding)
+      else if (!path_disproved)
         path_alternatives =
             input_workspace
                 ? node->cmd.launch_stdin_alternatives
                 : node->cmd
                       .launch_output_alternatives[c->output_descriptor - 1u];
-      if (no_file_binding)
-        need_row = false;
     }
+    if (path_disproved)
+      need_row = false;
     if (!has_operand && (profile || need_row)) {
       subject = memoized_command_test(subjects, node, c->owner_policy, &error);
       if (error != SG_OK)
@@ -5735,7 +5763,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
-    if (no_file_binding) {
+    if (path_disproved) {
       predicate = FACT_NO;
     } else if (profile) {
       predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
