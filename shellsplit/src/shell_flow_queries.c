@@ -1792,6 +1792,16 @@ static inline flow_resource_bounds_t flow_soft_limit_after(
     return before;
   }
   before.soft = amount;
+  /* A successful finite soft-only write proves the kernel accepted the
+   * value beneath the unchanged hard cap. A later hard copy can use
+   * that lower bound even when the soft limit has since been lowered. */
+  if (!effect.writes_hard && shell_dep_resource_tracks_hard(resource) &&
+      amount.lower == amount.upper && amount.lower != UINT32_MAX) {
+    if (before.hard.upper < amount.lower)
+      before.hard.upper = UINT32_MAX; /* Keep infeasible edges conservative. */
+    if (before.hard.lower < amount.lower)
+      before.hard.lower = amount.lower;
+  }
   return before;
 }
 

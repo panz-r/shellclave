@@ -201,6 +201,14 @@ static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
   return false;
 }
 
+/* These limit backends preserve the soft <= hard kernel invariant in
+ * the units used by the transfer. Keep the legacy Bash routes excluded. */
+static inline bool
+shell_dep_resource_tracks_hard(shell_flow_soft_limit_resource_t resource) {
+  return resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
+         resource != SHELL_FLOW_SOFT_LIMIT_NOFILE;
+}
+
 static inline bool
 shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
   return !limit.caps_soft &&

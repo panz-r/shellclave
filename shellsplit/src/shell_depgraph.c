@@ -13765,8 +13765,7 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
                           ? SHELL_FLOW_SOFT_LIMIT_FSIZE
                           : selector.resource;
-  bool modern = resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
-                resource != SHELL_FLOW_SOFT_LIMIT_NOFILE;
+  bool modern = shell_dep_resource_tracks_hard(resource);
   if (resource == DEP_ULIMIT_UNTRACKED || (child && !soft && !modern))
     return opaque;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
