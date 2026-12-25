@@ -343,15 +343,33 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
             kind == CONTROL_PIPE_FIXED_SUCCESS &&
             shell_dep_pipeline_tail(pipe)) {
           control_stage_t *head = &model->stages[head_id];
-          head->flags |= CONTROL_PIPE_SPLIT_FIXED_SETUP;
+          head->flags |= CONTROL_PIPE_SPLIT_TAIL_SETUP;
           if (node->cmd.pipeline_negated)
-            head->flags |= CONTROL_PIPE_INVERTED_FIXED_SETUP;
+            head->flags |= CONTROL_PIPE_INVERTED_TAIL_SETUP;
         }
       }
       if (shell_dep_pipeline_tail(pipe)) {
-        control_stage_t *head = &model->stages[open_pipe - 1u];
-        head->flags |= shell_flow_returning_flags(
-            (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE));
+        control_stage_t *head = &model->stages[head_id];
+        uint8_t body = (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE);
+        if (!invokes && node->cmd.status_file_redirections &&
+            body == SHELL_STATUS_EITHER) {
+          /* A passive tail's failed setup has one status. Its successful
+           * setup retains the body's already parsed truth. */
+          uint8_t raw = node->cmd.status_redirect_only
+                            ? SHELL_STATUS_SUCCESS
+                            : shell_flow_returning_mask(
+                                  shell_flow_local_status(&node->cmd));
+          if (raw & SHELL_STATUS_SUCCESS) {
+            head->flags |= CONTROL_PIPE_SPLIT_TAIL_SETUP;
+            if (node->cmd.pipeline_negated) {
+              head->flags |= CONTROL_PIPE_INVERTED_TAIL_SETUP;
+              body = shell_status_invert(raw);
+            } else {
+              body = raw;
+            }
+          }
+        }
+        head->flags |= shell_flow_returning_flags(body);
         open_pipe = 0;
       }
       continue;

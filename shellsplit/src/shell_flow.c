@@ -114,17 +114,23 @@ static bool control_pipeline_variable_return(control_stage_t recipe) {
 
 static bool control_pipeline_status_split(control_stage_t recipe) {
   return recipe.pipeline_kind >= CONTROL_PIPE_TAIL_RETURN ||
-         (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP);
+         (recipe.flags & CONTROL_PIPE_SPLIT_TAIL_SETUP);
 }
 
-/* In a split, the first point follows raw success and the second
- * follows raw or setup failure. Each retains whole-pipeline inversion. */
+static bool control_pipeline_inverted_tail(control_stage_t recipe) {
+  return recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED ||
+         (recipe.flags & CONTROL_PIPE_INVERTED_TAIL_SETUP);
+}
+
+/* In a split, the first point follows a normal body (or raw success when
+ * invoked), the second its alternate failure path. A passive body's status
+ * may still be unknown after setup passes. */
 static uint8_t control_pipeline_first_status(control_stage_t recipe) {
-  if (!control_pipeline_status_split(recipe))
+  if (recipe.pipeline_kind == CONTROL_PIPE_PASSIVE ||
+      !control_pipeline_status_split(recipe))
     return shell_flow_returning_mask(recipe.flags);
-  bool inverted = recipe.pipeline_kind == CONTROL_PIPE_TAIL_INVERTED ||
-                  (recipe.flags & CONTROL_PIPE_INVERTED_FIXED_SETUP);
-  return inverted ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS;
+  return control_pipeline_inverted_tail(recipe) ? SHELL_STATUS_FAILURE
+                                                : SHELL_STATUS_SUCCESS;
 }
 
 /* Points in one synchronous recipe begin at its invocation if present,
@@ -168,14 +174,14 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     control_link(out, stage + 1u, stage + 2u);
     stage += 2u;
   }
-  if (recipe.flags & CONTROL_PIPE_SPLIT_FIXED_SETUP) {
+  if (recipe.flags & CONTROL_PIPE_SPLIT_TAIL_SETUP) {
     control_pipeline_setup_links(out, setup_point, stage + 1u);
     control_return_status(out, stage, success, failure);
     control_return_status(out, stage + 1u, success, failure);
     return;
   }
-  /* A passive setup's two physical outcomes reach the same aggregate
-   * observation. Its certified mask already includes possible failure. */
+  /* An unsplit passive setup's two outcomes have the same aggregate
+   * completion mask. There is no invocation or separate raw return. */
   if (setup) {
     if (recipe.pipeline_kind == CONTROL_PIPE_PASSIVE)
       control_link(out, setup_point, stage);
@@ -212,7 +218,9 @@ static SHELL_NONNULL(1) uint16_t
     out->points[used++] = (shell_flow_point_t){
         .owner = head,
         .kind = SHELL_FLOW_PIPELINE_STATUS,
-        .returning_status = shell_status_invert(first_status)};
+        .returning_status = control_pipeline_inverted_tail(recipe)
+                                ? SHELL_STATUS_SUCCESS
+                                : SHELL_STATUS_FAILURE};
   return used;
 }
 

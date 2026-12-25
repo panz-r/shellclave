@@ -128,8 +128,10 @@ typedef struct {
  * requires expansion does not qualify for the literal-argument proof. An
  * otherwise passive run may have one certified setup on a predicate or a
  * redirect-only stage, instead of a command invocation. The original owner is
- * recorded at the setup point, with aggregate status covering both possible
- * outcomes. No ordering among co-running stages or numeric status is
+ * recorded at the setup point. When that setup determines the tail result,
+ * its failed route retains a distinct pipeline completion if it differs
+ * from the successful-setup body mask. No ordering among co-running stages
+ * or numeric status is
  * established. A source-literal compound predicate with covered Boolean
  * status keeps both routes when its truth is unknown. Its individual
  * metadata observations are dependencies, not invocation or setup points.

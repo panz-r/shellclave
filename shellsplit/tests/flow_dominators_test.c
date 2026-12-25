@@ -2471,8 +2471,8 @@ static void expect_passive_pipeline_setup(const char *source,
     fprintf(stderr, "missing passive pipeline setup CFG: %s\n", source);
     CHECK(false);
   }
-  /* Entry, two possible exits, one setup, one aggregate observation. */
-  CHECK(graph.point_count == 5u);
+  /* Entry, two possible exits, setup and one or two observations. */
+  CHECK(graph.point_count == 5u || graph.point_count == 6u);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_t phases;
@@ -2481,7 +2481,8 @@ static void expect_passive_pipeline_setup(const char *source,
         phases.setup_count == 1);
   uint16_t setup = phases.setup[0];
   const shell_flow_point_t *point = &graph.points[setup];
-  CHECK(point->kind == SHELL_FLOW_FILE_SETUP && point->successor_count == 1);
+  CHECK(point->kind == SHELL_FLOW_FILE_SETUP);
+  CHECK(point->successor_count == 1 || point->successor_count == 2);
   const shell_dep_cmd_t *owner = &dep.nodes[point->owner].cmd;
   CHECK(owner->kind == owner_kind && owner->status_file_redirections);
   if (owner_kind == SHELL_COMMAND_SIMPLE)
@@ -2492,11 +2493,57 @@ static void expect_passive_pipeline_setup(const char *source,
         dep.nodes[aggregate->owner].cmd.status_pipeline ==
             SHELL_DEP_PIPE_STATUS_HEAD &&
         (aggregate->owner == point->owner) == owner_is_head);
-  CHECK(aggregate->returning_status == expected && !point->returning_status);
+  uint8_t union_status = aggregate->returning_status;
+  if (point->successor_count == 2) {
+    CHECK(graph.point_count == 6u);
+    CHECK(owner->status_pipeline >= SHELL_DEP_PIPE_STATUS_SUCCESS);
+    const shell_flow_point_t *failed = &graph.points[point->successor[1]];
+    CHECK(failed->kind == SHELL_FLOW_PIPELINE_STATUS &&
+          failed->owner == aggregate->owner);
+    CHECK(failed->returning_status == (owner->pipeline_negated
+                                           ? SHELL_STATUS_SUCCESS
+                                           : SHELL_STATUS_FAILURE));
+    union_status |= failed->returning_status;
+  } else {
+    CHECK(graph.point_count == 5u);
+  }
+  CHECK(union_status == expected && !point->returning_status);
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
         !!(expected & SHELL_STATUS_SUCCESS));
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
         !!(expected & SHELL_STATUS_FAILURE));
+}
+
+static void passive_tail_setup_status_routes(void) {
+  const char *sources[] = {
+      "[[ a == a ]] | [[ b == b ]] <input",
+      "! [[ a == a ]] | (( 1 )) <input",
+      "[[ a == a ]] | >receipt",
+      "! [[ a == a ]] | [[ -e probe ]] <input",
+  };
+  const uint8_t normal[] = {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE,
+                            SHELL_STATUS_SUCCESS, SHELL_STATUS_EITHER};
+  const uint8_t failed[] = {SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS,
+                            SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS};
+  static shell_dep_graph_t dep;
+  for (size_t j = 0; j < sizeof sources / sizeof sources[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(sources[j], strlen(sources[j]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    const shell_flow_point_t *setup =
+        &graph.points[graph.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(setup->kind == SHELL_FLOW_FILE_SETUP && setup->successor_count == 2);
+    const shell_flow_point_t *body = &graph.points[setup->successor[0]];
+    const shell_flow_point_t *failure = &graph.points[setup->successor[1]];
+    CHECK(body->returning_status == normal[j]);
+    CHECK(failure->returning_status == failed[j]);
+    CHECK(failure->successor_count == 1);
+    CHECK(failure->successor[0] == (failed[j] == SHELL_STATUS_SUCCESS
+                                        ? SHELL_FLOW_EXIT_SUCCESS_ID
+                                        : SHELL_FLOW_EXIT_FAILURE_ID));
+  }
 }
 
 static void passive_pipeline_file_setup(void) {
@@ -12406,6 +12453,7 @@ int main(void) {
   fixed_return_through_source_resume();
   mixed_builtin_pipelines();
   fixed_pipeline_file_setup();
+  passive_tail_setup_status_routes();
   passive_pipeline_file_setup();
   redirect_only_pipeline_opens();
   pipeline_copy_file_identity();
