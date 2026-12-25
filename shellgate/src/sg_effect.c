@@ -551,7 +551,8 @@ static bool auxiliary_route_binding_kind(sg_effect_kind_t kind) {
 }
 
 static bool metadata_launch_binding_kind(sg_effect_kind_t kind) {
-  return launch_input_binding_kind(kind) || auxiliary_route_binding_kind(kind);
+  return launch_input_binding_kind(kind) || launch_output_binding_kind(kind) ||
+         auxiliary_route_binding_kind(kind);
 }
 
 static bool route_binding_kind(sg_effect_kind_t kind) {
@@ -12112,9 +12113,10 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                       const document_key_view_t *view);
 
 /* Check the lexical file selected at invocation, after descriptor setup.
- * Unlike a declaration of one argv operand, fd 0 may have a complete set
- * of alternative documents. Every applicable alternative needs a proof;
- * a guard for one name cannot stand in for another. */
+ * Unlike a declaration of one argv operand, a final standard descriptor
+ * may have a complete set of alternative documents. Every applicable
+ * alternative needs a proof; a guard for one name cannot stand in for another.
+ */
 static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t prior_launch_file_binding(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
@@ -12131,6 +12133,10 @@ static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t prior_launch_file_binding(
     uint16_t file = node->cmd.launch_files[slot];
     fact_truth_t mode = select_auxiliary_file(graph, file, target, slot);
     docs = mode == FACT_NO ? 0 : launch_binding_documents(file, 0);
+  } else if (launch_output_binding_kind(target->kind)) {
+    unsigned lane = target->output_descriptor - 1u;
+    docs = launch_binding_documents(node->cmd.launch_output_files[lane],
+                                    node->cmd.launch_output_alternatives[lane]);
   } else {
     docs = launch_binding_documents(common_launch_input_document(&node->cmd),
                                     node->cmd.launch_stdin_alternatives);

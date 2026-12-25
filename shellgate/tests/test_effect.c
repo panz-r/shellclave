@@ -32146,6 +32146,45 @@ static void test_file_observation_before_auxiliary_binding(void) {
   st_policy_free(commands);
 }
 
+static void test_file_observation_before_final_output(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *owner = command_policy("worker");
+  const char root[] = "/project/logs";
+  sg_effect_rule_t rule = {
+      .id = 60716,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                .owner_policy = owner,
+                .path = root,
+                .path_length = sizeof(root) - 1u,
+                .output_descriptor = 2},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate, "[[ -f logs/a ]] && worker 2>logs/b 2>>logs/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f logs/a ]] && worker 2>logs/a 2>>logs/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60716);
+  check_with_limits(gate, "worker 2>logs/a 2>&-", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "worker 2>logs/a 2>outside", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.metadata_reset_on_output = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "[[ -f logs/a ]] && worker 2>>logs/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60716);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_file_observation_before_declared_operand(void) {
   st_policy_t *owner = command_policy("fixture_use *");
   const sg_effect_operand_model_t model = {
@@ -33667,6 +33706,7 @@ int main(void) {
   test_file_predicate_before_exact_open();
   test_file_observation_before_final_stdin();
   test_file_observation_before_auxiliary_binding();
+  test_file_observation_before_final_output();
   test_file_observation_before_declared_operand();
   test_file_observation_before_path_list();
   test_compound_metadata_prerequisite_requires_full_lane();

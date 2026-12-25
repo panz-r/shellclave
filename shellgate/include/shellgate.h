@@ -1251,7 +1251,10 @@ typedef enum {
    * unavailable bindings do not establish compliance. Retained graphs need
    * capture_launch_stdin for this role. COMMAND_AUX_FILE_IN_TREE can instead
    * select one surviving auxiliary file by slot, lexical scope and original
-   * open mode; request capture_launch_fds. Neither role proves byte use.
+   * open mode; request capture_launch_fds. A selected final fd-1 or fd-2
+   * output file can use the same observation, with capture_launch_output_files.
+   * If metadata_reset_on_output is set, even an output opened by this owner
+   * invalidates the earlier observation. None of these roles proves byte use.
    * Select one certified unary metadata predicate by file_predicate_flag;
    * bounded test/[ forms are included alongside passive [[ ]]. A tree scope
    * checks each selected original open against that occurrence's exact lexical
