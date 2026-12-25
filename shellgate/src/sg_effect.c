@@ -83,7 +83,8 @@ static bool env_profile_kind(sg_effect_kind_t kind) {
 
 static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST;
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
 }
 
 static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
@@ -7255,21 +7256,35 @@ project_environment_root(sg_effect_operand_bytes_t root,
   return (launch_environment_root_t){cwd, tail, FACT_YES};
 }
 
-static fact_truth_t launch_path_in_env_tree(document_key_view_t path,
-                                            launch_environment_root_t root,
-                                            bool strict) {
+enum launch_path_relation {
+  LAUNCH_PATH_TREE,
+  LAUNCH_PATH_STRICT_TREE,
+  LAUNCH_PATH_EXACT,
+};
+
+static fact_truth_t
+launch_path_in_environment_scope(document_key_view_t path,
+                                 launch_environment_root_t root,
+                                 enum launch_path_relation relation) {
   if (root.valid != FACT_YES)
     return root.valid;
   if (path.length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
   bool relative = root.relative.length != 0;
+  bool strict = relation == LAUNCH_PATH_STRICT_TREE;
   fact_truth_t base =
       file_tree_membership(path.path, path.length, path.parent, root.base.data,
                            root.base.length, strict || relative);
-  if (!relative || base != FACT_YES)
+  if (base != FACT_YES)
     return base;
+  if (!relative)
+    return relation == LAUNCH_PATH_EXACT && path.length != root.base.length
+               ? FACT_NO
+               : FACT_YES;
   size_t skip = root.base.length + (root.base.length != 1u);
   size_t length = path.length - skip;
+  if (relation == LAUNCH_PATH_EXACT && length != root.relative.length)
+    return FACT_NO;
   return (!strict || length > root.relative.length) &&
                  path_in_lexical_tree(path.path + skip, length,
                                       root.relative.data, root.relative.length)
@@ -7316,7 +7331,8 @@ static fact_truth_t executable_in_environment_roots(
         next_environment_root(roots, cwd, &next, relative_enabled);
     if (root.valid == FACT_NO)
       return FACT_NO;
-    fact_truth_t member = launch_path_in_env_tree(request, root, true);
+    fact_truth_t member = launch_path_in_environment_scope(
+        request, root, LAUNCH_PATH_STRICT_TREE);
     opaque |= member == FACT_UNKNOWN;
     matched |= member == FACT_YES;
   }
@@ -7362,8 +7378,8 @@ static SHELL_NONNULL(2) fact_truth_t
                                   const launch_environment_root_list_t *roots) {
   fact_truth_t proof = FACT_NO;
   for (uint8_t i = 0; i < roots->count; ++i) {
-    fact_truth_t member =
-        launch_path_in_env_tree(path, roots->members[i], false);
+    fact_truth_t member = launch_path_in_environment_scope(
+        path, roots->members[i], LAUNCH_PATH_TREE);
     if (member == FACT_YES)
       return FACT_YES;
     if (member > proof)
@@ -7502,14 +7518,19 @@ static SHELL_NONNULL(1) fact_truth_t
                    clause->relative_environment_root,
                    env_workspace_single_path_list_kind(clause->kind))
          : env_workspace_kind(clause->kind)
-             ? launch_path_in_env_tree(
+             ? launch_path_in_environment_scope(
                    path,
                    project_environment_root(
                        bytes,
                        (sg_effect_operand_bytes_t){wanted, wanted_length},
                        clause->relative_environment_root),
                    clause->kind ==
-                       SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
+                           SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH
+                       ? LAUNCH_PATH_EXACT
+                   : clause->kind ==
+                           SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
+                       ? LAUNCH_PATH_STRICT_TREE
+                       : LAUNCH_PATH_TREE)
          : env_path_list_kind(clause->kind)
              ? env_path_list_test(bytes, clause, wanted, wanted_length)
          : equal_operand_bytes(

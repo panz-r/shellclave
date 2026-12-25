@@ -1045,6 +1045,11 @@ typedef enum {
    * require the surviving pathname to fit the effective workspace root
    * list. The launch's declared environment precedence applies. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST,
+  /* Require an explicit lexical executable request equal to the selected
+   * effective environment value. Optional relative forms use the known
+   * launch CWD. This compares a request, not the executable actually
+   * resolved or run. REQUIRE and proof-only DENY_IF are supported. */
+  SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH,
   /* Like AUX_FD_FILE_COUNT but count distinct canonical lexical paths,
    * not live slots. Aliased slots or separately opened identical paths
    * count once. Unresolved slots/modes can increase the upper bound; no

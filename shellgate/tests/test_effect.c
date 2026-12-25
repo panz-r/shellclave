@@ -25694,6 +25694,30 @@ static void test_executable_request_under_effective_root(void) {
   check_with_limits(gate, "./bin/worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "TOOL_ROOT=/outside ./bin/worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  rule.first.kind = SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_ROOT=/project/bin/worker ./bin/worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_ROOT=/project/bin ./bin/worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(
+      gate, "export TOOL_ROOT=/project/bin/worker && cd ./bin && ./worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_ROOT=./bin/worker ./bin/worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./bin && TOOL_ROOT=worker ./worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_ROOT=./bin/worker worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_ROOT=$selected ./bin/worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_ROOT=./bin/other ./bin/worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
