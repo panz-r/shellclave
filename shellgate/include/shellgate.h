@@ -2036,7 +2036,8 @@ typedef struct {
    * member of one admitted argument suffix. An opaque field may reset any
    * key. The attempt still starts at invocation, after shell setup.
    * A COMMAND_OUTPUT_FILE_IN_TREE invalidator can instead select a final
-   * output descriptor and lexical scope for the writer. It resets proof
+   * output descriptor and lexical scope for the writer, including when
+   * the prerequisite is a failure or either raw return. It resets proof
    * on possible invocation, not merely on opening a replaced binding.
    * Enable capture_launch_output_files on retained graphs for this role.
    * For REQUIRE_FRESH_KEY or keyed PRIOR_SUCCESS, PRIOR_FAILURE, or

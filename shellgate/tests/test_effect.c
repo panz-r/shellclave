@@ -12756,6 +12756,34 @@ static void test_scoped_open_verification(void) {
                     0, 0);
   check_with_limits(gate, "verify_token a <config; : >a", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  st_policy_t *rewrite = command_policy("emit *");
+  const sg_effect_clause_t output_reset = {
+      .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+      .owner_policy = rewrite,
+      .path = "/project",
+      .path_length = sizeof("/project") - 1u,
+      .output_descriptor = 2,
+  };
+  alternate.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  alternate.first.path = "/project/a";
+  alternate.first.path_length = sizeof("/project/a") - 1u;
+  alternate.invalidator = &output_reset;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &alternate, 1) == SG_OK);
+  check_with_limits(gate, "verify_token a || { emit data 2>a && : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  check_with_limits(gate, "verify_token a || { emit data 2>b && : >a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "verify_token a || { emit data 2>a && verify_token a || : >a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4828);
+  check_with_limits(
+      gate, "verify_token a || { emit data 2>a; verify_token a || : >a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  alternate.invalidator = NULL;
+  alternate.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  st_policy_free(rewrite);
+  alternate.first = rule.first;
   sg_effect_rule_t parallel_rules[] = {alternate, rule};
   CHECK(sg_gate_set_effect_rules(gate, parallel_rules, 2) == SG_OK);
   check_with_limits(gate, "verify_token a || : >a", &limits, SG_EFFECT_UNKNOWN,

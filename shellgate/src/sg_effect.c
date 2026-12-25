@@ -1679,8 +1679,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                r->second.kind == SG_EFFECT_COMMAND_KEY &&
                c->kind == SG_EFFECT_COMMAND_KEY;
     bool output =
-        r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
-        launch_output_binding_kind(c->kind) &&
+        prior_return_action(r->action) && launch_output_binding_kind(c->kind) &&
         (batch_invocation_verification(r) || output_open_kind(r->first.kind) ||
          r->first.kind == SG_EFFECT_INPUT_OPEN ||
          lexical_route_role(&r->first)) &&
