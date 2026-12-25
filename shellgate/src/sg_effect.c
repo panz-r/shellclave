@@ -94,12 +94,14 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
 
 static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST;
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH;
 }
 
 static bool env_workspace_input_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST;
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH;
 }
 
 static bool env_workspace_output_mode_kind(sg_effect_kind_t kind) {
@@ -110,6 +112,7 @@ static bool env_workspace_output_mode_kind(sg_effect_kind_t kind) {
 static bool env_workspace_output_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH ||
          env_workspace_output_mode_kind(kind);
 }
 
@@ -7506,37 +7509,38 @@ static SHELL_NONNULL(1) fact_truth_t
                            document_key_view_t path,
                            const document_key_view_t *other, const char *wanted,
                            size_t wanted_length) {
-  return clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST
-             ? executable_in_environment_roots(
-                   path, bytes,
-                   (sg_effect_operand_bytes_t){wanted, wanted_length},
-                   clause->relative_environment_root)
-         : (other || env_workspace_single_path_list_kind(clause->kind))
-             ? launch_paths_in_environment_roots(
-                   path, other, bytes,
-                   (sg_effect_operand_bytes_t){wanted, wanted_length},
-                   clause->relative_environment_root,
-                   env_workspace_single_path_list_kind(clause->kind))
-         : env_workspace_kind(clause->kind)
-             ? launch_path_in_environment_scope(
-                   path,
-                   project_environment_root(
-                       bytes,
-                       (sg_effect_operand_bytes_t){wanted, wanted_length},
-                       clause->relative_environment_root),
-                   clause->kind ==
-                           SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH
-                       ? LAUNCH_PATH_EXACT
-                   : clause->kind ==
-                           SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
-                       ? LAUNCH_PATH_STRICT_TREE
-                       : LAUNCH_PATH_TREE)
-         : env_path_list_kind(clause->kind)
-             ? env_path_list_test(bytes, clause, wanted, wanted_length)
-         : equal_operand_bytes(
-               bytes, (sg_effect_operand_bytes_t){wanted, wanted_length})
-             ? FACT_YES
-             : FACT_NO;
+  sg_effect_kind_t kind = clause->kind;
+  sg_effect_operand_bytes_t cwd = {wanted, wanted_length};
+  if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
+    return executable_in_environment_roots(path, bytes, cwd,
+                                           clause->relative_environment_root);
+  if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH ||
+      kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH ||
+      kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH ||
+      kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH) {
+    launch_environment_root_t root =
+        project_environment_root(bytes, cwd, clause->relative_environment_root);
+    fact_truth_t match =
+        launch_path_in_environment_scope(path, root, LAUNCH_PATH_EXACT);
+    return other && launch_path_in_environment_scope(*other, root,
+                                                     LAUNCH_PATH_EXACT) != match
+               ? FACT_UNKNOWN
+               : match;
+  }
+  bool list = env_workspace_single_path_list_kind(kind);
+  if (other || list)
+    return launch_paths_in_environment_roots(
+        path, other, bytes, cwd, clause->relative_environment_root, list);
+  if (env_workspace_kind(kind))
+    return launch_path_in_environment_scope(
+        path,
+        project_environment_root(bytes, cwd, clause->relative_environment_root),
+        kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
+            ? LAUNCH_PATH_STRICT_TREE
+            : LAUNCH_PATH_TREE);
+  if (env_path_list_kind(kind))
+    return env_path_list_test(bytes, clause, wanted, wanted_length);
+  return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;
 }
 
 /* Universal proof and a known mismatch are dual here. If a join retains

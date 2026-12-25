@@ -25827,6 +25827,34 @@ static void test_launch_files_under_effective_workspace(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
   rules[1].first.output_descriptor = 4;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
+  rules[0].first.kind = SG_EFFECT_COMMAND_FILE_IS_ENV_PATH;
+  rules[1].first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH;
+  rules[1].first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=stage/a emit_fixture --output=stage/a 2>stage/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=stage/a emit_fixture --output=stage/a 2>stage/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
+  check_with_limits(gate,
+                    "JOB_ROOT=stage/a emit_fixture --output=stage/b 2>stage/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate,
+                    "exec 3>stage/a && cd ./stage && "
+                    "JOB_ROOT=a emit_fixture --output=a 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1].first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH;
+  rules[1].first.output_descriptor = 0;
+  rules[1].action = SG_EFFECT_DENY_IF;
+  limits.capture_launch_stdin = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules + 1, 1) == SG_OK);
+  check_with_limits(gate, "JOB_ROOT=$expected emit_fixture x <stage/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=stage/a emit_fixture x <stage/b", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
+  check_with_limits(gate, "JOB_ROOT=stage/a emit_fixture x <stage/./a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

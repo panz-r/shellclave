@@ -1050,6 +1050,14 @@ typedef enum {
    * launch CWD. This compares a request, not the executable actually
    * resolved or run. REQUIRE and proof-only DENY_IF are supported. */
   SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH,
+
+  /* REQUIRE or DENY_IF: match an effective lexical pathname (not a tree)
+   * against one declared operand or the surviving file at fd 0, 1 or 2.
+   * Environment value precedence and relative-CWD opt-in apply. Retained
+   * binding alternatives must agree; this does not assert file I/O. */
+  SG_EFFECT_COMMAND_FILE_IS_ENV_PATH,
+  SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH,
+  SG_EFFECT_COMMAND_OUTPUT_FILE_IS_ENV_PATH,
   /* Like AUX_FD_FILE_COUNT but count distinct canonical lexical paths,
    * not live slots. Aliased slots or separately opened identical paths
    * count once. Unresolved slots/modes can increase the upper bound; no
