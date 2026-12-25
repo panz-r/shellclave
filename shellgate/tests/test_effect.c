@@ -29472,6 +29472,54 @@ static void test_file_predicate_before_exact_open(void) {
   st_policy_free(commands);
 }
 
+static void test_file_observation_before_declared_operand(void) {
+  st_policy_t *owner = command_policy("fixture_use *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("fixture_use"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60701,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1u},
+      .second = {.kind = SG_EFFECT_FILE_PREDICATE_RESULT,
+                 .file_predicate_flag = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR},
+  };
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -f ./artifact ]] && fixture_use artifact", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "[[ -f artifact ]]; fixture_use artifact", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60701);
+  check(gate, "[[ -f other ]] && fixture_use artifact", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60701);
+  check(gate, "fixture_use other", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_FILE_COMPARISON_RESULT;
+  rule.second.file_predicate_flag = SHELL_FILE_COMPARE_NEWER;
+  rule.second.path = "/project/baseline";
+  rule.second.path_length = sizeof("/project/baseline") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ artifact -nt baseline ]] && fixture_use artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ baseline -nt artifact ]] && fixture_use artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60701);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_ordered_file_comparison_before_open(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -30190,6 +30238,7 @@ int main(void) {
   test_pipeline_required_failure();
   test_passive_pipeline_body_policy();
   test_file_predicate_before_exact_open();
+  test_file_observation_before_declared_operand();
   test_ordered_file_comparison_before_open();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();

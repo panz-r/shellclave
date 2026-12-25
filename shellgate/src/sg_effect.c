@@ -2067,7 +2067,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (file_observation_kind(r->second.kind))
     return prior_return_action(r->action) && !r->invalidator &&
            r->join == SG_EFFECT_JOIN_FILE && exact_open_scope(&r->first) &&
-           (r->first.kind == SG_EFFECT_INPUT_OPEN ||
+           (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+            r->first.kind == SG_EFFECT_INPUT_OPEN ||
             r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
             r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND) &&
            valid_clause(&r->second);
@@ -10228,6 +10229,59 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) void prior_file_test_cut(
   memo->outcomes = outcomes;
 }
 
+static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
+    selected_file_operand(const shell_dep_graph_t *graph, uint8_t owner,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage,
+                          const shell_dep_doc_t **document, sg_error_t *error,
+                          command_subject_index_t *subjects);
+
+static uint8_t prior_observation_outcomes(sg_effect_action_t action) {
+  uint8_t mask = prior_return_mask(action);
+  return ((mask & PRIOR_RAW_SUCCESS) ? SHELL_STATUS_SUCCESS : 0u) |
+         ((mask & PRIOR_RAW_FAILURE) ? SHELL_STATUS_FAILURE : 0u);
+}
+
+/* This requirement is conditional on the operand denoting the policy's
+ * exact path. It needs a modeled invocation, not the command's setup. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_prior_operand_test(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
+    command_subject_index_t *subjects, prior_file_test_memo_t *memo,
+    sg_effect_result_t *best, int *rank,
+    const shell_flow_point_set_t *reached) {
+  const sg_effect_clause_t *target = &step->rule.first;
+  uint16_t count = flow ? phases->invocation_count : graph->node_count;
+  bool cut_ready = false;
+  operand_storage_t storage;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint16_t at = flow ? phases->invocation[i] : SHELL_FLOW_NO_POINT;
+    uint8_t owner = flow ? flow->points[at].owner : (uint8_t)i;
+    if (cut_ready && !shell_flow_point_contains(&memo->uncovered, at))
+      continue;
+    const shell_dep_doc_t *doc;
+    sg_error_t error = SG_OK;
+    fact_truth_t selected = selected_file_operand(
+        graph, owner, target, &storage, &doc, &error, subjects);
+    if (error != SG_OK)
+      return error;
+    if (selected == FACT_NO)
+      continue;
+    if (flow && !cut_ready) {
+      prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
+                          target, &step->rule.second,
+                          prior_observation_outcomes(step->rule.action));
+      cut_ready = true;
+      if (!shell_flow_point_contains(&memo->uncovered, at))
+        continue;
+    }
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    break;
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
@@ -10235,6 +10289,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     command_subject_index_t *subjects, prior_file_test_memo_t *memo,
     uint32_t *visits, sg_effect_result_t *best, int *rank) {
   const sg_effect_clause_t *target = &step->rule.first;
+  if (target->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
+    unsigned charge = graph->node_count + (flow ? 3u * flow->point_count : 0u);
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    return eval_prior_operand_test(step, graph, flow, phases, subjects, memo,
+                                   best, rank, reached);
+  }
   bool input = target->kind == SG_EFFECT_INPUT_OPEN;
   if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
@@ -10253,13 +10315,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_prior_file_test(
     return error;
   uint16_t edge = targets.unmodeled;
   if (edge == UINT16_MAX && targets.any) {
-    uint8_t outcomes = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_FAILURE
-                           ? SHELL_STATUS_FAILURE
-                       : step->rule.action == SG_EFFECT_REQUIRE_PRIOR_RETURN
-                           ? SHELL_STATUS_EITHER
-                           : SHELL_STATUS_SUCCESS;
     prior_file_test_cut(graph, flow, reached, subjects->document_keys, memo,
-                        target, &step->rule.second, outcomes);
+                        target, &step->rule.second,
+                        prior_observation_outcomes(step->rule.action));
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       uint8_t owner = flow->points[at].owner;
