@@ -9110,6 +9110,7 @@ static void test_fixed_builtin_prior_success(void) {
   add_command_pattern(commands, "command -- test -e present");
   add_command_pattern(commands, "shopt -q");
   add_command_pattern(commands, "shopt -q *");
+  add_command_pattern(commands, "set +ff -Bo missing-option");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "verify a");
   add_command_pattern(commands, "deploy");
@@ -9140,6 +9141,9 @@ static void test_fixed_builtin_prior_success(void) {
       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set +ff -Bo missing-option && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set +ff -Bo missing-option || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   check(gate, "shopt -q && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "shopt -q nullglob && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "shopt -q nullglob || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,

@@ -6749,6 +6749,12 @@ static void printed_option_routes(void) {
       SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
   literal_builtin_route("set", "( builtin set +o pipefail -Bo ) || next",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("set", "set +ff -Bo missing-option && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("set", "command -- set +o missing-option <cfg || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 1, true, true);
+  literal_builtin_route("set", "! builtin set +of pipefail -Bo missing-option",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
   literal_builtin_route("set", "set +o pipefail && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
   literal_builtin_route("set", "command -- set '+f' <config || next",
