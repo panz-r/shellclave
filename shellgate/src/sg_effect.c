@@ -2155,7 +2155,8 @@ static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (route_binding_kind(rule->second.kind) ||
           launch_output_mode_tree_kind(rule->second.kind) ||
-          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES);
+          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
+          rule->second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
@@ -3355,6 +3356,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                    : SG_CAPTURE_LAUNCH_STDIN;
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
+        step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
         env_workspace_input_kind(step->rule.first.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)

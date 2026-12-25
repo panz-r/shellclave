@@ -291,6 +291,9 @@ typedef enum {
    * capture_launch_stdin is required on retained graphs. This checks
    * binding classes, not the file identity, pipe producer, successful
    * launch, or what bytes a utility actually reads. */
+  /* JOIN_OWNER can use these fd-0 classes as the same-owner scope of
+   * an argv provenance rule. This selects launch bindings, not actual input
+   * reads or proof that an inherited fd is a terminal. */
   SG_EFFECT_COMMAND_STDIN_ROUTES,
   /* REQUIRE only. owner_policy selects the consumer; peer_policy selects
    * the producer. Require definite pipe input and a retained direct

@@ -25240,6 +25240,57 @@ static void test_diagnostic_provenance_on_surviving_output_mode(void) {
   st_policy_free(owner);
 }
 
+static void test_literal_origin_on_selected_input_class(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *interpreter = command_policy("interpret_fixture --code *");
+  st_policy_t *upstream = command_policy("feed_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, interpreter, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, upstream, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = interpreter,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62201,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = interpreter,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_ROUTES,
+                 .owner_policy = interpreter,
+                 .allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_INHERITED},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "interpret_fixture --code \"$frag\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 62201);
+  check_with_limits(gate, "interpret_fixture --code literal", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "interpret_fixture --code \"$frag\" <payload",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "feed_fixture | interpret_fixture --code \"$frag\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "feed_fixture | interpret_fixture --code \"$frag\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 62201);
+  check_with_limits(
+      gate, "feed_fixture | interpret_fixture --code \"$frag\" <payload",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.owner_policy = upstream;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(interpreter);
+  st_policy_free(upstream);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31670,6 +31721,7 @@ int main(void) {
   test_origin_scope_on_selected_auxiliary_binding();
   test_origin_scope_on_binding_in_invocation_cwd();
   test_diagnostic_provenance_on_surviving_output_mode();
+  test_literal_origin_on_selected_input_class();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
