@@ -240,11 +240,16 @@ static bool executable_path_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS;
 }
 
+static bool launch_output_file_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_APPEND;
+}
+
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
-         soft_limit_kind(kind) || executable_path_kind(kind) || cwd_kind(kind);
+         launch_output_file_kind(kind) || soft_limit_kind(kind) ||
+         executable_path_kind(kind) || cwd_kind(kind);
 }
 
 static bool total_property(sg_effect_kind_t kind) {
@@ -648,6 +653,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path &&
            c->minimum_soft_limit <= c->maximum_soft_limit &&
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX;
+  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
+    return c->owner_policy &&
+           (c->output_descriptor == 1 || c->output_descriptor == 2) &&
+           (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -765,7 +774,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       r->second.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET ||
       r->second.kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
-      r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+      launch_output_file_kind(r->second.kind) ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
@@ -903,7 +912,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-      r->first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+      launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -1354,7 +1363,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_RELATION;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+    if (launch_output_file_kind(step->rule.first.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
     bool layered =
@@ -2318,11 +2327,18 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
                                     : (uint8_t)c->allowed_stdin_routes);
   if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
-  if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) {
+  if (launch_output_file_kind(c->kind)) {
     uint16_t file = cmd->launch_output_files[c->output_descriptor - 1u];
     if (file == SHELL_DEP_LAUNCH_FILE_NONE)
       return FACT_NO;
-    return file ? path_test(g, &g->nodes[file - 1u].doc, c) : FACT_UNKNOWN;
+    if (!file)
+      return FACT_UNKNOWN;
+    const shell_dep_doc_t *doc = &g->nodes[file - 1u].doc;
+    if (c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND &&
+        doc->path_open_mode != SHELL_DEP_PATH_OPEN_APPEND)
+      return doc->path_open_mode == SHELL_DEP_PATH_OPEN_NONE ? FACT_UNKNOWN
+                                                             : FACT_NO;
+    return path_test(g, doc, c);
   }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;

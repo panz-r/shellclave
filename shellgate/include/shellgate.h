@@ -620,6 +620,12 @@ typedef enum {
    * an uncertain binding or lexical identity, and a non-file sink cannot
    * discharge this requirement. This does not claim that bytes are written. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND,
+  /* Unary REQUIRE. The selected fd 1 or 2 must be supplied by a common
+   * append-mode pathname redirect. An optional exact lexical path limits
+   * the destination. This checks the surviving launch binding, not other
+   * opens of the path, actual writes, or runtime file identity. Request
+   * capture_launch_output_files on a retained graph. */
+  SG_EFFECT_COMMAND_OUTPUT_APPEND,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -712,7 +718,7 @@ typedef struct {
     uint32_t maximum_soft_limit;
     /* Nonempty subset of SHELL_DEP_LAUNCH_STDIN_EXPLICIT. */
     uint16_t allowed_stdin_routes;
-    /* fd 1 or 2 for COMMAND_OUTPUT_FILE_IN_TREE or _IS_OPERAND. */
+    /* fd 1 or 2 for COMMAND_OUTPUT_FILE_* and COMMAND_OUTPUT_APPEND. */
     uint16_t output_descriptor;
     /* sg_effect_path_match_t for retained file reads, outputs and opens.
      * Tree modes require a canonical absolute root without parent
