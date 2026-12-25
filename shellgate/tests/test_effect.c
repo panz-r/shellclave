@@ -25705,6 +25705,78 @@ test_literal_code_policy_allows_the_same_field_as_marked_data(void) {
   st_policy_free(wrapper);
 }
 
+static void test_diagnostic_provenance_on_declared_descriptor_tree(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("report_fixture --label * *");
+  st_policy_t *shape =
+      command_policy("report_fixture --label * --workspace=work");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  const sg_effect_operand_model_t source = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("report_fixture"),
+      .argument = 2,
+  };
+  const sg_effect_operand_model_t root = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("report_fixture"),
+      .operand_prefix = OPERAND_TEXT("--workspace="),
+      .argument = 3,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62208,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .owner_policy = owner,
+                .protected_parameter = "PRIVATE_LABEL",
+                .protected_parameter_length = sizeof("PRIVATE_LABEL") - 1u,
+                .operand_model = &source},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
+                 .owner_policy = owner,
+                 .output_descriptor = 2,
+                 .operand_model = &root},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --workspace=work 2>./work/log",
+      buffer, bytes, SG_EFFECT_MATCH, 62208);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --workspace=work 2>worker/log",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "report_fixture --label \"$PRIVATE_LABEL\" "
+                      "--workspace=work 2>work/log 2>other",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "report_fixture --label \"$PRIVATE_LABEL\" --unknown=work 2>work/log",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.output_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "report_fixture --label \"$PRIVATE_LABEL\" "
+                      "--workspace=work <work/sub/input",
+                      buffer, bytes, SG_EFFECT_MATCH, 62208);
+  check_source_fields(gate,
+                      "report_fixture --label \"$PRIVATE_LABEL\" "
+                      "--workspace=work <work/../input",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(shape);
+}
+
 static void test_helper_declared_staged_replacement(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -32382,6 +32454,7 @@ int main(void) {
   test_literal_origin_on_selected_input_class();
   test_direct_option_prefix_after_selected_data_offset();
   test_diagnostic_provenance_on_declared_descriptor_path();
+  test_diagnostic_provenance_on_declared_descriptor_tree();
   test_protected_argument_requires_same_field_data_placement();
   test_protected_helper_argument_requires_same_field_data_placement();
   test_literal_code_policy_allows_the_same_field_as_marked_data();

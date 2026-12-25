@@ -1300,6 +1300,9 @@ typedef enum {
    * The original open owns the binding's CWD; the invocation owns the
    * declared operand's CWD. A known non-file binding is not in the tree.
    * Retained graphs need the corresponding standard descriptor capture. */
+  /* A source-provenance rule with JOIN_OWNER can use this as a scope.
+   * The authored lexical tree argument is independent of the selected
+   * protected or code-bearing argv field. The surviving fd must match. */
   SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE,
   /* REQUIRE or DENY_IF: a selected launch's stdin must be a pathname
    * inside path, or a separately admitted non-inherited route class.

@@ -2259,10 +2259,15 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
            protected_parameter_kind(origin)));
 }
 
+static bool origin_file_operand_scope_kind(sg_effect_kind_t kind) {
+  return operand_file_binding_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE;
+}
+
 static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (route_binding_kind(rule->second.kind) ||
-          operand_file_binding_kind(rule->second.kind) ||
+          origin_file_operand_scope_kind(rule->second.kind) ||
           launch_output_mode_tree_kind(rule->second.kind) ||
           rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
           rule->second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES);
@@ -3495,7 +3500,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                             literal_source_kind(step->rule.first.kind);
     plan->scalar_origins |= protected_parameter_kind(step->rule.first.kind);
     if (file_requirement_kind(step->rule.first.kind) ||
-        operand_file_binding_kind(step->rule.second.kind)) {
+        origin_file_operand_scope_kind(step->rule.second.kind)) {
       plan->file_projection_reuse |= saw_file_requirement;
       saw_file_requirement = true;
     }
@@ -3537,6 +3542,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                        : SG_CAPTURE_LAUNCH_STDIN);
     if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
       plan->launch_captures |= step->rule.first.output_descriptor
+                                   ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
+                                   : SG_CAPTURE_LAUNCH_STDIN;
+    if (step->rule.second.kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE)
+      plan->launch_captures |= step->rule.second.output_descriptor
                                    ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                    : SG_CAPTURE_LAUNCH_STDIN;
     if (stdin_requirement_kind(step->rule.first.kind) ||
@@ -5587,6 +5596,20 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                               const file_projection_t *projected,
                               document_key_context_t *keys) {
   fact_truth_t path;
+  if (c->kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE) {
+    if (projected->length != FILE_KEY_UNKNOWN && !projected->parent &&
+        valid_path_components(projected->path, projected->length, true)) {
+      sg_effect_clause_t tree = {
+          .kind = c->output_descriptor ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
+                                       : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+          .path = projected->path,
+          .path_length = projected->length,
+          .output_descriptor = c->output_descriptor,
+      };
+      return launch_binding_tree_test(g, cmd, &tree, false, keys);
+    }
+    return FACT_UNKNOWN;
+  }
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
     uint16_t docs = launch_binding_documents(common_launch_input_document(cmd),
                                              cmd->launch_stdin_alternatives);
@@ -5662,21 +5685,7 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                ? file_tree_membership(cwd.data, cwd.length, false,
                                       projected.path, projected.length, false)
                : FACT_UNKNOWN;
-  } else if (c->kind == SG_EFFECT_COMMAND_STDIO_FILE_IN_OPERAND_TREE) {
-    path = FACT_UNKNOWN;
-    if (projected.length != FILE_KEY_UNKNOWN && !projected.parent &&
-        valid_path_components(projected.path, projected.length, true)) {
-      sg_effect_clause_t tree = {
-          .kind = c->output_descriptor ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
-                                       : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-          .path = projected.path,
-          .path_length = projected.length,
-          .output_descriptor = c->output_descriptor,
-      };
-      path = launch_binding_tree_test(g, &node->cmd, &tree, false,
-                                      subjects->document_keys);
-    }
-  } else if (operand_file_binding_kind(c->kind)) {
+  } else if (origin_file_operand_scope_kind(c->kind)) {
     path = file_binding_operand_test(g, &node->cmd, c, &projected,
                                      subjects->document_keys);
   } else {
@@ -8500,7 +8509,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (origin_binding_scope) {
       const sg_effect_clause_t *binding = &step->rule.second;
       scope =
-          operand_file_binding_kind(binding->kind)
+          origin_file_operand_scope_kind(binding->kind)
               ? origin_operand_binding_scope(graph, binding, owner, &storage,
                                              &error, subjects, file_cache)
               : property_test(graph, binding, owner, subjects->document_keys);
