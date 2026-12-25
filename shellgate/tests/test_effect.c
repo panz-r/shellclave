@@ -18664,6 +18664,30 @@ static void test_declared_deadline_operand(void) {
   check(gate, "deadline_fixture --other=9 build", SG_EFFECT_NO_MATCH, 0, 0);
   free(buffer);
 
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  rules[0].action = SG_EFFECT_REQUIRE;
+  rules[0].first.kind = SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--seconds");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds=09 build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds 12 build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds=90 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds=90ms build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "deadline_fixture --seconds= build", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 4892);
+  rules[1] = rules[0];
+  rules[1].id = 4893;
+  rules[1].first.maximum_decimal = 29;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "deadline_fixture --seconds=30 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "deadline_fixture --seconds= build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deadline_fixture --seconds=90 build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(shape);

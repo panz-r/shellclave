@@ -164,7 +164,8 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
          kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS ||
-         setting_set_kind(kind) || kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
+         setting_set_kind(kind) || kind == SG_EFFECT_COMMAND_MARKER_ABSENT ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
 }
 
 static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
@@ -196,7 +197,8 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
 
 static bool numeric_argv_bounds(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
-         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
+         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
 }
 
 static bool operand_kind(sg_effect_kind_t kind) {
@@ -704,6 +706,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            model->operand_prefix.length && !model->no_file.length &&
            !model->unresolved_prefix.length;
   }
+  if (c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) {
+    sg_effect_operand_bytes_t option = model->setting_option;
+    return c->owner_policy && !model->from_end && option.length &&
+           !model->no_file.length && !model->unresolved_prefix.length &&
+           !memchr(option.data, '=', option.length) &&
+           c->minimum_decimal <= c->maximum_decimal;
+  }
   if (setting_set_kind(c->kind)) {
     sg_effect_operand_bytes_t values = {c->setting_value,
                                         c->setting_value_length};
@@ -1203,6 +1212,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (layered_setting_rule(r))
     return declared_setting_kind(r->first.kind) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
+           r->first.kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
            r->first.setting_value_length &&
            setting_env_fallback_kind(r->second.kind) &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
@@ -4470,6 +4480,14 @@ static bool allowed_setting_value(sg_effect_operand_bytes_t value,
 static SHELL_NONNULL(1, 2) setting_evidence_t
     setting_value_evidence(const sg_effect_clause_t *clause,
                            const unsigned char *value, size_t length) {
+  if (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) {
+    fact_truth_t grade =
+        decimal_interval((const char *)value, length, clause->minimum_decimal,
+                         clause->maximum_decimal);
+    return grade == FACT_YES  ? SETTING_MATCH
+           : grade == FACT_NO ? SETTING_MISMATCH
+                              : SETTING_UNPROVED;
+  }
   return allowed_setting_value(
              (sg_effect_operand_bytes_t){(const char *)value, length},
              (sg_effect_operand_bytes_t){clause->setting_value,
@@ -4487,7 +4505,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
-  bool hybrid = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  bool hybrid = clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
+                clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
   bool short_value = clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET;
   bool separate_value = short_value || hybrid ||
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
@@ -4937,11 +4956,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
       (!old || old->kind != clause->kind ||
        old->owner_policy != clause->owner_policy ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
-       !equal_operand_bytes(
-           (sg_effect_operand_bytes_t){old->setting_value,
-                                       old->setting_value_length},
-           (sg_effect_operand_bytes_t){clause->setting_value,
-                                       clause->setting_value_length}))) {
+       (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE
+            ? old->minimum_decimal != clause->minimum_decimal ||
+                  old->maximum_decimal != clause->maximum_decimal
+            : !equal_operand_bytes(
+                  (sg_effect_operand_bytes_t){old->setting_value,
+                                              old->setting_value_length},
+                  (sg_effect_operand_bytes_t){
+                      clause->setting_value, clause->setting_value_length})))) {
     memo->clause = clause;
     memset(memo->owner, 0, subjects->graph->node_count * sizeof(*memo->owner));
   }

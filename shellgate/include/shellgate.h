@@ -779,6 +779,11 @@ typedef enum {
    * Accepted shapes must certify that no earlier identical field in
    * this window is actually an option value or plain data. */
   SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
+  /* Unary REQUIRE or DENY_IF for the last declared option in an admitted
+   * direct invocation. Both --option VALUE and --option=VALUE are allowed.
+   * Check exact decimal bytes against the inclusive bounds, not a guessed
+   * tool default, and do not treat a consumed value as another option. */
+  SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE,
 } sg_effect_kind_t;
 
 typedef struct {
