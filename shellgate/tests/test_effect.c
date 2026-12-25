@@ -29765,6 +29765,35 @@ static void test_passive_pipeline_body_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_passive_body_normal_completion(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule = pipeline_failure_rule(NULL, SG_VERDICT_DENY, 60702);
+  rule.first.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY;
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ a != a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60702);
+  check(gate, "! worker | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "! worker | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60702);
+  check(gate, "! worker | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "! worker | (( 1 ))", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60702);
+  check(gate, "! worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_file_predicate_before_exact_open(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -30579,6 +30608,7 @@ int main(void) {
   test_pipe_passive_setup_path_scope();
   test_pipeline_required_failure();
   test_passive_pipeline_body_policy();
+  test_passive_body_normal_completion();
   test_file_predicate_before_exact_open();
   test_file_observation_before_declared_operand();
   test_ordered_file_comparison_before_open();

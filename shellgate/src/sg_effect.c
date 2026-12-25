@@ -2545,10 +2545,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
-  if (passive_pipeline_body_kind(r->first.kind))
+  if (passive_pipeline_body_kind(r->first.kind)) {
+    if (pipeline_completion_action(r->action))
+      return r->pipeline_completion_phase <=
+                 SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE &&
+             unary_effect_rule(r);
     return (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
             r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED) &&
            unary_effect_rule(r);
+  }
   if (pipeline_completion_action(r->action) ||
       r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
       r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
@@ -15594,6 +15599,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                          command_subject_index_t *subjects, uint32_t *visits,
                          sg_effect_result_t *best, int *rank) {
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
+  bool passive = passive_pipeline_body_kind(step->rule.first.kind);
+  shell_command_kind_t passive_kind =
+      step->rule.first.kind == SG_EFFECT_PIPE_ARITHMETIC_BODY
+          ? SHELL_COMMAND_ARITHMETIC
+          : SHELL_COMMAND_CONDITIONAL;
   uint8_t forbidden = step->pipeline_query & SG_PIPE_FORBID_SUCCESS
                           ? SHELL_STATUS_SUCCESS
                           : SHELL_STATUS_FAILURE;
@@ -15601,10 +15611,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     const shell_dep_node_t *node = &graph->nodes[i];
-    if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
-        node->cmd.status_redirect_only ||
-        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
+    if (node->type != SHELL_NODE_CMD || node->cmd.status_redirect_only ||
+        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE ||
+        (passive ? node->cmd.kind != passive_kind
+                 : node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+                       !node->cmd.token_count))
       continue;
     uint8_t head = status ? status->head[i] : SHELL_FLOW_NO_OWNER;
     uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
@@ -15613,8 +15624,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     if (proof_only ? outcome != forbidden : !(outcome & forbidden))
       continue;
     sg_error_t error = SG_OK;
-    fact_truth_t subject = memoized_command_test(
-        subjects, node, step->rule.first.owner_policy, &error);
+    fact_truth_t subject =
+        passive ? FACT_YES
+                : memoized_command_test(subjects, node,
+                                        step->rule.first.owner_policy, &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO || (proof_only && subject != FACT_YES))
@@ -15777,7 +15790,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   prior_pipeline_memo_t prior_pipeline_memo = {0};
   shell_flow_pipeline_status_index_t pipeline_status;
   bool pipeline_status_ready = false;
-  shell_flow_pipeline_phase_status_t pipeline_phase_status[4];
+  enum { PASSIVE_RAW_PHASE_BASE = 4, PIPE_PHASE_CACHE_SLOTS = 6 };
+  shell_flow_pipeline_phase_status_t
+      pipeline_phase_status[PIPE_PHASE_CACHE_SLOTS];
   uint8_t pipeline_phases_ready = 0;
   passive_body_witness_t passive_pipe_body;
   bool passive_pipe_body_ready = false;
@@ -15959,10 +15974,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         }
         const shell_flow_pipeline_phase_status_t *selected_phase = NULL;
         if (modeled && step->rule.pipeline_completion_phase) {
-          unsigned slot = step->rule.pipeline_completion_phase - 1u;
-          shell_flow_pipeline_phase_t phase = pipeline_completion_phase[slot];
+          unsigned raw = step->rule.pipeline_completion_phase - 1u;
+          bool passive = passive_pipeline_body_kind(step->rule.first.kind);
+          unsigned slot = raw + (passive ? PASSIVE_RAW_PHASE_BASE : 0u);
+          shell_flow_pipeline_phase_t phase = pipeline_completion_phase[raw];
           if (!(pipeline_phases_ready & (1u << slot))) {
-            unsigned charge = phase == SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS
+            unsigned charge = passive ? graph->node_count
+                              : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS
                                   ? commands.success_count
                               : phase == SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE
                                   ? commands.failure_count
@@ -15970,8 +15988,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
             if (charge > SG_EFFECT_MAX_VISITS - visits)
               return SG_ERR_TRUNC;
             visits += charge;
-            shell_flow_pipeline_phase_status_build(
-                graph, &flow, &commands, phase, &pipeline_phase_status[slot]);
+            if (passive)
+              shell_flow_pipeline_passive_body_status_build(
+                  graph, &pipeline_status,
+                  raw ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS,
+                  &pipeline_phase_status[slot]);
+            else
+              shell_flow_pipeline_phase_status_build(
+                  graph, &flow, &commands, phase, &pipeline_phase_status[slot]);
             pipeline_phases_ready |= (uint8_t)(1u << slot);
           }
           selected_phase = &pipeline_phase_status[slot];

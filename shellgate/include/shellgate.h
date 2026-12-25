@@ -1170,7 +1170,10 @@ typedef enum {
    * for a local conditional or arithmetic stage, respectively. Neither
    * selector accepts argv policies or a path. Descriptor setup failure
    * is separate; a possible normal pipeline success is not proof of
-   * runtime execution or a failed predicate. */
+   * runtime execution or a failed predicate.
+   * The normal-completion actions also accept these selectors, either
+   * unconditional or after the selected raw body success or failure.
+   * Raw body conditions exclude failed setup. */
   SG_EFFECT_PIPE_CONDITIONAL_BODY,
   SG_EFFECT_PIPE_ARITHMETIC_BODY,
   /* REQUIRE or DENY_IF: a specific auxiliary descriptor (3–9) must
@@ -2230,8 +2233,9 @@ typedef enum {
    * before invocation has no obligation from that creator. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE,
 
-  /* Unary COMMAND with owner policy: require every modeled normal
-   * completion of the selected stage's pipeline to report success.
+  /* Unary COMMAND with owner policy, or a passive conditional/arithmetic
+   * stage: require every modeled normal completion of its pipeline to
+   * report success.
    * Includes the pipeline's own inversion and setup failure. Later list
    * recovery is irrelevant. Unmodeled completion remains unknown, and a
    * represented but unreachable run contributes nothing. */
