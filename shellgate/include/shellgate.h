@@ -900,7 +900,10 @@ typedef enum {
    * An erased suffix contributes zero. Optional source_spelling is a
    * netstring set of raw source word spellings within the suffix. Count
    * only their contributed fields, so a separate literal or another word
-   * cannot satisfy the selected pattern's minimum. This does not evaluate
+   * cannot satisfy the selected pattern's minimum. With data_window_marker,
+   * every selected word's contribution or zero-width insertion point must
+   * be in the admitted data window. Unselected words still take their argv
+   * positions but cannot satisfy the field count. This does not evaluate
    * patterns. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
   /* Unary REQUIRE or DENY_IF: a surviving append-only output binding on

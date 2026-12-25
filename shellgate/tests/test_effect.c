@@ -31808,6 +31808,30 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.unresolved = true;
   check_source_fields(gate, closed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  rule.first.minimum_fields = 2;
+  model.from_end = false;
+  model.argument = 1u;
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
+  model.literal_fallback = model.source_spelling;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.unresolved = false;
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -xL ./*.fixture -- ./*.fixture",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture unselected",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
+                      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.fields = NULL;
+  rule.first.minimum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

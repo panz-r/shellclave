@@ -1511,8 +1511,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
   if (!valid_operand_model(model))
     return false;
-  bool marked_word_fields = c->kind == SG_EFFECT_COMMAND_WORD_FIELDS &&
-                            model->data_window_marker.length;
+  bool marked_word_fields =
+      source_field_bounds(c->kind) && model->data_window_marker.length;
   if (model->window_positional_data &&
       (!model->setting_stop_at_operand ||
        (!marked_data_kind(c->kind) && !marked_word_fields &&
@@ -7997,8 +7997,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  size_t token = shape == FACT_YES ? source_field_word(cmd, model) : 0;
-  if (token) {
+  bool tail = clause->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  size_t token = tail ? model->argument : source_field_word(cmd, model);
+  if (shape == FACT_YES && token && token <= cmd->token_count) {
     sg_effect_operand_model_t layout = *model;
     layout.argument = 1u;
     layout.from_end = false;
@@ -8013,12 +8014,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         first +=
             shell_command_certified_field_count(shell_command_argument_value(
                 node, subjects->arguments, (uint32_t)t));
-      proof = first < index
-                  ? FACT_NO
-                  : source_word_field_count(
-                        cmd, clause, token, storage,
-                        shell_command_argument_value(node, subjects->arguments,
-                                                     (uint32_t)token));
+      if (tail) {
+        proof = source_tail_field_count(node, clause, token, storage, subjects,
+                                        first, index);
+      } else {
+        proof = first < index
+                    ? FACT_NO
+                    : source_word_field_count(
+                          cmd, clause, token, storage,
+                          shell_command_argument_value(
+                              node, subjects->arguments, (uint32_t)token));
+      }
     }
   }
   return operand_requirement_violation(node, clause,
