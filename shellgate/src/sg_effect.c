@@ -1601,9 +1601,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
+    bool alternate_return = r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
+                            r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
     bool file =
         c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-        (fresh_file_action(r->action) || batch_invocation_verification(r) ||
+        ((alternate_return && r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+          r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND) ||
+         fresh_file_action(r->action) || batch_invocation_verification(r) ||
          (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
           (output_open_kind(r->first.kind) ||
            r->first.kind == SG_EFFECT_INPUT_OPEN ||
@@ -1615,7 +1619,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              output_open_kind(r->first.kind)) &&
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))));
     bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-                r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
+                r->action == SG_EFFECT_REQUIRE_FRESH_KEY || alternate_return) &&
                r->first.kind == SG_EFFECT_COMMAND_KEY &&
                r->second.kind == SG_EFFECT_COMMAND_KEY &&
                c->kind == SG_EFFECT_COMMAND_KEY;

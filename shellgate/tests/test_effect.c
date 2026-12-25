@@ -6659,6 +6659,32 @@ static void test_keyed_verification_reset(void) {
   amend.operand_prefix = amend.unresolved_prefix =
       (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job A || { revise_job A; publish_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A || { revise_job B; publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A || { revise_job A; verify_job A || publish_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job A; revise_job A; publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 942);
+  check(gate, "verify_job A; revise_job B; publish_job A", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_effect_rule_t file_return = rule;
+  sg_effect_clause_t file_reset = reset;
+  file_reset.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  file_return.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  file_return.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  file_return.invalidator = &file_reset;
+  file_return.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &file_return, 1) == SG_OK);
+  check(gate, "verify_job A; revise_job ./A; publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 942);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   sg_effect_clause_t original = reset;
   reset = rule.first;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
