@@ -1565,8 +1565,8 @@ typedef struct {
    * Incompatible with a short primary option or alias. */
   bool setting_equals_only;
   /* Named last-option settings, exact flag markers (direct or helper), and
-   * direct marked placements, prefix checks and scalar data-window selectors:
-   * stop at the first
+   * direct marked placements, prefix checks, scalar selectors and pathname
+   * tails: stop at the first
    * independent positional field, including an empty field or lone '-'.
    * A marker in this mode must be option-shaped.
    * A separate option value is not independent. An explicit delimiter,

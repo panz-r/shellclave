@@ -1572,6 +1572,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_bytes_t marker;
     if (scalar_window)
       marker = model->data_window_marker;
+    else if (lexical_tail_window_kind(c->kind))
+      marker = model->path_window_marker;
     else if (marked_data_kind(c->kind) ||
              c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)
       marker = (sg_effect_operand_bytes_t){c->argument_marker,

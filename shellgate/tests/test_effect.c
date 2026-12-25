@@ -29820,11 +29820,24 @@ static void test_declared_root_before_movable_target_delimiter(void) {
         SG_VERDICT_DENY, 60742);
   check(gate, "clean_fixture job --label -- --", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job first -- job/a", SG_EFFECT_NO_MATCH, 0, 0);
+  targets.setting_stop_at_operand = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture job first -- job/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job --label first -- job/a", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "clean_fixture job --label first data -- job/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60742);
   rule.action = SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "clean_fixture job --label -- outside", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "clean_fixture job --label -- -- outside", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60742);
+  check(gate, "clean_fixture job first -- outside", SG_EFFECT_NO_MATCH, 0, 0);
+  targets.path_window_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  targets.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
   root.argument = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
