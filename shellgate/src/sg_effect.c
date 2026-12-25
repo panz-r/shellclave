@@ -3510,6 +3510,42 @@ typedef struct {
   };
 } env_inherited_entry_t;
 
+typedef enum {
+  SETTING_LITERAL,
+  SETTING_SET,
+  SETTING_DECIMAL,
+} setting_test_kind_t;
+
+typedef struct {
+  union {
+    sg_effect_operand_bytes_t bytes;
+    struct {
+      size_t low, high;
+    } decimal;
+  };
+  setting_test_kind_t kind;
+} setting_test_t;
+
+static SHELL_NONNULL(1) setting_test_t
+    explicit_setting_test(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE)
+    return (setting_test_t){
+        .kind = SETTING_DECIMAL,
+        .decimal = {clause->minimum_decimal, clause->maximum_decimal}};
+  return (setting_test_t){
+      .kind = setting_set_kind(clause->kind) ? SETTING_SET : SETTING_LITERAL,
+      .bytes = {clause->setting_value, clause->setting_value_length}};
+}
+
+static bool same_setting_test(setting_test_t left, setting_test_t right) {
+  if (left.kind != right.kind)
+    return false;
+  return left.kind == SETTING_DECIMAL
+             ? left.decimal.low == right.decimal.low &&
+                   left.decimal.high == right.decimal.high
+             : equal_operand_bytes(left.bytes, right.bytes);
+}
+
 typedef struct {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count;
@@ -3527,8 +3563,7 @@ typedef struct {
   bool agreement_ready;
   /* An active profile can share the last expected comparison across rules.
    * Zero is untested; otherwise stores fact_truth_t plus one. */
-  sg_effect_operand_bytes_t expected_profile;
-  bool expected_profile_is_set;
+  setting_test_t expected_profile;
   bool profile_keeps_empty;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
@@ -3610,8 +3645,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   index->profile_fallback_grade = FACT_UNKNOWN;
   index->presence_ready = false;
   index->agreement_ready = false;
-  index->expected_profile = (sg_effect_operand_bytes_t){0};
-  index->expected_profile_is_set = false;
+  index->expected_profile = (setting_test_t){0};
   return SG_OK;
 }
 
@@ -4461,40 +4495,35 @@ static fact_truth_t setting_satisfies(setting_evidence_t value) {
 
 /* Both argv and environment select one exact value before comparing it.
  * A finite set's framing and cardinality were checked at installation. */
-static bool allowed_setting_value(sg_effect_operand_bytes_t value,
-                                  sg_effect_operand_bytes_t required,
-                                  bool is_set) {
-  if (!is_set)
-    return equal_operand_bytes(value, required);
+static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
+                                          setting_test_t expected) {
+  if (expected.kind == SETTING_DECIMAL)
+    return value.length
+               ? decimal_interval(value.data, value.length,
+                                  expected.decimal.low, expected.decimal.high)
+               : FACT_UNKNOWN;
+  if (expected.kind == SETTING_LITERAL)
+    return equal_operand_bytes(value, expected.bytes) ? FACT_YES : FACT_NO;
   shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, (const unsigned char *)required.data,
-                            required.length);
+  shell_netstring_iter_init(&iter, (const unsigned char *)expected.bytes.data,
+                            expected.bytes.length);
   shell_netstring_view_t field;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
     if (value.length == field.payload_length &&
         !memcmp(value.data, field.payload, value.length))
-      return true;
-  return false;
+      return FACT_YES;
+  return FACT_NO;
 }
 
 static SHELL_NONNULL(1, 2) setting_evidence_t
     setting_value_evidence(const sg_effect_clause_t *clause,
                            const unsigned char *value, size_t length) {
-  if (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) {
-    fact_truth_t grade =
-        decimal_interval((const char *)value, length, clause->minimum_decimal,
-                         clause->maximum_decimal);
-    return grade == FACT_YES  ? SETTING_MATCH
-           : grade == FACT_NO ? SETTING_MISMATCH
-                              : SETTING_UNPROVED;
-  }
-  return allowed_setting_value(
-             (sg_effect_operand_bytes_t){(const char *)value, length},
-             (sg_effect_operand_bytes_t){clause->setting_value,
-                                         clause->setting_value_length},
-             setting_set_kind(clause->kind))
-             ? SETTING_MATCH
-             : SETTING_MISMATCH;
+  fact_truth_t grade = compare_setting_value(
+      (sg_effect_operand_bytes_t){(const char *)value, length},
+      explicit_setting_test(clause));
+  return grade == FACT_YES  ? SETTING_MATCH
+         : grade == FACT_NO ? SETTING_MISMATCH
+                            : SETTING_UNPROVED;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
@@ -4956,14 +4985,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
       (!old || old->kind != clause->kind ||
        old->owner_policy != clause->owner_policy ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
-       (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE
-            ? old->minimum_decimal != clause->minimum_decimal ||
-                  old->maximum_decimal != clause->maximum_decimal
-            : !equal_operand_bytes(
-                  (sg_effect_operand_bytes_t){old->setting_value,
-                                              old->setting_value_length},
-                  (sg_effect_operand_bytes_t){
-                      clause->setting_value, clause->setting_value_length})))) {
+       !same_setting_test(explicit_setting_test(old),
+                          explicit_setting_test(clause)))) {
     memo->clause = clause;
     memset(memo->owner, 0, subjects->graph->node_count * sizeof(*memo->owner));
   }
@@ -5442,12 +5465,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
         fallback = true;
         continue;
       }
-      fact_truth_t result =
-          allowed_setting_value(
-              (sg_effect_operand_bytes_t){value.data, value.length},
-              index->expected_profile, index->expected_profile_is_set)
-              ? FACT_YES
-              : FACT_NO;
+      fact_truth_t result = compare_setting_value(
+          (sg_effect_operand_bytes_t){value.data, value.length},
+          index->expected_profile);
       grades |= 1u << result;
       if (grades == ((1u << FACT_YES) | (1u << FACT_NO)))
         return FACT_UNKNOWN;
@@ -5462,23 +5482,23 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const sg_effect_operand_bytes_t *names, env_prefix_index_t *index,
-    sg_effect_operand_bytes_t expected, uint32_t *visits, bool is_set,
-    fact_truth_t fallback_grade, bool keep_empty) {
+static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
+    prepare_effective_profile(const sg_effect_step_t *step,
+                              const shell_dep_graph_t *graph,
+                              const sg_effect_operand_bytes_t *names,
+                              env_prefix_index_t *index,
+                              setting_test_t expected, uint32_t *visits,
+                              fact_truth_t fallback_grade, bool keep_empty) {
   sg_error_t error =
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
     return error;
-  if (index->expected_profile_is_set != is_set ||
-      index->profile_keeps_empty != keep_empty ||
+  if (index->profile_keeps_empty != keep_empty ||
       index->profile_fallback_grade != fallback_grade ||
-      !equal_operand_bytes(index->expected_profile, expected)) {
+      !same_setting_test(index->expected_profile, expected)) {
     index->profile_keeps_empty = keep_empty;
     index->profile_fallback_grade = (uint8_t)fallback_grade;
     index->expected_profile = expected;
-    index->expected_profile_is_set = is_set;
     memset(index->profile_comparison, 0,
            graph->node_count * sizeof(*index->profile_comparison));
   }
@@ -5717,9 +5737,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                    (size_t)(value - c->environment_precedence);
     error = prepare_effective_profile(
         step, graph, names, index,
-        (sg_effect_operand_bytes_t){value, value_length}, visits,
-        c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET,
-        FACT_UNKNOWN, false);
+        (setting_test_t){
+            .kind = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET
+                        ? SETTING_SET
+                        : SETTING_LITERAL,
+            .bytes = {value, value_length}},
+        visits, FACT_UNKNOWN, false);
   } else {
     bool name_only = need_absence || workspace;
     const char *name =
@@ -5940,19 +5963,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const sg_effect_clause_t *profile = &step->rule.second;
         const char *end =
             compiled_env_profile(step, profile->environment_precedence, names);
-        bool in_set = setting_set_kind(clause->kind);
-        sg_effect_operand_bytes_t expected = {clause->setting_value,
-                                              clause->setting_value_length};
+        setting_test_t expected = explicit_setting_test(clause);
         fact_truth_t fallback = FACT_UNKNOWN;
         if (profile->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT) {
           size_t prefix = (size_t)(end + 1u - profile->environment_precedence);
           sg_effect_operand_bytes_t value = {
               end + 1u, profile->environment_precedence_length - prefix};
-          fallback = allowed_setting_value(value, expected, in_set) ? FACT_YES
-                                                                    : FACT_NO;
+          fallback = compare_setting_value(value, expected);
         }
         error = prepare_effective_profile(
-            step, graph, names, env, expected, visits, in_set, fallback,
+            step, graph, names, env, expected, visits, fallback,
             profile->kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY);
         if (error != SG_OK)
           return error;
