@@ -1206,8 +1206,6 @@ typedef struct {
     uint16_t required_umask;
     /* Inclusive seconds for COMMAND_CPU_SOFT_LIMIT, zero is a bound. */
     uint32_t maximum_cpu_seconds;
-    /* Inclusive descriptor limit for COMMAND_NOFILE_SOFT_LIMIT. */
-    uint32_t maximum_open_descriptors;
     /* Inclusive process limit for COMMAND_NPROC_SOFT_LIMIT. */
     uint32_t maximum_processes;
     uint32_t maximum_virtual_memory_kib;  /* Inclusive KiB for AS. */
@@ -1219,6 +1217,7 @@ typedef struct {
     uint32_t maximum_realtime_priority;   /* Inclusive level for RTPRIO. */
     uint32_t maximum_realtime_microseconds; /* Inclusive usec for RTTIME. */
     uint32_t maximum_file_size_kib;         /* Inclusive KiB for FSIZE. */
+    uint32_t maximum_open_descriptors;      /* Inclusive count for NOFILE. */
     /* Common numeric view of the resource-specific maximums. */
     uint32_t maximum_soft_limit;
     /* COMMAND_HELPER_KEY only: nonzero index within the helper argv. */
@@ -1340,8 +1339,9 @@ typedef struct {
   /* Required only for operand roles, otherwise NULL. Copied at install. */
   const sg_effect_operand_model_t *operand_model;
   union {
-    /* FILE_SETUP_FSIZE_SOFT_LIMIT lower bound, alongside a path length. */
+    /* Inclusive lower bound for pathname setup limits. */
     uint32_t minimum_setup_file_size_kib;
+    uint32_t minimum_setup_soft_limit;
     /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
     uint8_t auxiliary_descriptor;
     /* PATHNAME_OPEN_BUDGET and its CWD-tree variant only. Zero selects
