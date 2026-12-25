@@ -1105,10 +1105,10 @@ typedef struct {
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
    * parent components are not accepted as a directory declaration. */
   bool relative_environment_root;
-  /* For a single-path environment workspace rule, read environment_precedence
-   * instead of environment_name. The first present variable supplies the
-   * complete root or root list. An empty present value is invalid, not a
-   * fallback; an opaque first possible winner stays unknown. */
+  /* For a single-path or batch-operand environment workspace rule, read
+   * environment_precedence instead of environment_name. The first present
+   * variable supplies the complete root or root list. An empty present value is
+   * invalid, not a fallback; an opaque first possible winner stays unknown. */
   bool workspace_root_precedence;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.

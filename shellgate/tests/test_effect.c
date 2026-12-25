@@ -24218,6 +24218,7 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   st_policy_t *owner = command_policy("clean_paths -- * *");
   st_policy_t *commands = command_policy("clean_paths -- * *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "unset * *");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -24308,6 +24309,35 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, rejected, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     60237);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
+  rule.first.environment_precedence_length =
+      sizeof("JOB_ROOT:DEFAULT_ROOT") - 1u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=a:b DEFAULT_ROOT=c:d clean_paths -- a/x b/y",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=a DEFAULT_ROOT=b clean_paths -- a/x b/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(
+      gate, "unset -v JOB_ROOT && DEFAULT_ROOT=a:b clean_paths -- a/x b/y",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export DEFAULT_ROOT=b || exit 1; "
+      "if probe; then export JOB_ROOT=a || exit 1; "
+      "else unset -v JOB_ROOT || exit 1; fi; clean_paths -- a/x b/y",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(
+      gate,
+      "export DEFAULT_ROOT=a:b || exit 1; "
+      "if probe; then export JOB_ROOT=a || exit 1; "
+      "else unset -v JOB_ROOT || exit 1; fi; clean_paths -- a/x b/y",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate,
+                    "JOB_ROOT=$unsure DEFAULT_ROOT=a:b clean_paths -- a/x b/y",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

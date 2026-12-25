@@ -1065,7 +1065,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->workspace_root_precedence &&
-      (!env_workspace_kind(c->kind) || env_workspace_tail_kind(c->kind) ||
+      (!env_workspace_kind(c->kind) ||
        c->kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind))
@@ -6328,7 +6328,8 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
                                uint32_t *visits, sg_error_t *error,
                                effective_env_value_test_t test,
                                const void *test_context, bool keeps_empty,
-                               fact_truth_t fallback_grade) {
+                               fact_truth_t fallback_grade,
+                               bool *may_fallback) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   bool fallback = true;
   unsigned grades = 0;
@@ -6359,6 +6360,8 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
         return FACT_UNKNOWN;
     }
   }
+  if (may_fallback)
+    *may_fallback = fallback;
   if (fallback)
     grades |= 1u << fallback_grade;
   return grades == (1u << FACT_YES)  ? FACT_YES
@@ -6378,7 +6381,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return effective_env_winners_test(
       ctx, index, owner, visits, error, test_effective_setting,
       &index->expected_profile, index->profile_keeps_empty,
-      (fact_truth_t)index->profile_fallback_grade);
+      (fact_truth_t)index->profile_fallback_grade, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
@@ -6821,8 +6824,8 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9) fact_truth_t
     }
   }
   return effective_env_winners_test(ctx, index, owner, visits, error,
-                                    test_workspace_winner, &test, true,
-                                    FACT_NO);
+                                    test_workspace_winner, &test, true, FACT_NO,
+                                    NULL);
 }
 
 /* Keep complete root alternatives separate. One root list may reject
@@ -6900,6 +6903,67 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
                              roots->may_be_absent, visits, error);
 }
 
+enum {
+  WORKSPACE_WINNER_CAP = ENV_PREFIX_WIDTH * SHELL_FLOW_ENV_ALTERNATIVE_COUNT
+};
+_Static_assert(WORKSPACE_WINNER_CAP <= UINT8_MAX, "workspace winner count");
+_Static_assert(SHELL_FLOW_ENV_LITERAL_BYTES <= SG_EFFECT_MAX_OPERAND_TEXT,
+               "workspace snapshots fit both sources of literal bytes");
+
+typedef struct {
+  uint8_t count;
+  char bytes[WORKSPACE_WINNER_CAP][SG_EFFECT_MAX_OPERAND_TEXT];
+  batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
+} workspace_tail_winners_t;
+
+typedef struct {
+  workspace_tail_winners_t *winners;
+  sg_effect_operand_bytes_t cwd;
+  bool relative_enabled, lists;
+} collect_workspace_roots_t;
+
+static SHELL_NONNULL(2) fact_truth_t
+    collect_workspace_winner(sg_effect_operand_bytes_t bytes,
+                             const void *data) {
+  const collect_workspace_roots_t *options = data;
+  workspace_tail_winners_t *winners = options->winners;
+  uint8_t at = winners->count++;
+  /* The bounded walk calls at most once for each candidate in each row.
+   * Snapshot bytes here: a local assignment borrows the walk's scratch. */
+  if (bytes.length)
+    memcpy(winners->bytes[at], bytes.data, bytes.length);
+  prepare_batch_workspace_root(
+      &winners->declared[at],
+      (sg_effect_operand_bytes_t){winners->bytes[at], bytes.length},
+      options->cwd, options->relative_enabled, options->lists);
+  return FACT_YES; /* A visit, not the verdict for a path. */
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
+    workspace_tail_precedence(const env_flow_context_t *ctx,
+                              env_prefix_index_t *index,
+                              const shell_dep_cmd_t *cmd,
+                              const sg_effect_clause_t *clause,
+                              path_tail_t *tail, uint8_t owner,
+                              uint32_t *visits, sg_error_t *error) {
+  workspace_tail_winners_t winners;
+  winners.count = 0;
+  bool absent = false;
+  collect_workspace_roots_t options = {
+      &winners,
+      clause->relative_environment_root ? canonical_command_cwd(ctx->graph, cmd)
+                                        : (sg_effect_operand_bytes_t){0},
+      clause->relative_environment_root,
+      clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+  };
+  if (effective_env_winners_test(ctx, index, owner, visits, error,
+                                 collect_workspace_winner, &options, true,
+                                 FACT_YES, &absent) != FACT_YES)
+    return FACT_UNKNOWN;
+  return scan_workspace_tail(ctx->graph, cmd, tail, winners.declared,
+                             winners.count, absent, visits, error);
+}
+
 /* A suffix needs its own framing scratch only when this policy selects it.
  * Do not grow the stack frame of the usual unary environment checks. */
 static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
@@ -6916,6 +6980,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       select_file_tail(node, clause, &operands, subjects, argv, &tail, error);
   if (*error != SG_OK || subject != FACT_YES)
     return subject;
+  if (clause->workspace_root_precedence)
+    return requirement_violation(
+        subject, workspace_tail_precedence(ctx, index, &node->cmd, clause,
+                                           &tail, owner, visits, error));
   const shell_dep_doc_t *local = index->latest[0][owner];
   if (!local && ctx->flow) {
     *error = prepare_env_row(ctx, index, 0, visits);
