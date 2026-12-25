@@ -9152,6 +9152,23 @@ static void test_inherited_cpu_soft_limit(void) {
   check(gate, "ulimit -S -t 13 && worker", SG_EFFECT_MATCH,
         SG_VERDICT_DENY_ESCALATE, 4848);
 
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first.minimum_soft_limit = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 7 || worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -S -t 2 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -S -t 12 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        4847);
+  check(gate, "ulimit -S -t 3 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then ulimit -S -t 4; else ulimit -S -t 8; fi && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then ulimit -S -t 8; else ulimit -S -t 12; fi && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+
   sg_effect_rule_t invalid = rule;
   invalid.first.maximum_cpu_seconds = UINT32_MAX;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
@@ -13527,6 +13544,22 @@ static void test_output_setup_file_size_bound(void) {
                     0);
   check_with_limits(gate, "ulimit -S -f 6 && emit_fixture >log", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60125);
+  rule.first.minimum_setup_file_size_kib = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -S -f 2 && emit_fixture >log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60125);
+  check_with_limits(gate, "ulimit -S -f 3 && emit_fixture >log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -f 4 && ulimit -S -f 2 >log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -f 2 && ulimit -S -f 5 >log", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60125);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -S -f 2; emit_fixture >log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60125);
+  rule.first.minimum_setup_file_size_kib = 6;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

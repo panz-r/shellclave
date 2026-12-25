@@ -795,7 +795,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                           : !c->path_length);
   }
   if (c->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
-    return c->maximum_file_size_kib <= SHELL_DEP_SOFT_LIMIT_MAX &&
+    return c->minimum_setup_file_size_kib <= c->maximum_file_size_kib &&
+           c->maximum_file_size_kib <= SHELL_DEP_SOFT_LIMIT_MAX &&
            (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (c->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return c->owner_policy && c->path &&
@@ -4977,7 +4978,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     uint32_t owner = graph->edges[id].from;
     fact_truth_t proof =
         limits && opens->phase_truth[j] == FACT_YES
-            ? soft_limit_interval(limits->setup[owner], 0,
+            ? soft_limit_interval(limits->setup[owner],
+                                  clause->minimum_setup_file_size_kib,
                                   clause->maximum_file_size_kib)
             : FACT_UNKNOWN;
     if (proof == FACT_YES || (proof_only && proof == FACT_UNKNOWN))

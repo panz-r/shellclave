@@ -338,11 +338,14 @@ typedef enum {
    * origin is unproved. Use the command policy to restrict the literal's
    * content separately; this does not establish that its contents are safe. */
   SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
-  /* Unary REQUIRE with a declared invocation owner. Prove an inherited
-   * soft CPU limit no greater than maximum_cpu_seconds on all modeled
-   * routes to that invocation. Unknown entry or opaque changes do not
-   * discharge the obligation. This is not an elapsed-time deadline,
-   * process-tree CPU accounting, or an observed OS limit. */
+  /* Unary REQUIRE or DENY_IF with a declared invocation owner. Check the
+   * inclusive inherited soft CPU range [minimum_soft_limit,
+   * maximum_cpu_seconds]. REQUIRE needs proof of containment; DENY_IF
+   * matches only when the represented bound proves an out-of-range limit.
+   * Unknown entry, mixed routes, or opaque changes do not prove a violation.
+   * This is not an elapsed-time deadline, process-tree CPU accounting,
+   * or an observed OS limit. The same proof grades apply to other inherited
+   * soft-limit kinds. */
   SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
   /* Unary DENY_IF matches a selected exact argv field from one complete
    * double-quoted word of literal bytes and simple named scalar expansions
@@ -590,11 +593,12 @@ typedef enum {
    * the invocation reads the operand or the descriptor. */
   SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND,
   /* Unary REQUIRE or DENY_IF. At a represented output pathname open,
-   * test the inherited file-size soft bound against maximum_file_size_kib.
-   * Optional path is an exact lexical identity and optional owner_policy
-   * selects the setup owner. The owner's own ulimit cannot discharge setup.
-   * DENY_IF observes only a proved excessive bound. On retained graphs,
-   * request capture_output_opens; this is not the actual file size. */
+   * test the inherited file-size soft bound against the inclusive interval
+   * [minimum_setup_file_size_kib, maximum_file_size_kib]. Optional path is an
+   * exact lexical identity and optional owner_policy selects the setup owner.
+   * The owner's own ulimit cannot discharge setup. DENY_IF observes only
+   * a proved disjoint interval. On retained graphs, request
+   * capture_output_opens; this is not the actual file size. */
   SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT,
   /* The auxiliary FD predicates over a canonical absolute lexical tree,
    * not one exact file. A known matching binding is a witness even if
@@ -895,6 +899,8 @@ typedef struct {
   /* Required only for operand roles, otherwise NULL. Copied at install. */
   const sg_effect_operand_model_t *operand_model;
   union {
+    /* FILE_SETUP_FSIZE_SOFT_LIMIT lower bound, alongside a path length. */
+    uint32_t minimum_setup_file_size_kib;
     /* Zero selects all tracked auxiliary descriptors; or choose fd 3–9. */
     uint8_t auxiliary_descriptor;
     /* PATHNAME_OPEN_BUDGET only. Zero selects every original mode;
