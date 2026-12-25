@@ -1096,6 +1096,11 @@ typedef enum {
    * Set minimum_setup_open_descriptors and maximum_open_descriptors.
    * Captures reads and writes according to setup_path_open_modes. */
   SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
+  /* Unary REQUIRE: check required_mode_bits and allowed_mode_bits on one
+   * declared octal mode request in an independently admitted helper.
+   * Select helper_value_argument, optionally inside helper_data_marker.
+   * Does not infer actual permissions or a utility's mode grammar. */
+  SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK,
 } sg_effect_kind_t;
 
 typedef struct {

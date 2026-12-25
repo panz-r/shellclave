@@ -270,7 +270,8 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE;
+         kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK;
 }
 
 static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
@@ -306,7 +307,8 @@ static bool numeric_argv_bounds(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
-         kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
+         kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK ||
+         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK;
 }
 
 static bool operand_kind(sg_effect_kind_t kind) {
@@ -1099,6 +1101,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool key = c->kind == SG_EFFECT_COMMAND_HELPER_KEY;
     if ((!target && !key && !helper_origin_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
+         c->kind != SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
         !model->helper_data_marker.length ||
@@ -1127,6 +1130,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
+    if (c->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK)
+      valid_constraint = c->allowed_mode_bits <= 07777u &&
+                         !(c->required_mode_bits & ~c->allowed_mode_bits);
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
           c->helper_path_argument == c->helper_second_path_argument ||
@@ -6440,13 +6446,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                ? FACT_YES
                : FACT_NO;
   }
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE) {
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_value_prefix;
     const char *value = (const char *)field.payload;
     if (field.payload_length <= prefix.length ||
         (prefix.length && !operand_prefix(value, field.payload_length, prefix)))
       return FACT_UNKNOWN;
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK)
+      return octal_mode_test(
+          value + prefix.length, field.payload_length - prefix.length,
+          clause->required_mode_bits, clause->allowed_mode_bits);
     return decimal_interval(value + prefix.length,
                             field.payload_length - prefix.length,
                             clause->minimum_decimal, clause->maximum_decimal);
@@ -6628,6 +6639,11 @@ static SHELL_NONNULL(1,
            a->helper_value_argument == b->helper_value_argument &&
            a->minimum_decimal == b->minimum_decimal &&
            a->maximum_decimal == b->maximum_decimal;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK)
+    return a->peer_policy == b->peer_policy &&
+           a->helper_value_argument == b->helper_value_argument &&
+           a->required_mode_bits == b->required_mode_bits &&
+           a->allowed_mode_bits == b->allowed_mode_bits;
   if (helper_path_kind(a->kind) ||
       a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&
@@ -6692,14 +6708,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     fact_truth_t value;
     switch (clause->kind) {
     case SG_EFFECT_COMMAND_ARGV_TAIL:
-    case SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE:
-    case SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE:
-    case SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE:
-    case SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE:
-    case SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER:
-    case SG_EFFECT_COMMAND_HELPER_SIBLING_FILES:
-    case SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT:
-    case SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
@@ -6724,7 +6732,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       value = source_origin_requirement(node, clause, storage, error, subjects);
       break;
     default:
-      value = data_argument_requirement(node, clause, storage, error, subjects);
+      value =
+          helper_argument_kind(clause->kind)
+              ? framed_argv_requirement(node, clause, storage, error, subjects)
+              : data_argument_requirement(node, clause, storage, error,
+                                          subjects);
       break;
     }
     if (*error != SG_OK)

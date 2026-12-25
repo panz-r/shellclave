@@ -22706,6 +22706,60 @@ static void test_helper_declared_decimal_interval(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_declared_octal_mode(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * *");
+  st_policy_t *helper = command_policy("mode_fixture * *");
+  add_command_pattern(helper, "mode_fixture --label * --apply * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_value_prefix = OPERAND_TEXT("--mode="),
+      .argument = 1,
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 60265,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .helper_value_argument = 1,
+                 .required_mode_bits = 0400,
+                 .allowed_mode_bits = 0640}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "delegate_fixture -- mode_fixture --mode=0640 scratch",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- mode_fixture --mode=0777 scratch",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60265);
+  check(gate, "delegate_fixture -- mode_fixture --mode=u+r scratch",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60265);
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--apply");
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- mode_fixture --label --apply --apply --mode=0600 "
+        "scratch",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- mode_fixture --label --apply --apply --mode=0040 "
+        "scratch",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60265);
+  rules[0].first.allowed_mode_bits = 0040;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_declared_executable_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28284,6 +28338,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_decimal_interval();
+  test_helper_declared_octal_mode();
   test_helper_declared_executable_scope();
   test_helper_protected_origin();
   test_helper_declared_staged_replacement();
