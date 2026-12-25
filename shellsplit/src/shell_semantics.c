@@ -422,14 +422,37 @@ bool shell_bash_shopt_name(const char *name, size_t length) {
          SHELL_BASH_OPTION_INVALID;
 }
 
+static bool set_request_preserves_clean(unsigned char sign, uint8_t state) {
+  return (sign == '-' && state == SHELL_BASH_OPTION_ON) ||
+         (sign == '+' && state == SHELL_BASH_OPTION_OFF);
+}
+
+bool shell_bash_set_short_preserves_clean(unsigned char sign,
+                                          unsigned char option) {
+  if (option)
+    for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); ++i)
+      if (set_options[i].short_option == option)
+        return set_request_preserves_clean(sign, set_options[i].clean_state);
+  return false;
+}
+
+bool shell_bash_set_named_preserves_clean(unsigned char sign, const char *name,
+                                          size_t length) {
+  return set_request_preserves_clean(sign, set_option_state(name, length));
+}
+
 static SHELL_NONNULL(2) bool static_set_option_emit(unsigned char byte,
                                                     void *context) {
   static_set_option_t *scan = context;
-  bool changes = false;
+  bool known_short = false, change = false;
   for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); i++) {
     uint32_t bit = UINT32_C(1) << i;
-    changes |=
-        set_options[i].short_option != 0 && byte == set_options[i].short_option;
+    if (set_options[i].short_option != 0 &&
+        byte == set_options[i].short_option) {
+      known_short = true;
+      change =
+          !set_request_preserves_clean(scan->sign, set_options[i].clean_state);
+    }
     /* Match payload bytes, never the name's terminator. An exhausted name
      * drops out before the next byte advances its candidate offset. */
     if ((scan->names & bit) != 0 &&
@@ -445,8 +468,8 @@ static SHELL_NONNULL(2) bool static_set_option_emit(unsigned char byte,
     return true;
   if (byte == 'o')
     scan->selectors++;
-  else if (changes)
-    scan->changes = true;
+  else if (known_short)
+    scan->changes |= change;
   else
     scan->valid = false;
   return true;
@@ -714,6 +737,7 @@ typedef struct {
   unsigned shopt_flags;
   bool set_builtin;
   size_t set_selectors;
+  unsigned char set_selector_sign;
   bool set_invalid_after_selectors;
   bool printf_builtin;
   shell_builtin_printf_t printf_state;
@@ -1789,8 +1813,19 @@ semantic_command_step(semantic_command_task_t *command,
                                     static_set_option_emit, &option);
       if (builtin.set_selectors != 0 && option.sign == 0) {
         uint32_t names = static_set_selector_names(&option);
-        if (names != 0)
-          SEMANTIC_COMMAND_DONE(true);
+        if (names != 0) {
+          for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]);
+               ++i)
+            if ((names & (UINT32_C(1) << i)) &&
+                !set_request_preserves_clean(builtin.set_selector_sign,
+                                             set_options[i].clean_state))
+              SEMANTIC_COMMAND_DONE(true);
+          /* A known no-change selector does not hide a later mutator. */
+          builtin.set_selectors--;
+          if (builtin.set_invalid_after_selectors)
+            builtin.set_builtin = false;
+          continue;
+        }
         /* A selector operand that names no option stops Bash before any later
          * selectors. */
         builtin.set_builtin = false;
@@ -1815,6 +1850,7 @@ semantic_command_step(semantic_command_task_t *command,
           (option.sign == '-' && option.position == 1))
         builtin.set_builtin = false;
       builtin.set_selectors = option.selectors;
+      builtin.set_selector_sign = option.sign;
       builtin.set_invalid_after_selectors = !option.valid;
       continue;
     }

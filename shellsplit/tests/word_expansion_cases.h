@@ -1502,6 +1502,15 @@ static const struct {
 #define SHELLSPLIT_TEST_SHORT_SET_OPTION(flag)                                 \
   {"set -" flag "; true", false}, { "set +" flag "; true", false }
 
+#define SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED(name, initially_on)             \
+  {"set -o " name "; true", initially_on}, {                                   \
+    "set +o " name "; true", !(initially_on)                                   \
+  }
+#define SHELLSPLIT_TEST_SHORT_SET_OPTION_FIXED(flag, initially_on)             \
+  {"set -" flag "; true", initially_on}, {                                     \
+    "set +" flag "; true", !(initially_on)                                     \
+  }
+
 /* Most cases are state-independent and intentionally omit the final false
  * member. Keep that compact fixture notation without hiding other aggregate
  * initializer warnings in its consumers. */
@@ -2091,7 +2100,7 @@ static const struct {
      false},
     SHELLSPLIT_TEST_NAMED_SET_OPTION("posix"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("allexport"),
-    SHELLSPLIT_TEST_NAMED_SET_OPTION("braceexpand"),
+    SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED("braceexpand", true),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("emacs"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("errexit"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("errtrace"),
@@ -2100,18 +2109,18 @@ static const struct {
     SHELLSPLIT_TEST_NAMED_SET_OPTION("histexpand"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("history"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("ignoreeof"),
-    SHELLSPLIT_TEST_NAMED_SET_OPTION("interactive-comments"),
+    SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED("interactive-comments", true),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("keyword"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("monitor"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("noclobber"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("noexec"),
-    SHELLSPLIT_TEST_NAMED_SET_OPTION("noglob"),
+    SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED("noglob", false),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("nolog"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("notify"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("nounset"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("onecmd"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("physical"),
-    SHELLSPLIT_TEST_NAMED_SET_OPTION("pipefail"),
+    SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED("pipefail", false),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("privileged"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("verbose"),
     SHELLSPLIT_TEST_NAMED_SET_OPTION("vi"),
@@ -2119,7 +2128,7 @@ static const struct {
     SHELLSPLIT_TEST_SHORT_SET_OPTION("a"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("b"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("e"),
-    SHELLSPLIT_TEST_SHORT_SET_OPTION("f"),
+    SHELLSPLIT_TEST_SHORT_SET_OPTION_FIXED("f", false),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("h"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("k"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("m"),
@@ -2130,7 +2139,7 @@ static const struct {
     SHELLSPLIT_TEST_SHORT_SET_OPTION("u"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("v"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("x"),
-    SHELLSPLIT_TEST_SHORT_SET_OPTION("B"),
+    SHELLSPLIT_TEST_SHORT_SET_OPTION_FIXED("B", true),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("C"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("E"),
     SHELLSPLIT_TEST_SHORT_SET_OPTION("H"),
@@ -2142,6 +2151,8 @@ static const struct {
 #endif
 #undef SHELLSPLIT_TEST_NAMED_SET_OPTION
 #undef SHELLSPLIT_TEST_SHORT_SET_OPTION
+#undef SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED
+#undef SHELLSPLIT_TEST_SHORT_SET_OPTION_FIXED
 
 /* Parsed only, never executed. Every successful case ends with printf x using
  * the surviving named descriptor to this same document. Unknown/overwritten

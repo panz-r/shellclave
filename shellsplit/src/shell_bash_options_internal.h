@@ -34,6 +34,13 @@ bool shell_bash_set_option_name(const char *name, size_t length)
  * take the same names). name may hold any bytes. */
 bool shell_bash_shopt_name(const char *name, size_t length) SHELL_NONNULL(1);
 
+/* Known no-change writes under the fixed dependency-executor contract.
+ * sign is '-' to enable or '+' to disable; unknown states never qualify. */
+bool shell_bash_set_short_preserves_clean(unsigned char sign,
+                                          unsigned char option);
+bool shell_bash_set_named_preserves_clean(unsigned char sign, const char *name,
+                                          size_t length) SHELL_NONNULL(2);
+
 enum {
   SHELL_SHOPT_PRINT = 1u << 0,
   SHELL_SHOPT_SET = 1u << 1,

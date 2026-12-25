@@ -147,13 +147,28 @@ file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../shellsplit/tests/word_expansion_ca
 set(expected_options)
 foreach(row IN LISTS expected_rows)
   string(REGEX MATCH "\"([^\"]+)\"" spelling "${row}")
-  list(APPEND expected_options "${CMAKE_MATCH_1}")
+  set(name "${CMAKE_MATCH_1}")
+  list(APPEND expected_options "${name}")
+  if(row MATCHES "^ *SHELLSPLIT_TEST_NAMED_SET_OPTION_FIXED.*,[ ]*(true|false)")
+    set(expected_state off)
+    if(CMAKE_MATCH_1 STREQUAL "true")
+      set(expected_state on)
+    endif()
+    foreach(actual_row IN LISTS option_rows)
+      if(actual_row MATCHES "^${name}[ \t]+(on|off)$")
+        if(NOT CMAKE_MATCH_1 STREQUAL expected_state)
+          message(FATAL_ERROR
+            "Bash fixed fixture state differs for ${name}: ${actual_row} (expected ${expected_state})")
+        endif()
+      endif()
+    endforeach()
+  endif()
 endforeach()
 list(SORT actual_options)
 list(SORT expected_options)
 if(NOT "${actual_options}" STREQUAL "${expected_options}")
   message(FATAL_ERROR
-    "Bash option inventory differs from independent rejection fixtures:\n"
+    "Bash option inventory differs from independent option fixtures:\n"
     "actual: ${actual_options}\nexpected: ${expected_options}")
 endif()
 
@@ -182,7 +197,7 @@ list(SORT actual_short_options)
 list(SORT expected_short_options)
 if(NOT "${actual_short_options}" STREQUAL "${expected_short_options}")
   message(FATAL_ERROR
-    "Bash short-option inventory differs from independent rejection fixtures:\n"
+    "Bash short-option inventory differs from independent option fixtures:\n"
     "actual: ${actual_short_options}\nexpected: ${expected_short_options}")
 endif()
 
