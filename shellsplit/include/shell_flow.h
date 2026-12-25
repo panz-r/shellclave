@@ -572,6 +572,19 @@ void shell_flow_pipeline_passive_setup_masking_build(
     const shell_flow_command_index_t *commands,
     shell_flow_pipeline_masking_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Classify pipeline predicate/arithmetic owners whose modeled false body
+ * result can be masked by a successful completion of that same pipeline.
+ * Setup failures and invoked raw returns are excluded. Both output sets
+ * are replaced. dep and graph are the unchanged result pair from successful
+ * flow construction, reached is the entry closure, and out is disjoint.
+ * The result is conditional on reaching the modeled false outcome and
+ * completing, not evidence that the body will execute or fail. O(points +
+ * owners), with no heap allocation or second control-flow walk. */
+void shell_flow_pipeline_passive_body_masking_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached, shell_flow_pipeline_masking_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Guaranteed caller-shell umask bits immediately before each reached
  * invocation. Set and clear are disjoint, and neither means unknown.
  * Only owners in the supplied command-phase index have initialized facts. */

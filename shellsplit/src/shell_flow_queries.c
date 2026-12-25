@@ -1,6 +1,7 @@
 #include "shell_dep_metadata_internal.h"
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_budget_internal.h"
+#include "shell_flow_program_internal.h"
 #include "shell_umask_internal.h"
 #include "shell_word_internal.h"
 
@@ -332,6 +333,15 @@ typedef enum {
   PIPE_MASK_PASSIVE_SETUP,
 } pipeline_mask_phase_t;
 
+static SHELL_NONNULL(3) void flow_pipeline_record_masking(
+    uint8_t owner, uint8_t status, shell_flow_owner_set_t *possible,
+    shell_flow_owner_set_t *proved) {
+  if (status & SHELL_STATUS_SUCCESS)
+    shell_flow_owner_insert(possible, owner);
+  if (proved && status == SHELL_STATUS_SUCCESS)
+    shell_flow_owner_insert(proved, owner);
+}
+
 /* A passive pipeline member has a distinct failure successor only if
  * its successful setup has a different completion mask. Otherwise the
  * sole successor is the same pipeline observation for either outcome.
@@ -362,10 +372,7 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_pipeline_masked_phases(
             ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
             : 0u;
     uint8_t status = graph->points[phase->successor[edge]].returning_status;
-    if (status & SHELL_STATUS_SUCCESS)
-      shell_flow_owner_insert(out, owner);
-    if (proved && status == SHELL_STATUS_SUCCESS)
-      shell_flow_owner_insert(proved, owner);
+    flow_pipeline_record_masking(owner, status, out, proved);
   }
 }
 
@@ -407,6 +414,55 @@ void shell_flow_pipeline_passive_setup_masking_build(
   flow_pipeline_masked_phases(dep, graph, commands->setup,
                               commands->setup_count, PIPE_MASK_PASSIVE_SETUP,
                               &out->possible, &out->proved);
+}
+
+/* The certified source members of a run are consecutive among the command
+ * status marks; intervening document/comparison owners carry no stages.
+ * A tail determines the default (non-pipefail) result. Upstream predicates
+ * keep the already composed pipeline status, irrespective of their result. */
+static SHELL_NONNULL(1, 4) void flow_pipeline_passive_body_masking(
+    const shell_dep_graph_t *dep, uint8_t owner, uint8_t aggregate,
+    shell_flow_pipeline_masking_t *out) {
+  for (;; ++owner) {
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    bool tail = shell_dep_pipeline_tail(cmd->status_pipeline);
+    if (!shell_dep_pipeline_invocation(cmd) && !cmd->status_redirect_only &&
+        shell_flow_certified_local_truth(cmd) != SHELL_CONDITIONAL_TRUE) {
+      uint8_t status = !tail                   ? aggregate
+                       : cmd->pipeline_negated ? SHELL_STATUS_SUCCESS
+                                               : SHELL_STATUS_FAILURE;
+      flow_pipeline_record_masking(owner, status, &out->possible, &out->proved);
+    }
+    if (tail)
+      break;
+  }
+}
+
+void shell_flow_pipeline_passive_body_masking_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached, shell_flow_pipeline_masking_t *out) {
+  memset(out, 0, sizeof *out);
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind != SHELL_FLOW_PIPELINE_STATUS)
+      continue;
+    uint8_t aggregate =
+        shell_flow_point_contains(reached, at) ? point->returning_status : 0;
+    /* Split observations for the same head are consecutive in layout.
+     * Merge only reached normal completion masks and enumerate once. */
+    if (at + 1u < graph->point_count &&
+        graph->points[at + 1u].kind == SHELL_FLOW_PIPELINE_STATUS &&
+        graph->points[at + 1u].owner == point->owner) {
+      ++at;
+      if (shell_flow_point_contains(reached, at))
+        aggregate |= graph->points[at].returning_status;
+    }
+    if (aggregate)
+      flow_pipeline_passive_body_masking(dep, point->owner, aggregate, out);
+  }
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,

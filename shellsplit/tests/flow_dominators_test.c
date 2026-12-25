@@ -11672,6 +11672,60 @@ static void pipeline_passive_setup_masking(void) {
   }
 }
 
+static void pipeline_passive_body_masking(void) {
+  const struct {
+    const char *source, *possible, *proved;
+  } cases[] = {
+      {"(( 0 )) | [[ a == a ]]", "(( 0 ))", "(( 0 ))"},
+      {"(( 0 )) | [[ -e probe ]]", "(( 0 ))", NULL},
+      {"(( 0 )) | [[ a != a ]] || [[ a == a ]]", NULL, NULL},
+      {"! (( 1 )) | [[ -e probe ]] <input", "[[ -e probe ]]", "[[ -e probe ]]"},
+      {"! (( 1 )) | [[ a == a ]] <input", NULL, NULL},
+      {"(( 0 )) | true <input", "(( 0 ))", NULL},
+      {"false | [[ a == a ]]", NULL, NULL},
+      {"! (( 1 )) | >receipt", NULL, NULL},
+      {"if (( 0 )) | [[ a == a ]]; then [[ a == a ]]; fi", "(( 0 ))",
+       "(( 0 ))"},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    if (!shell_flow_graph_build(&dep, &graph)) {
+      fprintf(stderr, "missing passive body masking graph: %s\n",
+              cases[j].source);
+      CHECK(false);
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_pipeline_masking_t grade;
+    memset(&grade, 0xff, sizeof grade);
+    shell_flow_pipeline_passive_body_masking_build(&dep, &graph, &reached,
+                                                   &grade);
+    const shell_flow_owner_set_t *sets[] = {&grade.possible, &grade.proved};
+    const char *expected[] = {cases[j].possible, cases[j].proved};
+    for (unsigned k = 0; k < 2; ++k) {
+      uint8_t owner = shell_flow_owner_next(sets[k], 0);
+      if (!expected[k]) {
+        CHECK(owner == SHELL_FLOW_NO_OWNER);
+        continue;
+      }
+      CHECK(owner != SHELL_FLOW_NO_OWNER && owner < dep.node_count);
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      if (expected[k][0] == '(') {
+        CHECK(cmd->kind == SHELL_COMMAND_ARITHMETIC &&
+              cmd->arithmetic_truth != SHELL_ARITHMETIC_NONZERO);
+      } else {
+        CHECK(cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+              cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+      }
+      CHECK(shell_flow_owner_next(sets[k], owner + 1u) == SHELL_FLOW_NO_OWNER);
+    }
+  }
+}
+
 static void pipeline_masking_grade_raw(void) {
   expect_pipeline_grade("false | [[ -e receipt && -f artifact ]]",
                         SHELL_FLOW_PIPELINE_RAW_FAILURE, "false", NULL);
@@ -12350,6 +12404,7 @@ int main(void) {
   pipeline_masking_grade_setup();
   pipeline_masking_grade_raw();
   pipeline_passive_setup_masking();
+  pipeline_passive_body_masking();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();
   pipeline_setup_masked_upstream();
