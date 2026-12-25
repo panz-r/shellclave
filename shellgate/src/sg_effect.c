@@ -6742,6 +6742,16 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   return result;
 }
 
+/* A selected delimiter result already points to the first data field.
+ * Advance from that field, not by scanning the option prefix a second time.
+ * An exhausted data window never moves the caller to another delimiter. */
+static SHELL_NONNULL(1, 3) bool advance_data_window_field(
+    const unsigned char *end, size_t offset, shell_netstring_view_t *field) {
+  return !offset || framed_operand_view((const char *)field->record,
+                                        (size_t)(end - field->record), offset,
+                                        field, NULL);
+}
+
 static SHELL_NONNULL(1, 2, 5) fact_truth_t
     locate_helper_field(const sg_effect_operand_model_t *model,
                         const shell_netstring_view_t *head, size_t length,
@@ -9568,15 +9578,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   if (option_window_tail(&layout, argv, &cursor, &field,
                          model->data_window_marker, &index) != FACT_YES)
     return true;
-  size_t offset = model->data_window_offset;
-  if (offset) {
-    if (offset >= cursor.fields - index ||
-        !framed_operand_view((const char *)field.record,
-                             cursor.used - (size_t)(field.record - argv),
-                             offset, &field, NULL))
-      return true;
-    index += offset;
-  }
+  if (!advance_data_window_field(argv + cursor.used, model->data_window_offset,
+                                 &field))
+    return true;
+  index += model->data_window_offset;
   if (source_only) {
     layout.argument = (uint32_t)index;
     select_certified_operand(node, &layout, subjects->arguments, storage->data,
