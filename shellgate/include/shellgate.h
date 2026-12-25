@@ -994,6 +994,12 @@ typedef enum {
    * Auxiliary slot and mode selectors apply. A known non-file side is
    * disjoint. Retained graphs need both relevant launch captures. */
   SG_EFFECT_AUX_FD_STDIO_FILES_DISTINCT,
+  /* Unary REQUIRE: the independently admitted helper argv suffix must
+   * not include a field derived from the protected Bash parameter.
+   * Fixed or marked helper location is certified on the wrapper's exact
+   * logical argv. A wrapper-only option value is not part of this suffix.
+   * No claim about runtime environment or helper output is implied. */
+  SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
 } sg_effect_kind_t;
 
 typedef struct {

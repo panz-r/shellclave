@@ -21696,6 +21696,70 @@ static void test_helper_declared_executable_scope(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_protected_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * *");
+  st_policy_t *helper = command_policy("worker_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .setting_option = OPERAND_TEXT("--label"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60271,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .protected_parameter = "TOKEN",
+                .protected_parameter_length = sizeof("TOKEN") - 1u,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(512);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "for item in one; do TOKEN=hello; "
+                      "delegate_fixture -- worker_fixture \"$TOKEN\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  check_source_fields(gate,
+                      "for item in one; do TOKEN=hello; tmp=\"$TOKEN\"; "
+                      "delegate_fixture -- worker_fixture \"$tmp\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; "
+      "delegate_fixture --label \"$TOKEN\" -- worker_fixture hello; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for item in one; do TOKEN=hello; "
+      "delegate_fixture --label -- -- worker_fixture \"$TOKEN\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  check(gate, "delegate_fixture -- worker_fixture \"$unresolved\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60271);
+  model.helper_window_marker = (sg_effect_operand_bytes_t){0};
+  model.setting_option = (sg_effect_operand_bytes_t){0};
+  model.argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "for item in one; do TOKEN=hello; "
+                      "delegate_fixture -- worker_fixture \"$TOKEN\"; done",
+                      buffer, bytes, SG_EFFECT_MATCH, 60271);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26804,6 +26868,7 @@ int main(void) {
   test_helper_declared_absolute_path_tail();
   test_helper_declared_decimal_interval();
   test_helper_declared_executable_scope();
+  test_helper_protected_origin();
   test_matching_relative_staging_and_publish_operands();
   test_relative_operand_matches_surviving_launch_binding();
   test_declared_octal_mode_mask_scoped_to_permission_target();

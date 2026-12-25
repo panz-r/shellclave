@@ -179,9 +179,14 @@ static bool destination_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_DESTINATION_IS;
 }
 
+static bool helper_origin_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER;
+}
+
 static bool protected_parameter_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
-         kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
+         kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER ||
+         helper_origin_kind(kind);
 }
 
 static bool literal_source_kind(sg_effect_kind_t kind) {
@@ -238,7 +243,7 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
-  return helper_path_kind(kind) ||
+  return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE;
 }
@@ -927,13 +932,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (helper_argument_kind(c->kind)) {
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
+    bool origin = helper_origin_kind(c->kind);
     bool executable = c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
     bool valid_constraint =
-        (helper_path_kind(c->kind) || executable)
+        origin ? valid_environment_name(c->protected_parameter,
+                                        c->protected_parameter_length)
+        : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
     if (!c->owner_policy || !c->peer_policy ||
-        (executable
+        (executable || origin
              ? c->helper_path_argument || model->helper_path_prefix.length
              : !c->helper_path_argument) ||
         !valid_constraint)
@@ -1397,12 +1405,14 @@ static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
 
 static bool origin_output_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
+         !helper_origin_kind(rule->first.kind) &&
          (rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
           rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
+         !helper_origin_kind(rule->first.kind) &&
          (rule->action == SG_EFFECT_REQUIRE ||
           rule->action == SG_EFFECT_DENY_IF) &&
          (environment_pipe_kind(rule->second.kind) ||
@@ -1817,6 +1827,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
+  if (helper_origin_kind(r->first.kind))
+    return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) ||
@@ -5179,6 +5191,18 @@ static SHELL_NONNULL(1, 3, 4, 5) bool journal_origin_proof(
   return (entry->checked & ORIGIN_JOURNAL_PRESENT) != 0;
 }
 
+static SHELL_NONNULL(1, 2, 3) void prepare_origin_model(
+    source_reference_memo_t *memo, const sg_effect_operand_model_t *model,
+    const shell_dep_graph_t *graph) {
+  if (memo->model != model &&
+      (!memo->model || !equal_operand_model(memo->model, model))) {
+    memo->model = model;
+    memset(memo->selected, 0, graph->node_count * sizeof(*memo->selected));
+    memset(memo->suffix_words, 0,
+           graph->node_count * sizeof(*memo->suffix_words));
+  }
+}
+
 /* Share the selected logical field independently of the protected name.
  * Different models re-project the operand; different names do not reframe
  * the command or re-decode the field mapping. */
@@ -5188,14 +5212,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
                             operand_storage_t *storage, sg_error_t *error,
                             command_subject_index_t *subjects) {
   source_reference_memo_t *memo = subjects->source_references;
-  if (memo->model != model &&
-      (!memo->model || !equal_operand_model(memo->model, model))) {
-    memo->model = model;
-    memset(memo->selected, 0,
-           subjects->graph->node_count * sizeof(*memo->selected));
-    memset(memo->suffix_words, 0,
-           subjects->graph->node_count * sizeof(*memo->suffix_words));
-  }
+  prepare_origin_model(memo, model, subjects->graph);
   size_t owner = (size_t)(node - subjects->graph->nodes);
   origin_operand_t observation = memo->selected[owner];
   if (observation.status)
@@ -5660,7 +5677,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                        const unsigned char *argv,
                        const effect_argv_cursor_t *cursor,
                        shell_netstring_view_t *first,
-                       sg_effect_operand_bytes_t marker) {
+                       sg_effect_operand_bytes_t marker, size_t *field_index) {
   shell_netstring_view_t field;
   size_t start = model->argument;
   if (start >= cursor->fields)
@@ -5671,7 +5688,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   shell_netstring_iter_init(&iter, field.record,
                             cursor->used - (size_t)(field.record - argv));
   bool expect_value = false;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+  size_t index = start;
+  for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
+       ++index) {
     if (expect_value) {
       expect_value = false;
       continue;
@@ -5681,10 +5700,13 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       expect_value = true;
       continue;
     }
-    if (same_operand_word(field.payload, field.payload_length, marker))
+    if (same_operand_word(field.payload, field.payload_length, marker)) {
+      if (field_index)
+        *field_index = index + 1u;
       return shell_netstring_iter_next(&iter, first) == SHELL_NETSTRING_OK
                  ? FACT_YES
                  : FACT_NO;
+    }
   }
   return expect_value ? FACT_UNKNOWN : FACT_NO;
 }
@@ -5714,16 +5736,31 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     helper_argument_test(const sg_effect_clause_t *clause,
                          const shell_netstring_view_t *head, sg_error_t *error,
-                         size_t tail_length) {
+                         size_t tail_length, const shell_dep_node_t *node,
+                         command_subject_index_t *subjects,
+                         operand_storage_t *storage, size_t head_index) {
   if (!head->payload_length)
     return FACT_NO;
   fact_truth_t policy =
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
     return policy;
+  if (helper_origin_kind(clause->kind)) {
+    const sg_effect_operand_model_t *model = clause->operand_model;
+    prepare_origin_model(subjects->source_references, model, subjects->graph);
+    sg_effect_operand_model_t location = *model;
+    location.from_end = false;
+    location.argument = (uint32_t)head_index;
+    operand_selection_t selected = {0};
+    select_certified_operand(node, &location, subjects->arguments,
+                             storage->data, sizeof storage->data, &selected,
+                             (sg_effect_operand_bytes_t){0}, true, 0);
+    return origin_tail_proof(node, selected.source_token, clause, subjects,
+                             error);
+  }
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
@@ -5814,14 +5851,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
        marked_helper)) {
     shell_netstring_view_t first;
-    proof = option_window_tail(model, argv, &cursor, &first, marker);
+    size_t index = 0;
+    proof = option_window_tail(model, argv, &cursor, &first, marker, &index);
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
-      proof =
-          helper_arguments ? helper_argument_test(clause, &first, error, tail)
-          : first.payload_length ? match_effect_argv(clause->peer_policy,
-                                                     first.record, tail, error)
-                                 : FACT_NO;
+      proof = helper_arguments
+                  ? helper_argument_test(clause, &first, error, tail, node,
+                                         subjects, storage, index)
+              : first.payload_length
+                  ? match_effect_argv(clause->peer_policy, first.record, tail,
+                                      error)
+                  : FACT_NO;
     }
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
@@ -5853,7 +5893,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           proof = path_tail_tree_test(subjects->graph, &node->cmd, cwd.data,
                                       &field, tail, cwd.length, false);
       } else if (helper_argument_kind(clause->kind)) {
-        proof = helper_argument_test(clause, &field, error, tail);
+        proof = helper_argument_test(
+            clause, &field, error, tail, node, subjects, storage,
+            operand_slot_for_width(model, cursor.fields));
       } else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
@@ -5908,11 +5950,12 @@ static SHELL_NONNULL(1,
   if (literal_source_kind(a->kind))
     return true;
   if (protected_parameter_kind(a->kind))
-    return equal_operand_bytes(
-        (sg_effect_operand_bytes_t){a->protected_parameter,
-                                    a->protected_parameter_length},
-        (sg_effect_operand_bytes_t){b->protected_parameter,
-                                    b->protected_parameter_length});
+    return (!helper_origin_kind(a->kind) || a->peer_policy == b->peer_policy) &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->protected_parameter,
+                                           a->protected_parameter_length},
+               (sg_effect_operand_bytes_t){b->protected_parameter,
+                                           b->protected_parameter_length});
   if (a->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
     return a->required_mode_bits == b->required_mode_bits &&
            a->allowed_mode_bits == b->allowed_mode_bits;
@@ -5947,6 +5990,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE:
     case SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE:
+    case SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
@@ -8230,7 +8274,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           ? option_window_tail(
                 helper_model, argv, &cursor, &head,
                 (sg_effect_operand_bytes_t){helper->argument_marker,
-                                            helper->argument_marker_length})
+                                            helper->argument_marker_length},
+                NULL)
       : framed_modeled_tail(helper_model, argv, &cursor, &head, NULL)
           ? FACT_YES
           : FACT_UNKNOWN;
