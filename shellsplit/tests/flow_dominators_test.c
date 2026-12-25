@@ -11899,7 +11899,7 @@ static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
                                    uint16_t root, const uint8_t *labels,
                                    uint8_t limit, bool *witness,
                                    const uint8_t *weights,
-                                   const uint16_t *offsets) {
+                                   const uint16_t *offsets, bool any_key) {
   enum { COUNTS = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u };
   for (uint8_t key = 1; key <= 3; ++key) {
     struct pair {
@@ -11916,7 +11916,8 @@ static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
       unsigned first = offsets ? offsets[at] : at;
       unsigned end_at = offsets ? offsets[at + 1u] : at + 1u;
       for (unsigned k = first; k < end_at; ++k)
-        if (labels[k] == key) {
+        if (labels[k] == key ||
+            (any_key && labels[k] == SHELL_FLOW_ANY_ATTEMPT_KEY)) {
           count += weights ? weights[k] : 1u;
           if (count > limit)
             witness[k] = true;
@@ -11992,7 +11993,8 @@ static void bounded_occurrence_product_oracle(void) {
         memset(completing + offsets[at], 1, offsets[at + 1u] - offsets[at]);
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
-      bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL);
+      bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL,
+                             false);
       uint16_t got =
           shell_flow_label_attempt_limit(&graph, &schedule, labels, limit);
       bool expected = false;
@@ -12001,7 +12003,7 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);
       memset(witness, 0, sizeof witness);
       bounded_attempt_oracle(&graph, root, labels, limit, witness, weights,
-                             NULL);
+                             NULL, false);
       got = shell_flow_weighted_label_attempt_limit(&graph, &schedule, labels,
                                                     weights, limit);
       expected = false;
@@ -12010,7 +12012,7 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT ? !expected : got < n && witness[got]);
       bool sparse_witness[3u * ATTEMPT_ORACLE_POINTS] = {false};
       bounded_attempt_oracle(&graph, root, sparse, limit, sparse_witness, NULL,
-                             offsets);
+                             offsets, false);
       got = shell_flow_sparse_label_attempt_limit(&graph, &schedule, offsets,
                                                   sparse, limit);
       expected = false;
@@ -12019,9 +12021,25 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
+      uint8_t uncertain[3u * ATTEMPT_ORACLE_POINTS];
+      memcpy(uncertain, sparse, offsets[n]);
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        if ((j + sample) % 4u == 0)
+          uncertain[j] = SHELL_FLOW_ANY_ATTEMPT_KEY;
+      memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, uncertain, limit, sparse_witness,
+                             NULL, offsets, true);
+      got = shell_flow_sparse_key_attempt_limit(&graph, &schedule, offsets,
+                                                uncertain, limit);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
       memset(sparse_witness, 0, sizeof sparse_witness);
       bounded_attempt_oracle(&graph, root, aggregate, limit, sparse_witness,
-                             NULL, offsets);
+                             NULL, offsets, false);
       got = shell_flow_sparse_total_attempt_limit(&graph, &schedule, offsets,
                                                   limit);
       expected = false;
@@ -12032,7 +12050,7 @@ static void bounded_occurrence_product_oracle(void) {
                 : got < offsets[n] && sparse_witness[got]);
       memset(sparse_witness, 0, sizeof sparse_witness);
       bounded_attempt_oracle(&graph, root, completing, limit, sparse_witness,
-                             NULL, offsets);
+                             NULL, offsets, false);
       got = shell_flow_sparse_total_attempt_limit_to_completion(
           &graph, &schedule, offsets, limit, &completion_live);
       expected = false;
@@ -12070,6 +12088,11 @@ static void sparse_occurrence_second_bank(void) {
                                               labels, 1) == 129);
   CHECK(shell_flow_sparse_label_attempt_limit(
             &graph, &schedule, offsets, labels, 2) == SHELL_FLOW_NO_POINT);
+  labels[129] = SHELL_FLOW_ANY_ATTEMPT_KEY;
+  CHECK(shell_flow_sparse_key_attempt_limit(&graph, &schedule, offsets, labels,
+                                            1) == 129);
+  CHECK(shell_flow_sparse_key_attempt_limit(&graph, &schedule, offsets, labels,
+                                            2) == SHELL_FLOW_NO_POINT);
 }
 
 /* Track each concrete set separately; do not use the budget summaries or

@@ -1224,6 +1224,18 @@ uint16_t shell_flow_sparse_label_attempt_limit(
     const uint16_t *offsets, const uint8_t *labels, uint8_t limit)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* The same sparse bound with unresolved key observations. Zero still
+ * contributes nothing. SHELL_FLOW_ANY_ATTEMPT_KEY contributes once to
+ * each key's possible count, including an otherwise unobserved key.
+ * Known distinct keys do not count against one another. A crossing
+ * means some modeled route exceeds the bound for a possible identity,
+ * not that an unresolved observation names any particular key. */
+enum { SHELL_FLOW_ANY_ATTEMPT_KEY = UINT8_MAX };
+uint16_t shell_flow_sparse_key_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, const uint8_t *keys, uint8_t limit)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Single-budget sparse layout: each entry in offsets' ranges contributes
  * one attempt to a common cap. Return a crossing witness on a modeled walk,
  * or SHELL_FLOW_NO_POINT. Schedule/offsets follow sparse_label_attempt_limit;

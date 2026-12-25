@@ -2419,6 +2419,7 @@ typedef struct {
   uint8_t lane[UINT8_MAX + 1u];
   uint8_t seen[UINT8_MAX + 1u];
   unsigned count;
+  bool any_key;
 } flow_repeat_lanes_t;
 
 static inline SHELL_NONNULL(1) void flow_repeat_register(
@@ -2481,11 +2482,27 @@ static inline SHELL_NONNULL(1, 2, 6) uint16_t
                               unsigned limit) {
   flow_observation_range_t span = flow_observation_range(offsets, point);
   for (uint16_t i = span.first; i < span.end; ++i) {
-    uint64_t own = shell_flow_label_bit(lanes->lane[labels[i]], base);
+    unsigned remaining = lanes->count - base + 1u;
+    uint64_t own = lanes->any_key && labels[i] == SHELL_FLOW_ANY_ATTEMPT_KEY
+                       ? UINT64_MAX >> (remaining >= 64u ? 0u : 64u - remaining)
+                       : shell_flow_label_bit(lanes->lane[labels[i]], base);
     if (!flow_repeat_advance(history, limit, own, weights ? weights[i] : 1u))
       return i;
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+/* A wildcard supplies one possible occurrence of every key, without
+ * summing alternative routes. Its own lane handles an otherwise unseen
+ * key. Static wildcard count only removes impossible lanes up front. */
+static SHELL_NONNULL(1, 2) unsigned flow_key_threshold(
+    const shell_flow_graph_t *graph, const uint8_t *labels,
+    const uint16_t *offsets, unsigned limit, bool any_key) {
+  unsigned minimum = limit + 1u;
+  if (any_key)
+    for (uint16_t i = 0; minimum > 1u && i < offsets[graph->point_count]; ++i)
+      minimum -= labels[i] == SHELL_FLOW_ANY_ATTEMPT_KEY;
+  return minimum;
 }
 
 /* Only labels with enough static occurrences can cross a finite attempt
@@ -2495,12 +2512,13 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                              const shell_flow_order_t *order,
                              const uint8_t *labels, unsigned limit,
                              uint64_t *histories, const uint8_t *weights,
-                             const uint16_t *offsets) {
-  flow_repeat_lanes_t lanes = {0};
+                             const uint16_t *offsets, bool any_key) {
+  flow_repeat_lanes_t lanes = {.any_key = any_key};
+  unsigned threshold =
+      flow_key_threshold(graph, labels, offsets, limit, any_key);
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t at = order->points[j];
-    flow_register_observations(&lanes, labels, weights, offsets, at,
-                               limit + 1u);
+    flow_register_observations(&lanes, labels, weights, offsets, at, threshold);
   }
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
     memset(histories, 0,
@@ -2528,8 +2546,10 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                                 const shell_flow_components_t *index,
                                 const uint8_t *labels, unsigned limit,
                                 uint64_t *histories, const uint8_t *weights,
-                                const uint16_t *offsets) {
-  flow_repeat_lanes_t lanes = {0};
+                                const uint16_t *offsets, bool any_key) {
+  flow_repeat_lanes_t lanes = {.any_key = any_key};
+  unsigned threshold =
+      flow_key_threshold(graph, labels, offsets, limit, any_key);
   for (uint16_t c = 0; c < index->count; ++c) {
     if (shell_flow_component_is_cyclic(index, c)) {
       for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j) {
@@ -2542,7 +2562,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
     } else {
       uint16_t at = index->points[index->offsets[c]];
       flow_register_observations(&lanes, labels, weights, offsets, at,
-                                 limit + 1u);
+                                 threshold);
     }
   }
 
@@ -2579,7 +2599,7 @@ uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
                                          const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, labels, 1, histories, NULL,
-                                  NULL);
+                                  NULL, false);
 }
 
 uint16_t
@@ -2588,7 +2608,7 @@ shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
                                    const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_components(graph, index, labels, 1, histories, NULL,
-                                     NULL);
+                                     NULL, false);
 }
 
 uint16_t
@@ -2597,7 +2617,7 @@ shell_flow_label_third_occurrence_ordered(const shell_flow_graph_t *graph,
                                           const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, labels, 2, histories, NULL,
-                                  NULL);
+                                  NULL, false);
 }
 
 uint16_t shell_flow_label_third_occurrence_components(
@@ -2605,20 +2625,22 @@ uint16_t shell_flow_label_third_occurrence_components(
     const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_components(graph, index, labels, 2, histories, NULL,
-                                     NULL);
+                                     NULL, false);
 }
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
     flow_occurrences_wider(const shell_flow_graph_t *graph,
                            const shell_flow_schedule_t *schedule,
                            const uint8_t *labels, uint8_t limit,
-                           const uint8_t *weights, const uint16_t *offsets) {
+                           const uint8_t *weights, const uint16_t *offsets,
+                           bool any_key) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   if (schedule->acyclic)
     return flow_occurrences_ordered(graph, &schedule->order, labels, limit,
-                                    histories, weights, offsets);
+                                    histories, weights, offsets, any_key);
   return flow_occurrences_components(graph, &schedule->components, labels,
-                                     limit, histories, weights, offsets);
+                                     limit, histories, weights, offsets,
+                                     any_key);
 }
 
 uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
@@ -2636,20 +2658,30 @@ uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
                              : shell_flow_label_third_occurrence_components(
                                    graph, &schedule->components, labels);
   default:
-    return flow_occurrences_wider(graph, schedule, labels, limit, NULL, NULL);
+    return flow_occurrences_wider(graph, schedule, labels, limit, NULL, NULL,
+                                  false);
   }
 }
 
 uint16_t shell_flow_weighted_label_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint8_t *labels, const uint8_t *weights, uint8_t limit) {
-  return flow_occurrences_wider(graph, schedule, labels, limit, weights, NULL);
+  return flow_occurrences_wider(graph, schedule, labels, limit, weights, NULL,
+                                false);
 }
 
 uint16_t shell_flow_sparse_label_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, const uint8_t *labels, uint8_t limit) {
-  return flow_occurrences_wider(graph, schedule, labels, limit, NULL, offsets);
+  return flow_occurrences_wider(graph, schedule, labels, limit, NULL, offsets,
+                                false);
+}
+
+uint16_t shell_flow_sparse_key_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, const uint8_t *keys, uint8_t limit) {
+  return flow_occurrences_wider(graph, schedule, keys, limit, NULL, offsets,
+                                true);
 }
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
