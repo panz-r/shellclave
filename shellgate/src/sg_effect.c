@@ -2193,9 +2193,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !layered_setting_rule(r)))
     return false;
   if (layered_setting_rule(r))
-    return declared_setting_kind(r->first.kind) &&
+    return (declared_setting_kind(r->first.kind) ||
+            r->first.kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
+            r->first.kind ==
+                SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            (r->first.kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
+            r->first.kind ==
+                SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE ||
             r->first.setting_value_length ||
             r->first.operand_model->setting_empty_is_value) &&
            setting_env_fallback_kind(r->second.kind) &&
@@ -2540,7 +2545,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_SETUP_LIMIT;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (declared_setting_kind(rule->first.kind))
+  if (declared_setting_kind(rule->first.kind) || layered_setting_rule(rule))
     return SG_FLOW_DECLARED_SETTING;
   if (operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
@@ -4925,12 +4930,16 @@ typedef struct {
 
 static SHELL_NONNULL(1) setting_test_t
     explicit_setting_test(const sg_effect_clause_t *clause) {
-  if (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE)
+  if (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
     return (setting_test_t){
         .kind = SETTING_DECIMAL,
         .decimal = {clause->minimum_decimal, clause->maximum_decimal}};
   return (setting_test_t){
-      .kind = setting_set_kind(clause->kind) ? SETTING_SET : SETTING_LITERAL,
+      .kind = (setting_set_kind(clause->kind) ||
+               clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
+                  ? SETTING_SET
+                  : SETTING_LITERAL,
       .bytes = {clause->setting_value, clause->setting_value_length}};
 }
 
@@ -6327,6 +6336,12 @@ typedef struct {
   uint8_t subject;  /* fact_truth_t */
 } setting_projection_t;
 
+static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
+    framed_helper_setting(const sg_effect_clause_t *clause,
+                          const unsigned char *argv,
+                          const effect_argv_cursor_t *cursor,
+                          sg_error_t *error);
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
     observe_declared_setting(const shell_dep_node_t *node,
                              const sg_effect_clause_t *clause,
@@ -6350,8 +6365,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   if (*error != SG_OK)
     return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
   setting_evidence_t evidence =
-      shape == FACT_YES ? framed_setting_evidence(clause, argv, &cursor)
-                        : SETTING_UNPROVED;
+      shape != FACT_YES ? SETTING_UNPROVED
+      : helper_last_setting_kind(clause->kind)
+          ? framed_helper_setting(clause, argv, &cursor, error)
+          : framed_setting_evidence(clause, argv, &cursor);
   if (evidence == SETTING_MATCH)
     return (setting_projection_t){evidence, FACT_UNKNOWN};
   fact_truth_t subject =
@@ -6552,6 +6569,28 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   setting.operand_model = &inner;
   return scan_explicit_setting(&setting, head->record + head->record_length,
                                length - head->record_length);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
+    framed_helper_setting(const sg_effect_clause_t *clause,
+                          const unsigned char *argv,
+                          const effect_argv_cursor_t *cursor,
+                          sg_error_t *error) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  shell_netstring_view_t field;
+  bool known =
+      model->helper_window_marker.length
+          ? option_window_tail(model, argv, cursor, &field,
+                               model->helper_window_marker, NULL) == FACT_YES
+          : framed_modeled_tail(model, argv, cursor, &field, NULL);
+  if (!known || !field.payload_length)
+    return SETTING_UNPROVED;
+  size_t length = cursor->used - (size_t)(field.record - argv);
+  fact_truth_t peer =
+      match_effect_argv(clause->peer_policy, field.record, length, error);
+  return peer == FACT_YES  ? helper_setting_evidence(clause, &field, length)
+         : peer == FACT_NO ? SETTING_MISMATCH
+                           : SETTING_UNPROVED;
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -6993,6 +7032,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
   if (old != clause &&
       (!old || old->kind != clause->kind ||
        old->owner_policy != clause->owner_policy ||
+       old->peer_policy != clause->peer_policy ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
        !same_setting_test(explicit_setting_test(old),
                           explicit_setting_test(clause)))) {

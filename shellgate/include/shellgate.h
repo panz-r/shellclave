@@ -1826,7 +1826,11 @@ typedef enum {
    * COMMAND_ENV_PRECEDENCE_KEEP_EMPTY with the same owner_policy, no join or
    * invalidator. Only exact argv
    * in the declared direct invocation shape can prove the explicit option
-   * is absent and consult the environment. Nonempty explicit assignments
+   * is absent and consult the environment. The helper named-option forms may
+   * be the first clause if the policy declares that the admitted wrapper
+   * passes the named environment settings to that exact helper form. An
+   * unadmitted helper cannot consult the wrapper's environment.
+   * Nonempty explicit assignments
    * take priority; empty or unresolved assignments never fall through.
    * Check the selected environment value against the same required bytes
    * or finite set. Skip proved absent or empty higher-priority names unless

@@ -24653,6 +24653,90 @@ static void test_declared_marker_absence(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_setting_environment_fallback(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("launcher_fixture *");
+  add_command_pattern(wrapper, "launcher_fixture * *");
+  add_command_pattern(wrapper, "launcher_fixture * * *");
+  add_command_pattern(wrapper, "launcher_fixture * * * *");
+  add_command_pattern(wrapper, "launcher_fixture * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *helper = command_policy("inspect_fixture");
+  add_command_pattern(helper, "inspect_fixture *");
+  add_command_pattern(helper, "inspect_fixture * *");
+  add_command_pattern(helper, "inspect_fixture * * *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("launcher_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_value_prefix = OPERAND_TEXT("--registry"),
+      .helper_data_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 60293,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
+                .owner_policy = wrapper,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .setting_value = "8:internal,",
+                .setting_value_length = sizeof("8:internal,") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = wrapper,
+                 .environment_precedence = "REGISTRY:DEFAULT_REGISTRY",
+                 .environment_precedence_length =
+                     sizeof("REGISTRY:DEFAULT_REGISTRY") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "REGISTRY=internal launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "REGISTRY=external launcher_fixture -- inspect_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture --registry "
+        "internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture --registry "
+        "external",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture --registry",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture -- "
+        "--registry=internal",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "REGISTRY=internal launcher_fixture -- publish_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  sg_effect_operand_model_t deadline = model;
+  deadline.helper_value_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--deadline");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
+  rule.first.operand_model = &deadline;
+  rule.first.minimum_decimal = 2;
+  rule.first.maximum_decimal = 60;
+  rule.second.environment_precedence = "DEADLINE:DEFAULT_DEADLINE";
+  rule.second.environment_precedence_length =
+      sizeof("DEADLINE:DEFAULT_DEADLINE") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "DEADLINE=90 launcher_fixture -- inspect_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture --deadline=90",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture --deadline=bad",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
+}
+
 static void test_declared_setting_environment_fallback(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28791,6 +28875,7 @@ int main(void) {
   test_declared_permission_mode_applies_to_every_target_role();
   test_declared_lock_update_key();
   test_declared_setting_environment_fallback();
+  test_helper_setting_environment_fallback();
   test_declared_last_verification_setting();
   test_declared_last_verification_marker();
   test_declared_last_verification_pair();
