@@ -14062,6 +14062,60 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
   st_policy_free(inspect);
 }
 
+static void test_workspace_accepts_multiple_in_tree_live_paths(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands = command_policy("worker_fixture");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
+  add_command_pattern(commands, "probe");
+  st_policy_t *worker = command_policy("worker_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rules[] = {
+      {.id = 60156,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE,
+                 .environment_name = "JOB_ROOT",
+                 .environment_name_length = sizeof("JOB_ROOT") - 1u,
+                 .owner_policy = worker}},
+      {.id = 60157,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE,
+                 .output_descriptor = 2,
+                 .environment_name = "JOB_ROOT",
+                 .environment_name_length = sizeof("JOB_ROOT") - 1u,
+                 .owner_policy = worker}},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec <work/a 2>work/log-a || exit 1; "
+                    "else exec <work/b 2>work/log-b || exit 1; fi; "
+                    "JOB_ROOT=/project/work worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <work/a 2>work/log-a || exit 1; "
+                    "else exec <work/b 2>outside/log || exit 1; fi; "
+                    "JOB_ROOT=/project/work worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60157);
+  check_with_limits(gate,
+                    "if probe; then exec <outside/a 2>work/log-a || exit 1; "
+                    "else exec <outside/b 2>work/log-b || exit 1; fi; "
+                    "JOB_ROOT=/project/work worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60156);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_input_open_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -21220,6 +21274,7 @@ int main(void) {
   test_lexical_route_exclusion_uses_final_file_bindings();
   test_live_file_binding_route_budgets();
   test_freshness_uses_the_producers_final_output_binding();
+  test_workspace_accepts_multiple_in_tree_live_paths();
   test_input_open_cleanup();
   test_interleaved_open_directions();
   test_workspace_input_across_alternative_opens();

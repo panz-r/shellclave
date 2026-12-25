@@ -665,12 +665,15 @@ typedef enum {
   SG_EFFECT_COMMAND_FILE_IN_ENV_TREE,
   /* Same workspace root, for the represented final file binding of fd 1
    * or 2 rather than an argv operand. Also request capture_launch_output_files
-   * on retained graphs. This does not observe bytes or other setup opens. */
+   * on retained graphs. Compare all bounded pathname alternatives when
+   * a common target is unavailable. This does not observe bytes or
+   * other setup opens. */
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE,
   /* Same effective workspace contract for the represented fd-0 read
    * binding. Request launch environment and stdin capture on a retained
-   * graph. Different opens of the same ordinary lexical path can supply
-   * a common target, but ambiguous inputs do not prove containment. */
+   * graph. A complete bounded set of file alternatives suffices if each
+   * path is inside every possible declared root. Unresolved or correlated
+   * alternatives without a universal proof do not pass. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE,
   /* Unary REQUIRE or DENY_IF. Every element of a declared nonempty
    * filename suffix must be inside the launch root named by environment_name.

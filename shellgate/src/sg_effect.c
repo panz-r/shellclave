@@ -5228,6 +5228,30 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
+/* Root and descriptor summaries are independently widened. Test their
+ * product rather than guessing that alternatives are correlated. This
+ * scratch is acquired only when a compact multi-path witness is needed. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    workspace_binding_alternatives(const shell_dep_graph_t *graph,
+                                   const sg_effect_clause_t *clause,
+                                   const shell_flow_env_alternatives_t *roots,
+                                   uint16_t alternatives,
+                                   document_key_context_t *keys) {
+  effect_file_key_t scratch;
+  document_key_view_t first =
+      retained_document_key(graph, (uint8_t)alternatives - 1u, keys, &scratch);
+  fact_truth_t verdict =
+      launch_environment_predicate(clause, roots, first, NULL, 0);
+  uint8_t second = (uint8_t)(alternatives >> 8);
+  if (!second || verdict == FACT_UNKNOWN)
+    return verdict;
+  document_key_view_t other =
+      retained_document_key(graph, second - 1u, keys, &scratch);
+  return launch_environment_predicate(clause, roots, other, NULL, 0) == verdict
+             ? verdict
+             : FACT_UNKNOWN;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     select_file_tail(const shell_dep_node_t *node,
                      const sg_effect_clause_t *selector,
@@ -5425,6 +5449,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         path = (document_key_view_t){cwd.data, cwd.length, false};
     }
     bool no_file_binding = false;
+    uint16_t path_alternatives = 0;
     bool input_workspace = c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE;
     if (input_workspace ||
         c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE) {
@@ -5436,6 +5461,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (file && !no_file_binding)
         path = retained_document_key(graph, file - 1u, subjects->document_keys,
                                      &scratch);
+      else if (!no_file_binding)
+        path_alternatives =
+            input_workspace
+                ? node->cmd.launch_stdin_alternatives
+                : node->cmd
+                      .launch_output_alternatives[c->output_descriptor - 1u];
       if (no_file_binding)
         need_row = false;
     }
@@ -5471,8 +5502,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
       shell_flow_env_alternatives_t actual = launch_env_alternatives(
           index->latest[0][i], inherited, (uint8_t)i, storage);
-      predicate =
-          launch_environment_predicate(c, &actual, path, value, value_length);
+      predicate = path_alternatives && path_alternatives != UINT16_MAX
+                      ? workspace_binding_alternatives(graph, c, &actual,
+                                                       path_alternatives,
+                                                       subjects->document_keys)
+                      : launch_environment_predicate(c, &actual, path, value,
+                                                     value_length);
     }
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
       continue;
