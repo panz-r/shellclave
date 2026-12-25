@@ -9570,6 +9570,12 @@ static void test_umask_policy(void) {
   check(gate, "umask 777; umask g=ur && create", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4791);
   check(gate, "umask 777; umask g=ru && create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 777; umask go+X && create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 077; umask go+X && create", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4791);
+  check(gate,
+        "if probe; then umask 077; else umask 177; fi; umask go+X; create",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "false && create", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "probe && umask 077; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         4791);

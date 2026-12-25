@@ -691,7 +691,8 @@ enum {
 /* Current-shell umask effect of a certified reached builtin invocation.
  * A precise transfer contains disjoint forced-set and forced-clear bits.
  * Untouched bits keep their incoming values. A copy transfer may also
- * refer to permission bits in another class of the incoming mask.
+ * refer to permission bits in another class of the incoming mask, or
+ * condition an execute bit on whether the incoming mode grants execution.
  * Apply on raw success, or on either raw return when a subsequent report
  * can fail after the mask has already changed. */
 enum {

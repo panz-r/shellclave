@@ -1492,9 +1492,20 @@ static inline SHELL_NONNULL(1) uint16_t
 
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
   uint32_t after = 0;
+  bool executable =
+      ((before >> SHELL_DEP_UMASK_CLEAR_SHIFT) & SHELL_UMASK_EXEC_BITS) != 0;
+  bool no_exec = (before & SHELL_UMASK_EXEC_BITS) == SHELL_UMASK_EXEC_BITS;
   for (unsigned i = 0; i < SHELL_UMASK_BIT_COUNT;
        ++i, effect >>= SHELL_UMASK_SELECTOR_BITS) {
     unsigned selector = effect & SHELL_UMASK_SELECTOR_MASK;
+    if (selector == SHELL_UMASK_CLEAR_IF_EXEC ||
+        selector == SHELL_UMASK_SET_IF_EXEC) {
+      if (!executable && !no_exec)
+        continue;
+      selector = executable == (selector == SHELL_UMASK_SET_IF_EXEC)
+                     ? SHELL_UMASK_FORCE_SET
+                     : SHELL_UMASK_FORCE_CLEAR;
+    }
     if (selector == SHELL_UMASK_FORCE_SET) {
       after |= UINT32_C(1) << i;
     } else if (selector == SHELL_UMASK_FORCE_CLEAR) {

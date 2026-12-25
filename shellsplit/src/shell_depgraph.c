@@ -12253,19 +12253,24 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
 }
 
 typedef struct {
-  unsigned who, perm;
   unsigned set, clear;
   unsigned copies[3]; /* By source class: other, group, user. */
+} dep_umask_bit_transfer_t;
+
+typedef struct {
+  unsigned who, perm;
+  dep_umask_bit_transfer_t plain, executable;
   unsigned char op, copy;
-  bool invalid, opaque;
+  bool invalid, opaque, action_exec, seen_exec;
 } dep_umask_symbolic_t;
 
 /* Work in mask bits, the complement of the displayed permissions. Each
  * action either changes a bit to a constant or passes it through. Later
  * actions replace earlier constants for the bits they touch. */
-static SHELL_NONNULL(1) void dep_umask_finish_action(
-    dep_umask_symbolic_t *mode) {
-  unsigned selected = mode->perm & mode->who;
+static SHELL_NONNULL(1, 2) void dep_umask_finish_action(
+    const dep_umask_symbolic_t *mode, dep_umask_bit_transfer_t *transfer,
+    unsigned perm) {
+  unsigned selected = perm & mode->who;
   unsigned clear = mode->op == '-' ? 0 : selected;
   unsigned set = mode->op == '+' ? 0 : selected;
   if (mode->op == '=')
@@ -12274,23 +12279,30 @@ static SHELL_NONNULL(1) void dep_umask_finish_action(
     set = 0; /* A copy is an assignment, not a constant restriction. */
   unsigned changed = mode->copy ? mode->who : set | clear;
   unsigned keep = SHELL_DEP_UMASK_BITS ^ changed;
-  mode->set = (mode->set & keep) | set;
-  mode->clear = (mode->clear & keep) | clear;
+  transfer->set = (transfer->set & keep) | set;
+  transfer->clear = (transfer->clear & keep) | clear;
   for (unsigned i = 0; i < 3; ++i)
-    mode->copies[i] &= keep;
+    transfer->copies[i] &= keep;
   if (mode->copy) {
     unsigned i = mode->copy - SHELL_UMASK_FROM_OTHER;
-    /* A literal suffix grants its selected permissions unconditionally;
-     * copying the other bits from their own class restores the input. */
-    mode->copies[i] |=
+    transfer->copies[i] |=
         (mode->who & ~selected) & ~(7u << (i * SHELL_UMASK_PERMISSION_BITS));
   }
 }
 
 static SHELL_NONNULL(1) void dep_umask_action_boundary(
     dep_umask_symbolic_t *mode) {
-  if (!mode->opaque && !mode->invalid)
-    dep_umask_finish_action(mode);
+  if (mode->opaque || mode->invalid)
+    return;
+  if (mode->action_exec && !mode->seen_exec) {
+    mode->executable = mode->plain;
+    mode->seen_exec = true;
+  }
+  dep_umask_finish_action(mode, &mode->plain, mode->perm);
+  if (mode->seen_exec)
+    dep_umask_finish_action(
+        mode, &mode->executable,
+        mode->perm | (mode->action_exec ? SHELL_UMASK_EXEC_BITS : 0u));
 }
 
 static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
@@ -12331,6 +12343,7 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
   case '=':
     dep_umask_action_boundary(mode);
     mode->perm = 0;
+    mode->action_exec = false;
     mode->copy = 0;
     if (byte == ',') {
       mode->who = 0;
@@ -12345,6 +12358,8 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
     mode->perm |= byte == 'r' ? 0444 : byte == 'w' ? 0222 : 0111;
     return;
   case 'X':
+    mode->action_exec = true;
+    return;
   case 's':
   case 't':
     /* The reference accepts these forms; an ordinary literal transfer
@@ -12359,6 +12374,7 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
      * Combining copied bits with the current mask for +/- is still opaque. */
     mode->opaque |= mode->op != '=';
     mode->perm = 0;
+    mode->action_exec = false;
     mode->copy = byte == 'o'   ? SHELL_UMASK_FROM_OTHER
                  : byte == 'g' ? SHELL_UMASK_FROM_GROUP
                                : SHELL_UMASK_FROM_USER;
@@ -12427,19 +12443,39 @@ static inline uint32_t dep_umask_transfer(unsigned set, unsigned clear) {
          set;
 }
 
+static SHELL_NONNULL(1) unsigned dep_umask_selector(
+    const dep_umask_bit_transfer_t *transfer, unsigned bit) {
+  return (transfer->set & bit)         ? SHELL_UMASK_FORCE_SET
+         : (transfer->clear & bit)     ? SHELL_UMASK_FORCE_CLEAR
+         : (transfer->copies[0] & bit) ? SHELL_UMASK_FROM_OTHER
+         : (transfer->copies[1] & bit) ? SHELL_UMASK_FROM_GROUP
+         : (transfer->copies[2] & bit) ? SHELL_UMASK_FROM_USER
+                                       : SHELL_UMASK_KEEP;
+}
+
 static SHELL_NONNULL(1) uint32_t
     dep_umask_symbolic_transfer(const dep_umask_symbolic_t *mode) {
-  if (!(mode->copies[0] | mode->copies[1] | mode->copies[2]))
-    return dep_umask_transfer(mode->set, mode->clear);
+  const dep_umask_bit_transfer_t *plain = &mode->plain;
+  if (!mode->seen_exec &&
+      !(plain->copies[0] | plain->copies[1] | plain->copies[2]))
+    return dep_umask_transfer(plain->set, plain->clear);
   uint32_t effect = SHELL_DEP_UMASK_COPY;
   for (unsigned i = 0; i < SHELL_UMASK_BIT_COUNT; ++i) {
     unsigned bit = 1u << i;
-    unsigned src = (mode->set & bit)         ? SHELL_UMASK_FORCE_SET
-                   : (mode->clear & bit)     ? SHELL_UMASK_FORCE_CLEAR
-                   : (mode->copies[0] & bit) ? SHELL_UMASK_FROM_OTHER
-                   : (mode->copies[1] & bit) ? SHELL_UMASK_FROM_GROUP
-                   : (mode->copies[2] & bit) ? SHELL_UMASK_FROM_USER
-                                             : SHELL_UMASK_KEEP;
+    unsigned src = dep_umask_selector(plain, bit);
+    if (mode->seen_exec && (bit & SHELL_UMASK_EXEC_BITS)) {
+      /* Without an initial executable permission, every execute source
+       * bit is known set. If the other arm copies a bit, it agrees only
+       * when the no-execute arm returns that same concrete value. */
+      bool plain_set = src != SHELL_UMASK_FORCE_CLEAR;
+      src = dep_umask_selector(&mode->executable, bit);
+      if (src == SHELL_UMASK_FORCE_CLEAR && plain_set)
+        src = SHELL_UMASK_CLEAR_IF_EXEC;
+      else if (src == SHELL_UMASK_FORCE_SET && !plain_set)
+        src = SHELL_UMASK_SET_IF_EXEC;
+      else if (!plain_set && src != SHELL_UMASK_FORCE_CLEAR)
+        return SHELL_DEP_UMASK_UNKNOWN;
+    }
     effect |= src << (i * SHELL_UMASK_SELECTOR_BITS);
   }
   return effect;
@@ -12500,6 +12536,8 @@ static SHELL_NONNULL(1) dep_umask_mode_t
     uint32_t transfer =
         operand.numeric ? dep_umask_transfer(mask, SHELL_DEP_UMASK_BITS ^ mask)
                         : dep_umask_symbolic_transfer(&operand.symbolic);
+    if (transfer == SHELL_DEP_UMASK_UNKNOWN)
+      return (dep_umask_mode_t){.transition = transfer};
     return (dep_umask_mode_t){
         .transition = transfer | (presentation ? SHELL_DEP_UMASK_REPORT : 0u)};
   }
