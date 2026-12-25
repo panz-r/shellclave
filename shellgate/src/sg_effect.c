@@ -237,10 +237,15 @@ static bool source_field_bounds(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
 }
 
+static bool helper_path_pair_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES ||
+         kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+}
+
 static bool helper_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES;
+         helper_path_pair_kind(kind);
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
@@ -941,7 +946,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
-    if (c->kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES) {
+    if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
           c->helper_path_argument == c->helper_second_path_argument)
         return false;
@@ -5813,7 +5818,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (!framed_operand_view((const char *)head->record, tail_length,
                            clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES) {
+  if (helper_path_pair_kind(clause->kind)) {
     shell_netstring_view_t other;
     if (!framed_operand_view((const char *)head->record, tail_length,
                              clause->helper_second_path_argument, &other, NULL))
@@ -5824,6 +5829,19 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         helper_absolute_field(&other, clause->operand_model);
     if (!left.data || !right.data)
       return FACT_UNKNOWN;
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT) {
+      bool allowed_root =
+          !clause->path ||
+          path_in_lexical_tree(left.data, left.length, clause->path,
+                               clause->path_length) ||
+          equal_operand_bytes(left, (sg_effect_operand_bytes_t){
+                                        clause->path, clause->path_length});
+      return allowed_root && right.length > left.length &&
+                     path_in_lexical_tree(right.data, right.length, left.data,
+                                          left.length)
+                 ? FACT_YES
+                 : FACT_NO;
+    }
     size_t parent = lexical_parent_span(left.data, left.length);
     return parent && parent == lexical_parent_span(right.data, right.length) &&
                    !memcmp(left.data, right.data, parent) &&
@@ -5991,7 +6009,7 @@ static SHELL_NONNULL(1,
       a->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
-           (a->kind != SG_EFFECT_COMMAND_HELPER_SIBLING_FILES ||
+           (!helper_path_pair_kind(a->kind) ||
             a->helper_second_path_argument == b->helper_second_path_argument) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
@@ -6052,6 +6070,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE:
     case SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER:
     case SG_EFFECT_COMMAND_HELPER_SIBLING_FILES:
+    case SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:

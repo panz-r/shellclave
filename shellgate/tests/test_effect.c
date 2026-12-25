@@ -21803,6 +21803,27 @@ static void test_helper_declared_staged_replacement(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
   check(gate, "delegate_fixture -- publish_fixture /project/stage/.new live",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage "
+        "/project/stage/sub/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage/sub "
+        "/project/stage/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage /project/stage",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage-old "
+        "/project/stage-old/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage "
+        "/project/stage/../item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
   rule.first.helper_second_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

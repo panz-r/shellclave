@@ -1005,6 +1005,12 @@ typedef enum {
    * parent. An optional path bounds that parent. This proves neither
    * actual file type nor atomic replacement. */
   SG_EFFECT_COMMAND_HELPER_SIBLING_FILES,
+  /* Unary REQUIRE: the independently admitted helper's declared target
+   * (helper_second_path_argument) must be strictly below its declared
+   * root (helper_path_argument). Both are canonical absolute requests.
+   * An optional path also bounds the declared root. No actual traversal
+   * or interpretation of runtime links is inferred. */
+  SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT,
 } sg_effect_kind_t;
 
 typedef struct {
