@@ -10111,6 +10111,53 @@ static void test_inherited_descriptor_soft_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_inherited_hard_launch_limit_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("worker");
+  st_policy_t *limits = command_policy("ulimit *");
+  add_command_pattern(limits, "ulimit * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, limits, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rules[] = {
+      {.id = 60309,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .maximum_cpu_seconds = 7,
+                 .owner_policy = commands}},
+      {.id = 60310,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .maximum_cpu_seconds = 8,
+                 .owner_policy = commands,
+                 .resource_hard_limit = true}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "ulimit -t8 && ulimit -St4 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t9 && ulimit -St4 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60310);
+  check(gate, "ulimit -t8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60309);
+  check(gate, "ulimit -t8 && ulimit -St4 && { ( ulimit -Ht6 ); worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St4 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60310);
+  rules[1].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "ulimit -St9 && ulimit -St4 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60310);
+  check(gate, "ulimit -St4 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1].first.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
+  rules[1].first.kind = SG_EFFECT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(limits);
+}
+
 static void test_inherited_process_soft_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -33295,5 +33342,6 @@ int main(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &empty) == SG_OK);
   CHECK(empty.status == SG_EFFECT_NO_MATCH);
   sg_gate_free(gate);
+  test_inherited_hard_launch_limit_policy();
   return 0;
 }

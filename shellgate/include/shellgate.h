@@ -1643,6 +1643,11 @@ typedef struct {
    * variable supplies the complete root or root list. An empty present value is
    * invalid, not a fallback; an opaque first possible winner stays unknown. */
   bool workspace_root_precedence;
+  /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
+   * instead. Same resource and interval units, but a soft limit within
+   * the requested interval does not establish a matching hard cap.
+   * Not supported for the legacy FSIZE/NOFILE backends or setup limits. */
+  bool resource_hard_limit;
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.

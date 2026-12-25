@@ -60,7 +60,7 @@ typedef struct {
 
 struct sg_effect_plan {
   size_t count;
-  uint32_t limit_resources;
+  uint32_t soft_launch_limits, hard_launch_limits;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
   uint32_t setup_limit_resources;
   bool setup_umask, file_projection_reuse, exact_environment, source_origins;
@@ -1897,6 +1897,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->resource_hard_limit &&
+      (!soft_limit_kind(c->kind) ||
+       soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_FSIZE ||
+       soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_NOFILE))
+    return false;
   if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return c->owner_policy && !c->peer_policy && !c->operand_model &&
            !c->path && !c->path_length && !c->required_umask;
@@ -3544,7 +3549,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   if (!plan)
     return SG_ERR_MEMORY;
   plan->count = count;
-  plan->limit_resources = 0;
+  plan->soft_launch_limits = plan->hard_launch_limits = 0;
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = false;
@@ -3579,9 +3584,14 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= setup_limit_captures(&step->rule.first);
     } else {
       resource = soft_limit_resource(step->rule.first.kind);
+      if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
+        uint32_t bit = UINT32_C(1) << resource;
+        if (step->rule.first.resource_hard_limit)
+          plan->hard_launch_limits |= bit;
+        else
+          plan->soft_launch_limits |= bit;
+      }
     }
-    if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
-      plan->limit_resources |= UINT32_C(1) << resource;
     plan->launch_captures |= open_budget_captures(&step->rule.first) |
                              background_open_captures(step->rule.action);
     if (plan->setup_umask ||
@@ -16932,13 +16942,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
  * not one full row for every resource supported by the library. */
 typedef struct {
   shell_flow_soft_limit_index_t first, *extra;
-  uint8_t slot[SHELL_FLOW_SOFT_LIMIT_COUNT], used;
+  uint8_t slot[2u * SHELL_FLOW_SOFT_LIMIT_COUNT], used;
 } limit_rows_t;
 
+_Static_assert(2u * SHELL_FLOW_SOFT_LIMIT_COUNT <= 32,
+               "resource launch row mask");
+
 static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
-    limit_rows_t *rows, shell_flow_soft_limit_resource_t resource,
-    uint32_t eligible, sg_error_t *error) {
-  uint8_t slot = rows->slot[resource];
+    limit_rows_t *rows, unsigned role, uint32_t eligible, sg_error_t *error) {
+  uint8_t slot = rows->slot[role];
   if (!slot) {
     if (rows->used == 1u) {
       size_t count = 0;
@@ -16950,7 +16962,7 @@ static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
         return NULL;
       }
     }
-    slot = rows->slot[resource] = ++rows->used;
+    slot = rows->slot[role] = ++rows->used;
   }
   return slot == 1u ? &rows->first : &rows->extra[slot - 2u];
 }
@@ -17475,8 +17487,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       shell_flow_soft_limit_setup_index_t *setup_row = NULL;
       if (modeled && resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
-        if (plan->setup_limit_resources & bit)
-          setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_NOFILE];
         if (!limit_seeds_checked) {
           if (commands.success_count > SG_EFFECT_MAX_VISITS - visits)
             return SG_ERR_TRUNC;
@@ -17486,30 +17496,42 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
           limit_seeds_checked = true;
         }
         if (limit_seeds & bit) {
-          shell_flow_soft_limit_index_t *row =
-              limit_row(limit_rows, resource,
-                        limit_seeds & plan->limit_resources, &error);
-          if (error != SG_OK)
-            return error;
+          if (plan->setup_limit_resources & bit)
+            setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_NOFILE];
+          uint32_t eligible = (limit_seeds & plan->soft_launch_limits) |
+                              ((limit_seeds & plan->hard_launch_limits)
+                               << SHELL_FLOW_SOFT_LIMIT_COUNT);
+          unsigned hard_role = resource + SHELL_FLOW_SOFT_LIMIT_COUNT;
+          shell_flow_soft_limit_index_t *soft = NULL, *hard = NULL;
+          if (plan->soft_launch_limits & bit) {
+            soft = limit_row(limit_rows, resource, eligible, &error);
+            if (error != SG_OK)
+              return error;
+          }
+          if (plan->hard_launch_limits & bit) {
+            hard = limit_row(limit_rows, hard_role, eligible, &error);
+            if (error != SG_OK)
+              return error;
+          }
           if (!(limit_indexed & bit)) {
             if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
               return SG_ERR_TRUNC;
             visits += flow.point_count;
             ensure_flow_schedule(&flow, &reached, &schedule);
-            shell_flow_soft_limit_index_build_phases(
+            shell_flow_resource_limit_index_build(
                 graph, &flow, &commands, &schedule.value, limit_seeds, resource,
-                row, setup_row);
+                soft ? soft->launch : NULL, hard ? hard->launch : NULL,
+                setup_row ? setup_row->setup : NULL);
             limit_indexed |= bit;
           }
-          limit_index = row;
+          limit_index = step->rule.first.resource_hard_limit ? hard : soft;
         }
       }
       bool decided = false;
       if (setup_limit)
-        error =
-            eval_open_setup_limit(step, graph, modeled ? &commands : NULL,
-                                  limit_index ? setup_row : NULL, &setup_opens,
-                                  &subjects, &visits, &best, &rank, &decided);
+        error = eval_open_setup_limit(step, graph, modeled ? &commands : NULL,
+                                      setup_row, &setup_opens, &subjects,
+                                      &visits, &best, &rank, &decided);
       else
         error = eval_required_command(
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
