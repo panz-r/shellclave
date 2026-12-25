@@ -9765,6 +9765,15 @@ static void test_inherited_cpu_soft_limit(void) {
     CHECK(shell_dep_graph_validate(&graph).valid);
   }
 
+  check(gate, "ulimit -t 7 && ulimit -St3 && ulimit -St hard && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Ht7 && ulimit -St3 && ulimit -St unlimited && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ulimit -t 7 && ulimit -St3 && ulimit -Ht unlimited && "
+        "ulimit -St hard && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
+
   const char *unproved[] = {
       "worker",
       "ulimit -S -t 7; worker",

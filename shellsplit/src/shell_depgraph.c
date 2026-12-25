@@ -13726,24 +13726,29 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
    * Keep Bash's legacy file-size and descriptor backends conservative. */
   if (from_soft)
     return (shell_dep_soft_limit_transfer_t){0};
-  if (hard && resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
-      resource != SHELL_FLOW_SOFT_LIMIT_NOFILE) {
-    if (kind != DEP_ULIMIT_WRITABLE_NUMBER || amount.decimal.overflow)
+  bool modern = resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
+                resource != SHELL_FLOW_SOFT_LIMIT_NOFILE;
+  if (hard && modern) {
+    if (from_hard)
       return (shell_dep_soft_limit_transfer_t){0};
-    result.value = amount.decimal.amount + 1u;
+    result.value =
+        kind == DEP_ULIMIT_WRITABLE_NUMBER && !amount.decimal.overflow
+            ? amount.decimal.amount + 1u
+            : SHELL_DEP_SOFT_LIMIT_UNKNOWN;
     result.caps_soft = true;
+    result.writes_hard = true;
+    result.unlimited = unlimited;
     return result;
   }
   /* A soft infinity request either installs infinity or clamps to the
    * current hard amount. Neither successful setting lowers a valid soft
    * limit on the setrlimit backends. */
-  if ((from_hard || (soft && unlimited)) &&
-      resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
-      resource != SHELL_FLOW_SOFT_LIMIT_NOFILE) {
+  if ((from_hard || (soft && unlimited)) && modern) {
     result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
     result.raises_soft = true;
     return result;
   }
+  result.writes_hard = modern && !soft && !hard;
   /* Bash may clamp a soft-only infinity request to the actual hard bound.
    * Only a joint change can certify infinity without that runtime fact. */
   result.unlimited = !soft && !hard && unlimited;
@@ -47566,6 +47571,7 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
          cmd->status_soft_limit.unlimited == limit.unlimited &&
          cmd->status_soft_limit.caps_soft == limit.caps_soft &&
          cmd->status_soft_limit.raises_soft == limit.raises_soft &&
+         cmd->status_soft_limit.writes_hard == limit.writes_hard &&
          (!child || shell_dep_soft_limit_scoped(limit));
 }
 
@@ -54804,7 +54810,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_soft_limit.resource ||
            n->cmd.status_soft_limit.unlimited ||
            n->cmd.status_soft_limit.caps_soft ||
-           n->cmd.status_soft_limit.raises_soft) &&
+           n->cmd.status_soft_limit.raises_soft ||
+           n->cmd.status_soft_limit.writes_hard) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))

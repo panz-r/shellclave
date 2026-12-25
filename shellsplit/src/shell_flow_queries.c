@@ -1753,13 +1753,15 @@ void shell_flow_umask_index_build_scheduled(
       setup);
 }
 
-/* A range is a convex summary of possible inherited bounds, not a proof
- * that every value between its endpoints is possible. */
-static inline shell_flow_soft_limit_range_t
-flow_soft_limit_after(const shell_dep_graph_t *dep,
-                      const shell_flow_point_t *point,
-                      shell_flow_soft_limit_range_t before,
-                      shell_flow_soft_limit_resource_t resource) {
+/* Keep the hard cap with the same scope and route state as the soft
+ * range. Only the soft lane is materialized in a launch or setup index. */
+typedef struct {
+  shell_flow_soft_limit_range_t soft, hard;
+} flow_resource_bounds_t;
+
+static inline flow_resource_bounds_t flow_soft_limit_after(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+    flow_resource_bounds_t before, shell_flow_soft_limit_resource_t resource) {
   if (point->kind != SHELL_FLOW_INVOKE &&
       point->kind != SHELL_FLOW_RETURN_SUCCESS)
     return before;
@@ -1767,52 +1769,63 @@ flow_soft_limit_after(const shell_dep_graph_t *dep,
       dep->nodes[point->owner].cmd.status_soft_limit;
   if (!effect.value)
     return before;
-  /* A multi-operation or otherwise opaque invocation can update even on
-   * failure. A certified single-resource request cannot partially commit:
-   * discard its old fact only on raw success, even for an opaque amount. */
+  /* A multi-operation or otherwise opaque invocation may write on
+   * failure. Only a certified single operation waits for raw success. */
   if (effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
-    return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
+    return (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}};
   if (effect.resource != resource || point->kind == SHELL_FLOW_INVOKE)
     return before;
-  if (effect.raises_soft)
-    return (shell_flow_soft_limit_range_t){before.lower,
-                                           SHELL_DEP_SOFT_LIMIT_UNKNOWN};
-  if (effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN && !effect.unlimited)
-    return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
-  if (effect.caps_soft) {
-    /* The CFG does not use this domain to remove a raw success edge.
-     * If its facts conflict, do not publish an invalid empty interval. */
-    if (before.lower > effect.value)
-      return (shell_flow_soft_limit_range_t){1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
-    if (before.upper > effect.value)
-      before.upper = effect.value;
+  shell_flow_soft_limit_range_t amount =
+      effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN && !effect.unlimited
+          ? (shell_flow_soft_limit_range_t){1, UINT32_MAX}
+          : (shell_flow_soft_limit_range_t){effect.value, effect.value};
+  if (effect.writes_hard)
+    before.hard = amount;
+  if (effect.raises_soft || effect.caps_soft) {
+    if (effect.raises_soft && before.soft.lower < before.hard.lower)
+      before.soft.lower = before.hard.lower;
+    if (effect.raises_soft || before.soft.upper > before.hard.upper)
+      before.soft.upper = before.hard.upper;
+    /* We do not prune impossible successful return edges here. */
+    if (before.soft.lower > before.soft.upper)
+      before.soft.lower = 1;
     return before;
   }
-  return (shell_flow_soft_limit_range_t){effect.value, effect.value};
+  before.soft = amount;
+  return before;
+}
+
+static inline shell_flow_soft_limit_range_t
+flow_limit_join(shell_flow_soft_limit_range_t a,
+                shell_flow_soft_limit_range_t b) {
+  return (shell_flow_soft_limit_range_t){a.lower < b.lower ? a.lower : b.lower,
+                                         a.upper > b.upper ? a.upper : b.upper};
 }
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
-    shell_flow_soft_limit_range_t *incoming, flow_scheduled_work_t *work,
+    flow_resource_bounds_t *incoming, flow_scheduled_work_t *work,
     shell_flow_soft_limit_resource_t resource) {
   const shell_flow_point_t *point = &graph->points[at];
-  shell_flow_soft_limit_range_t after =
+  flow_resource_bounds_t after =
       point->kind == SHELL_FLOW_SCOPE_RESTORE
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
           : flow_soft_limit_after(dep, point, incoming[at], resource);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
     flow_scope_requeue(
-        work, at, incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET].upper != 0,
-        incoming[at + SHELL_FLOW_SCOPE_FAILURE_OFFSET].upper != 0);
+        work, at,
+        incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET].soft.upper != 0,
+        incoming[at + SHELL_FLOW_SCOPE_FAILURE_OFFSET].soft.upper != 0);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
-    shell_flow_soft_limit_range_t prior = incoming[to];
-    shell_flow_soft_limit_range_t joined = {
-        after.lower < prior.lower ? after.lower : prior.lower,
-        after.upper > prior.upper ? after.upper : prior.upper,
-    };
-    if (joined.lower != prior.lower || joined.upper != prior.upper) {
+    flow_resource_bounds_t prior = incoming[to];
+    flow_resource_bounds_t joined = {flow_limit_join(after.soft, prior.soft),
+                                     flow_limit_join(after.hard, prior.hard)};
+    if (joined.soft.lower != prior.soft.lower ||
+        joined.soft.upper != prior.soft.upper ||
+        joined.hard.lower != prior.hard.lower ||
+        joined.hard.upper != prior.hard.upper) {
       incoming[to] = joined;
       if (work)
         flow_scheduled_queue(work, to);
@@ -1857,10 +1870,10 @@ void shell_flow_soft_limit_index_build_phases(
         setup->setup[graph->points[commands->setup[j]].owner] = unknown;
     return;
   }
-  shell_flow_soft_limit_range_t incoming[SHELL_FLOW_MAX_POINTS];
+  flow_resource_bounds_t incoming[SHELL_FLOW_MAX_POINTS];
   for (uint16_t j = 0; j < graph->point_count; ++j)
-    incoming[j] = (shell_flow_soft_limit_range_t){UINT32_MAX, 0};
-  incoming[SHELL_FLOW_ENTRY_ID] = unknown;
+    incoming[j] = (flow_resource_bounds_t){{UINT32_MAX, 0}, {UINT32_MAX, 0}};
+  incoming[SHELL_FLOW_ENTRY_ID] = (flow_resource_bounds_t){unknown, unknown};
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
       flow_soft_limit_step(dep, graph, schedule->order.points[j], incoming,
@@ -1875,12 +1888,12 @@ void shell_flow_soft_limit_index_build_phases(
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t id = commands->invocation[j];
-    out->launch[graph->points[id].owner] = incoming[id];
+    out->launch[graph->points[id].owner] = incoming[id].soft;
   }
   if (setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
       uint16_t id = commands->setup[j];
-      setup->setup[graph->points[id].owner] = incoming[id];
+      setup->setup[graph->points[id].owner] = incoming[id].soft;
     }
 }
 

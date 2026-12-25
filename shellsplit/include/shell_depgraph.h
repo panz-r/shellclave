@@ -109,13 +109,16 @@ typedef struct {
   uint8_t resource;
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount
    * without reducing the encoding's largest finite amount. */
-  bool unlimited;
+  bool unlimited : 1;
   /* A finite hard-only update caps the existing soft range on raw success;
    * it does not assign that amount as the new soft bound. */
-  bool caps_soft;
+  bool caps_soft : 1;
   /* Copying a getrlimit resource's hard bound to its soft bound retains
    * the incoming minimum on success, without proving a finite maximum. */
-  bool raises_soft;
+  bool raises_soft : 1;
+  /* A recognised modern backend changes its hard bound on raw success.
+   * For caps_soft the soft bound itself is not assigned. */
+  bool writes_hard : 1;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE

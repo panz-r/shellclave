@@ -10290,6 +10290,23 @@ static void soft_infinity_preserves_inherited_minimum(void) {
                       SHELL_FLOW_SOFT_LIMIT_NOFILE, 1, UINT32_MAX);
 }
 
+static void hard_bounds_follow_soft_copy_and_child_restore(void) {
+  expect_scoped_limit("ulimit -t 7 && ulimit -St3 && ulimit -St hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit(
+      "ulimit -Ht7 && ulimit -St3 && ulimit -St unlimited && worker",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit(
+      "ulimit -t 7 && { ( ulimit -St3 ); ulimit -St hard && worker; }",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("ulimit -t 7 && ulimit -St3 && ulimit -Ht unlimited && "
+                      "ulimit -St hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, UINT32_MAX, UINT32_MAX);
+  expect_scoped_limit("if probe; then ulimit -t 7; else ulimit -t 9; fi && "
+                      "ulimit -St3 && ulimit -St hard && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 10);
+}
+
 static void hard_cap_narrows_soft_limit_interval(void) {
   expect_scoped_limit("ulimit -Ht7 && worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, 8);
   expect_scoped_limit("ulimit -St3 && ulimit -Ht7 && worker",
@@ -10364,6 +10381,7 @@ static void numeric_umask_facts(void) {
   limit_queries_preserve_launch_state();
   hard_copy_preserves_soft_limit_minimum();
   soft_infinity_preserves_inherited_minimum();
+  hard_bounds_follow_soft_copy_and_child_restore();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
