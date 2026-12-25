@@ -1496,7 +1496,7 @@ typedef struct {
     /* Optional delimiter for lexical path-tail selectors. */
     sg_effect_operand_bytes_t path_window_marker;
     /* COMMAND_KEY, scalar file requests (including environment scopes),
-     * direct decimal and destination values, and direct origin selectors:
+     * direct typed values and direct origin selectors:
      * locate the operand or start of the origin tail after this independent
      * delimiter, scanning from argument. data_window_offset selects the
      * zero-based logical field inside that data window. A value

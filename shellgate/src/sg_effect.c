@@ -1517,6 +1517,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   bool scalar_window =
       c->kind == SG_EFFECT_COMMAND_KEY ||
+      c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK ||
       c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
       destination_kind(c->kind) || c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       file_requirement_kind(c->kind) || env_workspace_operand_kind(c->kind) ||
@@ -3144,7 +3145,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (r->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL) {
       const sg_effect_operand_model_t *mode = r->first.operand_model;
       const sg_effect_operand_model_t *tail = r->second.operand_model;
-      return !mode->from_end && mode->argument < tail->argument &&
+      return !mode->from_end &&
+             (mode->data_window_marker.length ||
+              mode->argument < tail->argument) &&
              equal_operand_bytes(mode->command, tail->command);
     }
     return r->second.kind == SG_EFFECT_PERMISSION_TARGET;
@@ -9028,21 +9031,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                      operand_storage_t *storage,
                      command_subject_index_t *subjects,
                      unsigned char argv[EFFECT_ARGV_CAPACITY],
-                     path_tail_t *tail, sg_error_t *error);
+                     path_tail_t *tail, sg_error_t *error, size_t *field_start);
 
 /* Project exact argv once for the declared suffix and stop at the first
  * definite target. An earlier unproved member does not erase that proof. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
-    selected_file_tail_scope(const shell_dep_graph_t *graph,
-                             const sg_effect_clause_t *selector, uint32_t owner,
-                             operand_storage_t *storage, uint32_t *visits,
-                             sg_error_t *error,
-                             command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t selected_file_tail_scope(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
+    uint32_t owner, operand_storage_t *storage, uint32_t *visits,
+    sg_error_t *error, command_subject_index_t *subjects, size_t *field_start) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t selected =
-      select_file_tail(node, selector, storage, subjects, argv, &tail, error);
+  fact_truth_t selected = select_file_tail(node, selector, storage, subjects,
+                                           argv, &tail, error, field_start);
   if (selected != FACT_YES || *error != SG_OK)
     return selected;
   fact_truth_t scope = FACT_NO;
@@ -9076,9 +9077,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
   bool multiple = rule->second.kind == SG_EFFECT_PERMISSION_TARGET_TAIL;
   effect_fact_t target;
   fact_truth_t scope;
+  size_t target_start = SIZE_MAX;
   if (multiple)
     scope = selected_file_tail_scope(graph, &rule->second, owner, storage,
-                                     visits, error, subjects);
+                                     visits, error, subjects, &target_start);
   else {
     if (!project_clause(graph, owner, &rule->second, &target, storage, error,
                         subjects) ||
@@ -9091,7 +9093,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
   uint32_t slot = UINT32_MAX;
   fact_truth_t mode = modeled_value_requirement(
       &graph->nodes[owner], &rule->first, storage, error, subjects, &slot);
-  if (!multiple && slot == target.operand_slot)
+  if ((!multiple && slot == target.operand_slot) ||
+      (multiple && slot != UINT32_MAX && slot >= target_start))
     return FACT_UNKNOWN;
   return scope < mode ? scope : mode;
 }
@@ -10160,8 +10163,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   operand_storage_t operands;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t subject =
-      select_file_tail(node, clause, &operands, subjects, argv, &tail, error);
+  fact_truth_t subject = select_file_tail(node, clause, &operands, subjects,
+                                          argv, &tail, error, NULL);
   if (*error != SG_OK || subject != FACT_YES)
     return subject;
   if (clause->workspace_root_precedence)
@@ -12117,8 +12120,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
   }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t role = select_file_tail(node, query->selector, storage,
-                                       query->subjects, argv, &tail, error);
+  fact_truth_t role =
+      select_file_tail(node, query->selector, storage, query->subjects, argv,
+                       &tail, error, NULL);
   if (role != FACT_YES || *error != SG_OK)
     return role != FACT_NO;
   shell_dep_doc_t doc;
@@ -12482,8 +12486,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11, 12, 13) sg_error_t prior_operand_tail(
   operand_storage_t storage;
   path_tail_t tail;
   sg_error_t error = SG_OK;
-  fact_truth_t subject =
-      select_file_tail(node, target, &storage, subjects, argv, &tail, &error);
+  fact_truth_t subject = select_file_tail(node, target, &storage, subjects,
+                                          argv, &tail, &error, NULL);
   if (error != SG_OK)
     return error;
   *uncovered = subject != FACT_NO;
@@ -12614,7 +12618,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 12) sg_error_t
     fact_truth_t selected =
         target->kind == SG_EFFECT_COMMAND_FILE_TAIL
             ? selected_file_tail_scope(graph, target, owner, &storage, visits,
-                                       &error, subjects)
+                                       &error, subjects, NULL)
             : selected_file_operand(graph, owner, target, &storage, &doc,
                                     &error, subjects);
     if (error != SG_OK)
@@ -12996,8 +13000,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) fact_truth_t
     return FACT_UNKNOWN;
   path_tail_t tail;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
-  fact_truth_t selected =
-      select_file_tail(node, input, storage, subjects, argv, &tail, error);
+  fact_truth_t selected = select_file_tail(node, input, storage, subjects, argv,
+                                           &tail, error, NULL);
   if (selected != FACT_YES)
     return selected;
   resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);
@@ -13900,13 +13904,11 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
 
 /* YES initializes a nonempty tail borrowing argv. NO excludes the owner;
  * UNKNOWN keeps it as a possible owner with an unproved output set. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
-    select_file_tail(const shell_dep_node_t *node,
-                     const sg_effect_clause_t *selector,
-                     operand_storage_t *storage,
-                     command_subject_index_t *subjects,
-                     unsigned char argv[EFFECT_ARGV_CAPACITY],
-                     path_tail_t *tail, sg_error_t *error) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
+    const shell_dep_node_t *node, const sg_effect_clause_t *selector,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    unsigned char argv[EFFECT_ARGV_CAPACITY], path_tail_t *tail,
+    sg_error_t *error, size_t *field_start) {
   const sg_effect_operand_model_t *model = selector->operand_model;
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
@@ -13929,13 +13931,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
-  bool known =
-      model->path_window_marker.length
-          ? option_window_tail(model, argv, &cursor, &field,
-                               model->path_window_marker, NULL) == FACT_YES
-          : framed_modeled_tail(model, argv, &cursor, &field, NULL);
+  size_t index = operand_slot_for_width(model, cursor.fields);
+  bool known = model->path_window_marker.length
+                   ? option_window_tail(model, argv, &cursor, &field,
+                                        model->path_window_marker,
+                                        field_start ? &index : NULL) == FACT_YES
+                   : framed_modeled_tail(model, argv, &cursor, &field, NULL);
   if (!known)
     return FACT_UNKNOWN;
+  if (field_start)
+    *field_start = index;
   path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
   return FACT_YES;
 }
@@ -14218,8 +14223,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t selected =
-      select_file_tail(node, selector, &storage, subjects, argv, &tail, error);
+  fact_truth_t selected = select_file_tail(node, selector, &storage, subjects,
+                                           argv, &tail, error, NULL);
   *unresolved = selected == FACT_UNKNOWN;
   if (selected == FACT_YES) {
     sg_effect_clause_t lexical;
@@ -14911,7 +14916,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                   .length = FILE_KEY_UNKNOWN};
       fact_truth_t match =
           multiple  ? select_file_tail(node, operand, &storage, subjects, argv,
-                                       &tail, &error)
+                                       &tail, &error, NULL)
           : binding ? bound_route_view(graph, owner, operand, subjects, &error,
                                        &scratch, &view)
                     : selected_file_operand(graph, owner, operand, &storage,
@@ -15449,7 +15454,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
     path_tail_t tail;
     sg_error_t error = SG_OK;
     fact_truth_t subject = select_file_tail(node, selector, &storage, subjects,
-                                            argv, &tail, &error);
+                                            argv, &tail, &error, NULL);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
@@ -16428,10 +16433,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       path_tail_t tail;
       fact_truth_t subject =
-          binding ? route_occurrence(graph, (uint8_t)owner, &step->rule.first,
-                                     &storage, &error, subjects)
-                  : select_file_tail(&graph->nodes[owner], &step->rule.first,
-                                     &storage, subjects, argv, &tail, &error);
+          binding
+              ? route_occurrence(graph, (uint8_t)owner, &step->rule.first,
+                                 &storage, &error, subjects)
+              : select_file_tail(&graph->nodes[owner], &step->rule.first,
+                                 &storage, subjects, argv, &tail, &error, NULL);
       if (error != SG_OK)
         return error;
       if (subject != FACT_NO) {
@@ -16484,7 +16490,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     path_tail_t tail;
     const shell_dep_node_t *node = &graph->nodes[owner];
     fact_truth_t role = select_file_tail(node, &step->rule.first, &storage,
-                                         subjects, argv, &tail, &error);
+                                         subjects, argv, &tail, &error, NULL);
     if (error != SG_OK)
       return error;
     if (role == FACT_NO)
@@ -17411,8 +17417,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
     if (selector->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       path_tail_t tail;
-      fact_truth_t subject = select_file_tail(node, selector, &storage,
-                                              subjects, argv, &tail, &error);
+      fact_truth_t subject = select_file_tail(
+          node, selector, &storage, subjects, argv, &tail, &error, NULL);
       if (error != SG_OK)
         return error;
       if (subject == FACT_UNKNOWN && !proof_only) {

@@ -26921,6 +26921,7 @@ static void test_declared_permission_mode_applies_to_every_target_role(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("set_mode_fixture * *");
   add_command_pattern(owner, "set_mode_fixture * * *");
+  add_command_pattern(owner, "set_mode_fixture * * * *");
   add_command_pattern(owner, "set_mode_fixture * --label * *");
   add_command_pattern(owner, "set_mode_fixture * --label * * *");
   add_command_pattern(owner, "set_mode_fixture * --label * * * *");
@@ -26991,6 +26992,27 @@ static void test_declared_permission_mode_applies_to_every_target_role(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set_mode_fixture 0777 --label -- -opt -rest", SG_EFFECT_NO_MATCH,
         0, 0);
+  mode.data_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--request");
+  mode.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("mode=");
+  targets.path_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--paths");
+  targets.argument = 1u;
+  targets.setting_stop_at_operand = false;
+  targets.window_positional_data = false;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode_fixture --request mode=0777 --paths private/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60197);
+  check(gate, "set_mode_fixture --request mode=0640 --paths private/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_mode_fixture --paths private/a --request mode=0777",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60197);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode_fixture --paths private/a --request mode=0777",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  mode.data_window_marker = (sg_effect_operand_bytes_t){0};
   targets.argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
