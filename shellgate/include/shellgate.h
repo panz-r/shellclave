@@ -319,13 +319,15 @@ typedef enum {
    * proof-only match is made. Neither a successful open nor filesystem
    * identity is established. */
   SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
-  /* Unary REQUIRE with an owner policy. Every modeled launch must keep
-   * stdout and stderr on separate write routes (or have no writable
-   * binding on one of them). Shared sink is a violation; mixed routes,
-   * distinct inherited descriptors, or unavailable capture are unproved.
-   * For retained graphs, request capture_launch_output_relation. This is
-   * a routing and lexical pathname claim, not a byte, file-identity, or
-   * downstream behavior guarantee. */
+  /* Unary REQUIRE or DENY_IF with an owner policy. Every modeled
+   * launch must keep stdout and stderr on separate write routes (or have
+   * no writable binding on one of them). Shared sink is a violation; mixed
+   * routes, distinct inherited descriptors, or unavailable capture are
+   * unproved. For retained graphs, request capture_launch_output_relation. This
+   * is a routing and lexical pathname claim, not a byte, file-identity, or
+   * downstream behavior guarantee.
+   * DENY_IF restricts only on proved sharing; REQUIRE also restricts
+   * when separation cannot be proved. */
   SG_EFFECT_COMMAND_OUTPUTS_SEPARATE,
   /* Unary REQUIRE. A declared logical argv operand must be one exact
    * field of a literal source word, including isolated quote removal and
@@ -648,14 +650,16 @@ typedef enum {
    * opens of the path, actual writes, or runtime file identity. Request
    * capture_launch_output_files on a retained graph. */
   SG_EFFECT_COMMAND_OUTPUT_APPEND,
-  /* Unary REQUIRE. For a selected launch, forbid the same represented
-   * lexical file on fd 0 and the chosen output_descriptor (1 or 2),
+  /* Unary REQUIRE or DENY_IF. For a selected launch, forbid the same
+   * represented lexical file on fd 0 and output_descriptor (1 or 2),
    * including append and read-write output. Omit path. Request both
    * launch stdin and launch output files on retained graphs. A known
    * absence of a script-established file on either side suffices; finite
    * alternatives must be disjoint across both sets. Unresolved pairs do
    * not prove disjointness. This is separate
-   * from checking pathname opens and does not resolve runtime aliases. */
+   * from checking pathname opens and does not resolve runtime aliases.
+   * DENY_IF requires a proved lexical match; REQUIRE needs proof of
+   * disjointness. */
   SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT,
   /* Unary REQUIRE or DENY_IF. At a selected external launch, the effective
    * value of environment_name must name a canonical absolute lexical root

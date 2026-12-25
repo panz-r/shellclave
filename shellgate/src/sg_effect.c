@@ -272,11 +272,14 @@ static SHELL_NONNULL(1) bool lexical_route_role(
          (clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND && !clause->path);
 }
 
+static bool launch_disjoint_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
+         kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT;
+}
+
 static bool launch_requirement_kind(sg_effect_kind_t kind) {
   return stdin_requirement_kind(kind) || launch_file_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
-         launch_output_file_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
+         launch_disjoint_kind(kind) || launch_output_file_kind(kind) ||
          soft_limit_kind(kind) || executable_path_kind(kind) || cwd_kind(kind);
 }
 
@@ -1138,10 +1141,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY ||
        r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS))
     return unary_effect_rule(r);
+  if (launch_disjoint_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       launch_output_file_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
@@ -1343,7 +1347,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_ENV;
   if (declared_setting_kind(rule->first.kind))
     return SG_FLOW_DECLARED_SETTING;
-  if (operand_pair_requirement(rule->action))
+  if (operand_pair_requirement(rule->action) ||
+      launch_disjoint_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   if (diagnostic_origin_rule(rule))
     return SG_FLOW_DIAGNOSTIC_ORIGIN;

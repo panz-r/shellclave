@@ -12498,13 +12498,22 @@ static void test_declared_diagnostic_separation(void) {
   CHECK(omitted.status == SG_EFFECT_UNKNOWN && omitted.rule_id == 4845);
   check_with_limits(gate, nocapture, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t invalid = rule;
-  invalid.action = SG_EFFECT_DENY_IF;
+  invalid.action = SG_EFFECT_RESTRICT_ON_MATCH;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   invalid = rule;
   invalid.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "emit_json 2>&1", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 4845);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit_json", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_json 2>&1 | receive", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 4845);
+  check_with_limits(gate, "emit_json 2>diag | receive", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "( exit 0; emit_json >data 2>&1 )", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(commands);
@@ -12944,7 +12953,7 @@ static void test_launch_stdin_output_files_distinct(void) {
   add_command_pattern(commands, "exit 0");
   st_policy_t *owner = command_policy("filter_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_rule_t rule = {
+  sg_effect_rule_t rule = {
       .id = 60134,
       .action = SG_EFFECT_REQUIRE,
       .outcome = SG_VERDICT_DENY,
@@ -12983,6 +12992,16 @@ static void test_launch_stdin_output_files_distinct(void) {
                     "if probe; then exec <in/a || exit 1; "
                     "else exec <in/b || exit 1; fi; filter_fixture >in/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60134);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "filter_fixture <data >>./data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60134);
+  check_with_limits(gate, "filter_fixture <data >>sub/../data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <in/b || exit 1; fi; filter_fixture >in/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
