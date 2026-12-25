@@ -667,6 +667,12 @@ typedef enum {
    * graph. Different opens of the same ordinary lexical path can supply
    * a common target, but ambiguous inputs do not prove containment. */
   SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE,
+  /* Unary REQUIRE or DENY_IF. Every element of a declared nonempty
+   * filename suffix must be inside the launch root named by environment_name.
+   * Select the same direct argv suffix as COMMAND_FILE_TAIL. For retained
+   * graphs, request capture_launch_env. The comparison is lexical; it
+   * does not resolve traversal or other utility behavior. */
+  SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

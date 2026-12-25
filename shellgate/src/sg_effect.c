@@ -84,7 +84,8 @@ static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE;
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE;
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -176,6 +177,7 @@ static bool numeric_argv_bounds(sg_effect_kind_t kind) {
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
          kind == SG_EFFECT_COMMAND_KEY || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          argv_property_kind(kind);
 }
 
@@ -557,8 +559,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            !model->unresolved_prefix.length && value.length &&
            valid_operand_bytes(value);
   }
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE)
-    return valid_environment_selector(c) && !model->no_file.length;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
+      c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE)
+    return valid_environment_selector(c) &&
+           (c->kind != SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
+            !model->no_file.length) &&
+           (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+            plain_file_model(model));
   if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
     return c->owner_policy && c->minimum_decimal <= c->maximum_decimal &&
            !model->no_file.length;
@@ -5020,6 +5027,93 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    select_file_tail(const shell_dep_node_t *node,
+                     const sg_effect_clause_t *selector,
+                     operand_storage_t *storage,
+                     command_subject_index_t *subjects,
+                     unsigned char argv[EFFECT_ARGV_CAPACITY],
+                     path_tail_t *tail, sg_error_t *error);
+
+/* Keep alternative roots separate: two roots can reject different fields
+ * of the same suffix. Decode each requested path once, then apply every
+ * still-live root to that immutable lexical identity. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    workspace_tail_predicate(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd,
+                             const shell_flow_env_alternatives_t *roots,
+                             path_tail_t *tail, uint32_t *visits,
+                             sg_error_t *error) {
+  if (roots->opaque_value)
+    return FACT_UNKNOWN;
+  fact_truth_t result[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  uint8_t active = 0;
+  for (uint8_t j = 0; j < roots->count; ++j) {
+    shell_flow_env_literal_t root = roots->literals[j];
+    bool canonical =
+        root.length && valid_path_components(root.data, root.length, true);
+    result[j] = canonical ? FACT_YES : FACT_NO;
+    active += canonical;
+  }
+  shell_dep_doc_t doc;
+  fact_truth_t field;
+  while (active && (field = path_tail_next(tail, cmd, &doc)) != FACT_NO) {
+    if (++*visits > SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    effect_file_key_t key;
+    key.length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
+    for (uint8_t j = 0; j < roots->count; ++j) {
+      if (result[j] == FACT_NO)
+        continue;
+      shell_flow_env_literal_t root = roots->literals[j];
+      fact_truth_t contained =
+          file_tree_membership(key.bytes, key.length, key.has_parent_component,
+                               root.data, root.length, false);
+      if (contained < result[j])
+        result[j] = contained;
+      active -= contained == FACT_NO;
+    }
+  }
+  unsigned grades = roots->may_be_absent ? 1u << FACT_NO : 0u;
+  for (uint8_t j = 0; j < roots->count; ++j)
+    grades |= 1u << result[j];
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
+/* A suffix needs its own framing scratch only when this policy selects it.
+ * Do not grow the stack frame of the usual unary environment checks. */
+static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
+    workspace_tail_violation(const env_flow_context_t *ctx,
+                             env_prefix_index_t *index,
+                             const sg_effect_clause_t *clause,
+                             command_subject_index_t *subjects, uint8_t owner,
+                             uint32_t *visits, sg_error_t *error) {
+  const shell_dep_node_t *node = &ctx->graph->nodes[owner];
+  operand_storage_t operands;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  fact_truth_t subject =
+      select_file_tail(node, clause, &operands, subjects, argv, &tail, error);
+  if (*error != SG_OK || subject != FACT_YES)
+    return subject;
+  const shell_dep_doc_t *local = index->latest[0][owner];
+  if (!local && ctx->flow) {
+    *error = prepare_env_row(ctx, index, 0, visits);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+  }
+  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+  shell_flow_env_alternatives_t roots = launch_env_alternatives(
+      local, index->active_inherited[0], owner, storage);
+  return requirement_violation(
+      subject, workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
+                                        visits, error));
+}
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -5089,6 +5183,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
+    if (c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE) {
+      fact_truth_t violation = workspace_tail_violation(
+          ctx, index, c, subjects, (uint8_t)i, visits, &error);
+      if (error != SG_OK)
+        return error;
+      if (!proof_only || violation == FACT_YES)
+        consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
+                 UINT32_MAX);
+      if (violation == FACT_YES) {
+        *decided = true;
+        return SG_OK;
+      }
+      continue;
+    }
     fact_truth_t subject = FACT_UNKNOWN;
     bool need_row = !presence_only && (need_absence || effective) && flow &&
                     !inherited && !index->latest[0][i];
