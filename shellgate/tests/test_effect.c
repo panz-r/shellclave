@@ -25302,6 +25302,7 @@ static void test_helper_selected_field_is_postmarker_data(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture * * * * * * *");
   add_command_pattern(owner, "delegate_fixture * * * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * * *");
   st_policy_t *helper = command_policy("archive_fixture * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
@@ -25393,6 +25394,21 @@ static void test_helper_selected_field_is_postmarker_data(void) {
   model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("data");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--data");
+  model.window_value_options = (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,");
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-T,");
+  model.window_short_option_clusters = true;
+  model.helper_data_short_option_clusters = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -xL -- -- archive_fixture -xT --data --data a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- archive_fixture -xT --data a b c",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
+  check(gate, "delegate_fixture -- archive_fixture -xL --data a b c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -xL -- archive_fixture -xT --data --data a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61125);
   rule.first.helper_marked_field_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

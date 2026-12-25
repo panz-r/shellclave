@@ -1523,7 +1523,7 @@ typedef struct {
    * field. Attached values and other spellings remain the shape policy's
    * responsibility. A consumed field never establishes the delimiter. */
   sg_effect_operand_bytes_t window_value_options;
-  /* Optional short-option clusters in a direct marked argument window.
+  /* Optional short-option clusters in a direct or wrapper argument window.
    * In -abc, the first declared value-taking short option owns the rest of
    * the field, or consumes the next field when last. Declare those short
    * options in window_value_options or the existing short alias. The shape
@@ -1545,6 +1545,10 @@ typedef struct {
    * an operand or provenance selector, never to the wrapper's window.
    * For last-setting helper clauses use setting_stop_at_operand instead. */
   bool helper_data_stop_at_operand;
+  /* Apply the same short-cluster grammar inside helper_data_marker's window.
+   * The inner value-taking options come only from helper_data_value_options,
+   * and the inner marker starts with "--". The wrapper opts in separately. */
+  bool helper_data_short_option_clusters;
   /* Optional policy-authored unsigned quantity units for decimal operand
    * and last-option range clauses. The latter grade explicit, environment
    * and declared default values against the same units. Encode up to
