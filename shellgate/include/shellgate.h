@@ -870,6 +870,12 @@ typedef enum {
    * graphs. This is separate from shell descriptor sharing and does not
    * establish filesystem identity or what either descriptor will emit. */
   SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT,
+  /* Like ENV_PATH_LIST_IN_CWD_TREE, also accept explicitly spelled CWD
+   * (.) or canonical relative entries anchored at that known launch CWD.
+   * A leading ./ is permitted. Empty components, repeated separators and
+   * parent components still do not pass. This is a declared lexical path
+   * list, not executable search, symlink resolution or a utility contract. */
+  SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

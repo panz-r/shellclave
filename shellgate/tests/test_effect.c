@@ -22490,6 +22490,26 @@ static void test_workspace_relative_path_environment(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./job && TOOLS=/project/job/bin: worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60172);
+  check_with_limits(gate, "cd ./job && TOOLS=bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60172);
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd ./job && TOOLS=.:./bin:vendor/bin:/project/job/x worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TOOLS=./bin && cd ./job && worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && TOOLS=./bin:/project/job-other worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60172);
+  check_with_limits(gate, "cd ./job && TOOLS=.:../bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60172);
+  check_with_limits(gate, "cd ./job && TOOLS=bin::other worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60172);
+  check_with_limits(gate, "cd ./job && TOOLS='' worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60172);
+  check_with_limits(gate, "cd ./job; TOOLS=./bin worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60172);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

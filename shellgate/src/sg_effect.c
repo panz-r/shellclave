@@ -90,10 +90,15 @@ static bool env_workspace_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE;
 }
 
+static bool cwd_env_path_list_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE ||
+         kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST;
+}
+
 static bool env_path_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
          kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE;
+         cwd_env_path_list_kind(kind);
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -480,12 +485,9 @@ scope_path_match(const sg_effect_clause_t *clause) {
 /* Paths in the plan are lexical keys, not shell words or filesystem paths
  * to resolve at compile time. Keep parent components exactly as Shellsplit
  * does. */
-static bool valid_path_components(const char *p, size_t n, bool tree_root) {
-  if (!n || n > SG_EFFECT_MAX_PATH || p[0] != '/' || memchr(p, 0, n))
-    return false;
-  if (n == 1)
-    return true;
-  for (size_t start = 1, i = 1; i <= n; ++i) {
+static bool valid_path_suffix(const char *p, size_t n, size_t prefix,
+                              bool tree_root) {
+  for (size_t start = prefix, i = prefix; i <= n; ++i) {
     if (i != n && p[i] != '/')
       continue;
     if (i == start || (i == start + 1 && p[start] == '.') ||
@@ -494,6 +496,11 @@ static bool valid_path_components(const char *p, size_t n, bool tree_root) {
     start = i + 1;
   }
   return true;
+}
+
+static bool valid_path_components(const char *p, size_t n, bool tree_root) {
+  return n && n <= SG_EFFECT_MAX_PATH && p[0] == '/' && !memchr(p, 0, n) &&
+         (n == 1 || valid_path_suffix(p, n, 1, tree_root));
 }
 
 static bool valid_path(const char *p, size_t n) {
@@ -985,7 +992,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_effective_env_profile(
                c->environment_precedence, c->environment_precedence_length,
                c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET);
-  if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE)
+  if (cwd_env_path_list_kind(c->kind))
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
@@ -1864,7 +1871,7 @@ _Static_assert(SG_EFFECT_MAX_OPERAND_TEXT <= UINT16_MAX,
                "compiled environment name length");
 static SHELL_NONNULL(1) uint16_t
     compiled_environment_name_length(const sg_effect_clause_t *clause) {
-  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE)
+  if (cwd_env_path_list_kind(clause->kind))
     return (uint16_t)clause->environment_name_length;
   if (env_literal_kind(clause->kind) || env_path_list_kind(clause->kind)) {
     const char *name = clause->environment_assignment;
@@ -5940,6 +5947,17 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return proof;
 }
 
+/* A canonical relative entry has no parent segment and needs no copy or
+ * filesystem lookup to prove lexical membership in its known CWD. */
+static bool canonical_workspace_path_entry(const char *entry, size_t length) {
+  if (!length || length > SG_EFFECT_MAX_PATH || memchr(entry, 0, length))
+    return false;
+  if (length == 1 && entry[0] == '.')
+    return true;
+  size_t prefix = length > 2 && entry[0] == '.' && entry[1] == '/' ? 2u : 0u;
+  return valid_path_suffix(entry, length, prefix, true);
+}
+
 /* Root declarations are already framed and bounded by installation. A
  * path-list entry is checked against the union, with segment boundaries. */
 static SHELL_NONNULL(2) fact_truth_t
@@ -5948,6 +5966,8 @@ static SHELL_NONNULL(2) fact_truth_t
                        size_t root_length) {
   if (!root)
     return FACT_UNKNOWN;
+  if (!value.length)
+    return FACT_NO;
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t count = 0;
   if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
@@ -5964,16 +5984,23 @@ static SHELL_NONNULL(2) fact_truth_t
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
       continue;
+    const char *entry = value.data + start;
     size_t length = i - start;
-    if (!length || !valid_path_components(value.data + start, length, true))
+    start = i + 1u;
+    if (length && entry[0] != '/' &&
+        clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
+      if (!canonical_workspace_path_entry(entry, length))
+        return FACT_NO;
+      continue;
+    }
+    if (!valid_path_components(entry, length, true))
       return FACT_NO;
     size_t j = 0;
-    while (j < count && !path_in_lexical_tree(value.data + start, length,
-                                              roots[j].data, roots[j].length))
+    while (j < count &&
+           !path_in_lexical_tree(entry, length, roots[j].data, roots[j].length))
       ++j;
     if (j == count)
       return FACT_NO;
-    start = i + 1u;
   }
   return FACT_YES;
 }
@@ -6195,7 +6222,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
   bool report = c->kind == SG_EFFECT_EXPORT_REPORT_ENV_ABSENT;
   bool need_absence = env_absence_kind(c->kind);
   bool workspace = env_workspace_kind(c->kind);
-  bool cwd_path_list = c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_CWD_TREE;
+  bool cwd_path_list = cwd_env_path_list_kind(c->kind);
   bool has_operand = c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE;
   operand_storage_t operands;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
