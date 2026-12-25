@@ -669,7 +669,8 @@ typedef enum {
    * cannot fall through. setting_value holds one to eight nonempty
    * netstrings; declare the full option grammar in shape_policy. */
   SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
-  /* First clause for a file target or attempt budget. Include both
+  /* First clause for a file target or attempt budget, same-key prior
+   * return, or cleanup obligation. Include both
    * captured input and output pathname setups in the same lexical scope,
    * counting a read-write redirect once. Configure an exact path, tree,
    * outside-tree scope or no path. Optional declared file operands

@@ -12664,6 +12664,52 @@ static void test_mode_scoped_open_prerequisite(void) {
   st_policy_free(verify);
 }
 
+static void test_mode_scoped_open_cleanup(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("clean_fixture *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, ":");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *clean = command_policy("clean_fixture *");
+  const sg_effect_operand_model_t key = {.shape_policy = clean,
+                                         .command =
+                                             OPERAND_TEXT("clean_fixture"),
+                                         .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 60262,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = clean,
+                 .operand_model = &key},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "cd ./job && { : >a; clean_fixture ./a; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && { : >a; clean_fixture b; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60262);
+  check_with_limits(gate, "cd ./job && : >>a >/project/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && { : >a; false; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && { : >a; true; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60262);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(clean);
+}
+
 static void test_scoped_open_verification(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28182,6 +28228,7 @@ int main(void) {
   test_output_open_prior_success();
   test_prior_success_for_declared_batch_invocations();
   test_mode_scoped_open_prerequisite();
+  test_mode_scoped_open_cleanup();
   test_scoped_open_verification();
   test_scoped_open_invalidation();
   test_exact_open_verification();

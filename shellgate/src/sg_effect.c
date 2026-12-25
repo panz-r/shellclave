@@ -1869,6 +1869,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
               launch_input_binding_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
+  if (setup_path_selector_kind(r->first.kind) &&
+      r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
+    if (route_binding_kind(r->second.kind) ||
+        r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+      return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
+    return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+           r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
+           (!r->second.path || (exact_open_scope(&r->first) &&
+                                same_required_path(&r->first, &r->second)));
+  }
   if (pathname_budget_kind(r->first.kind)) {
     if (prior_return_action(r->action))
       return r->join == SG_EFFECT_JOIN_FILE && open_verifier_role(&r->second) &&
@@ -1901,15 +1911,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     if (open_budget_action(r->action))
       return unary_effect_rule(r);
-    if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
-      if (route_binding_kind(r->second.kind) ||
-          r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
-        return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
-      return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
-             r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
-             (!r->second.path || (exact_open_scope(&r->first) &&
-                                  same_required_path(&r->first, &r->second)));
-    }
     if (prior_return_action(r->action)) {
       if (open_verifier_role(&r->second))
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
@@ -11985,8 +11986,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
                       flow_schedule_cache_t *schedule, uint32_t *visits,
                       sg_effect_result_t *best, int *rank,
                       command_subject_index_t *subjects) {
-  bool input = step->rule.first.kind == SG_EFFECT_INPUT_OPEN;
-  if (!(input ? graph->input_opens_captured : graph->output_opens_captured)) {
+  uint8_t captures = open_budget_captures(&step->rule.first);
+  if (((captures & SG_CAPTURE_INPUT_OPENS) && !graph->input_opens_captured) ||
+      ((captures & SG_CAPTURE_OUTPUT_OPENS) && !graph->output_opens_captured)) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -12028,8 +12030,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   }
   if (edge != UINT16_MAX)
     consider(best, rank, step, FACT_UNKNOWN, edge, UINT32_MAX,
-             input ? graph->edges[edge].to : graph->edges[edge].from,
-             UINT32_MAX);
+             setup_edge_owner(graph, &graph->edges[edge]), UINT32_MAX);
   return SG_OK;
 }
 
@@ -14546,8 +14547,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
             continue;
         }
       }
-      if (output_open_kind(step->rule.first.kind) ||
-          step->rule.first.kind == SG_EFFECT_INPUT_OPEN) {
+      if (setup_path_selector_kind(step->rule.first.kind)) {
         error = eval_open_cleanup(step, graph, modeled ? &flow : NULL,
                                   modeled ? &commands : NULL, &reached,
                                   &setup_opens, &open_attempts, &cleanup_index,
