@@ -23219,6 +23219,44 @@ static void test_protected_diagnostic_origin(void) {
   check_source_fields(gate,
                       "diagnose_fixture --message \"$OTHER_LABEL\" >logs/a",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  launch.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_OUTPUT_ROUTES,
+      .owner_policy = producer,
+      .output_descriptor = 1,
+      .allowed_output_routes = SHELL_DEP_LAUNCH_WRITE_INHERITED,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message literal \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" >logs/a",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "diagnose_fixture --message \"$PRIVATE_LABEL\" | record_diagnostics",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" >logs/a 1>&2",
+      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  launch.second.allowed_output_routes |= SHELL_DEP_LAUNCH_WRITE_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "diagnose_fixture --message \"$PRIVATE_LABEL\" | record_diagnostics",
+      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  launch.second.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "diagnose_fixture --message \"$PRIVATE_LABEL\" | record_diagnostics",
+      buffer, bytes, SG_EFFECT_MATCH, 60235);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>logs/a "
+                      "| record_diagnostics",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  launch.second.owner_policy = sink;
+  CHECK(sg_gate_set_effect_rules(gate, &launch, 1) == SG_ERR_INVALID);
   sg_effect_rule_t inherited = file;
   inherited.id = 4916;
   inherited.second =

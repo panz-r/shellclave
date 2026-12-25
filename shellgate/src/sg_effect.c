@@ -1325,7 +1325,8 @@ static bool stderr_nonpipe_kind(sg_effect_kind_t kind) {
 
 static bool origin_output_rule(const sg_effect_rule_t *rule) {
   return protected_parameter_kind(rule->first.kind) &&
-         rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+         (rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+          rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
@@ -6060,8 +6061,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     fact_truth_t scope = FACT_YES;
     if (origin_output) {
-      scope = launch_binding_tree_test(graph, &node->cmd, &step->rule.second,
-                                       false, subjects->document_keys);
+      scope = property_test(graph, &step->rule.second, owner,
+                            subjects->document_keys);
       if (scope == FACT_NO)
         continue;
     }

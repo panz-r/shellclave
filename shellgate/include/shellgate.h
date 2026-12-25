@@ -744,7 +744,10 @@ typedef enum {
    * identity at the inherited boundary. REQUIRE needs proof; DENY_IF
    * restricts only when all represented routes are disallowed.
    * Request capture_launch_output_files on retained graphs. A pipe
-   * classification is not proof of a consumer, or of any bytes sent. */
+   * classification is not proof of a consumer, or of any bytes sent. When
+   * joined by owner to a protected parameter clause, the matched final route
+   * class selects the observation. It does not assert any emitted bytes or
+   * identify the destination. */
   SG_EFFECT_COMMAND_OUTPUT_ROUTES,
   /* Unary REQUIRE or DENY_IF. Use the invocation's canonical absolute lexical
    * working directory as the root for fd 0 or the selected output_descriptor
