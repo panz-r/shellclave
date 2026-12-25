@@ -1404,6 +1404,12 @@ typedef enum {
    * prove a mismatch. Neither action attests to actual lock ownership. */
   SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER,
 
+  /* Proof-only counterpart to REQUIRE_PIPE_ENV_LITERAL. On a represented
+   * selected stdout-to-stdin edge, deny a proved conflicting literal on
+   * either endpoint. Unknown prefixes or endpoint selection do not prove
+   * a conflict. An unproved other endpoint cannot erase a proved conflict. */
+  SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

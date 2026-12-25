@@ -1002,6 +1002,11 @@ static bool operand_pair_requirement(sg_effect_action_t action) {
          operand_root_relation(action) || key_operand_relation(action);
 }
 
+static bool pipe_env_literal_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
+         action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH;
+}
+
 static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
          kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
@@ -1323,7 +1328,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                r->second.environment_name_length &&
            !memcmp(r->first.environment_name, r->second.environment_name,
                    r->first.environment_name_length);
-  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL)
+  if (pipe_env_literal_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL && !r->join &&
            valid_clause(&r->second);
@@ -1820,7 +1825,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     } else {
       step->env_name_length =
           compiled_environment_name_length(&step->rule.first);
-      if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL)
+      if (pipe_env_literal_action(step->rule.action))
         step->env_profile_lengths[1] =
             compiled_environment_name_length(&step->rule.second);
     }
@@ -6322,7 +6327,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                   command_subject_index_t *subjects, uint32_t *visits,
                   sg_effect_result_t *best, int *rank, bool *decided) {
   bool precedence = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE;
-  bool agreement = step->rule.action != SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL;
+  bool agreement = !pipe_env_literal_action(step->rule.action);
+  bool proof_only =
+      step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH;
   const char *name = step->rule.first.environment_name;
   size_t name_length = precedence ? 0 : step->env_name_length;
   sg_effect_operand_bytes_t literals[2];
@@ -6416,7 +6423,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
           proof = (fact_truth_t)*memo;
       }
     }
-    if (proof == FACT_YES)
+    if (proof == FACT_YES ||
+        (proof_only && (scope != FACT_YES || proof != FACT_NO)))
       continue;
     fact_truth_t violation =
         scope == FACT_YES && proof == FACT_NO ? FACT_YES : FACT_UNKNOWN;
@@ -10646,7 +10654,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) sg_error_t
         return error;
       continue;
     }
-    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
+    if (pipe_env_literal_action(step->rule.action) ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE) {
       bool decided = false;
