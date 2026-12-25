@@ -961,7 +961,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
           r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED ||
           r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-          combined_open_budget(r)) &&
+          creator_cleanup_action(r->action) || combined_open_budget(r)) &&
          r->second.kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)) ||
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       ((destination_kind(r->first.kind) ||
@@ -1023,11 +1023,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              valid_clause(&r->second);
     if (open_budget_action(r->action))
       return unary_effect_rule(r);
-    if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
+    if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
+      if (route_binding_kind(r->second.kind))
+        return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
       return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
              (!r->second.path || (exact_open_scope(&r->first) &&
                                   same_required_path(&r->first, &r->second)));
+    }
     if (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
       if (lexical_route_role(&r->second))
         return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
@@ -1088,6 +1091,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->first.path)) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
+  if (creator_cleanup_action(r->action) && route_binding_kind(r->second.kind))
+    return lexical_route_role(&r->first) && r->join == SG_EFFECT_JOIN_FILE &&
+           valid_clause(&r->second);
   if (r->second.kind == SG_EFFECT_COMMAND_KEY ||
       stdin_requirement_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
@@ -1112,7 +1118,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (((r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-        r->action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN) &&
+        creator_cleanup_action(r->action)) &&
        route_binding_kind(r->first.kind)) ||
       (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
        r->first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE))
@@ -1518,6 +1524,7 @@ static SHELL_NONNULL(1) bool cleanup_shares_exact_path(
   return rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
          (output_open_kind(rule->first.kind) ||
           rule->first.kind == SG_EFFECT_INPUT_OPEN) &&
+         rule->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
          exact_open_scope(&rule->first);
 }
 
@@ -8368,7 +8375,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
     bool requires_success = step->rule.cleanup_requires_success;
     if (!memo->cleanup || requires_success != memo->cleanup_requires_success ||
         !equal_route_selector(memo->cleanup, clean)) {
-      error = clean->path
+      error = clean->kind == SG_EFFECT_COMMAND_FILE_OPERAND && clean->path
                   ? exact_open_cleanup_witness(
                         graph, flow, commands, clean, exits, &memo->stream,
                         subjects, &memo->cleanup_witness, requires_success)

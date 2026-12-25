@@ -977,7 +977,11 @@ typedef enum {
    * creation success must pass a later cleanup invocation of the same declared
    * byte key. Unresolved cleanup operands cannot discharge a known obligation.
    * Keys are not normalized as paths; this does not prove resource existence or
-   * cleanup success. */
+   * cleanup success.
+   * With JOIN_FILE, a cleanup command can name its key by a common final
+   * stdin/output file-in-tree binding instead of a declared argv operand.
+   * For cleanup after successful creation, the creator may also name its
+   * key by a final binding, distinct from its original pathname opens. */
   SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
   /* One COMMAND_FILE_OPERAND clause, no path, second clause, or join.
    * On each modeled route, selected invocations may name at most one
