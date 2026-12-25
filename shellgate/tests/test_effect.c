@@ -17095,6 +17095,23 @@ static void test_declared_data_tail(void) {
                          &result) == SG_OK);
   CHECK(result.effect.status == SG_EFFECT_NO_MATCH && fields.calls == 1);
   free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER;
+  model.argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --mode -- -literal", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items -- --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "collect_items --mode --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7313);
+  check(gate, "collect_items --mode -literal", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7313);
+  check(gate, "collect_items -- \"$payload\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 7313);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items --mode -literal", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        7313);
+  check(gate, "collect_items -- \"$payload\"", SG_EFFECT_NO_MATCH, 0, 0);
   model.from_end = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

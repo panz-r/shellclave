@@ -769,6 +769,12 @@ typedef enum {
    * ENV_PRECEDENCE, a present empty value wins and is compared in its own
    * right. Only proved absence skips a name; opaque values remain unknown. */
   SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY,
+  /* Unary REQUIRE or DENY_IF. Start the authored option window at a
+   * fixed logical argument index. Its first exact argument_marker must
+   * be the delimiter and have at least one following data field.
+   * Accepted shapes must certify that no earlier identical field in
+   * this window is actually an option value or plain data. */
+  SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
 } sg_effect_kind_t;
 
 typedef struct {
