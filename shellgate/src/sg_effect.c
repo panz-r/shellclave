@@ -1703,7 +1703,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
              launch_input_binding_kind(r->second.kind))) &&
            valid_clause(&r->second);
-  if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
+  if ((r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+       r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) &&
       (r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
        r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))
     return r->join == SG_EFFECT_JOIN_FILE &&
@@ -13011,6 +13012,22 @@ typedef struct {
   uint8_t first[2];
 } route_exclusion_summary_t;
 
+/* Finite alternatives bound possible identity sets but are never a
+ * single known binding unless the common-binding projection says so. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    exclusion_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                           const sg_effect_clause_t *selector,
+                           route_keys_t *keys,
+                           command_subject_index_t *subjects, sg_error_t *error,
+                           bool proof_only) {
+  if (!proof_only)
+    return possible_binding_keys(graph, owner, selector, keys, subjects, error,
+                                 true);
+  uint8_t key =
+      bound_route_key(graph, owner, selector, keys, subjects, error, true);
+  return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
+}
+
 /* Both roles share one lexical key arena, even without phase ordering.
  * Use finite binding sets to exclude equality without a traversal.
  * Preserve the sparse solver for an order-sensitive intersection. */
@@ -13035,14 +13052,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     for (unsigned r = 0; r < 2; ++r) {
       uint16_t possible;
       if (route_binding_kind(role[r]->kind)) {
-        if (proof_only) {
-          uint8_t exact = bound_route_key(graph, owner, role[r], keys, subjects,
-                                          &error, true);
-          possible = exact == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : exact;
-        } else {
-          possible = possible_binding_keys(graph, owner, role[r], keys,
-                                           subjects, &error, true);
-        }
+        possible = exclusion_binding_keys(graph, owner, role[r], keys, subjects,
+                                          &error, proof_only);
       } else {
         /* A command class has no per-operand key. One label represents any
          * possible member and uses the existing singleton cut fast path. */
@@ -13207,7 +13218,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const sg_effect_clause_t *selector, command_subject_index_t *subjects,
-    route_keys_t *keys, batch_role_stream_t *stream) {
+    route_keys_t *keys, batch_role_stream_t *stream, bool proof_only) {
   stream->used = 0;
   stream->opaque = false;
   stream->first_owner = SHELL_FLOW_NO_OWNER;
@@ -13233,7 +13244,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
                                               subjects, argv, &tail, &error);
       if (error != SG_OK)
         return error;
-      if (subject == FACT_UNKNOWN) {
+      if (subject == FACT_UNKNOWN && !proof_only) {
         if (stream->used == sizeof stream->keys)
           return SG_ERR_TRUNC;
         batch_role_push(stream, ROUTE_KEY_UNRESOLVED);
@@ -13241,20 +13252,22 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
         shell_dep_doc_t doc;
         fact_truth_t field;
         while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-          if (stream->used == sizeof stream->keys)
-            return SG_ERR_TRUNC;
           uint8_t key =
               field == FACT_YES
                   ? classified_file_target(graph, &doc, keys, true, true)
                   : ROUTE_KEY_UNRESOLVED;
+          if (proof_only && (!key || key == ROUTE_KEY_UNRESOLVED))
+            continue;
+          if (stream->used == sizeof stream->keys)
+            return SG_ERR_TRUNC;
           batch_role_push(stream, key);
         }
       }
     } else {
       uint16_t labels;
       if (route_binding_kind(selector->kind))
-        labels = possible_binding_keys(graph, owner, selector, keys, subjects,
-                                       &error, true);
+        labels = exclusion_binding_keys(graph, owner, selector, keys, subjects,
+                                        &error, proof_only);
       else {
         uint8_t key =
             classified_operand_route_key(graph, owner, selector, keys, &storage,
@@ -13263,8 +13276,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
       }
       if (error != SG_OK)
         return error;
-      if (labels == UINT16_MAX)
+      if (labels == UINT16_MAX) {
+        if (proof_only)
+          continue;
         labels = ROUTE_KEY_UNRESOLVED;
+      }
       for (; labels; labels >>= 8) {
         if (stream->used == sizeof stream->keys)
           return SG_ERR_TRUNC;
@@ -13334,12 +13350,15 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t batch_exclusion_witness(
   route_keys_t keys;
   route_keys_init(&keys);
   batch_role_stream_t roles[2];
-  sg_error_t error = project_batch_exclusion_role(
-      graph, flow, commands, &step->rule.first, subjects, &keys, &roles[0]);
+  bool proof_only = route_exclusion_proof_only(step->rule.action);
+  sg_error_t error =
+      project_batch_exclusion_role(graph, flow, commands, &step->rule.first,
+                                   subjects, &keys, &roles[0], proof_only);
   if (error != SG_OK || !roles[0].used)
     return error;
-  error = project_batch_exclusion_role(
-      graph, flow, commands, &step->rule.second, subjects, &keys, &roles[1]);
+  error =
+      project_batch_exclusion_role(graph, flow, commands, &step->rule.second,
+                                   subjects, &keys, &roles[1], proof_only);
   if (error != SG_OK || !roles[1].used)
     return error;
   if (!flow) {
@@ -13378,14 +13397,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
     forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
     command_subject_index_t *subjects) {
+  *owner_out = SHELL_FLOW_NO_OWNER;
+  if (!flow && route_exclusion_proof_only(step->rule.action))
+    return SG_OK;
   if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
     return batch_exclusion_witness(step, graph, flow, commands, reached,
                                    schedule, cache, visits, owner_out,
                                    subjects);
-  *owner_out = SHELL_FLOW_NO_OWNER;
-  if (!flow && route_exclusion_proof_only(step->rule.action))
-    return SG_OK;
   unsigned scan = flow ? flow->point_count : graph->node_count;
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;

@@ -15956,6 +15956,21 @@ static void test_batch_route_exclusion(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "assemble_fixture a b; submit_fixture b c", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60234);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture c ./a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60234);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture ../d c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a b; submit_fixture ../d ./a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60234);
+  check_with_limits(gate,
+                    "if probe; then assemble_fixture a b; "
+                    "else submit_fixture a c; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture a b | submit_fixture a c", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(producer);
