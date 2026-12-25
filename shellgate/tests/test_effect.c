@@ -24217,6 +24217,64 @@ static void test_helper_literal_code_origin(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_origin_offset_after_inner_marker(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * *");
+  st_policy_t *helper = command_policy("interpret_fixture --data * *");
+  add_command_pattern(helper, "interpret_fixture --note * --data * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+      .helper_data_value_options = OPERAND_TEXT("6:--note,"),
+      .helper_data_window_offset = 1,
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60353,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_value_argument = 1,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- interpret_fixture --data \"$CODE\" literal; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- interpret_fixture --note --data --data "
+      "literal \"$CODE\"; done",
+      buffer, bytes, SG_EFFECT_UNKNOWN, 60353);
+  check(gate, "delegate_fixture -- interpret_fixture --data --data literal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.helper_data_window_offset = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -- interpret_fixture --data file literal",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60353);
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  model.helper_data_value_options = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_origin_with_surviving_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -30314,6 +30372,7 @@ int main(void) {
   test_helper_protected_origin();
   test_scoped_helper_diagnostic_origin();
   test_helper_literal_code_origin();
+  test_helper_origin_offset_after_inner_marker();
   test_helper_origin_with_surviving_output_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();

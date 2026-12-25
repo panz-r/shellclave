@@ -1177,10 +1177,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       file_requirement_kind(c->kind) ||
       ((literal_source_kind(c->kind) || protected_parameter_kind(c->kind)) &&
        !helper_origin_kind(c->kind));
-  if (model->data_window_offset &&
-      (!scalar_window || !model->data_window_marker.length ||
-       model->data_window_offset >= SHELL_DEP_MAX_TOKENS))
-    return false;
+  if (model->data_window_offset) {
+    bool marker = scalar_window ? model->data_window_marker.length != 0
+                                : helper_origin_kind(c->kind) &&
+                                      model->helper_data_marker.length != 0;
+    if (!marker || model->data_window_offset >= SHELL_DEP_MAX_TOKENS)
+      return false;
+  }
   if (model->helper_window_marker.length) {
     if (scalar_window) {
       sg_effect_operand_model_t layout = *model;
@@ -6767,9 +6770,18 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   sg_effect_operand_model_t inner = {
       .window_value_options = model->helper_data_value_options,
   };
-  return scan_option_window(
-      &inner, out->record, length - (size_t)(out->record - head->record),
-      position, out, model->helper_data_marker, field_index);
+  const unsigned char *end = head->record + length;
+  fact_truth_t found =
+      scan_option_window(&inner, out->record, (size_t)(end - out->record),
+                         position, out, model->helper_data_marker, field_index);
+  if (found != FACT_YES)
+    return found;
+  size_t offset = model->helper_data_window_offset;
+  if (!advance_data_window_field(end, offset, out))
+    return FACT_UNKNOWN;
+  if (field_index)
+    *field_index += offset;
+  return FACT_YES;
 }
 
 /* The caller already proved the exact helper suffix. Preserve ABSENT

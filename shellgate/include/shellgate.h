@@ -1337,9 +1337,14 @@ typedef struct {
    * consulting fallback. A zero-length required literal or a 0:, set
    * member can admit it. A missing separate value stays unknown. */
   bool setting_empty_is_value;
-  /* Scalar data-window selectors only; zero selects the first field.
-   * Delimiter-looking fields inside the data window do not restart it. */
-  uint8_t data_window_offset;
+  union {
+    /* Scalar data-window selectors only; zero selects the first field.
+     * Delimiter-looking fields inside the data window do not restart it. */
+    uint8_t data_window_offset;
+    /* Helper origin selectors only: zero-based logical field offset after
+     * helper_data_marker, independent of the wrapper's helper delimiter. */
+    uint8_t helper_data_window_offset;
+  };
   union {
     /* Optional distinct prefix for helper_second_path_argument in a paired
      * path clause. If absent, both fields use helper_path_prefix. */
