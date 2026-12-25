@@ -13765,6 +13765,7 @@ static void test_truncation_of_effective_stdin(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("transform_fixture");
   add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
@@ -13819,6 +13820,18 @@ static void test_truncation_of_effective_stdin(void) {
       "if probe; then exec <in/a || exit 1; "
       "else exec <elsewhere || exit 1; fi; transform_fixture >elsewhere",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE;
+  rule.second.path = NULL;
+  rule.second.path_length = 0;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && transform_fixture <in >in >out", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60124);
+  check_with_limits(
+      gate, "exec <shared && cd ./job && transform_fixture >/project/shared",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && transform_fixture <in >/project/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);

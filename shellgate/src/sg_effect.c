@@ -299,6 +299,11 @@ static bool launch_route_class_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES;
 }
 
+static bool truncation_stdin_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE;
+}
+
 static bool route_binding_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
@@ -1130,7 +1135,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            (unary_effect_rule(r) ||
             ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-              r->second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) &&
+              truncation_stdin_kind(r->second.kind)) &&
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET) {
@@ -1766,7 +1771,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (stdin_requirement_kind(step->rule.first.kind) ||
-        step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+        truncation_stdin_kind(step->rule.second.kind) ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
@@ -2931,6 +2936,23 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return first == other ? first : FACT_UNKNOWN;
 }
 
+/* Project the invocation's proved lexical CWD into a fixed-tree
+ * selector. Do not resolve runtime aliases or rebase a retained open. */
+static SHELL_NONNULL(1, 2,
+                     3) bool launch_cwd_tree(const shell_dep_graph_t *graph,
+                                             const shell_dep_cmd_t *cmd,
+                                             sg_effect_clause_t *tree) {
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+    return false;
+  *tree = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .path = cwd.data,
+      .path_length = cwd.length,
+  };
+  return true;
+}
+
 /* Both fixed and invocation-relative roots use the same normalized
  * post-setup document alternatives. The original open owns the CWD
  * used to resolve each file. A missing file is not an escaping file. */
@@ -2945,14 +2967,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   bool cwd_root = launch_cwd_file_kind(clause->kind);
   sg_effect_clause_t lexical;
   if (cwd_root) {
-    sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
-    if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+    if (!launch_cwd_tree(graph, cmd, &lexical))
       return FACT_UNKNOWN;
-    lexical = (sg_effect_clause_t){
-        .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-        .path = cwd.data,
-        .path_length = cwd.length,
-    };
     clause = &lexical;
   }
   uint16_t docs =
@@ -7110,7 +7126,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   const shell_dep_node_t *node = &graph->nodes[edge->from];
   const shell_dep_doc_t *operand = NULL;
   fact_truth_t selected;
-  if (input->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE) {
+  if (truncation_stdin_kind(input->kind)) {
     if (node->type != SHELL_NODE_CMD)
       return FACT_UNKNOWN;
     selected =
@@ -7124,6 +7140,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       return FACT_NO;
     if (files == UINT16_MAX)
       return FACT_UNKNOWN;
+    sg_effect_clause_t lexical;
+    if (input->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE) {
+      if (!launch_cwd_tree(graph, &node->cmd, &lexical))
+        return FACT_UNKNOWN;
+      input = &lexical;
+    }
 
     /* Only a path admitted by the input selector can be clobbered under
      * this rule. Test scope and identity for the same candidate, without

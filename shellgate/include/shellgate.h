@@ -324,7 +324,9 @@ typedef enum {
    * matches, or RESTRICT_ON_MATCH to review an uncertain match.
    * May be unary, or join OWNER|FILE to a COMMAND_FILE_OPERAND declared
    * as input by its policy, or to COMMAND_STDIN_FILE_IN_TREE for the
-   * selected post-setup stdin file. The paired form detects a command's own
+   * selected post-setup stdin file. COMMAND_STDIN_FILE_IN_CWD_TREE can
+   * instead scope that stdin path to the invocation's own lexical workspace.
+   * The paired form detects a command's own
    * requested truncating setup of that same lexical pathname, before the
    * invocation. Finite stdin alternatives prove disjointness only when
    * no scoped alternative equals the open. With missing capture the
