@@ -13563,19 +13563,27 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
   return i;
 }
 
-/* Read-only classification is separate from target-dependent output and
- * status. Use the same literal selector prefix as the setter, but require
- * that it consumes the entire argument list. */
+enum { DEP_ULIMIT_SET_WORDS = 4, DEP_ULIMIT_REPORT_WORDS = 8 };
+
+/* A report may list several resource selectors, but no selector may carry
+ * an attached amount or consume a separate amount. The per-word parser also
+ * distinguishes a cluster of mode flags from bytes after a resource letter.
+ * This classifies no mutation, not the report's bytes or exit status. */
 static SHELL_NONNULL(1) bool dep_ulimit_query_words(
     const dep_token_t *const *words, unsigned count) {
-  if (!count)
+  if (count == 1 && dep_token_static_equals(words[0], "-a"))
     return true;
-  if (count == 1 && (dep_token_static_equals(words[0], "-a") ||
-                     dep_token_static_equals(words[0], "--")))
-    return true;
-  dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  return dep_ulimit_selector(words, count, &selector) == count &&
-         !selector.attached.length;
+  for (unsigned i = 0; i < count; ++i) {
+    if (dep_token_static_equals(words[i], "--"))
+      return i + 1u == count;
+    dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
+    if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
+                                            dep_ulimit_selector_byte, &word) ||
+        word.attached.length ||
+        (word.resource == SHELL_FLOW_SOFT_LIMIT_COUNT && !word.modes))
+      return false;
+  }
+  return true;
 }
 
 /* Return the number of literal spans retained, or capacity + 1 when
@@ -13596,9 +13604,11 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_words(
 
 static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
                                               uint32_t command) {
-  const dep_token_t *words[4];
-  unsigned count = dep_ulimit_words(tokens, command, words, 4);
-  return count <= 4 && dep_ulimit_query_words(words, count);
+  const dep_token_t *words[DEP_ULIMIT_REPORT_WORDS];
+  unsigned count =
+      dep_ulimit_words(tokens, command, words, DEP_ULIMIT_REPORT_WORDS);
+  return count <= DEP_ULIMIT_REPORT_WORDS &&
+         dep_ulimit_query_words(words, count);
 }
 
 /* Only exact single-resource forms get a typed transfer. An opaque
@@ -13609,17 +13619,18 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   const shell_dep_soft_limit_transfer_t opaque = {
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  const dep_token_t *words[4];
-  unsigned count = dep_ulimit_words(tokens, command, words, 4);
-  if (count > 4)
+  const dep_token_t *words[DEP_ULIMIT_REPORT_WORDS];
+  unsigned count =
+      dep_ulimit_words(tokens, command, words, DEP_ULIMIT_REPORT_WORDS);
+  if (count > DEP_ULIMIT_REPORT_WORDS)
+    return opaque;
+  if (dep_ulimit_query_words(words, count))
+    return (shell_dep_soft_limit_transfer_t){0};
+  if (count > DEP_ULIMIT_SET_WORDS)
     return opaque;
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   unsigned next = dep_ulimit_selector(words, count, &selector);
   bool attached = selector.attached.length != 0;
-  if ((next == count && !attached) ||
-      (count == 1 && (dep_token_static_equals(words[0], "-a") ||
-                      dep_token_static_equals(words[0], "--"))))
-    return (shell_dep_soft_limit_transfer_t){0};
   bool soft = selector.modes == DEP_ULIMIT_SOFT;
   bool hard = selector.modes == DEP_ULIMIT_HARD;
   if (count != next + (attached ? 0u : 1u) || (soft_only && !soft))

@@ -13413,6 +13413,7 @@ static void test_builtin_report_launch_output(void) {
   add_command_pattern(commands, "builtin times * *");
   add_command_pattern(commands, "umask *");
   add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_rule_t rule = {
       .id = 60130,
@@ -13435,6 +13436,10 @@ static void test_builtin_report_launch_output(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "ulimit -S -f >logs/current-limit", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -t -n >logs/current-limits", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -H -q -i >elsewhere", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60130);
   check_with_limits(gate, "pwd -L ignored >elsewhere", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60130);
   check_with_limits(gate, "umask 077 >logs/not-a-report", &limits,

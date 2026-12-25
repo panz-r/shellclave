@@ -8534,6 +8534,12 @@ static void read_only_limit_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
   literal_builtin_route("ulimit", "! [[ x == x ]] | ulimit -Hn",
                         SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("ulimit", "( ulimit -S -t -n -q -i -R )",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("ulimit", "( command ulimit -H -q -i >report )",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
+  literal_builtin_route("ulimit", "ulimit -S -t -n | [[ x == x ]]",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, false);
 }
 
 static void isolated_status_route(const char *source, unsigned mask,
@@ -9338,6 +9344,12 @@ static void limit_queries_preserve_launch_state(void) {
                       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
   expect_scoped_limit("( ulimit -S -n 32 && { ulimit -Hn <input || worker; } )",
                       SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
+  expect_scoped_limit("ulimit -St7 && { ulimit -S -t -n -q -i -R; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 8, 8);
+  expect_scoped_limit("ulimit -Sn32 && { ulimit -t -n >report || worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33);
+  expect_scoped_limit("ulimit -SR1000 && { ulimit -H -i -R; worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_RTTIME, 1001, 1001);
 }
 
 static void hard_cap_narrows_soft_limit_interval(void) {
