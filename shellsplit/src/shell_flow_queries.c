@@ -1337,6 +1337,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     uint8_t owner = graph->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
+        cmd->status_env == SHELL_DEP_ENV_EXPORT_REPORT ||
         shell_dep_pipeline_external_return(cmd)) {
       if (exact)
         exact->alternatives[owner] = incoming[at];

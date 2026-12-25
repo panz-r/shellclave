@@ -680,7 +680,8 @@ typedef struct {
  * CFG and reached phase index. name is a nonempty immutable logical name.
  * A non-NULL order must be a complete acyclic order of the entry closure.
  * out is separate storage and is replaced; there is no heap allocation.
- * Only direct external launches can have a definite result. */
+ * Definite results apply to modeled external launches and certified
+ * current-shell export observations, excluding temporary assignments. */
 void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const shell_flow_graph_t *graph,
                                 const shell_flow_command_index_t *commands,

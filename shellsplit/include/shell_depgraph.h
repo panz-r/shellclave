@@ -685,6 +685,9 @@ enum {
   SHELL_DEP_ENV_EXTERNAL,
   /* A certified cd may change PWD/OLDPWD; no other export is written. */
   SHELL_DEP_ENV_CWD,
+  /* A certified operand-free Bash export listing, not a mutation.
+   * Published even when inherited environment transfer capture is off. */
+  SHELL_DEP_ENV_EXPORT_REPORT,
   SHELL_DEP_ENV_NAME_BITS = (1u << 14) - 1u,
   SHELL_DEP_ENV_BARE = 1u << 13,
   SHELL_DEP_ENV_END_OPTIONS = 1u << 12,

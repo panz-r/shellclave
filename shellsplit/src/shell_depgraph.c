@@ -14862,11 +14862,15 @@ static SHELL_NONNULL(1) uint16_t
     return SHELL_DEP_ENV_OPAQUE;
   if (cmd->status_builtin_return) {
     uint32_t i = cmd->effective_command_token;
-    if (cmd->status_builtin_return != SHELL_DEP_RETURN_FAILURE &&
-        i < cmd->token_count && cmd->tokens[i] &&
-        dep_token_static_equals(
-            &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "cd"))
-      return SHELL_DEP_ENV_CWD;
+    if (i < cmd->token_count && cmd->tokens[i]) {
+      dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
+      if (cmd->status_builtin_return != SHELL_DEP_RETURN_FAILURE &&
+          dep_token_static_equals(&target, "cd"))
+        return SHELL_DEP_ENV_CWD;
+      if (cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
+          dep_token_static_equals(&target, "export"))
+        return SHELL_DEP_ENV_EXPORT_REPORT;
+    }
     return SHELL_DEP_ENV_PRESERVE;
   }
   if (cmd->status_search_return)
@@ -38026,14 +38030,23 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           }
         }
       }
-      if (limits->capture_launch_env && !depth && !in_pipeline &&
+      /* The report certificate describes a builtin form, not the sampled
+       * export state. Preserve it even on a graph that omitted the optional
+       * environment transfer facts, so a strict policy sees uncertainty. */
+      bool capture_env = limits->capture_launch_env;
+      if ((capture_env ||
+           node->cmd.status_builtin_return == SHELL_DEP_RETURN_EITHER) &&
+          !depth && !in_pipeline &&
           (!cwd_isolated ||
            (isolated_list && (node->cmd.status_builtin_return ||
                               node->cmd.status_search_return)) ||
            (exec_analysis.kind == DEP_EXEC_NONE &&
             dep_scoped_builtin_source(&node->cmd, command, tokens->count,
-                                      expansion_outcomes))))
-        node->cmd.status_env = dep_environment_stage(&node->cmd);
+                                      expansion_outcomes)))) {
+        uint16_t status = dep_environment_stage(&node->cmd);
+        if (capture_env || status == SHELL_DEP_ENV_EXPORT_REPORT)
+          node->cmd.status_env = status;
+      }
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
           command_resume->builtin_return != SHELL_DEP_RETURN_EITHER && !depth &&
