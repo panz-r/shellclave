@@ -1225,7 +1225,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if ((model->decimal_units.data || model->decimal_units.length) &&
       ((c->kind != SG_EFFECT_COMMAND_DECIMAL_IN_RANGE &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE) ||
+        c->kind != SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE &&
+        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
        !valid_decimal_units(model->decimal_units)))
     return false;
   bool scalar_window =
@@ -5225,6 +5227,7 @@ typedef struct {
     sg_effect_operand_bytes_t bytes;
     struct {
       size_t low, high;
+      sg_effect_operand_bytes_t units;
     } decimal;
   };
   setting_test_kind_t kind;
@@ -5234,9 +5237,10 @@ static SHELL_NONNULL(1) setting_test_t
     explicit_setting_test(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
       clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
-    return (setting_test_t){
-        .kind = SETTING_DECIMAL,
-        .decimal = {clause->minimum_decimal, clause->maximum_decimal}};
+    return (setting_test_t){.kind = SETTING_DECIMAL,
+                            .decimal = {clause->minimum_decimal,
+                                        clause->maximum_decimal,
+                                        clause->operand_model->decimal_units}};
   return (setting_test_t){
       .kind = (setting_set_kind(clause->kind) ||
                clause->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -5250,7 +5254,8 @@ static bool same_setting_test(setting_test_t left, setting_test_t right) {
     return false;
   return left.kind == SETTING_DECIMAL
              ? left.decimal.low == right.decimal.low &&
-                   left.decimal.high == right.decimal.high
+                   left.decimal.high == right.decimal.high &&
+                   equal_operand_bytes(left.decimal.units, right.decimal.units)
              : equal_operand_bytes(left.bytes, right.bytes);
 }
 
@@ -6339,10 +6344,10 @@ static fact_truth_t setting_satisfies(setting_evidence_t value) {
 static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
                                           setting_test_t expected) {
   if (expected.kind == SETTING_DECIMAL)
-    return value.length
-               ? decimal_interval(value.data, value.length,
-                                  expected.decimal.low, expected.decimal.high)
-               : FACT_UNKNOWN;
+    return value.length ? decimal_quantity_test(
+                              value.data, value.length, expected.decimal.low,
+                              expected.decimal.high, expected.decimal.units)
+                        : FACT_UNKNOWN;
   if (expected.kind == SETTING_LITERAL)
     return equal_operand_bytes(value, expected.bytes) ? FACT_YES : FACT_NO;
   shell_netstring_iter_t iter;
@@ -6898,6 +6903,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .setting_stop_marker = model->helper_data_marker,
       .window_value_options = model->helper_data_value_options,
       .setting_empty_is_value = model->setting_empty_is_value,
+      .decimal_units = model->decimal_units,
   };
   sg_effect_clause_t setting = *clause;
   setting.kind =

@@ -25433,6 +25433,28 @@ static void test_declared_deadline_operand(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
   check(gate, "TIMEOUT='' MAX_WAIT='' deadline_fixture build",
         SG_EFFECT_NO_MATCH, 0, 0);
+  model.decimal_units =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("0:,1:1,1:s,2:15,");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT=4s deadline_fixture --seconds=2s build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=1s deadline_fixture --seconds=3s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=2s deadline_fixture build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "TIMEOUT=1s deadline_fixture --seconds=3m build",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  sg_effect_operand_model_t other_units = model;
+  other_units.decimal_units =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("0:,1:1,1:s,2:16,");
+  rules[1] = rules[0];
+  rules[1].first.operand_model = &other_units;
+  rules[1].id = 4893;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "TIMEOUT=2s deadline_fixture build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+  check(gate, "deadline_fixture --seconds=2s build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4893);
+  model.decimal_units = (sg_effect_operand_bytes_t){0};
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
   st_policy_t *short_shape = command_policy("deadline_fixture * build");
   add_command_pattern(short_shape, "deadline_fixture * * build");
@@ -25933,6 +25955,16 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "DEADLINE=20 launcher_fixture -- inspect_fixture --deadline=bad",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  deadline.decimal_units =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,1:1,1:m,2:60,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "DEADLINE=1m launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline=2m",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "DEADLINE=1m launcher_fixture -- inspect_fixture --deadline=30",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  deadline.decimal_units = (sg_effect_operand_bytes_t){0};
   deadline.helper_value_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-t");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "DEADLINE=90 launcher_fixture -- inspect_fixture -t20",
