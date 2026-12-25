@@ -7081,6 +7081,36 @@ static inline SHELL_NONNULL(1, 2) uint32_t
                                                          : edge->from;
 }
 
+/* Selected operands consume the same scope and label interner as setup opens. A
+ * NULL document means an unresolved operand, not a proved outside path. */
+static SHELL_NONNULL(1, 2, 4, 5) uint8_t
+    open_operand_label(const shell_dep_graph_t *graph,
+                       const sg_effect_clause_t *scope,
+                       const shell_dep_doc_t *doc, route_keys_t *keys,
+                       uint8_t *fixed, bool exact, bool modeled) {
+  effect_file_key_t key;
+  key.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, doc, &key);
+  fact_truth_t match = scope->path
+                           ? test_file_identity(key.bytes, key.length,
+                                                key.has_parent_component, scope)
+                           : FACT_YES;
+  if (match == FACT_NO)
+    return 0;
+  if (modeled && exact) {
+    /* A possible matching argument can compete for this fixed key,
+     * without implying that the actual argument resolves to it. */
+    if (!*fixed)
+      *fixed = route_key_label(keys, scope->path, (uint16_t)scope->path_length);
+    return *fixed ? *fixed : ROUTE_KEY_UNRESOLVED;
+  }
+  if (!modeled || match != FACT_YES || key.length == FILE_KEY_UNKNOWN ||
+      key.has_parent_component)
+    return ROUTE_KEY_UNRESOLVED;
+  uint8_t label = route_key_label(keys, key.bytes, (uint16_t)key.length);
+  return label ? label : ROUTE_KEY_UNRESOLVED;
+}
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. */
@@ -7160,14 +7190,18 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     ++counts[owner_id];
   }
   uint16_t open_count = stream->count;
-  uint8_t invocation[SHELL_DEP_MAX_NODES];
+  uint8_t invocation_count[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t invocation_start[SHELL_DEP_MAX_NODES];
   if (operand) {
-    memset(invocation, 0, sizeof invocation);
     operand_storage_t storage;
     uint16_t total = flow ? phases->invocation_count : graph->node_count;
     for (uint16_t j = 0; j < total; ++j) {
       uint8_t owner =
           flow ? flow->points[phases->invocation[j]].owner : (uint8_t)j;
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        continue;
       const shell_dep_doc_t *doc;
       fact_truth_t match = selected_file_operand(
           graph, owner, operand, &storage, &doc, &error, subjects);
@@ -7175,45 +7209,26 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         return error;
       if (match == FACT_NO)
         continue;
-      effect_file_key_t key;
-      if (match == FACT_YES) {
-        key.length = FILE_KEY_UNREAD;
-        resolve_file_key(graph, doc, &key);
-      } else {
-        key.length = FILE_KEY_UNKNOWN;
-        key.has_parent_component = false;
-      }
-      fact_truth_t scope =
-          clause->path ? test_file_identity(key.bytes, key.length,
-                                            key.has_parent_component, clause)
-                       : FACT_YES;
-      if (scope == FACT_NO)
+      uint8_t label =
+          open_operand_label(graph, clause, match == FACT_YES ? doc : NULL,
+                             &stream->keys, &fixed_label, exact, flow != NULL);
+      if (!label)
         continue;
-      uint8_t label = 0;
-      if (flow && exact) {
-        /* Unknown occurrences can compete for the single selected key.
-         * Charge this possibility without asserting their actual path. */
-        if (!fixed_label)
-          fixed_label = route_key_label(&stream->keys, clause->path,
-                                        (uint16_t)clause->path_length);
-        label = fixed_label;
-      } else if (flow && scope == FACT_YES && match == FACT_YES &&
-                 key.length != FILE_KEY_UNKNOWN) {
-        label = route_key_label(&stream->keys, key.bytes, (uint16_t)key.length);
-      }
-      if (!label || label == UINT8_MAX) {
+      if (label == ROUTE_KEY_UNRESOLVED ||
+          stream->count == SHELL_DEP_MAX_NODES) {
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK;
       }
-      invocation[owner] = label;
-      ++stream->count;
+      invocation_start[owner] = (uint8_t)stream->count;
+      source_labels[stream->count++] = label;
+      ++invocation_count[owner];
     }
   }
   if (!flow || !stream->count)
     return SG_OK;
   /* Setup and invocation censuses are already in point order. Preserve
-   * separate setup attempts and merge one label per selected invocation.
-   * Each open consumes a FILE node, and each invocation its own CMD. */
+   * every concrete setup and argument attempt in its original phase.
+   * Invocation labels share storage with setup labels. */
   uint16_t next = 0, setup = 0, invoke = 0;
   stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -7233,10 +7248,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     if (operand && invoke < phases->invocation_count &&
         phases->invocation[invoke] == at) {
       uint8_t owner = flow->points[at].owner;
-      if (invocation[owner]) {
+      if (invocation_count[owner]) {
         stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
-        stream->edges[next] = OPEN_STREAM_INVOKE | owner;
-        stream->labels[next++] = invocation[owner];
+        for (uint8_t k = 0; k < invocation_count[owner]; ++k) {
+          stream->edges[next] = OPEN_STREAM_INVOKE | owner;
+          stream->labels[next++] = source_labels[invocation_start[owner] + k];
+        }
       }
       ++invoke;
     }
