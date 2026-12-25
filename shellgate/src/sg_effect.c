@@ -1817,9 +1817,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->background_conflict_proof_only && !background_output_action(r->action))
     return false;
   if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) {
+    sg_effect_kind_t path_kind =
+        combined_open_budget(r) ? r->second.kind : r->first.kind;
     bool declared_paths =
-        (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-         r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+        (path_kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+         path_kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
         (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
          r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
@@ -11871,33 +11873,37 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   /* Setup and invocation censuses are already in point order. Preserve
    * every concrete setup and argument attempt in its original phase.
    * Suffix observations share the graph's bounded policy work space. */
-  uint16_t next = 0, setup = 0, invoke = 0;
+  uint16_t next = 0, setup = 0, proof_setup = 0, invoke = 0;
   stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     stream->offsets[at] = next;
-    if (setup < phases->setup_count && phases->setup[setup] == at) {
+    if (!proof_only && setup < phases->setup_count &&
+        phases->setup[setup] == at) {
       uint8_t owner = flow->points[at].owner;
       cursor[owner] = next;
-      if (!proof_only && counts[owner]) {
-        if (!next)
-          stream->only_setup = at;
-        else
-          stream->only_setup = SHELL_FLOW_NO_POINT;
+      if (counts[owner]) {
+        stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
         next += counts[owner];
       }
       ++setup;
     }
-    if ((operand || (proof_only && captures)) &&
-        invoke < invocation_points.count &&
-        invocation_points.points[invoke] == at) {
+    /* Proof-only opens are known when setup has completed and the
+     * invocation starts, independently of any selected raw return. */
+    if (proof_only && captures && proof_setup < phases->invocation_count &&
+        phases->invocation[proof_setup] == at) {
       uint8_t owner = flow->points[at].owner;
-      if (proof_only && counts[owner]) {
+      if (counts[owner]) {
         cursor[owner] = next;
         stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
         next += counts[owner];
       }
+      ++proof_setup;
+    }
+    if (operand && invoke < invocation_points.count &&
+        invocation_points.points[invoke] == at) {
+      uint8_t owner = flow->points[at].owner;
       if (invocation_count[owner]) {
-        if (!(proof_only && counts[owner]))
+        if (next == stream->offsets[at])
           stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
         for (uint8_t k = 0; k < invocation_count[owner]; ++k) {
           stream->edges[next] = OPEN_STREAM_INVOKE | owner;

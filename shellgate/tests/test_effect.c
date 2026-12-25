@@ -18085,6 +18085,17 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   marked.from_end = true;
   CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
+  marked.from_end = false;
+  limits[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check_with_limits(gate, ": >a; ! publish_fixture -- ./a && true", &capture,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ": >a; publish_fixture -- ./a && true", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ": >a; : >a; publish_fixture -- b && true", &capture,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ": >a; ! publish_fixture -- b && true", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(framed);
