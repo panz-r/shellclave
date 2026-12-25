@@ -86,13 +86,18 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST;
 }
 
+static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          executable_environment_roots_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE;
+         env_workspace_tail_kind(kind);
 }
 
 static bool cwd_env_path_list_kind(sg_effect_kind_t kind) {
@@ -233,8 +238,7 @@ static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
          kind == SG_EFFECT_COMMAND_KEY || kind == SG_EFFECT_COMMAND_FILE_TAIL ||
          kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
-         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
-         argv_property_kind(kind);
+         env_workspace_tail_kind(kind) || argv_property_kind(kind);
 }
 
 static bool pipe_kind(sg_effect_kind_t kind) {
@@ -927,12 +931,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            valid_operand_bytes(value);
   }
   if (c->kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
-      c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE)
+      env_workspace_tail_kind(c->kind))
     return valid_environment_selector(c) &&
            (c->kind != SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
             !model->no_file.length) &&
-           (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
-            plain_file_model(model));
+           (!env_workspace_tail_kind(c->kind) || plain_file_model(model));
   if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
     return c->owner_policy && !model->no_file.length &&
            c->allowed_mode_bits <= 07777u &&
@@ -6464,6 +6467,24 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
+/* Both executable and file policies use the same colon entry grammar.
+ * Empty entries remain explicit; they are not markers for the launch CWD. */
+static SHELL_NONNULL(3) launch_environment_root_t
+    next_environment_root(sg_effect_operand_bytes_t list,
+                          sg_effect_operand_bytes_t cwd, size_t *next,
+                          bool relative_enabled) {
+  size_t start = *next;
+  size_t end = start;
+  while (end < list.length && list.data[end] != ':')
+    ++end;
+  *next = end + 1u;
+  return end == start
+             ? (launch_environment_root_t){.valid = FACT_NO}
+             : project_environment_root(
+                   (sg_effect_operand_bytes_t){list.data + start, end - start},
+                   cwd, relative_enabled);
+}
+
 /* A value is an authored list of roots, not PATH lookup. The entire
  * declaration must be valid; a matching early entry cannot mask malformed
  * later entries. A relative entry borrows only the known launch CWD. */
@@ -6471,19 +6492,14 @@ static fact_truth_t executable_in_environment_roots(
     document_key_view_t request, sg_effect_operand_bytes_t roots,
     sg_effect_operand_bytes_t cwd, bool relative_enabled) {
   bool matched = false, opaque = false;
-  size_t start = 0;
-  for (size_t i = 0; i <= roots.length; ++i) {
-    if (i < roots.length && roots.data[i] != ':')
-      continue;
-    launch_environment_root_t root = project_environment_root(
-        (sg_effect_operand_bytes_t){roots.data + start, i - start}, cwd,
-        relative_enabled);
+  for (size_t next = 0; next <= roots.length;) {
+    launch_environment_root_t root =
+        next_environment_root(roots, cwd, &next, relative_enabled);
     if (root.valid == FACT_NO)
       return FACT_NO;
     fact_truth_t member = launch_path_in_env_tree(request, root, true);
     opaque |= member == FACT_UNKNOWN;
     matched |= member == FACT_YES;
-    start = i + 1u;
   }
   return opaque ? FACT_UNKNOWN : matched ? FACT_YES : FACT_NO;
 }
@@ -6551,29 +6567,77 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
              : FACT_UNKNOWN;
 }
 
+typedef struct {
+  launch_environment_root_t members[EFFECT_PATH_ROOT_LIMIT];
+  uint8_t count;
+} launch_environment_root_list_t;
+
+/* Compile each possible launch value once. A malformed root invalidates
+ * that value even when an earlier root covers a target. An unsupported
+ * list length cannot prove a policy result. */
+static SHELL_NONNULL(5) fact_truth_t
+    project_environment_root_list(sg_effect_operand_bytes_t bytes,
+                                  sg_effect_operand_bytes_t cwd,
+                                  bool relative_enabled, bool list,
+                                  launch_environment_root_list_t *roots) {
+  roots->count = 0;
+  if (!list) {
+    roots->members[roots->count++] =
+        project_environment_root(bytes, cwd, relative_enabled);
+    return roots->members[0].valid;
+  }
+  fact_truth_t valid = FACT_YES;
+  for (size_t next = 0; next <= bytes.length;) {
+    launch_environment_root_t root =
+        next_environment_root(bytes, cwd, &next, relative_enabled);
+    if (root.valid == FACT_NO)
+      return FACT_NO;
+    if (roots->count == EFFECT_PATH_ROOT_LIMIT)
+      return FACT_UNKNOWN;
+    roots->members[roots->count++] = root;
+    if (root.valid < valid)
+      valid = root.valid;
+  }
+  return valid;
+}
+
+static SHELL_NONNULL(2) fact_truth_t
+    path_in_environment_root_list(document_key_view_t path,
+                                  const launch_environment_root_list_t *roots) {
+  fact_truth_t proof = FACT_NO;
+  for (uint8_t i = 0; i < roots->count; ++i) {
+    fact_truth_t member =
+        launch_path_in_env_tree(path, roots->members[i], false);
+    if (member == FACT_YES)
+      return FACT_YES;
+    if (member > proof)
+      proof = member;
+  }
+  return proof;
+}
+
 /* Keep alternative roots separate: two roots can reject different fields
  * of the same suffix. Decode each requested path once, then apply every
  * still-live root to that immutable lexical identity. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
-    workspace_tail_predicate(const shell_dep_graph_t *graph,
-                             const shell_dep_cmd_t *cmd,
-                             const shell_flow_env_alternatives_t *roots,
-                             path_tail_t *tail, uint32_t *visits,
-                             sg_error_t *error, bool relative_enabled) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const shell_flow_env_alternatives_t *roots, path_tail_t *tail,
+    uint32_t *visits, sg_error_t *error, bool relative_enabled, bool lists) {
   if (roots->opaque_value)
     return FACT_UNKNOWN;
   fact_truth_t result[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
-  launch_environment_root_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  launch_environment_root_list_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  fact_truth_t validity[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
   sg_effect_operand_bytes_t cwd = relative_enabled
                                       ? canonical_command_cwd(graph, cmd)
                                       : (sg_effect_operand_bytes_t){0};
   uint8_t active = 0;
   for (uint8_t j = 0; j < roots->count; ++j) {
     shell_flow_env_literal_t root = roots->literals[j];
-    declared[j] = project_environment_root(
+    validity[j] = project_environment_root_list(
         (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
-        relative_enabled);
-    result[j] = declared[j].valid;
+        relative_enabled, lists, &declared[j]);
+    result[j] = validity[j];
     active += result[j] == FACT_YES;
   }
   shell_dep_doc_t doc;
@@ -6587,12 +6651,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
     key.length = FILE_KEY_UNREAD;
     resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
     for (uint8_t j = 0; j < roots->count; ++j) {
-      if (result[j] == FACT_NO || declared[j].valid != FACT_YES)
+      if (result[j] == FACT_NO || validity[j] != FACT_YES)
         continue;
-      fact_truth_t contained = launch_path_in_env_tree(
+      fact_truth_t contained = path_in_environment_root_list(
           (document_key_view_t){key.bytes, key.length,
                                 key.has_parent_component},
-          declared[j], false);
+          &declared[j]);
       if (contained < result[j])
         result[j] = contained;
       active -= contained == FACT_NO;
@@ -6633,8 +6697,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       local, index->active_inherited[0], owner, storage);
   return requirement_violation(
       subject,
-      workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail, visits,
-                               error, clause->relative_environment_root));
+      workspace_tail_predicate(
+          ctx->graph, &node->cmd, &roots, &tail, visits, error,
+          clause->relative_environment_root,
+          clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST));
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.
@@ -6795,7 +6861,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
         continue;
     }
-    if (c->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE) {
+    if (env_workspace_tail_kind(c->kind)) {
       fact_truth_t violation = workspace_tail_violation(
           ctx, index, c, subjects, (uint8_t)i, visits, &error);
       if (error != SG_OK)

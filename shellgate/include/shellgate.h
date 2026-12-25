@@ -925,6 +925,13 @@ typedef enum {
    * any in-scope member selects the request. This does not inspect modes
    * on disk, nor follow links or imply a recursive effect. */
   SG_EFFECT_PERMISSION_TARGET_TAIL,
+  /* Like FILE_TAIL_IN_ENV_TREE, but each requested field may be inside
+   * any of up to eight roots in one effective colon-separated value.
+   * Check every field against each complete possible value separately;
+   * never combine roots from mutually exclusive launch values. Empty
+   * entries are invalid and unproved roots stay unknown. The same
+   * relative_environment_root option and lexical-only limits apply. */
+  SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

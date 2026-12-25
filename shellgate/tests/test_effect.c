@@ -23871,6 +23871,41 @@ static void test_declared_file_tail_under_effective_workspace(void) {
                     60144);
   check_with_limits(gate, "clean_paths -- a/item b/item", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+  rule.id = 60237;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project/a:./b clean_paths -- a/item b/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=a:b clean_paths -- a b/sub/item", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=a:b: clean_paths -- a/item b/item", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate,
+                    "JOB_ROOT=a:b:c:d:e:f:g:h:i clean_paths -- a/item b/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate, "JOB_ROOT=a:b clean_paths -- a/item bc/item", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate, "JOB_ROOT=a:b clean_paths -- a/item b/../c/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  check_with_limits(gate, rejected, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    60237);
+  const char mixed[] =
+      "if probe; then export JOB_ROOT=a:b || exit 1; "
+      "else export JOB_ROOT=a:c || exit 1; fi; clean_paths -- a/item b/item";
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    60237);
+  check_with_limits(gate,
+                    "if probe; then export JOB_ROOT=a:b || exit 1; "
+                    "else export JOB_ROOT=b:a || exit 1; fi; "
+                    "clean_paths -- a/item b/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, rejected, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    60237);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
