@@ -242,17 +242,6 @@ static SHELL_NONNULL(2) bool control_literal_test_owner(
           shell_dep_pipeline_invocation(cmd));
 }
 
-/* Source-level literal pathname observations are the admitted ordinary
- * slice. Dynamic and callback-resolved paths do not certify new control
- * topology, even when the particular captured pathname is known. */
-static SHELL_NONNULL(1) bool control_literal_test_document(
-    const shell_dep_node_t *node) {
-  return node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
-         !(node->doc.flags &
-           (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
-            SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
-}
-
 enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED, CONTROL_PIPE_MEMBER };
 
 enum {
@@ -475,7 +464,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       continue;
     if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
         control_literal_test_owner(model->stages[e->from].kind, &from->cmd) &&
-        control_literal_test_document(to))
+        shell_flow_literal_test_document(to))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
       const control_stage_t *owner = &model->stages[e->from];
@@ -503,7 +492,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         return false;
       /* The operand link can precede its owner. Retain the framing and
        * pathname classification in the same byte, independent of edge order. */
-      comparisons[e->from] |= side | (!control_literal_test_document(to)
+      comparisons[e->from] |= side | (!shell_flow_literal_test_document(to)
                                           ? CONTROL_COMPARE_UNCERTAIN_SIDE
                                           : 0);
       continue;

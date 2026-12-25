@@ -23,6 +23,17 @@ typedef enum {
   CONTROL_ORDERED_CASE,
 } control_stage_kind_t;
 
+/* Source-level literal pathname observations are the admitted ordinary
+ * slice. Dynamic and callback-resolved paths do not certify new control
+ * topology, even when the particular captured pathname is known. */
+static inline SHELL_NONNULL(1) bool shell_flow_literal_test_document(
+    const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
+         !(node->doc.flags &
+           (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+            SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
+}
+
 static inline bool shell_flow_is_status_recipe(uint8_t kind) {
   return kind == CONTROL_PREDICATE || kind == CONTROL_PIPELINE;
 }
