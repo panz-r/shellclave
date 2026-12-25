@@ -10253,6 +10253,20 @@ static void hard_copy_preserves_soft_limit_minimum(void) {
                       SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
 }
 
+static void soft_infinity_preserves_inherited_minimum(void) {
+  expect_scoped_limit("ulimit -St3 && ulimit -St unlimited && worker",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, UINT32_MAX);
+  expect_scoped_limit(
+      "ulimit -St3 && { ulimit -St unlimited <fixture || worker; }",
+      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -St3 && ( ulimit -St unlimited && worker )",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, UINT32_MAX);
+  expect_scoped_limit("ulimit -St3 && { ( ulimit -St unlimited ); worker; }",
+                      SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
+  expect_scoped_limit("ulimit -Sn32 && ulimit -Sn unlimited && worker",
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 1, UINT32_MAX);
+}
+
 static void hard_cap_narrows_soft_limit_interval(void) {
   expect_scoped_limit("ulimit -Ht7 && worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, 8);
   expect_scoped_limit("ulimit -St3 && ulimit -Ht7 && worker",
@@ -10326,6 +10340,7 @@ static void numeric_umask_facts(void) {
   scoped_limit_uses_shared_scope_ports();
   limit_queries_preserve_launch_state();
   hard_copy_preserves_soft_limit_minimum();
+  soft_infinity_preserves_inherited_minimum();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 20, 20);
@@ -10591,7 +10606,6 @@ static void umask_preserves_scope(void) {
       "( command -- ulimit -S -t 7 | create )",
       "( ulimit -H -n 64; create )",
       "( ulimit -n 64; create )",
-      "( ulimit -S -t unlimited; create )",
       "( ulimit -S -t \"$value\"; create )",
       "umask 077 | create",
       "umask 077 & create",

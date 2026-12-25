@@ -13722,7 +13722,11 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     result.caps_soft = true;
     return result;
   }
-  if (from_hard && resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
+  /* A soft infinity request either installs infinity or clamps to the
+   * current hard amount. Neither successful setting lowers a valid soft
+   * limit on the setrlimit backends. */
+  if ((from_hard || (soft && unlimited)) &&
+      resource != SHELL_FLOW_SOFT_LIMIT_FSIZE &&
       resource != SHELL_FLOW_SOFT_LIMIT_NOFILE) {
     result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
     result.raises_soft = true;
