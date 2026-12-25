@@ -1517,9 +1517,9 @@ typedef struct {
     /* Scalar data-window selectors only; zero selects the first field.
      * Delimiter-looking fields inside the data window do not restart it. */
     uint8_t data_window_offset;
-    /* Helper origin, typed value and data-tail prefix selectors: zero-based
-     * logical field offset inside the helper data window, independent of the
-     * wrapper's helper delimiter. */
+    /* Helper origin, typed value, key and data-tail prefix selectors:
+     * zero-based logical field offset inside the helper data window,
+     * independent of the wrapper's helper delimiter. */
     uint8_t helper_data_window_offset;
   };
   union {
@@ -1562,8 +1562,8 @@ typedef struct {
    * an operand or provenance selector, never to the wrapper's window.
    * For last-setting helper clauses use setting_stop_at_operand instead. */
   bool helper_data_stop_at_operand;
-  /* Helper placement, suffix prefix restrictions, pathname, typed value
-   * and source-origin requirements can start at the first unconsumed
+  /* Helper placement, suffix prefix restrictions, pathname, typed value,
+   * key and source-origin requirements can start at the first unconsumed
    * positional field. Requires helper_data_stop_at_operand. It never changes
    * wrapper selection or a separately fixed helper root. */
   bool helper_data_positional;

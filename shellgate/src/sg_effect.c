@@ -1566,6 +1566,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? model->data_window_marker.length != 0
             : (helper_origin_kind(c->kind) ||
                c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
+               c->kind == SG_EFFECT_COMMAND_HELPER_KEY ||
                helper_typed_value_kind(c->kind)) &&
                   model->helper_data_marker.length != 0;
     if (!marker || model->data_window_offset >= SHELL_DEP_MAX_TOKENS)
@@ -1688,8 +1689,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (model->helper_data_positional &&
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
-        !helper_path_kind(c->kind) && !helper_origin_kind(c->kind) &&
-        !helper_typed_value_kind(c->kind)) ||
+        c->kind != SG_EFFECT_COMMAND_HELPER_KEY && !helper_path_kind(c->kind) &&
+        !helper_origin_kind(c->kind) && !helper_typed_value_kind(c->kind)) ||
        !model->helper_data_stop_at_operand))
     return false;
   if ((model->helper_data_stop_at_operand ||
