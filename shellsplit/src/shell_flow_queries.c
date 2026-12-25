@@ -411,39 +411,60 @@ static SHELL_NONNULL(3) void flow_pipeline_record_masking(
     shell_flow_owner_insert(proved, owner);
 }
 
+typedef struct {
+  uint16_t at[2];
+  uint8_t count;
+} pipeline_completion_ports_t;
+
 /* Follow only the ports of the chosen pipeline member; later recovery
  * in another stage or an enclosing AND-OR list never contributes. */
+static SHELL_NONNULL(1, 2, 3) pipeline_completion_ports_t
+    flow_pipeline_phase_ports(const shell_dep_graph_t *dep,
+                              const shell_flow_graph_t *graph,
+                              const shell_flow_point_t *point,
+                              shell_flow_pipeline_phase_t phase,
+                              pipeline_member_t member) {
+  const shell_dep_node_t *node = &dep->nodes[point->owner];
+  if (node->type != SHELL_NODE_CMD ||
+      node->cmd.status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
+      node->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER)
+    return (pipeline_completion_ports_t){0};
+  bool invoked = shell_dep_pipeline_invocation(&node->cmd);
+  if (member == PIPE_MEMBER_INVOKED ? !invoked
+                                    : member == PIPE_MEMBER_PASSIVE && invoked)
+    return (pipeline_completion_ports_t){0};
+  unsigned edge =
+      phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE &&
+              point->successor_count == SHELL_FLOW_PIPE_SETUP_EDGE_COUNT
+          ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
+          : 0u;
+  uint16_t next = point->successor[edge];
+  if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked)
+    return (pipeline_completion_ports_t){.at = {next}, .count = 1};
+  /* Successful setup enters invocation, then up to two raw returns.
+   * Their direct successors carry the normalized pipeline status. */
+  const shell_flow_point_t *invocation = &graph->points[next];
+  pipeline_completion_ports_t ports = {0};
+  for (uint8_t j = 0; j < invocation->successor_count; ++j) {
+    const shell_flow_point_t *raw = &graph->points[invocation->successor[j]];
+    uint16_t completion = raw->successor[0];
+    if (!ports.count || ports.at[0] != completion)
+      ports.at[ports.count++] = completion;
+  }
+  return ports;
+}
+
 static SHELL_NONNULL(1, 2, 3) uint8_t
     flow_pipeline_phase_result(const shell_dep_graph_t *dep,
                                const shell_flow_graph_t *graph,
                                const shell_flow_point_t *point,
                                shell_flow_pipeline_phase_t phase,
                                pipeline_member_t member) {
-  const shell_dep_node_t *node = &dep->nodes[point->owner];
-  if (node->type != SHELL_NODE_CMD ||
-      node->cmd.status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
-      node->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER)
-    return 0;
-  bool invoked = shell_dep_pipeline_invocation(&node->cmd);
-  if (member == PIPE_MEMBER_INVOKED ? !invoked
-                                    : member == PIPE_MEMBER_PASSIVE && invoked)
-    return 0;
-  unsigned edge =
-      phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE &&
-              point->successor_count == SHELL_FLOW_PIPE_SETUP_EDGE_COUNT
-          ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
-          : 0u;
-  const shell_flow_point_t *port = &graph->points[point->successor[edge]];
-  if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked)
-    return port->returning_status;
-  /* Successful setup enters invocation, then up to two raw returns.
-   * Their direct successors carry the same normalized status facts used
-   * when the index selects an individual raw return. */
+  pipeline_completion_ports_t ports =
+      flow_pipeline_phase_ports(dep, graph, point, phase, member);
   uint8_t status = 0;
-  for (uint8_t j = 0; j < port->successor_count; ++j) {
-    const shell_flow_point_t *raw = &graph->points[port->successor[j]];
-    status |= graph->points[raw->successor[0]].returning_status;
-  }
+  for (uint8_t j = 0; j < ports.count; ++j)
+    status |= graph->points[ports.at[j]].returning_status;
   return status;
 }
 
@@ -607,6 +628,19 @@ void shell_flow_pipeline_status_index_build(
   }
 }
 
+static inline SHELL_NONNULL(1, 3) bool flow_pipeline_add_continuation(
+    const shell_flow_point_t *point, uint8_t return_mask,
+    shell_flow_point_set_t *out) {
+  bool any = false;
+  for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+    if (shell_flow_returning_edge_status(point, edge) & return_mask) {
+      shell_flow_point_insert(out, point->successor[edge]);
+      any = true;
+    }
+  }
+  return any;
+}
+
 bool shell_flow_pipeline_continuation_roots(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_pipeline_status_index_t *index,
@@ -623,14 +657,8 @@ bool shell_flow_pipeline_continuation_roots(
       const shell_flow_point_t *point = &graph->points[at];
       if (point->kind != SHELL_FLOW_PIPELINE_STATUS || point->owner != head)
         break;
-      if (!shell_flow_point_contains(reached, at))
-        continue;
-      for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
-        if (shell_flow_returning_edge_status(point, edge) & return_mask) {
-          shell_flow_point_insert(out, point->successor[edge]);
-          any = true;
-        }
-      }
+      if (shell_flow_point_contains(reached, at))
+        any |= flow_pipeline_add_continuation(point, return_mask, out);
     }
   }
   return any;
