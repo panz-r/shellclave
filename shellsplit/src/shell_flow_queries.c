@@ -456,6 +456,9 @@ static SHELL_NONNULL(3) void flow_pipeline_record_masking(
 
 typedef struct {
   uint16_t at[2];
+  /* Immediate predecessors that certify the selected outcome. A shared
+   * passive setup edge yields a possible port but no exclusive origin. */
+  uint16_t from[2];
   uint8_t count;
 } pipeline_completion_ports_t;
 
@@ -482,17 +485,23 @@ static SHELL_NONNULL(1, 2, 3) pipeline_completion_ports_t
           ? SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE
           : 0u;
   uint16_t next = point->successor[edge];
-  if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked)
-    return (pipeline_completion_ports_t){.at = {next}, .count = 1};
+  if (phase != SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS || !invoked) {
+    bool shared_setup = (phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS ||
+                         phase == SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE) &&
+                        point->successor_count == 1;
+    uint16_t origin =
+        shared_setup ? SHELL_FLOW_NO_POINT : (uint16_t)(point - graph->points);
+    return (pipeline_completion_ports_t){
+        .at = {next}, .from = {origin}, .count = 1};
+  }
   /* Successful setup enters invocation, then up to two raw returns.
    * Their direct successors carry the normalized pipeline status. */
   const shell_flow_point_t *invocation = &graph->points[next];
   pipeline_completion_ports_t ports = {0};
   for (uint8_t j = 0; j < invocation->successor_count; ++j) {
-    const shell_flow_point_t *raw = &graph->points[invocation->successor[j]];
-    uint16_t completion = raw->successor[0];
-    if (!ports.count || ports.at[0] != completion)
-      ports.at[ports.count++] = completion;
+    uint16_t raw = invocation->successor[j];
+    ports.at[ports.count] = graph->points[raw].successor[0];
+    ports.from[ports.count++] = raw;
   }
   return ports;
 }
@@ -745,6 +754,51 @@ bool shell_flow_pipeline_phase_continuation_roots(
     for (uint8_t k = 0; k < ports.count; ++k)
       any |= flow_pipeline_add_continuation(&graph->points[ports.at[k]],
                                             return_mask, out);
+  }
+  return any;
+}
+
+/* For a phase prerequisite, checking the result on a completion edge
+ * is insufficient if another phase also enters the same port. Compare
+ * its existing incoming adjacency to the at-most-two certified origins:
+ * no whole-graph reverse walk or new provenance table is needed. */
+static SHELL_NONNULL(1, 2) bool flow_pipeline_port_exclusive(
+    const shell_flow_reverse_t *reverse,
+    const pipeline_completion_ports_t *ports, uint16_t at) {
+  shell_flow_adjacency_t incoming = shell_flow_incoming(reverse, at);
+  for (uint16_t j = 0; j < incoming.count; ++j) {
+    uint16_t from = incoming.points[j];
+    bool known = false;
+    for (uint8_t k = 0; k < ports->count; ++k)
+      known |= ports->at[k] == at && ports->from[k] == from;
+    if (!known)
+      return false;
+  }
+  return true;
+}
+
+bool shell_flow_pipeline_phase_continuation_cuts(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_reverse_t *reverse, const shell_flow_owner_set_t *owners,
+    shell_flow_pipeline_phase_t phase, uint8_t return_mask,
+    shell_flow_edge_cuts_t *out) {
+  bool any = false;
+  pipeline_phase_points_t span = flow_pipeline_phase_points(commands, phase);
+  for (uint16_t j = 0; j < span.count; ++j) {
+    const shell_flow_point_t *point = &graph->points[span.points[j]];
+    if (!shell_flow_owner_contains(owners, point->owner))
+      continue;
+    pipeline_completion_ports_t ports =
+        flow_pipeline_phase_ports(dep, graph, point, phase, PIPE_MEMBER_ANY);
+    for (uint8_t k = 0; k < ports.count; ++k) {
+      uint16_t at = ports.at[k];
+      if ((k && at == ports.at[0]) ||
+          !flow_pipeline_port_exclusive(reverse, &ports, at))
+        continue;
+      any |= flow_pipeline_add_completion_cuts(&graph->points[at], at,
+                                               return_mask, out);
+    }
   }
   return any;
 }

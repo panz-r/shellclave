@@ -12215,6 +12215,51 @@ static void pipeline_status_continuation_cuts(void) {
   }
 }
 
+static void pipeline_phase_continuation_cuts(void) {
+  const struct {
+    const char *source;
+    uint8_t outputs[4];
+  } cases[] = {
+      {"false | [[ a == a ]]; later", {0, SHELL_STATUS_SUCCESS, 0, 0}},
+      {"(( 1 )) | [[ a == a ]] <input; later",
+       {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE}},
+      {"[[ a == a ]] | worker; later",
+       {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE, 0, 0}},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t commands;
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_reverse_t reverse;
+    shell_flow_reverse_build(&graph, &reverse);
+    shell_flow_owner_set_t selected = {0};
+    if (commands.setup_count)
+      shell_flow_owner_insert(&selected, graph.points[commands.setup[0]].owner);
+    else {
+      CHECK(commands.invocation_count);
+      shell_flow_owner_insert(&selected,
+                              graph.points[commands.invocation[0]].owner);
+    }
+    for (unsigned phase = 0; phase < sizeof cases[j].outputs; ++phase) {
+      for (unsigned result = 0; result < 2; ++result) {
+        uint8_t mask = result ? SHELL_STATUS_FAILURE : SHELL_STATUS_SUCCESS;
+        shell_flow_edge_cuts_t cuts = {0};
+        bool expected = (cases[j].outputs[phase] & mask) != 0;
+        CHECK(shell_flow_pipeline_phase_continuation_cuts(
+                  &dep, &graph, &commands, &reverse, &selected, phase, mask,
+                  &cuts) == expected);
+      }
+    }
+  }
+}
+
 static void pipeline_phase_continuation_roots(void) {
   static const char source[] =
       "if ! (( 1 )) | worker <input; then only_yes; else only_no; fi";
@@ -13155,6 +13200,7 @@ int main(void) {
   pipeline_status_continuation_cuts();
   pipeline_passive_body_phase_status();
   pipeline_phase_continuation_roots();
+  pipeline_phase_continuation_cuts();
   pipeline_phase_completions();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();

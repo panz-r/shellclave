@@ -1072,6 +1072,21 @@ bool shell_flow_pipeline_continuation_cuts(
     const shell_flow_owner_set_t *heads, uint8_t return_mask,
     shell_flow_edge_cuts_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
 
+/* Add completion edges proving both a selected member phase and a
+ * selected normal result. A shared incoming completion port is eligible
+ * only when every predecessor establishes that phase: a raw failure
+ * must not be confused with failed setup, and a shared passive setup
+ * route establishes neither setup outcome. This is intentionally more
+ * restrictive than the possible phase-continuation roots. reverse is
+ * the unchanged incoming adjacency for graph; other inputs and output
+ * initialization follow the phase roots and normal cuts APIs. */
+bool shell_flow_pipeline_phase_continuation_cuts(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_reverse_t *reverse, const shell_flow_owner_set_t *owners,
+    shell_flow_pipeline_phase_t phase, uint8_t return_mask,
+    shell_flow_edge_cuts_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 8);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
