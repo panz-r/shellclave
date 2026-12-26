@@ -22857,6 +22857,19 @@ static void test_declared_path_tail_route_budgets(void) {
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
   combined[1].max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
+  /* A short argv does not spend the maximum per-rule field allowance.
+   * In particular, reusing a compiled projection is not another scan. */
+  enum { SMALL_BUDGETS = 4500 };
+  sg_effect_rule_t *small = malloc(sizeof(*small) * SMALL_BUDGETS);
+  CHECK(small);
+  for (unsigned j = 0; j < SMALL_BUDGETS; ++j) {
+    small[j] = combined[1];
+    small[j].id = 81000u + j;
+    small[j].max_attempts = 3u;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, small, SMALL_BUDGETS) == SG_OK);
+  check(gate, "discard_many -- p q destination", SG_EFFECT_NO_MATCH, 0, 0);
+  free(small);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

@@ -17934,14 +17934,16 @@ static SHELL_NONNULL(1) command_phase_span_t
 
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
- * when distinct redirects normalize to the same lexical key. */
+ * when distinct redirects normalize to the same lexical key. When supplied,
+ * field_visits meters actual tail decoding; other consumers precharge it. */
 static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
     setup_open_index_t *opens, command_subject_index_t *subjects,
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
     open_stream_mode_t mode, bool distinct_invocation_paths,
-    uint8_t command_phase, const shell_flow_point_set_t *completion_live) {
+    uint8_t command_phase, const shell_flow_point_set_t *completion_live,
+    uint32_t *field_visits) {
   bool proof_only =
       mode == OPEN_STREAM_PROVED_TOTAL || mode == OPEN_STREAM_PROVED_PER_KEY;
   bool aggregate =
@@ -18252,6 +18254,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             stream->unproved = OPEN_STREAM_INVOKE | owner;
             return SG_OK;
           }
+          if (field_visits && ++*field_visits > SG_EFFECT_MAX_VISITS)
+            return SG_ERR_TRUNC;
           ++fields;
           doc = &field;
         }
@@ -18442,7 +18446,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     command_subject_index_t *subjects, open_route_index_t *memo,
     const sg_effect_clause_t *operand, open_stream_mode_t mode,
     bool distinct_invocation_paths, uint8_t command_phase,
-    const shell_flow_point_set_t *completion_live, uint8_t completion_mask) {
+    const shell_flow_point_set_t *completion_live, uint8_t completion_mask,
+    uint32_t *field_visits) {
   if (memo->selector && memo->mode == mode &&
       memo->distinct_invocation_paths == distinct_invocation_paths &&
       memo->command_budget_phase == command_phase &&
@@ -18452,7 +18457,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     return SG_OK;
   sg_error_t error = project_open_route_stream(
       graph, flow, commands, clause, opens, subjects, &memo->stream, operand,
-      mode, distinct_invocation_paths, command_phase, completion_live);
+      mode, distinct_invocation_paths, command_phase, completion_live,
+      field_visits);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
@@ -18593,6 +18599,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                       : step->rule.second.kind == SG_EFFECT_NONE
                                           ? NULL
                                           : &step->rule.second;
+  bool total = total_budget_action(step->rule.action);
   unsigned charge = graph->edge_count + (flow ? flow->point_count : 0u);
   if (flow && completion_live)
     charge += flow->point_count;
@@ -18603,8 +18610,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         flow ? command_budget_span(commands, step->rule.command_budget_phase)
                    .count
              : graph->node_count;
-    if (operand->kind == SG_EFFECT_COMMAND_FILE_TAIL)
-      charge += SHELL_DEP_MAX_NODES; /* Max framed suffix fields examined. */
+    if (!total && operand->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+      charge += SHELL_DEP_MAX_NODES;
     if (operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT)
       charge +=
           (flow ? commands->invocation_count : graph->node_count) *
@@ -18614,14 +18621,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
-  bool total = total_budget_action(step->rule.action);
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand,
       proof_only
           ? (total ? OPEN_STREAM_PROVED_TOTAL : OPEN_STREAM_PROVED_PER_KEY)
           : (total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY),
       step->rule.distinct_invocation_paths, step->rule.command_budget_phase,
-      completion_live, completion_live ? step->rule.budget_exits : 0u);
+      completion_live, completion_live ? step->rule.budget_exits : 0u,
+      total ? visits : NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -19133,7 +19140,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL,
-      OPEN_STREAM_PER_KEY, false, 0, NULL, 0);
+      OPEN_STREAM_PER_KEY, false, 0, NULL, 0, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -19440,7 +19447,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       graph, flow, commands, &step->rule.first, opens, subjects, memo,
       invocation ? &step->rule.first : NULL,
       invocation ? OPEN_STREAM_VERIFY_BINDINGS : OPEN_STREAM_PER_KEY, false, 0,
-      NULL, 0);
+      NULL, 0, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -19785,7 +19792,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14) sg_error_t
       sg_error_t error = prepare_open_route_index(
           graph, flow, commands, selector, opens, subjects, open_memo, selector,
           OPEN_STREAM_VERIFY_BINDINGS, false, 0, completion_live,
-          completion_mask);
+          completion_mask, NULL);
       if (error != SG_OK)
         return error;
       uint16_t edge = open_memo->stream.unproved;
