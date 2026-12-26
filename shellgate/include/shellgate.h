@@ -2749,6 +2749,13 @@ typedef enum {
    * spend each other's budget; repeated keys count once. Unresolved keys,
    * unsupported flow with a possible subject, or an over-budget modeled
    * route contribute UNKNOWN. Keys are not normalized as file paths. */
+  /* Require one distinct peer with a proved selected outcome on every
+   * compatible completion of an explicitly selected trigger phase.
+   * Position is relative source order within one certified run, not a
+   * causal sequence. Unknown membership or a possible-only peer cannot
+   * discharge the obligation. */
+  SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

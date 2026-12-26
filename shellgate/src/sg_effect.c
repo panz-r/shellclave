@@ -679,7 +679,8 @@ static bool prior_pipeline_role_kind(sg_effect_kind_t kind) {
 
 static bool pipeline_member_pair_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS ||
-         action == SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED;
+         action == SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED ||
+         action == SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS;
 }
 
 static SHELL_NONNULL(1) bool pipeline_member_selector(
@@ -3043,6 +3044,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            !r->first.owner_policy && unary_effect_rule(r);
   if (pipeline_member_pair_action(r->action))
     return !r->join && !r->invalidator &&
+           (r->action != SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS ||
+            r->pipeline_trigger_phases) &&
            (r->pipeline_completion_phase ==
                 SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION ||
             r->pipeline_completion_phase ==
@@ -3900,6 +3903,7 @@ enum {
   SG_PIPE_COMPLETION = 4u,
   SG_PIPE_FORBID_SUCCESS = 8u,
   SG_PIPE_MEMBER_PAIR = 16u,
+  SG_PIPE_REQUIRE_PEER = 32u,
   SG_PIPE_QUERY_COUNT = (SG_PIPE_SETUP | SG_PIPE_PROVED) + 1u,
 };
 _Static_assert(SHELL_FLOW_PIPELINE_RAW_FAILURE == 0 &&
@@ -3908,6 +3912,8 @@ _Static_assert(SHELL_FLOW_PIPELINE_RAW_FAILURE == 0 &&
 
 static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
   switch (action) {
+  case SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS:
+    return SG_PIPE_MEMBER_PAIR | SG_PIPE_REQUIRE_PEER;
   case SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS:
     return SG_PIPE_MEMBER_PAIR;
   case SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED:
@@ -19716,6 +19722,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
     }
   }
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
+  bool require_peer = step->pipeline_query & SG_PIPE_REQUIRE_PEER;
   uint8_t phases = pipeline_peer_phases(&step->rule);
   uint8_t outcomes = pipeline_pair_outcomes(&step->rule);
   uint8_t trigger = pipeline_trigger_phases(&step->rule);
@@ -19761,21 +19768,34 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
         : trigger & possible_phases ? SHELL_STATUS_EITHER
                                     : 0;
     triggered &= outcomes;
-    if (triggered && suffix->possible[triggered] != SHELL_FLOW_NO_OWNER) {
+    if (triggered &&
+        (require_peer || suffix->possible[triggered] != SHELL_FLOW_NO_OWNER)) {
       fact_truth_t first =
           pipeline_member_subject(node, &step->rule.first, subjects, &error,
                                   scoped[0] ? redirect_scope[0][i] : FACT_YES);
       if (error != SG_OK)
         return error;
-      bool proved =
-          first == FACT_YES && suffix->proved[triggered] != SHELL_FLOW_NO_OWNER;
-      if (first != FACT_NO && (!proof_only || proved)) {
-        uint8_t second =
-            proved ? suffix->proved[triggered] : suffix->possible[triggered];
-        consider(best, rank, step, proved ? FACT_YES : FACT_UNKNOWN, UINT32_MAX,
-                 UINT32_MAX, i, second);
-        if (proved)
-          return SG_OK;
+      uint8_t possible = suffix->possible[triggered];
+      uint8_t proved = suffix->proved[triggered];
+      if (first != FACT_NO) {
+        if (require_peer && proved == SHELL_FLOW_NO_OWNER) {
+          bool missing =
+              first == FACT_YES && members && possible == SHELL_FLOW_NO_OWNER;
+          consider(best, rank, step, missing ? FACT_YES : FACT_UNKNOWN,
+                   UINT32_MAX, UINT32_MAX, i,
+                   possible == SHELL_FLOW_NO_OWNER ? UINT32_MAX : possible);
+          if (missing)
+            return SG_OK;
+        }
+        if (!require_peer) {
+          bool certain = first == FACT_YES && proved != SHELL_FLOW_NO_OWNER;
+          if (!proof_only || certain) {
+            consider(best, rank, step, certain ? FACT_YES : FACT_UNKNOWN,
+                     UINT32_MAX, UINT32_MAX, i, certain ? proved : possible);
+            if (certain)
+              return SG_OK;
+          }
+        }
       }
     }
     /* Once inspected as a trigger, even a nonmatching stage displaces an

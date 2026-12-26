@@ -37088,6 +37088,49 @@ static void test_pipeline_pair_redirect_path_uses_original_open(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_member_requires_peer_witness(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 61232,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = worker},
+      .second = {.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY},
+      .pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_RAW_SUCCESS,
+      .pipeline_peer_order = SG_EFFECT_PIPE_PEER_EARLIER,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ x == x ]] | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ x != x ]] | worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "[[ -e receipt ]] | worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "[[ x == x ]] | (( 1 )); (( 1 )) | worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "worker | [[ x == x ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.pipeline_peer_order = SG_EFFECT_PIPE_PEER_LATER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ x == x ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker | [[ x != x ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.pipeline_pair_outcomes = SHELL_STATUS_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ x != x ]] || true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! worker | [[ x != x ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.pipeline_trigger_phases = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_compiled_cohorts(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -39106,6 +39149,7 @@ int main(void) {
   test_pipeline_pair_relative_peer_position();
   test_pipeline_pair_with_commandless_setup_stage();
   test_pipeline_pair_redirect_path_uses_original_open();
+  test_pipeline_member_requires_peer_witness();
   test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();
