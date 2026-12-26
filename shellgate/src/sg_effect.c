@@ -10145,6 +10145,20 @@ static SHELL_NONNULL(1) fact_truth_t
                                    : FACT_UNKNOWN;
   }
   bool list = env_workspace_single_path_list_kind(kind);
+  if (other && clause->relative_environment_root &&
+      env_workspace_cwd_kind(kind)) {
+    /* The path being checked also anchors this root, so its two
+     * projections are correlated even though the environment alternatives
+     * are independent. Compare both pairings for this one value. */
+    sg_effect_operand_bytes_t first_cwd = {path.path, path.length};
+    sg_effect_operand_bytes_t other_cwd = {other->path, other->length};
+    fact_truth_t first = launch_paths_in_environment_roots(
+        path, NULL, bytes, first_cwd, true, list);
+    return first == launch_paths_in_environment_roots(*other, NULL, bytes,
+                                                      other_cwd, true, list)
+               ? first
+               : FACT_UNKNOWN;
+  }
   if (other || list)
     return launch_paths_in_environment_roots(
         path, other, bytes, cwd, clause->relative_environment_root, list);
@@ -10222,16 +10236,15 @@ static SHELL_NONNULL(2) fact_truth_t
 /* Retain each descriptor alternative for this owner only. As with a
  * single environment name, the independent path and setting choices are
  * checked as a product, not correlated by their array positions. */
-static SHELL_NONNULL(1, 2, 3, 7, 8, 9) fact_truth_t
-    workspace_winners_test(const env_flow_context_t *ctx,
-                           env_prefix_index_t *index,
-                           const sg_effect_clause_t *clause, uint8_t owner,
-                           document_key_view_t path, uint16_t alternatives,
-                           document_key_context_t *keys, uint32_t *visits,
-                           sg_error_t *error, sg_effect_operand_bytes_t cwd) {
+static SHELL_NONNULL(1, 2, 3, 8, 9, 10) fact_truth_t workspace_winners_test(
+    const env_flow_context_t *ctx, env_prefix_index_t *index,
+    const sg_effect_clause_t *clause, uint8_t owner, document_key_view_t path,
+    const document_key_view_t *other_path, uint16_t alternatives,
+    document_key_context_t *keys, uint32_t *visits, sg_error_t *error,
+    sg_effect_operand_bytes_t cwd) {
   effect_file_key_t first_scratch, second_scratch;
   document_key_view_t other;
-  workspace_winner_t test = {clause, path, NULL, cwd};
+  workspace_winner_t test = {clause, path, other_path, cwd};
   if (alternatives && alternatives != UINT16_MAX) {
     test.path = retained_document_key(ctx->graph, (uint8_t)alternatives - 1u,
                                       keys, &first_scratch);
@@ -10633,6 +10646,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     bool need_row = !presence_only && (need_absence || effective) && flow &&
                     !inherited && (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
+    document_key_view_t second_path;
+    const document_key_view_t *other_path = NULL;
     effect_file_key_t scratch;
     bool path_disproved = false;
     fact_truth_t mode = FACT_YES;
@@ -10653,9 +10668,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (subject == FACT_NO)
         continue;
     } else if (env_workspace_cwd_kind(c->kind)) {
-      sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
-      if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
-        path = (document_key_view_t){cwd.data, cwd.length, false};
+      if (node->cmd.cwd_alternate) {
+        const char *first = graph->cwd_buf.data + node->cmd.cwd_offset;
+        const char *other = graph->cwd_buf.data + node->cmd.cwd_alternate - 1u;
+        size_t first_len = strlen(first), other_len = strlen(other);
+        if (valid_path_components(first, first_len, true) &&
+            valid_path_components(other, other_len, true)) {
+          path = (document_key_view_t){first, first_len, false};
+          second_path = (document_key_view_t){other, other_len, false};
+          other_path = &second_path;
+        }
+      } else {
+        sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
+        if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
+          path = (document_key_view_t){cwd.data, cwd.length, false};
+      }
     } else if (executable_environment_roots_kind(c->kind)) {
       size_t length;
       fact_truth_t request = executable_request_identity(
@@ -10752,9 +10779,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
               ? workspace_auxiliary_predicate(ctx, index, &node->cmd, c, NULL,
                                               subjects->document_keys,
                                               (uint8_t)i, visits, &error, cwd)
-              : workspace_winners_test(
-                    ctx, index, c, (uint8_t)i, path, path_alternatives,
-                    subjects->document_keys, visits, &error, cwd);
+              : workspace_winners_test(ctx, index, c, (uint8_t)i, path,
+                                       other_path, path_alternatives,
+                                       subjects->document_keys, visits, &error,
+                                       cwd);
       if (error != SG_OK)
         return error;
     } else {
@@ -10773,7 +10801,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
               ? workspace_binding_alternatives(graph, c, &actual,
                                                path_alternatives,
                                                subjects->document_keys, wanted)
-              : launch_environment_predicate(c, &actual, path, NULL,
+              : launch_environment_predicate(c, &actual, path, other_path,
                                              wanted.data, wanted.length);
     }
     if (mode < predicate)

@@ -31857,6 +31857,12 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     60137);
   check_with_limits(gate, "cd ./jobs && JOB_ROOT=$root worker", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "cd /project/jobs; JOB_ROOT=/project worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /project/jobs; JOB_ROOT=/other worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "cd /project/jobs; JOB_ROOT=/project/jobs worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -31907,6 +31913,23 @@ static void test_cwd_within_launch_environment_workspace(void) {
   rule.first.environment_precedence = "JOB_ROOT:JOB_ROOT";
   rule.first.environment_precedence_length = sizeof("JOB_ROOT:JOB_ROOT") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
+  rule.first.environment_precedence_length =
+      sizeof("JOB_ROOT:DEFAULT_ROOT") - 1u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd /other; JOB_ROOT=/project:/other DEFAULT_ROOT=/outside worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd /other; JOB_ROOT=/outside DEFAULT_ROOT=/project:/other worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd /other; JOB_ROOT=. worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /other; JOB_ROOT=./nested worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
