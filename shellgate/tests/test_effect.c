@@ -26090,6 +26090,8 @@ static void test_background_captured_access_for_independent_roles(void) {
   st_policy_t *commands = command_policy("write_fixture");
   add_command_pattern(commands, "read_fixture");
   add_command_pattern(commands, "inspect_fixture");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exit 1");
   st_policy_t *writer = command_policy("write_fixture");
   st_policy_t *reader = command_policy("read_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -26186,6 +26188,49 @@ static void test_background_captured_access_for_independent_roles(void) {
   check_with_limits(
       gate, "write_fixture >private/other/a & read_fixture <private/other/a &",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >private/out/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "read_fixture <private/out/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >/project/right/private/out/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "read_fixture <private/out/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t scoped_writer = rule.first;
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = writer};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "write_fixture >/project/right/private/out/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "read_fixture <private/out/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "write_fixture >/project/right/outside/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "read_fixture <outside/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = scoped_writer;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = reader};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read_fixture </project/right/private/out/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "write_fixture >private/out/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read_fixture </project/right/private/out/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "write_fixture >>private/out/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read_fixture </project/other/private/out/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "write_fixture >private/out/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "private/../other";
   rule.first.path_length = sizeof("private/../other") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

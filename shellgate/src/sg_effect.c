@@ -15851,23 +15851,49 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     if (modes && open_mode != SHELL_DEP_PATH_OPEN_NONE &&
         !(modes & (1u << open_mode)))
       continue;
-    effect_file_key_t scratch;
-    document_key_view_t view =
-        retained_document_key(graph, doc, keys, &scratch);
-    fact_truth_t scope =
-        scope_selector->setup_path_at_open_cwd
-            ? test_setup_relative_scope(graph, &graph->nodes[doc].doc, view,
-                                        scope_selector)
-        : scope_selector->path ? test_file_identity(view.path, view.length,
-                                                    view.parent, scope_selector)
-                               : FACT_YES;
-    if (scope == FACT_NO)
-      continue;
-    fact_truth_t conflict =
-        scope == FACT_UNKNOWN ||
-                (modes && open_mode == SHELL_DEP_PATH_OPEN_NONE)
-            ? FACT_UNKNOWN
-            : background_record_key(view, owner, read, paths, memo);
+    const shell_dep_doc_t *request = &graph->nodes[doc].doc;
+    fact_truth_t conflict;
+    if (request->cwd_alternate &&
+        (!modes || open_mode != SHELL_DEP_PATH_OPEN_NONE)) {
+      if (*visits > SG_EFFECT_MAX_VISITS - 2u)
+        return SG_ERR_TRUNC;
+      *visits += 2;
+      background_path_scope_t scopes;
+      bool scoped =
+          scope_selector->path || scope_selector->setup_path_at_open_cwd;
+      if (scoped)
+        background_path_scope(
+            graph, scope_selector, scope_selector->setup_path_at_open_cwd,
+            request->cwd_known && request->cwd_absolute, request->cwd_offset,
+            request->cwd_alternate, &scopes);
+      shell_dep_doc_t scratch = *request;
+      bool unresolved = false;
+      if (!background_record_covered_document(
+              graph, request->cwd_alternate, scoped ? &scopes : NULL, owner,
+              read, &scratch, paths, memo, &unresolved))
+        continue;
+      conflict = memo->conflict == FACT_YES ? FACT_YES
+                 : unresolved               ? FACT_UNKNOWN
+                                            : FACT_NO;
+    } else {
+      effect_file_key_t scratch;
+      document_key_view_t view =
+          retained_document_key(graph, doc, keys, &scratch);
+      fact_truth_t scope =
+          scope_selector->setup_path_at_open_cwd
+              ? test_setup_relative_scope(graph, &graph->nodes[doc].doc, view,
+                                          scope_selector)
+          : scope_selector->path
+              ? test_file_identity(view.path, view.length, view.parent,
+                                   scope_selector)
+              : FACT_YES;
+      if (scope == FACT_NO)
+        continue;
+      conflict = scope == FACT_UNKNOWN ||
+                         (modes && open_mode == SHELL_DEP_PATH_OPEN_NONE)
+                     ? FACT_UNKNOWN
+                     : background_record_key(view, owner, read, paths, memo);
+    }
     if (conflict == FACT_YES)
       return SG_OK;
     if (projected) {

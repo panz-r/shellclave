@@ -2655,7 +2655,9 @@ typedef enum {
   /* With JOIN_FILE, select original captured writes and reads through
    * independent COMMAND or BACKGROUND_OPEN_IN_SCOPE clauses. Distinct
    * selected writers may not overlap, and no selected reader may overlap
-   * another owner's write. Retained graphs need both open captures.
+   * another owner's write. On a bounded original-open CWD cover, compare
+   * each candidate in its own scope; a shared key is certain only when
+   * all lanes select it. Retained graphs need both open captures.
    * Neither the overlap nor its absence proves concurrent execution. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS,
 
