@@ -431,6 +431,7 @@ bool shell_set_word_byte(unsigned char byte, void *context) {
          byte != (unsigned char)set_options[i].name[scan->position]))
       scan->names &= ~bit;
   }
+  scan->double_dash = scan->position == 1u && scan->sign == '-' && byte == '-';
   if (scan->position++ == 0) {
     scan->sign = byte == '-' || byte == '+' ? byte : 0;
     return true;
@@ -455,6 +456,34 @@ shell_set_word_named_state(const shell_set_word_t *word) {
       return set_options[i].clean_state;
   }
   return SHELL_BASH_OPTION_INVALID;
+}
+
+shell_set_scan_outcome_t shell_set_request_word(shell_set_request_t *request,
+                                                const shell_set_word_t *word) {
+  if (request->pending && !word->sign && word->position) {
+    shell_bash_option_state_t state = shell_set_word_named_state(word);
+    if (state == SHELL_BASH_OPTION_INVALID)
+      return SHELL_SET_SCAN_FAILED;
+    if (!shell_set_preserves_clean(request->sign, state))
+      return SHELL_SET_SCAN_MUTATES;
+    --request->pending;
+    return request->invalid_cluster && !request->pending
+               ? SHELL_SET_SCAN_FAILED
+               : SHELL_SET_SCAN_OPTIONS;
+  }
+  if (request->invalid_cluster)
+    return SHELL_SET_SCAN_FAILED;
+  request->report |= request->pending != 0;
+  if (!word->sign || (word->sign == '-' && word->position == 1u) ||
+      word->double_dash)
+    return SHELL_SET_SCAN_POSITIONAL;
+  if (word->changes)
+    return SHELL_SET_SCAN_MUTATES;
+  request->pending = word->selectors;
+  request->sign = word->sign;
+  request->invalid_cluster = !word->valid;
+  return request->invalid_cluster && !request->pending ? SHELL_SET_SCAN_FAILED
+                                                       : SHELL_SET_SCAN_OPTIONS;
 }
 
 typedef struct {
@@ -706,9 +735,7 @@ typedef struct {
   bool shopt_options_closed, shopt_usage;
   unsigned shopt_flags;
   bool set_builtin;
-  size_t set_selectors;
-  unsigned char set_selector_sign;
-  bool set_invalid_after_selectors;
+  shell_set_request_t set_request;
   bool printf_builtin;
   shell_builtin_printf_t printf_state;
   bool read_builtin;
@@ -1777,45 +1804,11 @@ semantic_command_step(semantic_command_task_t *command,
       shell_set_word_t option = SHELL_SET_WORD_INIT;
       (void)token_visit_static_word(input, input_length, &token,
                                     shell_set_word_byte, &option);
-      if (builtin.set_selectors != 0 && option.sign == 0) {
-        shell_bash_option_state_t named_state =
-            shell_set_word_named_state(&option);
-        if (named_state != SHELL_BASH_OPTION_INVALID) {
-          if (!shell_set_preserves_clean(builtin.set_selector_sign,
-                                         named_state))
-            SEMANTIC_COMMAND_DONE(true);
-          /* All selectors before a bad letter still consume their names. */
-          builtin.set_selectors--;
-          if (builtin.set_invalid_after_selectors && !builtin.set_selectors)
-            builtin.set_builtin = false;
-          continue;
-        }
-        /* A selector operand that names no option stops Bash before any later
-         * selectors. */
-        builtin.set_builtin = false;
-        continue;
-      }
-      /* A selector before an invalid flag is still applied. If that selector
-       * has no operand because the next word is an option, it is only a query;
-       * the invalid flag then stops processing before that next option. */
-      if (builtin.set_invalid_after_selectors) {
-        builtin.set_builtin = false;
-        continue;
-      }
-      /* Bash applies valid short-option letters before diagnosing a later
-       * invalid one in the same word. Any proved option mutation therefore
-       * leaves the graph's fixed execution model, even on an error path. */
-      if (option.changes)
+      shell_set_scan_outcome_t outcome =
+          shell_set_request_word(&builtin.set_request, &option);
+      if (outcome == SHELL_SET_SCAN_MUTATES)
         SEMANTIC_COMMAND_DONE(true);
-      /* A following option leaves pending `o` selectors as harmless queries.
-       * Bare `+` continues; bare `-`, `--`, invalid flags, or a positional
-       * argument end option processing. */
-      if (option.sign == 0 || (!option.valid && option.selectors == 0) ||
-          (option.sign == '-' && option.position == 1))
-        builtin.set_builtin = false;
-      builtin.set_selectors = option.selectors;
-      builtin.set_selector_sign = option.sign;
-      builtin.set_invalid_after_selectors = !option.valid;
+      builtin.set_builtin = outcome == SHELL_SET_SCAN_OPTIONS;
       continue;
     }
     if (builtin.getopts_builtin) {

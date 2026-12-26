@@ -44,7 +44,7 @@ typedef struct {
   size_t selectors;
   uint32_t names;
   unsigned char sign;
-  bool valid, changes;
+  bool valid, changes, double_dash;
 } shell_set_word_t;
 
 #define SHELL_SET_WORD_INIT {.names = UINT32_MAX, .valid = true}
@@ -62,6 +62,27 @@ static inline bool shell_set_preserves_clean(unsigned char sign,
   return (sign == '-' && state == SHELL_BASH_OPTION_ON) ||
          (sign == '+' && state == SHELL_BASH_OPTION_OFF);
 }
+
+typedef enum {
+  SHELL_SET_SCAN_OPTIONS,
+  SHELL_SET_SCAN_POSITIONAL,
+  SHELL_SET_SCAN_FAILED,
+  SHELL_SET_SCAN_MUTATES,
+} shell_set_scan_outcome_t;
+
+typedef struct {
+  size_t pending;
+  unsigned char sign;
+  bool invalid_cluster, report;
+} shell_set_request_t;
+
+/* Advance the literal set option scan across one decoded argument. Call only
+ * while it accepts options, using zero initialization at the first operand.
+ * A pending selector at end-of-argv is also a report. POSITIONAL means that
+ * option parsing is over, not that positional parameters are unchanged. */
+shell_set_scan_outcome_t shell_set_request_word(shell_set_request_t *request,
+                                                const shell_set_word_t *word)
+    SHELL_NONNULL(1, 2);
 
 enum {
   SHELL_SHOPT_PRINT = 1u << 0,

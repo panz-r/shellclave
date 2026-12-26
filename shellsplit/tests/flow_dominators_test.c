@@ -6788,6 +6788,13 @@ static void printed_option_routes(void) {
   literal_builtin_route("set", "set +ooQ noglob pipefail || next",
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
   unproved_builtin_report("set '--' literal");
+  literal_builtin_route("set", "set + '-B' + +f || next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("set", "command -- set '+' >receipt || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("set", "set +o + -B || next", SHELL_DEP_RETURN_EITHER,
+                        2, 0, true, true);
+  unproved_builtin_report("set + -- literal");
   literal_builtin_route("set", "set +o pipefail && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
   literal_builtin_route("set", "command -- set '+f' <config || next",
