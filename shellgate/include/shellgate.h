@@ -1095,7 +1095,8 @@ typedef enum {
    * absent field or unproved pathname is not an out-of-scope request. */
   /* The same independently admitted helper and lexical root, but inspect
    * only the declared helper_path_argument. Later helper fields may be
-   * non-path data if admitted by peer_policy. */
+   * non-path data if admitted by peer_policy. In total path-attempt rules,
+   * only this single field can contribute at the selected wrapper phase. */
   SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE,
   /* Unary REQUIRE or DENY_IF: prove the admitted helper's helper_value_argument
    * is an exact nonempty decimal in [minimum_decimal, maximum_decimal]. Strip

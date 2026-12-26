@@ -351,6 +351,11 @@ static bool helper_file_tail_kind(sg_effect_kind_t kind) {
          helper_file_root_union(kind);
 }
 
+static bool helper_attempt_path_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
+         helper_file_tail_kind(kind);
+}
+
 static bool helper_file_tree_kind(sg_effect_kind_t kind) {
   return helper_file_tail_kind(kind) || helper_workspace_tail_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
@@ -3207,9 +3212,9 @@ static SHELL_NONNULL(1) bool background_helper_tail_role(
 static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
   return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
           r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
-         (helper_file_tail_kind(r->first.kind) ||
+         (helper_attempt_path_kind(r->first.kind) ||
           (pathname_budget_kind(r->first.kind) &&
-           helper_file_tail_kind(r->second.kind)));
+           helper_attempt_path_kind(r->second.kind)));
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -3503,7 +3508,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (helper_path_total_rule(r))
     return !r->invalidator &&
-           (helper_file_tail_kind(r->first.kind)
+           (!r->distinct_invocation_paths ||
+            (r->first.kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
+             r->second.kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE)) &&
+           (helper_attempt_path_kind(r->first.kind)
                 ? unary_effect_rule(r)
                 : r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second));
   /* A relative union counts scoped occurrences, allowing aliases within
@@ -17119,8 +17127,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
-  bool background_helper = helper_file_tail_kind(selector->kind);
-  if (helper_workspace_selector_kind(selector->kind) || background_helper) {
+  bool helper_paths = helper_attempt_path_kind(selector->kind);
+  bool single = selector->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  if (helper_workspace_selector_kind(selector->kind) || helper_paths) {
     shell_netstring_view_t head;
     size_t index = operand_slot_for_width(model, cursor.fields);
     bool known = model->helper_window_marker.length
@@ -17134,7 +17143,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     fact_truth_t peer =
         match_effect_argv(selector->peer_policy, head.record, length, error);
     if (peer != FACT_YES)
-      return background_helper && peer == FACT_NO ? FACT_NO : FACT_UNKNOWN;
+      return helper_paths && peer == FACT_NO ? FACT_NO : FACT_UNKNOWN;
     if (helper_workspace_executable_kind(selector->kind)) {
       /* Only argv[0] is the request. The rest of the admitted suffix
        * constrains the helper grammar but supplies no competing path. */
@@ -17146,8 +17155,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                             selector->helper_path_argument, &field, &position,
                             false) != FACT_YES)
       return FACT_UNKNOWN;
-    size_t fields = declared_path_tail_count(cursor.fields, index + position,
-                                             selector->path_footer_fields);
+    size_t fields =
+        single ? 1u
+               : declared_path_tail_count(cursor.fields, index + position,
+                                          selector->path_footer_fields);
     if (!fields)
       return FACT_UNKNOWN;
     path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
@@ -18218,7 +18229,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
   if (helper) {
     roots[0] = (sg_effect_operand_bytes_t){helper->path, helper->path_length};
     root_count =
-        helper_file_root_union(helper->kind)
+        lexical_tree_union_mode(scope_path_match(helper))
             ? read_framed_path_roots(helper->path, helper->path_length, roots)
             : 1u;
   }
@@ -18432,7 +18443,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       flow ? command_budget_span(phases, command_phase)
            : (command_phase_span_t){NULL, graph->node_count};
   if (operand) {
-    bool helper_paths = helper_file_tail_kind(operand->kind);
+    bool helper_paths = helper_attempt_path_kind(operand->kind);
     bool multiple =
         operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
     bool binding = route_binding_kind(operand->kind);

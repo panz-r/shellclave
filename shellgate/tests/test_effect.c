@@ -29716,6 +29716,7 @@ static void test_bounded_single_declared_paths(void) {
   st_policy_t *direct = command_policy("copy_fixture * --note *");
   st_policy_t *wrapper =
       command_policy("delegate_fixture -- copy_fixture * --note *");
+  add_command_pattern(direct, "inspect_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, direct, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
@@ -29764,6 +29765,54 @@ static void test_bounded_single_declared_paths(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.scope_path_at_command_cwd = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.scope_path_at_command_cwd = false;
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- copy_fixture /staging/item --note /review/note",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const char separate[] =
+      "delegate_fixture -- copy_fixture /staging/item --note /review/note; "
+      "delegate_fixture -- copy_fixture /review/item --note /staging/note";
+  check(gate, separate, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, separate, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "delegate_fixture -- copy_fixture /staging/item --note /review/note; "
+      "delegate_fixture -- copy_fixture /staging/deep/item --note /review/note",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.source_footer_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.source_footer_fields = 0;
+  sg_effect_rule_t combined = {
+      .id = rule.id + 11u,
+      .outcome = rule.outcome,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .join = SG_EFFECT_JOIN_FILE,
+      .max_attempts = 1,
+      .first = {.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET,
+                .path = "/staging",
+                .path_length = sizeof("/staging") - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+      .second = rule.first,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &combined, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(gate,
+                    "inspect_fixture </staging/seed; "
+                    "delegate_fixture -- copy_fixture /staging/item "
+                    "--note /staging/note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, combined.id);
+  check_with_limits(gate,
+                    "inspect_fixture </staging/seed; "
+                    "delegate_fixture -- copy_fixture /review/item "
+                    "--note /staging/note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(direct);
