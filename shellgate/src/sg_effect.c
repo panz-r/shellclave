@@ -10312,6 +10312,30 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return lanes == 1 || proof[0] == proof[1] ? proof[0] : FACT_UNKNOWN;
 }
 
+/* Membership and a failed requirement use the same tail projection.
+ * A missing boundary can fail an obligation, but cannot exclude a scope. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    framed_argv_tail_membership(const sg_effect_clause_t *clause,
+                                const unsigned char *argv,
+                                const effect_argv_cursor_t *cursor,
+                                bool as_scope, sg_error_t *error) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t marker = {clause->argument_marker,
+                                      clause->argument_marker_length};
+  shell_netstring_view_t field;
+  fact_truth_t located =
+      marker.length
+          ? option_window_tail(model, argv, cursor, &field, marker, NULL)
+      : framed_modeled_tail(model, argv, cursor, &field, NULL) ? FACT_YES
+                                                               : FACT_UNKNOWN;
+  if (located != FACT_YES)
+    return as_scope ? FACT_UNKNOWN : located;
+  if (!field.payload_length)
+    return as_scope || !marker.length ? FACT_UNKNOWN : FACT_NO;
+  return match_effect_argv(clause->peer_policy, field.record,
+                           cursor->used - (size_t)(field.record - argv), error);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -10341,14 +10365,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           ? model->helper_window_marker
           : (sg_effect_operand_bytes_t){clause->argument_marker,
                                         clause->argument_marker_length};
-  bool marked_helper =
-      (helper_arguments || clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
-      marker.length;
+  bool marked_helper = helper_arguments && marker.length;
   bool marked_prefix =
       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX && marker.length;
   bool marked_path = scoped_path_tail_kind(clause->kind) && marker.length;
-  if (shape == FACT_YES && (marked_data_kind(clause->kind) || marked_helper ||
-                            marked_prefix || marked_path)) {
+  if (shape == FACT_YES && clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+    proof = framed_argv_tail_membership(clause, argv, &cursor, false, error);
+  } else if (shape == FACT_YES &&
+             (marked_data_kind(clause->kind) || marked_helper ||
+              marked_prefix || marked_path)) {
     shell_netstring_view_t first;
     size_t index = 0;
     if (marked_prefix) {
@@ -10376,29 +10401,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                        &index);
       if (proved_helper_only && proof != FACT_YES)
         proof = FACT_UNKNOWN;
-    }
-    if (proof == FACT_YES &&
-        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL) {
-      size_t target =
-          logical_operand_slot(cursor.fields, clause->marked_field_argument,
-                               clause->marked_field_from_end);
-      if (target < index)
-        proof = FACT_NO;
-    }
-    if (proof == FACT_YES && marked_path)
-      proof =
-          scoped_path_tail_test(subjects->graph, &node->cmd, clause, &first,
-                                cursor.used - (size_t)(first.record - argv));
-    if (proof == FACT_YES && marked_helper) {
-      size_t tail = cursor.used - (size_t)(first.record - argv);
-      proof = helper_arguments
-                  ? helper_argument_test(clause, &first, error, tail, node,
-                                         subjects, storage, index,
-                                         proved_helper_only, cursor.fields)
-              : first.payload_length
-                  ? match_effect_argv(clause->peer_policy, first.record, tail,
-                                      error)
-                  : FACT_NO;
+      if (proof == FACT_YES &&
+          clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL) {
+        size_t target =
+            logical_operand_slot(cursor.fields, clause->marked_field_argument,
+                                 clause->marked_field_from_end);
+        if (target < index)
+          proof = FACT_NO;
+      }
+      if (proof == FACT_YES && marked_path)
+        proof =
+            scoped_path_tail_test(subjects->graph, &node->cmd, clause, &first,
+                                  cursor.used - (size_t)(first.record - argv));
+      if (proof == FACT_YES && marked_helper) {
+        size_t tail = cursor.used - (size_t)(first.record - argv);
+        proof = helper_argument_test(clause, &first, error, tail, node,
+                                     subjects, storage, index,
+                                     proved_helper_only, cursor.fields);
+      }
     }
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
@@ -10440,9 +10460,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
             clause, &field, error, tail, node, subjects, storage,
             operand_slot_for_width(model, cursor.fields), proved_helper_only,
             cursor.fields);
-      } else if (field.payload_length)
-        proof =
-            match_effect_argv(clause->peer_policy, field.record, tail, error);
+      }
     }
   }
   if (*error != SG_OK || proof == FACT_YES)
