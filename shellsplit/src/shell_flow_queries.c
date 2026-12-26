@@ -2260,18 +2260,26 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
       return flow_resource_bottom;
   }
   if (phase == SHELL_FLOW_RETURN_FAILURE && effect.opaque_prefix_on_failure) {
-    /* A hard-only CPU queue can partially commit cap changes, never a
-     * soft write. Any resulting hard cap still bounds that soft value. */
-    if (effect.caps_soft)
+    /* A failed report or setter may follow any successful prefix. Join
+     * with the unchanged lane too: a first failure need not write. The
+     * queue's published extremum bounds this union without replaying it. */
+    uint32_t extreme = effect.cpu_queue_extreme;
+    if (effect.caps_soft) {
+      uint32_t floor =
+          extreme < before.hard.lower ? extreme : before.hard.lower;
+      if (floor < before.soft.lower)
+        floor = before.soft.lower;
       return flow_resource_ranges(
-          before.soft,
-          (shell_flow_soft_limit_range_t){before.soft.lower, UINT32_MAX});
+          before.soft, (shell_flow_soft_limit_range_t){floor, UINT32_MAX});
+    }
     const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
-    return effect.writes_hard
-               ? flow_resource_ranges(unknown, unknown)
-               : flow_resource_ranges(
-                     (shell_flow_soft_limit_range_t){1, before.hard.upper},
-                     before.hard);
+    if (effect.writes_hard)
+      return flow_resource_ranges(unknown, unknown);
+    uint32_t ceiling = before.hard.upper;
+    if (extreme && extreme < ceiling)
+      ceiling = extreme > before.soft.upper ? extreme : before.soft.upper;
+    return flow_resource_ranges((shell_flow_soft_limit_range_t){1, ceiling},
+                                before.hard);
   }
   flow_resource_bounds_t after = flow_limit_apply(before, effect, resource);
   if (phase == SHELL_FLOW_RETURN_FAILURE)

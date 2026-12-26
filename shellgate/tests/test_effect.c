@@ -11942,6 +11942,47 @@ static void test_unequal_hard_cpu_queue_preserves_soft_on_failure(void) {
   st_policy_free(worker);
 }
 
+static void test_failed_cpu_queue_keeps_nonfinal_limit_envelopes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, worker, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61224,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_cpu_seconds = 6,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ulimit -St4 && ulimit -Ht10 && { ulimit -St6 -t5 -c >status || "
+        "worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t 7 && { ulimit -St6 -t5 -c >status || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ulimit -St4 && ulimit -Ht10 && { ulimit -St7 -t5 -c >status || "
+        "worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.resource_hard_limit = true;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ulimit -St5 && ulimit -Ht10 && { ulimit -Ht8 -t7 -c >status || "
+        "worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ulimit -St5 && ulimit -Ht6 && { ulimit -Ht8 -t7 -c >status || "
+        "worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+}
+
 static void test_gate_source_entry_resource_limits(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -39019,6 +39060,7 @@ int main(void) {
   test_impossible_one_sided_cpu_update();
   test_cpu_limit_cannot_be_raised_within_hard_cap();
   test_unequal_hard_cpu_queue_preserves_soft_on_failure();
+  test_failed_cpu_queue_keeps_nonfinal_limit_envelopes();
   test_gate_source_entry_resource_limits();
   test_unknown_soft_setting_keeps_hard_ceiling();
   test_repeated_exact_resource_queue();
