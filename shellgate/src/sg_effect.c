@@ -17406,13 +17406,41 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       helper_file_tail_kind(selector->kind);
   if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL && !scoped) {
     const shell_dep_doc_t *doc;
-    fact_truth_t selected = selected_file_operand(
-        graph, (uint8_t)owner, selector, &storage, &doc, error, subjects);
-    *unresolved = selected == FACT_UNKNOWN ||
-                  (selected == FACT_YES &&
-                   background_record_path(graph, doc, owner, read, paths,
-                                          memo) == FACT_UNKNOWN);
-    return selected;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    bool covered = cmd->cwd_alternate != 0;
+    sg_effect_clause_t role;
+    if (covered) {
+      role = *selector;
+      role.path = NULL;
+      role.path_length = 0;
+    }
+    fact_truth_t selected =
+        selected_file_operand(graph, (uint8_t)owner, covered ? &role : selector,
+                              &storage, &doc, error, subjects);
+    *unresolved = selected == FACT_UNKNOWN;
+    if (selected != FACT_YES)
+      return selected;
+    if (!covered) {
+      *unresolved = background_record_path(graph, doc, owner, read, paths,
+                                           memo) == FACT_UNKNOWN;
+      return selected;
+    }
+    if (*visits > SG_EFFECT_MAX_VISITS - 2u) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    *visits += 2u;
+    background_path_scope_t scope;
+    if (selector->path)
+      background_path_scope(graph, selector, false, true, cmd->cwd_offset,
+                            cmd->cwd_alternate, &scope);
+    shell_dep_doc_t request = *doc;
+    request.cwd_offset = cmd->cwd_offset;
+    return background_record_covered_document(
+               graph, cmd->cwd_alternate, selector->path ? &scope : NULL, owner,
+               read, &request, paths, memo, unresolved)
+               ? selected
+               : FACT_NO;
   }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;

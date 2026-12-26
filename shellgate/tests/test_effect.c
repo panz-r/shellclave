@@ -27272,6 +27272,59 @@ static void test_background_relative_declared_role(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.path_length--;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  const sg_effect_operand_model_t scalar_reads = {
+      .shape_policy = reader,
+      .command = OPERAND_TEXT("inspect_fixture"),
+      .argument = 1,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = reader,
+      .operand_model = &scalar_reads,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture /project/outside & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture a ignore &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture /project/right/a & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture a ignore &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "inspect_fixture /project/outside ignore & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "assemble_fixture a &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "inspect_fixture /project/right/a ignore & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "assemble_fixture a &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.path = "/project/right/a";
+  rule.second.path_length = sizeof("/project/right/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture /project/left/a & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture a ignore &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.path = NULL;
+  rule.second.path_length = 0;
+  rule.background_conflict_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture /project/right/a & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture a ignore &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture /project/right/a & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture /project/right/a ignore &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
