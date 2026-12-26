@@ -4667,6 +4667,40 @@ static void test_helper_descriptor_scopes_wrapper_environment(void) {
                     "VERIFY=off delegate_fixture -- publish_fixture "
                     "/project/log 4<other",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
+      .owner_policy = owner,
+      .environment_name = "JOB_ROOTS",
+      .environment_name_length = sizeof("JOB_ROOTS") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/outside:/elsewhere delegate_fixture -- "
+                    "publish_fixture /project/log 4<log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/outside:/project delegate_fixture -- "
+                    "publish_fixture /project/log 4<log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/outside:/elsewhere delegate_fixture -- "
+                    "publish_fixture /project/log 4<other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE;
+  rule.first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/project/job delegate_fixture -- "
+                    "publish_fixture /project/log 4<log 2>outside",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/project/job delegate_fixture -- "
+                    "publish_fixture /project/log 4<log 2>job/report",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/project/job delegate_fixture -- "
+                    "publish_fixture /project/log 4<other 2>outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

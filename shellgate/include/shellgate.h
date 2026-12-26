@@ -1669,7 +1669,8 @@ typedef enum {
    * helper_binding_open_modes mask uses 1u << SHELL_DEP_PATH_OPEN_*.
    * A descriptor capability does not mean the helper inherited or used it.
    * Also usable as a positive JOIN_OWNER scope for origin, selected
-   * launch environment, umask and resource-limit requirements. */
+   * launch environment (including workspace constraints), umask and
+   * resource-limit requirements. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
 } sg_effect_kind_t;
 

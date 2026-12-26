@@ -3117,12 +3117,14 @@ static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
           rule->second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES);
 }
 
+static bool helper_launch_subject_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+         helper_wrapper_file_operand_kind(kind);
+}
+
 static SHELL_NONNULL(1) bool helper_environment_scope_rule(
     const sg_effect_rule_t *rule) {
-  if (helper_wrapper_file_operand_kind(rule->second.kind))
-    return rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
-  return rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+  return helper_launch_subject_kind(rule->second.kind) &&
          (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
           env_workspace_cwd_kind(rule->first.kind) ||
@@ -3130,11 +3132,6 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
           env_workspace_output_kind(rule->first.kind) ||
           env_workspace_auxiliary_list_kind(rule->first.kind) ||
           rule->first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH);
-}
-
-static bool helper_launch_subject_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-         helper_wrapper_file_operand_kind(kind);
 }
 
 static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
