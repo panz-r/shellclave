@@ -1505,6 +1505,9 @@ typedef enum {
    * literal fallback fields; ambiguous fallback bytes yield a count range.
    * Neither wrapper operands nor unrelated helper data satisfy the bounds. */
   SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS,
+  /* Pipeline member pair actions only: a redirect-only stage, with no
+   * command argv, resource identity, or individual open success asserted. */
+  SG_EFFECT_PIPE_REDIRECT_STAGE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -2781,7 +2784,8 @@ enum {
   SG_EFFECT_PIPE_PEER_RAW_SUCCESS = 1u,
   SG_EFFECT_PIPE_PEER_RAW_FAILURE = 2u,
   SG_EFFECT_PIPE_PEER_SETUP_FAILURE = 4u,
-  SG_EFFECT_PIPE_PEER_ALL = 7u,
+  SG_EFFECT_PIPE_PEER_REDIRECT_SUCCESS = 8u,
+  SG_EFFECT_PIPE_PEER_ALL = 15u,
 };
 
 typedef enum {

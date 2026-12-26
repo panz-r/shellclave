@@ -685,6 +685,7 @@ static bool pipeline_member_pair_action(sg_effect_action_t action) {
 static SHELL_NONNULL(1) bool pipeline_member_selector(
     const sg_effect_clause_t *clause) {
   return passive_pipeline_body_kind(clause->kind) ||
+         clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE ||
          (clause->kind == SG_EFFECT_COMMAND && clause->owner_policy);
 }
 
@@ -2264,6 +2265,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+    return !c->owner_policy && !c->peer_policy && !c->operand_model &&
+           !c->path && !c->path_length;
   if (c->cpu_soft_equals_hard && c->kind != SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
@@ -2867,7 +2871,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases ||
        r->pipeline_trigger_phases || r->pipeline_pair_outcomes ||
-       r->pipeline_peer_order) &&
+       r->pipeline_peer_order ||
+       r->first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE ||
+       r->second.kind == SG_EFFECT_PIPE_REDIRECT_STAGE) &&
       !pipeline_member_pair_action(r->action))
     return false;
   if (((r->pipeline_peer_phases | r->pipeline_trigger_phases) &
@@ -19582,6 +19588,12 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return node->cmd.kind == SHELL_COMMAND_CONDITIONAL ? FACT_YES : FACT_NO;
   if (clause->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY)
     return node->cmd.kind == SHELL_COMMAND_ARITHMETIC ? FACT_YES : FACT_NO;
+  if (clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+    return node->cmd.status_redirect_only ? FACT_YES
+           : node->cmd.kind == SHELL_COMMAND_SIMPLE && !node->cmd.token_count &&
+                   node->cmd.has_redirections
+               ? FACT_UNKNOWN
+               : FACT_NO;
   return node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
                  !node->cmd.status_redirect_only
              ? memoized_command_test(subjects, node, clause->owner_policy,
@@ -19602,7 +19614,10 @@ static SHELL_NONNULL(1) uint8_t
          ((phases & SG_EFFECT_PIPE_PEER_RAW_FAILURE) ? member->raw_failure
                                                      : 0) |
          ((phases & SG_EFFECT_PIPE_PEER_SETUP_FAILURE) ? member->setup_failure
-                                                       : 0);
+                                                       : 0) |
+         ((phases & SG_EFFECT_PIPE_PEER_REDIRECT_SUCCESS)
+              ? member->redirect_success
+              : 0);
 }
 
 /* Walk each certified source run from the peer's side. For each of the
@@ -19651,8 +19666,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
       memset(&run, SHELL_FLOW_NO_OWNER, sizeof run);
       current_head = head;
     }
+    bool commandless = node->cmd.kind == SHELL_COMMAND_SIMPLE &&
+                       !node->cmd.token_count && node->cmd.has_redirections;
     uint8_t possible_phases =
-        SG_EFFECT_PIPE_PEER_RAW_SUCCESS | SG_EFFECT_PIPE_PEER_RAW_FAILURE |
+        (commandless ? SG_EFFECT_PIPE_PEER_REDIRECT_SUCCESS
+                     : SG_EFFECT_PIPE_PEER_RAW_SUCCESS |
+                           SG_EFFECT_PIPE_PEER_RAW_FAILURE) |
         (node->cmd.has_redirections ? SG_EFFECT_PIPE_PEER_SETUP_FAILURE : 0);
     uint8_t triggered =
         members ? pipeline_member_selected(&members->member[i], trigger)
