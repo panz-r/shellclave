@@ -33296,6 +33296,27 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_UNKNOWN,
                       rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
+  rule.first.minimum_fields = rule.first.maximum_fields = 0;
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.distinct_word_offset = 0;
+  fields.fields = "11:./a.fixture,11:./*.fixture,";
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = 0;
+  fields.fields = NULL;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  model.literal_fallback = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

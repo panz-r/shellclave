@@ -1438,6 +1438,14 @@ typedef enum {
    * sum. An overflowing or unmatched word cannot borrow another word's
    * fields. A selector with no matching source occurrence is unresolved. */
   SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS,
+  /* REQUIRE or proof-only DENY_IF: a selected source tail may erase, but
+   * must not retain an unmatched glob operand. Requires both the admitted
+   * source spelling set and the literal fallback set. Ordinary results
+   * containing a listed fallback are unknown even alongside other fields;
+   * match evidence distinguishes a real pathname with the same spelling.
+   * Resolved names not listed in the declared fallback set are not tested as
+   * patterns. Optional data-window placement remains part of the proof. */
+  SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
 } sg_effect_kind_t;
 
 typedef struct {

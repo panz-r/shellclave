@@ -301,7 +301,8 @@ static SHELL_NONNULL(1) bool layered_setting_rule(
 
 static bool source_field_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS ||
-         kind == SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+         kind == SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS ||
+         kind == SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
 }
 
 static bool source_field_bounds(sg_effect_kind_t kind) {
@@ -1998,6 +1999,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if (!c->owner_policy || c->minimum_fields > c->maximum_fields)
       return false;
     if (source_field_tail_kind(c->kind)) {
+      if (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK &&
+          (!model->source_spelling.length || !model->literal_fallback.length ||
+           c->minimum_fields || c->maximum_fields))
+        return false;
       sg_effect_operand_model_t layout = *model;
       layout.source_spelling = (sg_effect_operand_bytes_t){0};
       layout.literal_fallback = (sg_effect_operand_bytes_t){0};
@@ -7378,6 +7383,30 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
       source_word_cardinality(cmd, (uint32_t)token, fallback, storage, value));
 }
 
+/* Check every exact field, not just singleton expansions: a split or
+ * composed source word can contribute a mix of ordinary names and a retained
+ * fallback. Without provenance, byte equality is not a proved miss. */
+static SHELL_NONNULL(1, 4) fact_truth_t
+    source_word_fallback_free(const shell_dep_cmd_t *cmd, uint32_t token,
+                              setting_test_t fallback,
+                              operand_storage_t *storage,
+                              const shell_dep_word_value_t *value) {
+  if (value && value->pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED)
+    return FACT_NO;
+  size_t count = shell_command_certified_field_count(value);
+  if (!count ||
+      (value && value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED))
+    return FACT_YES;
+  if (count == 1) {
+    sg_effect_operand_bytes_t bytes =
+        source_single_field(cmd, token, value, storage);
+    return bytes.data && compare_setting_value(bytes, fallback) == FACT_NO
+               ? FACT_YES
+               : FACT_UNKNOWN;
+  }
+  return source_listed_fields(value, fallback) ? FACT_UNKNOWN : FACT_YES;
+}
+
 /* Exact command shape bounds all constituent cardinalities. Count only
  * selected lexical words, but advance past every exact contribution when
  * locating their starts in the declared final argv data window. */
@@ -7389,7 +7418,10 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                             size_t data_index) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   source_field_count_t total = {0};
-  bool each = clause->kind == SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+  bool check_fallback =
+      clause->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
+  bool each = check_fallback ||
+              clause->kind == SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
   bool seen = false;
   fact_truth_t all = FACT_YES;
   setting_test_t fallback = {.kind = SETTING_SET,
@@ -7409,16 +7441,23 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     if (included) {
       if (first < data_index)
         return FACT_NO;
-      source_field_count_t contribution = source_word_cardinality(
-          &node->cmd, (uint32_t)t, fallback, storage, value);
       if (each) {
         seen = true;
-        fact_truth_t grade = source_field_count_grade(clause, contribution);
+        fact_truth_t grade =
+            check_fallback
+                ? source_word_fallback_free(&node->cmd, (uint32_t)t, fallback,
+                                            storage, value)
+                : source_field_count_grade(
+                      clause,
+                      source_word_cardinality(&node->cmd, (uint32_t)t, fallback,
+                                              storage, value));
         if (grade == FACT_NO)
           return FACT_NO;
         if (grade == FACT_UNKNOWN)
           all = FACT_UNKNOWN;
       } else {
+        source_field_count_t contribution = source_word_cardinality(
+            &node->cmd, (uint32_t)t, fallback, storage, value);
         total.lower += contribution.lower;
         total.upper += contribution.upper;
       }
@@ -9107,6 +9146,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_WORD_FIELDS:
     case SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS:
     case SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS:
+    case SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK:
       value =
           clause->operand_model->data_window_marker.length
               ? windowed_source_fields(node, clause, storage, error, subjects)
