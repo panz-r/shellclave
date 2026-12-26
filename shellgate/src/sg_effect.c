@@ -17985,6 +17985,15 @@ static inline uint64_t route_invalidated_bits(uint8_t key, unsigned base,
   return key == ROUTE_KEY_UNRESOLVED ? all : shell_flow_label_bit(key, base);
 }
 
+/* A finite may-set does not mark untracked identities stale. */
+static inline uint64_t route_possible_reset_bits(uint16_t labels, unsigned base,
+                                                 uint64_t all) {
+  return labels == UINT16_MAX
+             ? all
+             : shell_flow_label_bit((uint8_t)labels, base) |
+                   shell_flow_label_bit((uint8_t)(labels >> 8), base);
+}
+
 /* Invocation observations precede effects of that invocation. Seed its
  * outgoing continuation so a query tests strictly later occurrences. */
 static inline SHELL_NONNULL(1, 3) void route_seed_after(
@@ -19732,6 +19741,29 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     } else {
       resets.count = 0;
     }
+    uint16_t possible_producer[SHELL_DEP_MAX_NODES];
+    if (fresh) {
+      const sg_effect_clause_t *writer = &step->rule.second;
+      bool relative = writer->operand_model->route_key_relative_to_invocation;
+      for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+        uint8_t owner = flow->points[commands->invocation[j]].owner;
+        uint8_t key = producer[owner];
+        if (key != ROUTE_KEY_UNRESOLVED) {
+          possible_producer[j] = key;
+        } else if (relative && graph->nodes[owner].cmd.cwd_alternate) {
+          if (*visits == SG_EFFECT_MAX_VISITS)
+            return SG_ERR_TRUNC;
+          ++*visits;
+          possible_producer[j] =
+              possible_command_reset_keys(graph, &graph->nodes[owner], writer,
+                                          &keys, &storage, &error, subjects);
+          if (error != SG_OK)
+            return error;
+        } else {
+          possible_producer[j] = UINT16_MAX;
+        }
+      }
+    }
     if (keys.count == 1) {
       shell_flow_point_set_t roots = {0};
       shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
@@ -19739,7 +19771,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       if (fresh) {
         for (uint16_t j = 0; j < commands->invocation_count; ++j) {
           uint16_t at = commands->invocation[j];
-          if (producer[flow->points[at].owner])
+          if (possible_producer[j])
             shell_flow_insert_successors(flow, at, &roots);
         }
       }
@@ -19759,19 +19791,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         if (fresh) {
           for (uint16_t j = 0; j < commands->invocation_count; ++j) {
             uint16_t at = commands->invocation[j];
-            route_seed_after(flow, at, seed,
-                             route_invalidated_bits(
-                                 producer[flow->points[at].owner], base, all));
+            route_seed_after(
+                flow, at, seed,
+                route_possible_reset_bits(possible_producer[j], base, all));
           }
         }
         for (uint16_t j = 0; j < resets.count; ++j) {
           uint16_t at = resets.points[j];
-          uint16_t labels = changed[j];
-          uint64_t stale =
-              labels == UINT16_MAX
-                  ? all
-                  : shell_flow_label_bit((uint8_t)labels, base) |
-                        shell_flow_label_bit((uint8_t)(labels >> 8), base);
+          uint64_t stale = route_possible_reset_bits(changed[j], base, all);
           /* A verification at the very same raw return restores its
            * own key, even when that return invalidates other keys. */
           stale &= ~shell_flow_label_bit(barrier[at], base);
