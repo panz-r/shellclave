@@ -20384,6 +20384,66 @@ static SHELL_NONNULL(1, 2) uint16_t
              : whole_launch_output_pair(cmd, selector->output_descriptor - 1u);
 }
 
+/* These documents are the wrapper's retained bindings, not paths
+ * reconstructed from its helper argument. Admission is checked separately
+ * before any of the original-open locations becomes a resource key. */
+static SHELL_NONNULL(1, 2) uint16_t
+    retained_helper_binding_documents(const shell_dep_cmd_t *cmd,
+                                      const sg_effect_clause_t *selector) {
+  unsigned fd = selector->helper_binding_descriptor;
+  if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
+    return launch_binding_documents(
+        cmd->launch_files[fd - SHELL_DEP_LAUNCH_FD_FIRST], 0);
+  return fd ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
+                                       whole_launch_output_pair(cmd, fd - 1u))
+            : launch_binding_documents(common_launch_input_document(cmd),
+                                       whole_launch_stdin_pair(cmd));
+}
+
+/* A finite wrapper binding is admitted using the same projected argument
+ * and setup-owner proof as a scalar binding. Only then intern the original
+ * open's lexical keys. The sparse consumer supports at most two labels. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    helper_binding_key_cover(const shell_dep_graph_t *graph, uint8_t owner,
+                             const sg_effect_clause_t *selector,
+                             route_keys_t *keys,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error, bool create) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  operand_storage_t storage;
+  fact_truth_t subject =
+      selected_wrapper_subject(node, selector, &storage, subjects, error);
+  if (subject != FACT_YES || *error != SG_OK)
+    return subject == FACT_NO ? 0 : UINT16_MAX;
+  uint16_t documents = retained_helper_binding_documents(&node->cmd, selector);
+  if (!documents || documents == UINT16_MAX)
+    return UINT16_MAX;
+  uint16_t packed = 0;
+  for (; documents; documents >>= 8) {
+    effect_file_key_t scratch[2];
+    original_file_cover_t cover = original_file_cover(
+        graph, (uint8_t)documents - 1u, subjects->document_keys, scratch);
+    if (!cover.count)
+      return UINT16_MAX;
+    for (unsigned lane = 0; lane < cover.count; ++lane) {
+      document_key_view_t file = cover.file[lane];
+      if (file.length == FILE_KEY_UNKNOWN || file.parent)
+        return UINT16_MAX;
+      uint8_t key =
+          create ? route_key_label(keys, file.path, (uint16_t)file.length)
+                 : route_key_lookup(keys, file.path, (uint16_t)file.length);
+      if (!key && create)
+        return UINT16_MAX;
+      if (!key || key == (uint8_t)packed || key == (packed >> 8))
+        continue;
+      if (packed >> 8)
+        return UINT16_MAX;
+      packed = packed ? packed | ((uint16_t)key << 8) : key;
+    }
+  }
+  return packed;
+}
+
 /* Keep single-key proofs on their usual fast path. Switch to the
  * shared sparse stream only on reached, retained binding alternatives. */
 static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
@@ -20399,6 +20459,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           const sg_effect_clause_t *selector,
                           route_keys_t *keys, command_subject_index_t *subjects,
                           sg_error_t *error, bool create) {
+  if (helper_wrapper_file_operand_kind(selector->kind))
+    return helper_binding_key_cover(graph, owner, selector, keys, subjects,
+                                    error, create);
   uint8_t key =
       bound_route_key(graph, owner, selector, keys, subjects, error, create);
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
@@ -20806,7 +20869,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   const sg_effect_clause_t *creator = &step->rule.first;
-  bool binding = route_binding_kind(creator->kind);
+  bool binding = route_binding_kind(creator->kind) ||
+                 helper_wrapper_file_operand_kind(creator->kind);
   bool command_key = command_byte_key_kind(creator->kind);
   if (!flow) {
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -20981,6 +21045,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       const shell_dep_node_t *node = &graph->nodes[owner];
       const sg_effect_clause_t *creator = &step->rule.first;
       if (has_retained_binding_choices(node, creator) ||
+          helper_wrapper_file_operand_kind(creator->kind) ||
           (command_byte_key_kind(creator->kind) &&
            creator->operand_model->route_key_relative_to_invocation &&
            node->cmd.cwd_alternate))

@@ -20417,6 +20417,7 @@ static void test_cleanup_of_selected_launch_binding(void) {
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   st_policy_t *commands = command_policy("emit_fixture");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "exit 1");
@@ -20572,6 +20573,34 @@ static void test_cleanup_of_selected_launch_binding(void) {
                     "relay_fixture -- write_fixture /project/session/a "
                     "2>>session/a; relay_fixture -- clean_fixture "
                     "/project/session/a <session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t relative = file_model;
+  relative.helper_file_relative_to_invocation = true;
+  rule.first.operand_model = &relative;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = clean,
+      .operand_model = &model,
+  };
+  rule.cleanup_requires_success = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- write_fixture result 2>>result; "
+                    "cleanup_path /project/left/result; "
+                    "cleanup_path /project/right/result",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- write_fixture result 2>>result; "
+                    "cleanup_path /project/left/result",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec 2>>/project/left/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- write_fixture result; "
+                    "cleanup_path /project/left/result; "
+                    "cleanup_path /project/right/result",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
