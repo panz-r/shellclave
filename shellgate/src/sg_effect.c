@@ -18821,7 +18821,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool multiple =
         operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
     bool binding = route_binding_kind(operand->kind);
-    bool helper = helper_launch_subject_kind(operand->kind);
+    bool verify_helper_binding =
+        mode == OPEN_STREAM_VERIFY_BINDINGS &&
+        helper_wrapper_file_operand_kind(operand->kind);
+    bool helper =
+        helper_launch_subject_kind(operand->kind) && !verify_helper_binding;
     bool command = operand->kind == SG_EFFECT_COMMAND || helper;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
     bool key_subject = command_byte_key_kind(operand->kind);
@@ -18911,7 +18915,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         invocation_count[owner] = slots;
         continue;
       }
-      bool verify_bindings = binding && mode == OPEN_STREAM_VERIFY_BINDINGS;
+      bool verify_bindings =
+          mode == OPEN_STREAM_VERIFY_BINDINGS &&
+          (binding || helper_wrapper_file_operand_kind(operand->kind));
       sg_effect_clause_t budget_cwd;
       char relative_root[SG_EFFECT_MAX_PATH + 1u];
       const sg_effect_clause_t *scope = clause;
@@ -20448,9 +20454,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
  * shared sparse stream only on reached, retained binding alternatives. */
 static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
     const shell_dep_node_t *node, const sg_effect_clause_t *selector) {
-  if (node->type != SHELL_NODE_CMD || !route_binding_kind(selector->kind))
+  if (node->type != SHELL_NODE_CMD)
     return false;
-  uint16_t choices = retained_binding_alternatives(&node->cmd, selector);
+  uint16_t choices =
+      helper_wrapper_file_operand_kind(selector->kind)
+          ? retained_helper_binding_documents(&node->cmd, selector)
+      : route_binding_kind(selector->kind)
+          ? retained_binding_alternatives(&node->cmd, selector)
+          : 0;
   return choices && choices != UINT16_MAX;
 }
 
@@ -21045,7 +21056,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       const shell_dep_node_t *node = &graph->nodes[owner];
       const sg_effect_clause_t *creator = &step->rule.first;
       if (has_retained_binding_choices(node, creator) ||
-          helper_wrapper_file_operand_kind(creator->kind) ||
           (command_byte_key_kind(creator->kind) &&
            creator->operand_model->route_key_relative_to_invocation &&
            node->cmd.cwd_alternate))

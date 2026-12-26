@@ -21288,6 +21288,7 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
   rule.second.output_descriptor = 2;
   rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   st_policy_t *setup_commands = command_policy("probe");
+  add_command_pattern(setup_commands, "cd *");
   add_command_pattern(setup_commands, "exec");
   add_command_pattern(setup_commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, setup_commands, SG_VERDICT_ALLOW) ==
@@ -21418,6 +21419,34 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
   check_with_limits(gate,
                     "relay_fixture -- use_fixture "
                     "/project/private/a 2>>private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t relative = file_model;
+  relative.helper_file_relative_to_invocation = true;
+  rule.first.operand_model = &relative;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .owner_policy = verify,
+      .path = "/project",
+      .path_length = sizeof("/project") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_fixture <left/result || exit 1; verify_fixture "
+                    "<right/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- use_fixture result 2>>result",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_fixture <left/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- use_fixture result 2>>result",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "verify_fixture <left/result || exit 1; verify_fixture "
+                    "<right/result || exit 1; "
+                    "rewrite_fixture /project/right/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- use_fixture result 2>>result",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(use);
