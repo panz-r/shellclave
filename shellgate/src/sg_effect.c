@@ -3226,12 +3226,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return lexical_route_role(&r->first) && lexical_route_role(&r->second) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   }
+  if (prior_return_action(r->action) && command_byte_key_kind(r->first.kind))
+    return command_byte_key_kind(r->second.kind) && !r->join &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
       (r->first.kind == SG_EFFECT_COMMAND_KEY &&
-       (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-        r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN ||
-        r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
-        creator_cleanup_action(r->action))))
+       creator_cleanup_action(r->action)))
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
@@ -16684,38 +16684,52 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return memoized_command_test(subjects, node, policy, error);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    selected_helper_key(const shell_dep_node_t *node,
+                        const sg_effect_clause_t *selector,
+                        operand_storage_t *storage, sg_error_t *error,
+                        command_subject_index_t *subjects,
+                        unsigned char argv[EFFECT_ARGV_CAPACITY],
+                        sg_effect_operand_bytes_t *key) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  effect_argv_cursor_t cursor = {0};
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope != EFFECT_ARGV_EXACT)
+    return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
+  fact_truth_t subject = framed_command_test(node, selector->owner_policy, argv,
+                                             cursor.used, subjects, error);
+  if (subject != FACT_YES)
+    return subject;
+  if (selector->owner_policy != model->shape_policy &&
+      framed_command_test(node, model->shape_policy, argv, cursor.used,
+                          subjects, error) != FACT_YES)
+    return FACT_UNKNOWN;
+  shell_netstring_view_t head, field;
+  fact_truth_t selected =
+      framed_helper_key_field(selector, argv, &cursor, &head, &field, error);
+  if (selected != FACT_YES)
+    return selected;
+  if (!project_helper_key_bytes(model, &field, key))
+    return FACT_UNKNOWN;
+  return FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
     classified_helper_key(const shell_dep_node_t *node,
                           const sg_effect_clause_t *selector,
                           route_keys_t *keys, operand_storage_t *storage,
                           sg_error_t *error, command_subject_index_t *subjects,
                           bool create) {
-  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !node->cmd.token_count)
-    return 0;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
-  effect_argv_cursor_t cursor = {0};
-  const sg_effect_operand_model_t *model = selector->operand_model;
-  effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
-  if (scope != EFFECT_ARGV_EXACT)
-    return scope == EFFECT_ARGV_OUTSIDE ? 0 : ROUTE_KEY_UNRESOLVED;
-  fact_truth_t subject = framed_command_test(node, selector->owner_policy, argv,
-                                             cursor.used, subjects, error);
-  if (subject != FACT_YES)
-    return subject == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
-  if (selector->owner_policy != model->shape_policy &&
-      framed_command_test(node, model->shape_policy, argv, cursor.used,
-                          subjects, error) != FACT_YES)
-    return ROUTE_KEY_UNRESOLVED;
   sg_effect_operand_bytes_t key;
-  shell_netstring_view_t head, field;
   fact_truth_t selected =
-      framed_helper_key_field(selector, argv, &cursor, &head, &field, error);
+      selected_helper_key(node, selector, storage, error, subjects, argv, &key);
   if (selected != FACT_YES)
     return selected == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
-  if (!project_helper_key_bytes(model, &field, &key))
-    return ROUTE_KEY_UNRESOLVED;
   if (!create)
     return route_key_lookup(keys, key.data, (uint16_t)key.length);
   uint8_t label = route_key_label(keys, key.data, (uint16_t)key.length);
@@ -17450,6 +17464,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND)
     return retry_command_subject(subjects, &graph->nodes[owner],
                                  selector->owner_policy, error);
+  if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
+    unsigned char argv[EFFECT_ARGV_CAPACITY];
+    sg_effect_operand_bytes_t bytes;
+    return selected_helper_key(&graph->nodes[owner], selector, storage, error,
+                               subjects, argv, &bytes);
+  }
   if (selector->kind == SG_EFFECT_COMMAND_KEY) {
     sg_effect_operand_bytes_t bytes;
     return selected_command_key(&graph->nodes[owner], selector, storage, &bytes,

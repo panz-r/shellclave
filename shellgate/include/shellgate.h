@@ -1027,7 +1027,10 @@ typedef enum {
   /* Second role of REQUIRE_EQUAL_COMMAND_KEYS. Locate and match the
    * declared helper suffix as for COMMAND_ARGV_TAIL, then select its
    * helper_key_argument (relative to helper argv[0]). The outer key must
-   * be before the helper. As the first role of a proof-only command key
+   * be before the helper. Either role of a byte-key prior-success,
+   * prior-failure or prior-return rule can select this key. The observed
+   * phase belongs to the admitted wrapper, not the helper. As the first
+   * role of a proof-only command key
    * budget, select the wrapper occurrence by the admitted helper key.
    * No runtime lock or helper execution is proved. */
   SG_EFFECT_COMMAND_HELPER_KEY,
