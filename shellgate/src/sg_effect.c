@@ -5115,6 +5115,16 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
     if (step->rule.first.relative_environment_root) {
       sg_effect_kind_t kind = step->rule.first.kind;
+      if (env_workspace_auxiliary_list_kind(kind)) {
+        uint8_t modes = step->rule.first.auxiliary_open_modes;
+        if (!modes || (modes & ((1u << SHELL_DEP_PATH_OPEN_READ) |
+                                (1u << SHELL_DEP_PATH_OPEN_READ_WRITE))))
+          plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
+        if (!modes || (modes & ((1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                                (1u << SHELL_DEP_PATH_OPEN_APPEND) |
+                                (1u << SHELL_DEP_PATH_OPEN_READ_WRITE))))
+          plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
+      }
       if (env_workspace_input_kind(kind) ||
           kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
         plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
@@ -12929,6 +12939,28 @@ static fact_truth_t launch_paths_in_environment_roots(
   return proof;
 }
 
+/* Demand the shared original-open census when comparing split launch CWD
+ * lanes. Its owner index is what permits alignment, never lane positions. */
+static SHELL_NONNULL(1, 2, 5) bool prepare_workspace_phase_owners(
+    const env_flow_context_t *ctx, setup_open_index_t *opens, bool read,
+    bool write, uint32_t *visits) {
+  if (!ctx->flow)
+    return true;
+  const shell_dep_graph_t *graph = ctx->graph;
+  read &= graph->input_opens_captured;
+  write &= graph->output_opens_captured;
+  unsigned scans =
+      read ? (!opens->ready + !opens->input_ready) : write && !opens->ready;
+  if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return false;
+  *visits += scans * graph->edge_count;
+  if (read)
+    index_input_opens(graph, ctx->reachable, opens);
+  else if (write)
+    index_setup_opens(graph, ctx->reachable, opens);
+  return true;
+}
+
 typedef struct {
   const shell_dep_graph_t *graph;
   const shell_dep_cmd_t *cmd;
@@ -12938,6 +12970,7 @@ typedef struct {
   unsigned cwd_count;
   fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
   fact_truth_t no_roots;
+  uint8_t owner;
 } workspace_aux_test_t;
 
 /* A single winning root value sees the same book of surviving slots.
@@ -12969,16 +13002,23 @@ static SHELL_NONNULL(2) fact_truth_t
     original_file_cover_t cover = {0};
     if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
       cover = original_file_cover(test->graph, file - 1u, test->keys, scratch);
-    /* The retained descriptor may come from an earlier command. Pair its
-     * original paths with each launch-root lane, without inventing phase
-     * correlation. Conjoin slot checks inside the same root lane. */
+    bool same_phase = test->cwd_count == 2 && cover.count == 2 &&
+                      original_cover_matches_launch(&cover, test->cmd,
+                                                    test->keys->original_owner,
+                                                    file - 1u, test->owner);
+    /* A retained descriptor from a different owner keeps the product.
+     * Only the original setup census permits same-phase alignment. */
     for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
       if (!(known_roots & (1u << lane)))
         continue;
       unsigned grades = 0;
-      for (unsigned j = 0; j < cover.count; ++j)
+      for (unsigned j = 0; j < cover.count; ++j) {
+        if (same_phase &&
+            (cover.cwd[j] != test->cmd->cwd_offset) != (lane != 0))
+          continue;
         grades |= 1u << path_in_environment_root_list(cover.file[j],
                                                       &roots[lane], false, 0);
+      }
       fact_truth_t one =
           cover.count ? resolve_route_grades(grades) : FACT_UNKNOWN;
       if (outside && one != FACT_UNKNOWN)
@@ -13000,7 +13040,7 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
 
 /* Both naming forms use one selection of live slots and one root grammar.
  * Check the vacuous case before a precedence walk can request an env row. */
-static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9, 11) fact_truth_t
     workspace_auxiliary_predicate(const env_flow_context_t *ctx,
                                   env_prefix_index_t *index,
                                   const shell_dep_cmd_t *cmd,
@@ -13008,13 +13048,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9) fact_truth_t
                                   const shell_flow_env_alternatives_t *actual,
                                   document_key_context_t *keys, uint8_t owner,
                                   uint32_t *visits, sg_error_t *error,
-                                  sg_effect_operand_bytes_t cwd) {
+                                  sg_effect_operand_bytes_t cwd,
+                                  setup_open_index_t *opens) {
   workspace_aux_test_t test = {.graph = ctx->graph,
                                .cmd = cmd,
                                .clause = clause,
                                .keys = keys,
                                .cwd = {cwd},
-                               .cwd_count = 1};
+                               .cwd_count = 1,
+                               .owner = owner};
   if (clause->relative_environment_root && cmd->cwd_alternate) {
     test.cwd[0] = workspace_lane_cwd(ctx->graph, clause, cmd->cwd_offset);
     test.cwd[1] =
@@ -13030,6 +13072,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9) fact_truth_t
   }
   if (any == FACT_NO)
     return FACT_YES;
+  if (test.cwd_count == 2 &&
+      !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
+    *error = SG_ERR_TRUNC;
+    return FACT_UNKNOWN;
+  }
+
   test.no_roots =
       any == FACT_YES &&
               clause->kind != SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST
@@ -13356,24 +13404,14 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) fact_truth_t
       paths.cwd_count = 2;
     }
   }
-  if (paths.cwd_count == 2 && ctx->flow) {
-    bool output = (env_workspace_output_kind(clause->kind) ||
-                   clause->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) &&
-                  graph->output_opens_captured;
-    bool input = (env_workspace_input_kind(clause->kind) ||
-                  clause->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) &&
-                 graph->input_opens_captured;
-    unsigned scans =
-        input ? (!opens->ready + !opens->input_ready) : output && !opens->ready;
-    if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - *visits) {
+  if (paths.cwd_count == 2) {
+    bool auxiliary = clause->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH;
+    if (!prepare_workspace_phase_owners(
+            ctx, opens, auxiliary || env_workspace_input_kind(clause->kind),
+            auxiliary || env_workspace_output_kind(clause->kind), visits)) {
       *error = SG_ERR_TRUNC;
       return FACT_UNKNOWN;
     }
-    *visits += scans * graph->edge_count;
-    if (input)
-      index_input_opens(graph, ctx->reachable, opens);
-    else if (output)
-      index_setup_opens(graph, ctx->reachable, opens);
   }
   uint8_t all_roots = (uint8_t)((1u << paths.cwd_count) - 1u);
   effect_file_key_t scratch[4];
@@ -14057,9 +14095,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
               : (sg_effect_operand_bytes_t){0};
       predicate =
           env_workspace_auxiliary_list_kind(c->kind)
-              ? workspace_auxiliary_predicate(ctx, index, &node->cmd, c, NULL,
-                                              subjects->document_keys,
-                                              (uint8_t)i, visits, &error, cwd)
+              ? workspace_auxiliary_predicate(
+                    ctx, index, &node->cmd, c, NULL, subjects->document_keys,
+                    (uint8_t)i, visits, &error, cwd, opens)
               : workspace_winners_test(ctx, index, c, (uint8_t)i, path,
                                        other_path, path_alternatives,
                                        subjects->document_keys, visits, &error,
@@ -14077,7 +14115,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
           env_workspace_auxiliary_list_kind(c->kind)
               ? workspace_auxiliary_predicate(
                     ctx, index, &node->cmd, c, &actual, subjects->document_keys,
-                    (uint8_t)i, visits, &error, wanted)
+                    (uint8_t)i, visits, &error, wanted, opens)
           : path_alternatives && path_alternatives != UINT16_MAX
               ? workspace_binding_alternatives(graph, c, &actual,
                                                path_alternatives,

@@ -18634,6 +18634,19 @@ static void test_auxiliary_environment_protected_roots(void) {
                     "cd /project/left || cd /project/right || exit 1; "
                     "PRIVATE=.:/project worker_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "PRIVATE=. worker_fixture 3<local",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 3<local || exit 1; PRIVATE=. worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  limits.capture_input_opens = false;
+  rule.first.kind = SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
   rule.action = SG_EFFECT_DENY_IF;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "PRIVATE:DEFAULT_PRIVATE";
