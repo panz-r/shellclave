@@ -1433,6 +1433,11 @@ typedef enum {
    * absolute trees in path/path_length, framed as for CWD_IN_TREES.
    * Uses the same fixed or declared marker window as PATH_TAIL_IN_TREE. */
   SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
+  /* REQUIRE or proof-only DENY_IF: apply SOURCE_TAIL_FIELDS bounds and
+   * optional data-window placement to EACH selected source word, not their
+   * sum. An overflowing or unmatched word cannot borrow another word's
+   * fields. A selector with no matching source occurrence is unresolved. */
+  SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1479,7 +1484,7 @@ typedef struct {
     sg_effect_operand_bytes_t accepting_marker;
     sg_effect_operand_bytes_t setting_option;
     /* WORD_FIELDS can name one literal fallback alongside source_spelling.
-     * SOURCE_TAIL_FIELDS can instead declare up to eight possible literal
+     * Tail field predicates can instead declare up to eight possible literal
      * fallback fields as netstrings. No glob interpreter is used. */
     sg_effect_operand_bytes_t literal_fallback;
   };

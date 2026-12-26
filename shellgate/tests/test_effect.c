@@ -23126,6 +23126,8 @@ typedef struct {
   bool unresolved;
   bool use_later;
   const char *later_fields;
+  size_t distinct_word_offset;
+  const char *distinct_word_fields;
   shell_expand_status_t pathname_evidence;
 } glob_fields_fixture_t;
 
@@ -23143,6 +23145,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
     return SHELL_EXPAND_UNRESOLVED;
   *argv = fixture->use_later && request->owner_offset ? fixture->later_fields
                                                       : fixture->fields;
+  if (fixture->distinct_word_offset == request->word_offset)
+    *argv = fixture->distinct_word_fields;
   *len = *argv ? strlen(*argv) : 0;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
@@ -33264,6 +33268,34 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   fields.fields = "11:./a.fixture,11:./b.fixture,";
   CHECK(sg_gate_evaluate(gate, closed, strlen(closed), buffer, size, &result) ==
         SG_ERR_EXPAND);
+  /* The first pattern's two matches cannot satisfy the second pattern's
+   * independently required nonempty expansion. */
+  const char two_patterns[] = "catalog_fixture -- ./*.fixture ./*.fixture";
+  fields.pathname_evidence = 0;
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  fields.distinct_word_offset = sizeof two_patterns - sizeof("./*.fixture");
+  fields.distinct_word_fields = NULL;
+  rule.first.minimum_fields = 1;
+  rule.first.maximum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.distinct_word_fields = "11:./*.fixture,";
+  check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.distinct_word_fields = "11:./c.fixture,";
+  check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT("6:other*,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two_patterns, buffer, size, SG_EFFECT_UNKNOWN,
+                      rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

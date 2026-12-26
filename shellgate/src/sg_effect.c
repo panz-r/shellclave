@@ -299,9 +299,13 @@ static SHELL_NONNULL(1) bool layered_setting_rule(
           setting_env_fallback_kind(rule->second.kind));
 }
 
+static bool source_field_tail_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS ||
+         kind == SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+}
+
 static bool source_field_bounds(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_WORD_FIELDS ||
-         kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  return kind == SG_EFFECT_COMMAND_WORD_FIELDS || source_field_tail_kind(kind);
 }
 
 static bool helper_root_target_kind(sg_effect_kind_t kind) {
@@ -1993,7 +1997,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (source_field_bounds(c->kind)) {
     if (!c->owner_policy || c->minimum_fields > c->maximum_fields)
       return false;
-    if (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS) {
+    if (source_field_tail_kind(c->kind)) {
       sg_effect_operand_model_t layout = *model;
       layout.source_spelling = (sg_effect_operand_bytes_t){0};
       layout.literal_fallback = (sg_effect_operand_bytes_t){0};
@@ -7385,6 +7389,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                             size_t data_index) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   source_field_count_t total = {0};
+  bool each = clause->kind == SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+  bool seen = false;
+  fact_truth_t all = FACT_YES;
   setting_test_t fallback = {.kind = SETTING_SET,
                              .bytes = model->literal_fallback};
   setting_test_t selected = {.kind = SETTING_SET,
@@ -7404,11 +7411,22 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
         return FACT_NO;
       source_field_count_t contribution = source_word_cardinality(
           &node->cmd, (uint32_t)t, fallback, storage, value);
-      total.lower += contribution.lower;
-      total.upper += contribution.upper;
+      if (each) {
+        seen = true;
+        fact_truth_t grade = source_field_count_grade(clause, contribution);
+        if (grade == FACT_NO)
+          return FACT_NO;
+        if (grade == FACT_UNKNOWN)
+          all = FACT_UNKNOWN;
+      } else {
+        total.lower += contribution.lower;
+        total.upper += contribution.upper;
+      }
     }
     first += count;
   }
+  if (each)
+    return seen ? all : FACT_UNKNOWN;
   return source_field_count_grade(clause, total);
 }
 
@@ -7426,7 +7444,7 @@ source_fields_requirement(const shell_dep_node_t *node,
   if (scope != FACT_YES)
     return scope == FACT_NO ? FACT_NO : FACT_UNKNOWN;
 
-  bool tail = clause->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  bool tail = source_field_tail_kind(clause->kind);
   size_t token = tail ? model->argument : source_field_word(&node->cmd, model);
   if (!token || token > node->cmd.token_count)
     return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
@@ -8378,7 +8396,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  bool tail = clause->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  bool tail = source_field_tail_kind(clause->kind);
   size_t token = tail ? model->argument : source_field_word(cmd, model);
   if (shape == FACT_YES && token && token <= cmd->token_count) {
     sg_effect_operand_model_t layout = *model;
@@ -9088,6 +9106,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       break;
     case SG_EFFECT_COMMAND_WORD_FIELDS:
     case SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS:
+    case SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS:
       value =
           clause->operand_model->data_window_marker.length
               ? windowed_source_fields(node, clause, storage, error, subjects)
