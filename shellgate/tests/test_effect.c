@@ -16327,7 +16327,61 @@ static void test_scoped_open_verification(void) {
       gate, "verify_token tmp/a && verify_token tmp/b && : >tmp/a >tmp/b",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *editor = command_policy("edit_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapped_file = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = editor,
+      .operand_model = &wrapped_file,
+      .helper_path_argument = 1,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  st_policy_t *target = command_policy(":");
+  sg_effect_rule_t reset_rule = {
+      .id = 4829,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                .owner_policy = target,
+                .path = "/project/a",
+                .path_length = sizeof("/project/a") - 1},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = verify,
+                 .operand_model = &verifier},
+      .invalidator = &invalidator,
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &reset_rule, 1) == SG_OK);
+  limits.capture_launch_output_files = true;
+  check_with_limits(gate,
+                    "exec 2>>a || exit 1; verify_token a && "
+                    "relay_fixture -- edit_fixture a && : >a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, reset_rule.id);
+  check_with_limits(gate,
+                    "exec 2>>b || exit 1; verify_token a && "
+                    "relay_fixture -- edit_fixture b && : >a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 2>>a || exit 1; verify_token a && "
+                    "relay_fixture -- other_fixture a && : >a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  invalidator.helper_binding_descriptor = 0;
+  invalidator.helper_binding_output_modes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &reset_rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(target);
+  st_policy_free(editor);
+  st_policy_free(wrapper);
   st_policy_free(verify);
   st_policy_free(commands);
 }

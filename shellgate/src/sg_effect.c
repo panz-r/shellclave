@@ -732,7 +732,9 @@ static SHELL_NONNULL(1) uint8_t
       return SG_CAPTURE_OUTPUT_OPENS;
   }
   return launch_scope_open_captures(&rule->first) |
-         launch_scope_open_captures(&rule->second);
+         launch_scope_open_captures(&rule->second) |
+         (rule->invalidator ? launch_scope_open_captures(rule->invalidator)
+                            : 0);
 }
 
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
@@ -3540,7 +3542,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   setup_path_selector_kind(r->first.kind)) ||
                  batch_invocation_verification(r));
-    if ((!file && !key && !output && !tail) ||
+    bool helper_reset = prior_return_action(r->action) &&
+                        setup_path_selector_kind(r->first.kind) &&
+                        open_verifier_role(&r->second) &&
+                        directional_helper_binding_role(c, false);
+    if ((!file && !key && !output && !tail && !helper_reset) ||
         (!output && (c->path || c->path_length)) || !valid_clause(c))
       return false;
   }
@@ -4965,10 +4971,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       plan->launch_captures |= step->rule.first.wrapper_route_descriptor
                                    ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                    : SG_CAPTURE_LAUNCH_STDIN;
-    const sg_effect_clause_t *bindings[] = {&step->rule.first,
-                                            &step->rule.second};
-    for (unsigned j = 0; j < 2; ++j) {
+    const sg_effect_clause_t *bindings[] = {
+        &step->rule.first, &step->rule.second, step->rule.invalidator};
+    for (unsigned j = 0; j < sizeof(bindings) / sizeof(*bindings); ++j) {
       const sg_effect_clause_t *binding = bindings[j];
+      if (!binding)
+        continue;
       if (binding->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
         plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
       else if (binding->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
@@ -20161,7 +20169,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } reset;
   shell_flow_owner_set_t opaque_reset;
-  bool binding_reset = invalidator && route_binding_kind(invalidator->kind);
+  bool binding_reset =
+      invalidator && (route_binding_kind(invalidator->kind) ||
+                      helper_wrapper_file_operand_kind(invalidator->kind));
   bool multi =
       binding_reset ||
       (invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL);
