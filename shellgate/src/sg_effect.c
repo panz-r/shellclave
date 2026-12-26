@@ -340,7 +340,8 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_glob_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK;
+  return kind == SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK ||
+         kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
 }
 
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
@@ -411,6 +412,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
 
 static bool numeric_argv_bounds(sg_effect_kind_t kind) {
   return source_field_bounds(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
@@ -1904,14 +1906,18 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
-    if (helper_glob_kind(c->kind))
-      valid_constraint =
-          !c->path && !c->path_length && model->helper_data_marker.length &&
-          !model->helper_data_window_offset && model->source_spelling.length &&
-          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
-          model->literal_fallback.length &&
-          valid_setting_set(model->source_spelling) &&
-          valid_setting_set(model->literal_fallback);
+    if (helper_glob_kind(c->kind)) {
+      bool cardinality = c->kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+      valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
+                                      : !c->path && !c->path_length) &&
+                         model->helper_data_marker.length &&
+                         !model->helper_data_window_offset &&
+                         model->source_spelling.length &&
+                         c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
+                         model->literal_fallback.length &&
+                         valid_setting_set(model->source_spelling) &&
+                         valid_setting_set(model->literal_fallback);
+    }
     if (c->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
       valid_constraint =
           !c->path && !c->path_length && model->helper_data_marker.length &&
@@ -9153,10 +9159,13 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   if (!framed_operand_view((const char *)head->record, length, position, out,
                            NULL))
     return FACT_UNKNOWN;
-  if (field_index)
-    *field_index = position;
-  if (!model->helper_data_marker.length)
+  if (!model->helper_data_marker.length) {
+    if (field_index)
+      *field_index = position;
     return FACT_YES;
+  }
+  /* A marked scan publishes an index only on a real boundary, even
+   * when the delimiter is last. Its scan start is not a data index. */
   sg_effect_operand_model_t inner = {
       .window_value_options = model->helper_data_value_options,
       .setting_stop_at_operand = model->helper_data_stop_at_operand,
@@ -9256,6 +9265,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
                              .bytes = model->literal_fallback};
   size_t at = 1;
   bool seen = false;
+  bool count = clause->kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+  source_field_count_t fields = {0};
   fact_truth_t all = FACT_YES;
   for (uint32_t t = 1; t < node->cmd.token_count; t++) {
     const shell_dep_word_value_t *value =
@@ -9272,16 +9283,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
       if (at < data_start)
         return FACT_NO;
       seen = true;
-      fact_truth_t grade =
-          source_word_fallback_free(&node->cmd, t, fallback, storage, value);
-      if (grade == FACT_NO)
-        return FACT_NO;
-      if (grade == FACT_UNKNOWN)
-        all = FACT_UNKNOWN;
+      if (count) {
+        source_field_count_t contribution =
+            source_word_cardinality(&node->cmd, t, fallback, storage, value);
+        fields.lower += contribution.lower;
+        fields.upper += contribution.upper;
+      } else {
+        fact_truth_t grade =
+            source_word_fallback_free(&node->cmd, t, fallback, storage, value);
+        if (grade == FACT_NO)
+          return FACT_NO;
+        if (grade == FACT_UNKNOWN)
+          all = FACT_UNKNOWN;
+      }
     }
     at = next;
   }
-  return seen ? all : FACT_UNKNOWN;
+  return !seen   ? FACT_UNKNOWN
+         : count ? source_field_count_grade(clause, fields)
+                 : all;
 }
 
 /* A requested absolute helper pathname requires no directory contract.
@@ -9710,7 +9730,10 @@ static SHELL_NONNULL(1,
   if (helper_glob_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
-           a->helper_glob_source_word == b->helper_glob_source_word;
+           a->helper_glob_source_word == b->helper_glob_source_word &&
+           (a->kind != SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS ||
+            (a->minimum_fields == b->minimum_fields &&
+             a->maximum_fields == b->maximum_fields));
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->path_tail_strict == b->path_tail_strict &&

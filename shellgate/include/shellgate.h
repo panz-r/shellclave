@@ -1500,6 +1500,11 @@ typedef enum {
    * DENY_IF needs a proved contradictory value, not just uncertainty.
    * Read state before the invocation, after any successful setup. */
   SG_EFFECT_COMMAND_EDITOR_OPTION_STATE,
+  /* REQUIRE or proof-only DENY_IF: count fields from the selected source
+   * words in an independently admitted helper data window. Exclude proved
+   * literal fallback fields; ambiguous fallback bytes yield a count range.
+   * Neither wrapper operands nor unrelated helper data satisfy the bounds. */
+  SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1836,7 +1841,7 @@ typedef struct {
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument;  /* Positive helper-relative index. */
     uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
-    /* HELPER_TAIL_NO_GLOB_FALLBACK: a positive parser word index in
+    /* For helper source glob/count rules: a positive parser word index in
      * the wrapper source, before expansion; zero selects by spelling only.
      * The selected occurrence must also match source_spelling. */
     uint8_t helper_glob_source_word;

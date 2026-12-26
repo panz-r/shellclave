@@ -35826,6 +35826,10 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  const char consumed_marker[] =
+      "delegate_fixture -- archive_fixture --label --data ./*.fixture";
+  check_source_fields(gate, consumed_marker, buffer, size, SG_EFFECT_MATCH,
+                      rule.id);
   check_source_fields(
       gate,
       "delegate_fixture -- archive_fixture --label ./*.fixture --data final",
@@ -35872,6 +35876,42 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, both, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   rule.first.helper_glob_source_word = SHELL_DEP_MAX_TOKENS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+  rule.first.helper_glob_source_word = 0;
+  rule.first.minimum_fields = 1;
+  rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char counted[] =
+      "delegate_fixture -- archive_fixture --data ./*.fixture separate";
+  fields.fields = NULL;
+  fields.pathname_evidence = 0;
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, consumed_marker, buffer, size, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  sg_effect_rule_t limits[2] = {rule, rule};
+  limits[0].first.maximum_fields = 2;
+  limits[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  limits[0].id = rule.id + 1000;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "delegate_fixture -- other_fixture --data ./*.fixture",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.minimum_fields = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
