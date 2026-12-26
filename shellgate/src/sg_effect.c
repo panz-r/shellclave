@@ -2732,7 +2732,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   }
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES)
+      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES &&
+      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)
     return false;
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
@@ -13539,7 +13541,34 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10) fact_truth_t workspace_winners_test(
 typedef struct {
   launch_environment_root_list_t roots;
   fact_truth_t validity, result;
+  uint8_t possible_roots, proved_roots;
 } batch_workspace_root_t;
+
+/* Intersect evidence within one effective environment value. An
+ * unresolved target cannot supply a witness, but another pair of known
+ * targets can still eliminate every common root. */
+static SHELL_NONNULL(1, 3) fact_truth_t
+    batch_workspace_common_root(batch_workspace_root_t *entry,
+                                document_key_view_t file,
+                                const sg_effect_clause_t *clause) {
+  uint8_t pending = entry->possible_roots;
+  for (uint8_t root = 0; pending; ++root, pending >>= 1) {
+    if (!(pending & 1u))
+      continue;
+    fact_truth_t member = launch_path_in_environment_scope(
+        file, entry->roots.members[root],
+        clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
+        clause->maximum_path_tail_depth);
+    uint8_t bit = (uint8_t)(1u << root);
+    if (member == FACT_NO)
+      entry->possible_roots &= (uint8_t)~bit;
+    if (member != FACT_YES)
+      entry->proved_roots &= (uint8_t)~bit;
+  }
+  return !entry->possible_roots ? FACT_NO
+         : entry->proved_roots  ? FACT_YES
+                                : FACT_UNKNOWN;
+}
 
 enum workspace_tail_relation {
   WORKSPACE_TAIL_TREE,
@@ -13611,6 +13640,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       batch_workspace_root_t *entry = &declared[j];
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
         continue;
+      if (clause->path_tail_common_root) {
+        entry->result = batch_workspace_common_root(entry, file, clause);
+        active -= entry->result == FACT_NO;
+        continue;
+      }
       fact_truth_t contained =
           identity != FACT_YES ? identity
           : relation == WORKSPACE_TAIL_EXACT
@@ -13644,6 +13678,8 @@ static SHELL_NONNULL(1) void prepare_batch_workspace_root(
   entry->validity = project_environment_root_list(bytes, cwd, relative_enabled,
                                                   lists, &entry->roots);
   entry->result = entry->validity;
+  entry->possible_roots = entry->proved_roots =
+      (uint8_t)((1u << entry->roots.count) - 1u);
 }
 
 enum {

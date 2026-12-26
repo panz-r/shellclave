@@ -40399,6 +40399,23 @@ static void test_declared_file_tail_depth_under_effective_workspace(void) {
         "else export JOB_ROOT=./job || exit 1; fi; "
         "clean_paths -- job/cache/item job/output",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache/item job/output",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache/item "
+        "job/cache/second",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache/item job/../job",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /workspace && { cd /other; JOB_ROOT=./job:./cache clean_paths -- "
+        "job/a job/b; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_root = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "JOB_ROOT=./job clean_paths -- job/../job job/output",
@@ -40608,6 +40625,17 @@ static void test_helper_file_tail_under_effective_workspace(void) {
                     "JOB_ROOTS=/project wrap_fixture -- worker_fixture "
                     "-- out=a out=b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a out=/two/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a out=/one/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_root = false;
   rule.first.path_footer_fields = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
