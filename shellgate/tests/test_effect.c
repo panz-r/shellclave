@@ -17063,6 +17063,9 @@ static void test_builtin_report_launch_output(void) {
   add_command_pattern(commands, "umask *");
   add_command_pattern(commands, "ulimit * *");
   add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "exit --help");
+  add_command_pattern(commands, "command exec -x");
+  add_command_pattern(commands, "getopts -Z a dest");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_rule_t rule = {
       .id = 60130,
@@ -17093,6 +17096,17 @@ static void test_builtin_report_launch_output(void) {
                     SG_VERDICT_DENY, 60130);
   check_with_limits(gate, "umask 077 >logs/not-a-report", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60130);
+  check_with_limits(gate, "exit --help >elsewhere >logs/retained", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exit --help >logs/displaced >elsewhere", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t diagnostics = rule;
+  diagnostics.first.output_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &diagnostics, 1) == SG_OK);
+  check_with_limits(gate, "command exec -x 2>logs/usage", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "getopts -Z a dest 2>elsewhere", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
 }

@@ -21066,10 +21066,17 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
 static SHELL_NONNULL(1) bool dep_builtin_output_command(
     const shell_dep_cmd_t *cmd) {
   uint8_t result = cmd->status_builtin_return;
-  if (result != SHELL_DEP_RETURN_EITHER && result != SHELL_DEP_RETURN_SUCCESS)
+  if (!result)
     return false;
   uint32_t target = cmd->effective_command_token;
   dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
+  /* These constant-failure certificates only cover help or usage forms.
+   * Their post-setup routes remain useful even though the body cannot
+   * report success. A descriptor binding is not evidence of emitted bytes. */
+  if (result == SHELL_DEP_RETURN_FAILURE)
+    return dep_token_static_equals(&word, "exit") ||
+           dep_token_static_equals(&word, "exec") ||
+           dep_token_static_equals(&word, "getopts");
   /* Operand-free jobs reporting can emit even with a fixed return. Other
    * successful certificates include quiet predicates and transfers. */
   if (result == SHELL_DEP_RETURN_SUCCESS)
