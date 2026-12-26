@@ -1844,7 +1844,9 @@ typedef struct {
     uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
     /* For helper source glob/count rules: a positive parser word index in
      * the wrapper source, before expansion; zero selects by spelling only.
-     * The selected occurrence must also match source_spelling. */
+     * With marked_field_from_end this is instead a distance from the last
+     * source word, including zero for the last word. The selected occurrence
+     * must also match source_spelling. */
     uint8_t helper_glob_source_word;
   };
   /* FSIZE and umask accept APPEND, TRUNCATE and READ_WRITE at setup.

@@ -2287,7 +2287,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !helper_file_tail_kind(c->kind))))
     return false;
   if (c->marked_field_from_end &&
-      c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
+      c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
+      !helper_glob_kind(c->kind))
     return false;
   if (auxiliary_pipe_scope_kind(c->kind))
     return c->peer_policy &&
@@ -9274,6 +9275,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
                              .bytes = model->literal_fallback};
   size_t at = 1;
   bool seen = false;
+  bool exact = clause->helper_glob_source_word || clause->marked_field_from_end;
+  size_t target = logical_operand_slot(node->cmd.token_count,
+                                       clause->helper_glob_source_word,
+                                       clause->marked_field_from_end);
   bool count = clause->kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
   source_field_count_t fields = {0};
   fact_truth_t all = FACT_YES;
@@ -9283,12 +9288,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     size_t next = at + shell_command_certified_field_count(value);
     sg_effect_operand_bytes_t spelling = {node->cmd.tokens[t],
                                           node->cmd.token_lens[t]};
-    bool selected = !clause->helper_glob_source_word ||
-                    t == clause->helper_glob_source_word;
-    if (selected && next > head_index &&
-        compare_setting_value(spelling, source) == FACT_YES) {
-      if (at <= head_index)
-        return FACT_UNKNOWN;
+    bool selected = exact ? t == target : next > head_index;
+    if (selected && compare_setting_value(spelling, source) == FACT_YES) {
+      /* An explicit source occurrence outside the selected helper tail,
+       * or any selected span crossing its boundary, cannot satisfy it. */
       if (at < data_start)
         return FACT_NO;
       seen = true;
@@ -9741,6 +9744,7 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_glob_source_word == b->helper_glob_source_word &&
+           a->marked_field_from_end == b->marked_field_from_end &&
            (a->kind != SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS ||
             (a->minimum_fields == b->minimum_fields &&
              a->maximum_fields == b->maximum_fields));

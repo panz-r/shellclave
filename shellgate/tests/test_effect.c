@@ -35878,6 +35878,31 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   rule.first.helper_glob_source_word = SHELL_DEP_MAX_TOKENS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
 
+  rule.first.marked_field_from_end = true;
+  rule.first.helper_glob_source_word = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t source_modes[2] = {rule, rule};
+  source_modes[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  source_modes[0].id = rule.id + 1000;
+  source_modes[1].first.marked_field_from_end = false;
+  CHECK(sg_gate_set_effect_rules(gate, source_modes, 2) == SG_OK);
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.helper_glob_source_word = 4;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "delegate_fixture --label ./*.fixture -- archive_fixture --data final",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "delegate_fixture --label ./*.fixture -- other_fixture --data final",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.marked_field_from_end = false;
+  rule.action = SG_EFFECT_REQUIRE;
+
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
   rule.first.helper_glob_source_word = 0;
   rule.first.minimum_fields = 1;
