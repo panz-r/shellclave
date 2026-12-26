@@ -22835,12 +22835,43 @@ static void test_declared_path_tail_route_budgets(void) {
   }
   memcpy(exclusive_at, "fi", sizeof("fi"));
   sg_effect_rule_t proved_prefix = combined[1];
+  proved_prefix.id = 60445;
   proved_prefix.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   proved_prefix.max_attempts = 120u;
   CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
   check(gate, linear, SG_EFFECT_MATCH, SG_VERDICT_DENY, proved_prefix.id);
   check(gate, exclusive, SG_EFFECT_NO_MATCH, 0, 0);
   proved_prefix.max_attempts = SHELL_DEP_MAX_NODES;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  sg_effect_result_t weighted =
+      check(gate, linear, SG_EFFECT_MATCH, SG_VERDICT_DENY, proved_prefix.id);
+  CHECK(weighted.first_edge == UINT32_MAX);
+  CHECK(weighted.first_owner < graph.node_count);
+  char late_open[sizeof(linear) + 32u];
+  snprintf(late_open, sizeof late_open, "%sdiscard_many -- z >>audit", linear);
+  sg_effect_rule_t weighted_mixed = proved_prefix;
+  weighted_mixed.id = 60446;
+  weighted_mixed.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PATHNAME_OPEN_BUDGET,
+      .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  weighted_mixed.second = tail;
+  weighted_mixed.join = SG_EFFECT_JOIN_FILE;
+  weighted_mixed.max_attempts = 140u;
+  CHECK(sg_gate_set_effect_rules(gate, &weighted_mixed, 1) == SG_OK);
+  weighted = check_with_limits(gate, late_open, &limits, SG_EFFECT_MATCH,
+                               SG_VERDICT_DENY, weighted_mixed.id);
+  CHECK(weighted.first_edge < graph.edge_count);
+  const shell_dep_edge_t *crossing = &graph.edges[weighted.first_edge];
+  CHECK(crossing->from == weighted.first_owner);
+  CHECK(graph.nodes[crossing->to].doc.path_len == 5u);
+  CHECK(!memcmp(graph.nodes[crossing->to].doc.path, "audit", 5u));
+  weighted_mixed.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &weighted_mixed, 1) == SG_OK);
+  check_with_limits(gate, linear, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  weighted = check_with_limits(gate, late_open, &limits, SG_EFFECT_UNKNOWN,
+                               SG_VERDICT_DENY, weighted_mixed.id);
+  CHECK(weighted.first_edge < graph.edge_count);
   CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
   linear[(SHELL_DEP_MAX_NODES / 4u) * (sizeof(group) - 1u)] = 0;
   check(gate, linear, SG_EFFECT_NO_MATCH, 0, 0);

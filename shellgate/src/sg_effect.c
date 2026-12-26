@@ -17829,16 +17829,28 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
 
 /* A budget witness can be an original open edge or an invocation owner.
  * The tagged form is private to the mixed budget, never an edge index. */
-enum { OPEN_STREAM_INVOKE = 1u << 15 };
+enum {
+  OPEN_STREAM_INVOKE = 1u << 15,
+  OPEN_AGGREGATE_FIELD_LIMIT = 8u * SHELL_DEP_MAX_NODES,
+};
 _Static_assert(SHELL_DEP_MAX_EDGES < OPEN_STREAM_INVOKE &&
                    SHELL_DEP_MAX_NODES < OPEN_STREAM_INVOKE - 1u,
                "open stream witness tags");
+_Static_assert(OPEN_AGGREGATE_FIELD_LIMIT +
+                       SHELL_DEP_MAX_NODES * (1u + SHELL_DEP_LAUNCH_FD_COUNT) <
+                   UINT16_MAX,
+               "aggregate observation offsets leave the no-witness sentinel");
 
 typedef struct {
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint16_t edges[SHELL_DEP_MAX_NODES];
-  uint8_t labels[SHELL_DEP_MAX_NODES];
-  uint16_t count, unproved, only_setup;
+  union {
+    uint8_t labels[SHELL_DEP_MAX_NODES];
+    /* Aggregate streams store only real opens in edges. This sorted map
+     * resolves their virtual positions; other positions name a phase. */
+    uint16_t setup_offsets[SHELL_DEP_MAX_NODES];
+  };
+  uint16_t count, unproved, only_setup, setup_count;
   bool any_attempt_key;
   route_keys_t keys;
 } open_route_stream_t;
@@ -18076,7 +18088,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     ++counts[owner_id];
   }
   uint16_t open_count = stream->count;
-  uint8_t invocation_count[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t invocation_count[SHELL_DEP_MAX_NODES] = {0};
+  unsigned field_limit =
+      aggregate ? OPEN_AGGREGATE_FIELD_LIMIT : SHELL_DEP_MAX_NODES;
   uint8_t invocation_start[SHELL_DEP_MAX_NODES];
   command_phase_span_t invocation_points =
       flow ? command_budget_span(phases, command_phase)
@@ -18093,8 +18107,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     for (uint16_t j = 0; j < invocation_points.count; ++j) {
       /* A lower-bound query can still use the represented prefix.
        * Dropping later occurrences cannot manufacture an excess. */
-      if (proof_only && (stream->count == SHELL_DEP_MAX_NODES ||
-                         (multiple && fields == SHELL_DEP_MAX_NODES)))
+      if (proof_only && ((!aggregate && stream->count == SHELL_DEP_MAX_NODES) ||
+                         (multiple && fields == field_limit)))
         break;
       uint8_t owner = (uint8_t)j;
       if (flow) {
@@ -18159,14 +18173,17 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         }
         if (!slots)
           continue;
-        if (!flow || slots > SHELL_DEP_MAX_NODES - stream->count) {
+        if (!flow ||
+            (!aggregate && slots > SHELL_DEP_MAX_NODES - stream->count)) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
           return SG_OK;
         }
-        invocation_start[owner] = (uint8_t)stream->count;
-        memset(source_labels + stream->count, label, slots);
-        if (alternate)
-          source_labels[stream->count + 1u] = alternate;
+        if (!aggregate) {
+          invocation_start[owner] = (uint8_t)stream->count;
+          memset(source_labels + stream->count, label, slots);
+          if (alternate)
+            source_labels[stream->count + 1u] = alternate;
+        }
         stream->count += slots;
         invocation_count[owner] = slots;
         continue;
@@ -18204,15 +18221,18 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           labels = 1; /* A possible binding contributes at most one use. */
         uint8_t count = (labels >> 8) ? 2 : 1;
         if (!flow || labels == UINT16_MAX ||
-            count > SHELL_DEP_MAX_NODES - stream->count) {
+            (!aggregate && count > SHELL_DEP_MAX_NODES - stream->count)) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
           return SG_OK;
         }
-        invocation_start[owner] = (uint8_t)stream->count;
         invocation_count[owner] = count;
-        source_labels[stream->count++] = (uint8_t)labels;
-        if (count == 2)
-          source_labels[stream->count++] = (uint8_t)(labels >> 8);
+        if (!aggregate) {
+          invocation_start[owner] = (uint8_t)stream->count;
+          source_labels[stream->count] = (uint8_t)labels;
+          if (count == 2)
+            source_labels[stream->count + 1u] = (uint8_t)(labels >> 8);
+        }
+        stream->count += count;
         continue;
       }
       path_tail_t tail;
@@ -18248,7 +18268,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           match = path_tail_next(&tail, &node->cmd, &field);
           if (match == FACT_NO)
             break;
-          if (fields == SHELL_DEP_MAX_NODES) {
+          if (fields == field_limit) {
             if (proof_only)
               break;
             stream->unproved = OPEN_STREAM_INVOKE | owner;
@@ -18343,13 +18363,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
               continue;
             }
           }
-          if (stream->count == SHELL_DEP_MAX_NODES) {
+          if (!aggregate && stream->count == SHELL_DEP_MAX_NODES) {
             if (proof_only)
               break;
             stream->unproved = OPEN_STREAM_INVOKE | owner;
             return SG_OK;
           }
-          source_labels[stream->count++] = label;
+          if (!aggregate)
+            source_labels[stream->count] = label;
+          ++stream->count;
           ++invocation_count[owner];
         }
         if (!multiple)
@@ -18363,17 +18385,14 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
    * every concrete setup and argument attempt in its original phase.
    * Suffix observations share the graph's bounded policy work space. */
   uint16_t next = 0, setup = 0, proof_setup = 0, invoke = 0;
+  stream->setup_count = 0;
   stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     stream->offsets[at] = next;
+    uint8_t setup_owner = SHELL_FLOW_NO_OWNER;
     if (!proof_only && setup < phases->setup_count &&
         phases->setup[setup] == at) {
-      uint8_t owner = flow->points[at].owner;
-      cursor[owner] = next;
-      if (counts[owner]) {
-        stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
-        next += counts[owner];
-      }
+      setup_owner = flow->points[at].owner;
       ++setup;
     }
     /* Keep the original setup owner when a different pipeline member
@@ -18381,13 +18400,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     while (proof_setup < completed_count &&
            completed_setup[proof_setup] == SHELL_FLOW_NO_POINT)
       ++proof_setup;
-    if (proof_setup < completed_count && completed_setup[proof_setup] == at) {
-      uint8_t owner = flow->points[phases->setup[proof_setup++]].owner;
-      if (counts[owner]) {
-        cursor[owner] = next;
-        stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
-        next += counts[owner];
-      }
+    if (proof_setup < completed_count && completed_setup[proof_setup] == at)
+      setup_owner = flow->points[phases->setup[proof_setup++]].owner;
+    if (setup_owner != SHELL_FLOW_NO_OWNER && counts[setup_owner]) {
+      cursor[setup_owner] = aggregate ? stream->setup_count : next;
+      stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
+      if (aggregate)
+        for (unsigned k = 0; k < counts[setup_owner]; ++k)
+          stream->setup_offsets[stream->setup_count++] = next + k;
+      next += counts[setup_owner];
     }
     if (operand && invoke < invocation_points.count &&
         invocation_points.points[invoke] == at) {
@@ -18395,9 +18416,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (invocation_count[owner]) {
         if (next == stream->offsets[at])
           stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
-        for (uint8_t k = 0; k < invocation_count[owner]; ++k) {
-          stream->edges[next] = OPEN_STREAM_INVOKE | owner;
-          stream->labels[next++] = source_labels[invocation_start[owner] + k];
+        if (aggregate) {
+          next += invocation_count[owner];
+        } else {
+          for (unsigned k = 0; k < invocation_count[owner]; ++k) {
+            stream->edges[next] = OPEN_STREAM_INVOKE | owner;
+            stream->labels[next++] = source_labels[invocation_start[owner] + k];
+          }
         }
       }
       ++invoke;
@@ -18408,7 +18433,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     uint16_t i = source_edges[j];
     uint16_t slot = cursor[setup_edge_owner(graph, &graph->edges[i])]++;
     stream->edges[slot] = i;
-    stream->labels[slot] = source_labels[j];
+    if (!aggregate)
+      stream->labels[slot] = source_labels[j];
   }
   return SG_OK;
 }
@@ -18473,6 +18499,34 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
   return SG_OK;
 }
 
+/* Aggregate offsets may be far larger than the original-open arena.
+ * Search that arena first, then identify the invocation phase owning a
+ * virtual observation. The shared route solver still supplies the witness. */
+static SHELL_NONNULL(1, 2) uint16_t
+    aggregate_open_witness(const shell_flow_graph_t *flow,
+                           const open_route_stream_t *stream, uint16_t offset) {
+  unsigned lo = 0, hi = stream->setup_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (stream->setup_offsets[mid] < offset)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (lo < stream->setup_count && stream->setup_offsets[lo] == offset)
+    return stream->edges[lo];
+  lo = 0;
+  hi = flow->point_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (stream->offsets[mid + 1u] <= offset)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  return OPEN_STREAM_INVOKE | flow->points[lo].owner;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     flow_schedule_cache_t *schedule, const open_route_stream_t *stream,
@@ -18489,7 +18543,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
       return UINT16_MAX;
     if (total || stream->keys.count == 1) {
       if (stream->count > limit)
-        return stream->edges[limit];
+        return total ? aggregate_open_witness(flow, stream, limit)
+                     : stream->edges[limit];
     } else {
       uint8_t attempts[SHELL_DEP_MAX_NODES + 1u] = {0};
       for (uint16_t i = 0; i < stream->count; ++i)
@@ -18497,7 +18552,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
           return stream->edges[i];
     }
     return route_point_can_repeat(flow, reached, schedule, stream->only_setup)
-               ? stream->edges[0]
+               ? (total ? aggregate_open_witness(flow, stream, 0)
+                        : stream->edges[0])
                : UINT16_MAX;
   }
   ensure_flow_schedule(flow, reached, schedule);
@@ -18511,7 +18567,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t scoped_open_attempt_edge(
           : shell_flow_sparse_label_attempt_limit(
                 flow, &schedule->value, stream->offsets, stream->labels, limit);
   return observation == SHELL_FLOW_NO_POINT ? UINT16_MAX
-                                            : stream->edges[observation];
+         : total ? aggregate_open_witness(flow, stream, observation)
+                 : stream->edges[observation];
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
