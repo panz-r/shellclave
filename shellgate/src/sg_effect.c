@@ -17737,11 +17737,24 @@ typedef struct {
   bool uses_parent;
 } background_output_memo_t;
 
-enum { BACKGROUND_KEY_WITNESSES = 4 };
+/* Bound total observed key/owner incidences, not the width of one
+ * particular key. A wide set of exclusive arms can share that budget. */
+enum { BACKGROUND_WITNESS_CAPACITY = 4u * SHELL_DEP_MAX_NODES };
+_Static_assert(BACKGROUND_WITNESS_CAPACITY <= UINT16_MAX,
+               "one-based background witness links");
 typedef struct {
-  uint8_t owner[BACKGROUND_KEY_WITNESSES];
-  uint8_t count, certain;
-} background_key_witnesses_t;
+  uint16_t next;
+  uint8_t owner;
+  bool certain;
+} background_key_witness_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local unsigned test_background_parent_witness_limit;
+
+void sg_test_set_background_parent_witness_limit(unsigned limit) {
+  test_background_parent_witness_limit = limit;
+}
+#endif
 
 typedef struct {
   shell_flow_owner_set_t writers, all, opaque_writers, opaque_readers;
@@ -17757,7 +17770,8 @@ typedef struct {
   uint32_t *visits;
   /* Retain distinct lexical owner witnesses only for the parent-route
    * comparison. A bounded overflow is possible, never an exclusion. */
-  background_key_witnesses_t witnesses[SHELL_DEP_MAX_NODES];
+  uint16_t witness_head[SHELL_DEP_MAX_NODES], witness_count;
+  background_key_witness_t witnesses[BACKGROUND_WITNESS_CAPACITY];
 } background_paths_t;
 
 static SHELL_NONNULL(1) void background_open_unproved(
@@ -17768,21 +17782,26 @@ static SHELL_NONNULL(4, 5) fact_truth_t
                                  background_paths_t *paths,
                                  background_output_memo_t *memo, bool certain,
                                  bool new_label) {
-  background_key_witnesses_t *key = &paths->witnesses[label - 1u];
+  uint16_t *head = &paths->witness_head[label - 1u];
   if (new_label)
-    *key = (background_key_witnesses_t){0};
-  uint8_t same = UINT8_MAX;
-  for (uint8_t j = 0; j < key->count; ++j) {
-    uint8_t other = key->owner[j];
+    *head = 0;
+  background_key_witness_t *same = NULL;
+  for (uint16_t link = *head; link;) {
+    if (*paths->visits == SG_EFFECT_MAX_VISITS)
+      return FACT_UNKNOWN;
+    ++*paths->visits;
+    background_key_witness_t *witness = &paths->witnesses[link - 1u];
+    link = witness->next;
+    uint8_t other = witness->owner;
     if (other == owner) {
-      same = j;
+      same = witness;
       continue;
     }
     fact_truth_t pair =
         background_parent_pair(paths->parent, owner, other, paths->visits);
     if (pair == FACT_NO)
       continue;
-    if (pair == FACT_YES && certain && (key->certain & (1u << j))) {
+    if (pair == FACT_YES && certain && witness->certain) {
       memo->first = other;
       memo->second = owner;
       memo->conflict = FACT_YES;
@@ -17791,16 +17810,21 @@ static SHELL_NONNULL(4, 5) fact_truth_t
     background_open_unproved(memo, owner, other);
   }
   if (!read) {
-    if (same == UINT8_MAX) {
-      if (key->count == BACKGROUND_KEY_WITNESSES) {
-        background_open_unproved(memo, owner, key->owner[0]);
-        return FACT_UNKNOWN;
-      }
-      same = key->count++;
-      key->owner[same] = owner;
+    if (same) {
+      same->certain |= certain;
+      return FACT_NO;
     }
-    if (certain)
-      key->certain |= (uint8_t)(1u << same);
+    unsigned capacity = BACKGROUND_WITNESS_CAPACITY;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    if (test_background_parent_witness_limit &&
+        test_background_parent_witness_limit < capacity)
+      capacity = test_background_parent_witness_limit;
+#endif
+    if (paths->witness_count == capacity)
+      return FACT_UNKNOWN;
+    paths->witnesses[paths->witness_count] =
+        (background_key_witness_t){*head, owner, certain};
+    *head = ++paths->witness_count;
   }
   return FACT_NO;
 }
@@ -18902,6 +18926,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   route_keys_init(&paths.keys);
+  paths.witness_count = 0;
   bool capture_only = background_captured_role_kind(selector->kind);
   bool implicit_captured_roles =
       parent && !reader && capture_only && (captures & SG_CAPTURE_OUTPUT_OPENS);
