@@ -2619,13 +2619,14 @@ typedef enum {
    * conditional/arithmetic body selector. Default or AFTER_RAW_FAILURE
    * conditions on the first member's raw failure; AFTER_SETUP_FAILURE
    * instead requires failed setup before that body or command. The
-   * second member always selects raw success. Match only joint outcomes
-   * compatible with normal pipeline completion, not a later recovery or
-   * a different pipeline. A possible-only pair or uncertified membership
+   * second member selects raw success unless pipeline_peer_raw_return
+   * selects either raw result. Match only joint outcomes compatible
+   * with normal pipeline completion, not a later recovery or a
+   * different pipeline. A possible-only pair or uncertified membership
    * is UNKNOWN. */
   SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
-  /* Restrict only when the second member's successful raw result is
-   * established on the modeled completions of the first's raw failure. */
+  /* Restrict only when the selected result of the second member is
+   * established on the modeled completions of the first's failure. */
   SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED,
 
   /* The same route budget accepts COMMAND_KEY or path-free
@@ -2804,6 +2805,10 @@ typedef struct {
    * compared status is still its enclosing pipeline's normal result.
    * Zero places no phase condition. */
   uint8_t pipeline_completion_phase; /* sg_effect_pipeline_completion_phase_t */
+  /* Pipeline member pair actions only: observe either raw peer result,
+   * rather than only success. A peer can return after doing work even on
+   * failure; failed peer setup still is not an ordinary result. */
+  bool pipeline_peer_raw_return;
   /* For metadata prerequisites of declared file operands/tails, input
    * opens or final launch pathnames: also invalidate either observed pathname
    * on represented shell output opens or file routes. Opens count before

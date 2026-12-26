@@ -2780,6 +2780,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   } else if (pairs.data) {
     return false;
   }
+  if (r->pipeline_peer_raw_return && !pipeline_member_pair_action(r->action))
+    return false;
   if (r->pipeline_completion_phase &&
       ((!pipeline_completion_action(r->action) &&
         !pipeline_member_pair_action(r->action) &&
@@ -19257,6 +19259,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                               uint32_t *visits, sg_effect_result_t *best,
                               int *rank) {
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
+  bool any_return = step->rule.pipeline_peer_raw_return;
   bool setup = step->rule.pipeline_completion_phase ==
                SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
   pipeline_member_witness_t suffix;
@@ -19302,6 +19305,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     }
     uint8_t success =
         members ? members->member[i].raw_success : SHELL_STATUS_EITHER;
+    if (members && any_return)
+      success |= members->member[i].raw_failure;
     if (!success)
       continue;
     fact_truth_t second =
@@ -19316,8 +19321,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
         continue;
       suffix.possible[mask] = (uint8_t)i;
       if (members && second == FACT_YES && !(mask & ~success) &&
-          !(mask & (members->member[i].raw_failure |
-                    members->member[i].setup_failure)))
+          !(mask & members->member[i].setup_failure) &&
+          (any_return || !(mask & members->member[i].raw_failure)))
         suffix.proved[mask] = (uint8_t)i;
     }
   }

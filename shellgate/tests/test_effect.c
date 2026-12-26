@@ -34799,6 +34799,47 @@ static void test_pipeline_member_setup_failure_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_member_any_peer_return(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 61183,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pipeline_peer_raw_return = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "(( 0 )) | worker <input", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "(( 1 )) | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | [[ a != a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "(( 0 )) | [[ a != a ]] <input", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | [[ a != a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "(( 0 )) | [[ a != a ]] <input", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_required_failure(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -36762,6 +36803,7 @@ int main(void) {
   test_pipeline_required_failure();
   test_pipeline_member_failure_policy();
   test_pipeline_member_setup_failure_policy();
+  test_pipeline_member_any_peer_return();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();
   test_file_predicate_before_exact_open();
