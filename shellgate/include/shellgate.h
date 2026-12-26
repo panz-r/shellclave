@@ -1940,6 +1940,11 @@ typedef struct {
    * Consumed argument data, opaque fields and malformed values never reset a
    * setting. The installed model, not the executable name, declares this. */
   sg_effect_operand_bytes_t setting_fallback_markers;
+  /* Exact reset markers for the explicit layer only. An earlier selected
+   * opaque source becomes effective again; without one, ordinary fallback
+   * applies. Unlike setting_fallback_markers, these do not clear opaque
+   * configuration. Use on a layered setting with an opaque selector. */
+  sg_effect_operand_bytes_t setting_override_reset_markers;
   /* Exact nonempty no-operand markers selecting an opaque setting source.
    * For example, an admitted --load-profile flag may activate settings
    * outside the shell analysis. It participates in last-wins order: a

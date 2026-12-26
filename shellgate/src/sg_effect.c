@@ -1490,6 +1490,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
       .window_short_option_clusters = model->helper_data_short_option_clusters,
       .setting_fallback_markers = model->setting_fallback_markers,
+      .setting_override_reset_markers = model->setting_override_reset_markers,
       .setting_opaque_markers = model->setting_opaque_markers,
       .setting_opaque_value_options = model->setting_opaque_value_options,
       .setting_opaque_long_attached_optional =
@@ -1830,6 +1831,23 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
   return !model->setting_opaque_long_attached_optional || long_option;
 }
 
+static SHELL_NONNULL(1) bool valid_setting_override_reset_markers(
+    const sg_effect_clause_t *clause) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t markers = model->setting_override_reset_markers;
+  if (!markers.length)
+    return !markers.data;
+  if (!model->setting_opaque_markers.length &&
+      !model->setting_opaque_value_options.length)
+    return false;
+  return valid_setting_state_markers(clause, markers,
+                                     model->setting_fallback_markers) &&
+         valid_setting_state_markers(clause, markers,
+                                     model->setting_opaque_markers) &&
+         valid_setting_state_markers(clause, markers,
+                                     model->setting_opaque_value_options);
+}
+
 static bool auxiliary_pipe_scope_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY ||
          kind == SG_EFFECT_COMMAND_AUX_PIPE_FROM;
@@ -2021,6 +2039,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       !helper_last_setting_kind(c->kind) &&
       (!setting_supports_state_sources(c->kind) ||
        !valid_setting_opaque_value_options(c)))
+    return false;
+  if ((model->setting_override_reset_markers.data ||
+       model->setting_override_reset_markers.length) &&
+      !helper_last_setting_kind(c->kind) &&
+      (!setting_supports_state_sources(c->kind) ||
+       !valid_setting_override_reset_markers(c)))
     return false;
   if (model->setting_explicit_over_opaque &&
       !model->setting_opaque_markers.length &&
@@ -2315,7 +2339,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_setting_fallback_markers(&setting) &&
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&
-          valid_setting_opaque_value_options(&setting);
+          valid_setting_opaque_value_options(&setting) &&
+          valid_setting_override_reset_markers(&setting);
     }
     bool last_decimal =
         c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
@@ -2343,6 +2368,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&
           valid_setting_opaque_value_options(&setting) &&
+          valid_setting_override_reset_markers(&setting) &&
           (last_decimal ? c->minimum_decimal <= c->maximum_decimal
                         : valid_setting_set_with_empty(
                               (sg_effect_operand_bytes_t){
@@ -4396,7 +4422,8 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->decimal_units.length + m->setting_marker_values.length +
          m->decimal_unbounded_values.length +
          m->setting_fallback_markers.length + m->setting_opaque_markers.length +
-         m->setting_opaque_value_options.length;
+         m->setting_opaque_value_options.length +
+         m->setting_override_reset_markers.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -4448,6 +4475,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
                               b->setting_marker_values) &&
           equal_operand_bytes(a->setting_fallback_markers,
                               b->setting_fallback_markers) &&
+          equal_operand_bytes(a->setting_override_reset_markers,
+                              b->setting_override_reset_markers) &&
           equal_operand_bytes(a->setting_opaque_markers,
                               b->setting_opaque_markers) &&
           equal_operand_bytes(a->setting_opaque_value_options,
@@ -4846,6 +4875,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->decimal_unbounded_values, next_text);
     copy_operand_bytes(&model->setting_marker_values, next_text);
     copy_operand_bytes(&model->setting_fallback_markers, next_text);
+    copy_operand_bytes(&model->setting_override_reset_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_value_options, next_text);
     c->operand_model = model;
@@ -4880,7 +4910,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     if (!valid_rule(&rules[i]) ||
         (rules[i].first.operand_model &&
-         rules[i].first.operand_model->setting_fallback_markers.length &&
+         (rules[i].first.operand_model->setting_fallback_markers.length ||
+          rules[i].first.operand_model->setting_override_reset_markers.length) &&
          !layered_setting_rule(&rules[i])))
       return SG_ERR_INVALID;
     size_t n = compiled_clause_bytes(&rules[i].first, &models) +
@@ -9653,6 +9684,7 @@ static SHELL_NONNULL(1, 2) void window_short_value_options(
 
 enum {
   SETTING_SHORT_RESET = 1,
+  SETTING_SHORT_RESET_OVERRIDE,
   SETTING_SHORT_OPAQUE,
   SETTING_SHORT_ACCEPT,
   SETTING_SHORT_REJECT,
@@ -9681,6 +9713,9 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
     const setting_marker_value_t *values, bool explicit_over_opaque) {
   if (action == SETTING_SHORT_RESET) {
     *selection = (setting_selection_t){.last = SETTING_ABSENT};
+  } else if (action == SETTING_SHORT_RESET_OVERRIDE) {
+    *selection = (setting_selection_t){.last = SETTING_ABSENT,
+                                       .opaque = selection->opaque};
   } else if (action == SETTING_SHORT_OPAQUE) {
     selection->opaque = true;
     if (!explicit_over_opaque) {
@@ -9718,6 +9753,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   window_option_view(clause->operand_model->window_value_options, &extra);
   window_option_view_t reset;
   window_option_view(clause->operand_model->setting_fallback_markers, &reset);
+  window_option_view_t override_reset;
+  window_option_view(clause->operand_model->setting_override_reset_markers,
+                     &override_reset);
   window_option_view_t opaque;
   window_option_view(clause->operand_model->setting_opaque_markers, &opaque);
   window_option_view_t opaque_options;
@@ -9770,6 +9808,10 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     for (size_t i = 0; i < reset.count; ++i)
       has_short_markers |= add_short_setting_marker(
           short_markers, reset.options[i], SETTING_SHORT_RESET);
+    for (size_t i = 0; i < override_reset.count; ++i)
+      has_short_markers |=
+          add_short_setting_marker(short_markers, override_reset.options[i],
+                                   SETTING_SHORT_RESET_OVERRIDE);
     for (size_t i = 0; i < opaque.count; ++i)
       has_short_markers |= add_short_setting_marker(
           short_markers, opaque.options[i], SETTING_SHORT_OPAQUE);
@@ -9858,6 +9900,11 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                  short_markers[field.payload[1]]) {
         continue;
       }
+    }
+    if (!expect_value && window_takes_value(&override_reset, &field)) {
+      apply_setting_marker(&selection, SETTING_SHORT_RESET_OVERRIDE,
+                           marker_values, explicit_over_opaque);
+      continue;
     }
     if (!expect_value && window_takes_value(&reset, &field)) {
       apply_setting_marker(&selection, SETTING_SHORT_RESET, marker_values,

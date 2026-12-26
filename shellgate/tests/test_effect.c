@@ -36040,6 +36040,16 @@ static void test_opaque_config_short_clusters(void) {
   check(gate, "transport -opstrict", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "PROFILE=strict transport -p -s", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  model.setting_override_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-R,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=strict transport -FsR", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport -oR", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport -FRs", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -FsRI", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport -sLR", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_override_reset_markers = (sg_effect_operand_bytes_t){0};
   model.setting_explicit_over_opaque = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport -sF", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
@@ -36286,6 +36296,25 @@ static void test_helper_setting_environment_fallback(void) {
         "REGISTRY=internal launcher_fixture -- inspect_fixture "
         "--registry=external --reset --load-config",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  config.setting_override_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=external --inherit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config=file --registry=internal --inherit",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--load-config --inherit --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_override_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:--load-config,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  config.setting_override_reset_markers = (sg_effect_operand_bytes_t){0};
   sg_effect_operand_model_t clusters = config;
   clusters.helper_data_short_option_clusters = true;
   clusters.setting_marker_values =
