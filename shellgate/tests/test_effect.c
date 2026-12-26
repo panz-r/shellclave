@@ -28147,6 +28147,13 @@ static void test_disjoint_background_output_sets(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "probe && assemble_fixture -- a & assemble_fixture -- a &",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *unrelated = command_policy("other_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, unrelated, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  check(gate,
+        "if probe; then assemble_fixture -- a & "
+        "else assemble_fixture -- a & fi; other_fixture &",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "assemble_fixture -- & assemble_fixture -- c &",
@@ -28190,6 +28197,7 @@ static void test_disjoint_background_output_sets(void) {
 
   sg_gate_free(gate);
   st_policy_free(shape);
+  st_policy_free(unrelated);
   st_policy_free(owner);
 }
 
@@ -29728,6 +29736,53 @@ static void test_background_finite_stdio_choices(void) {
                     "write_fixture 2>&3 & write_fixture 2>c & "
                     "read_fixture <d &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(writer);
+  st_policy_free(reader);
+}
+
+static void test_background_parent_writer_reader_roles(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture *");
+  add_command_pattern(commands, "read_fixture *");
+  add_command_pattern(commands, "other_fixture");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *writer = command_policy("emit_fixture *");
+  st_policy_t *reader = command_policy("read_fixture *");
+  const sg_effect_operand_model_t output = {.shape_policy = writer,
+                                            .command =
+                                                OPERAND_TEXT("emit_fixture"),
+                                            .argument = 1};
+  const sg_effect_operand_model_t input = {.shape_policy = reader,
+                                           .command =
+                                               OPERAND_TEXT("read_fixture"),
+                                           .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 62741,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .background_use_parent_routes = true,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = writer,
+                .operand_model = &output},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = reader,
+                 .operand_model = &input},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then emit_fixture a & else read_fixture a & fi; "
+        "other_fixture &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read_fixture a & emit_fixture a &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "emit_fixture a & read_fixture a &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "read_fixture a & read_fixture a &", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
@@ -46593,6 +46648,7 @@ int main(void) {
   test_background_path_access_separates_readers_and_writers();
   test_background_captured_access_for_independent_roles();
   test_background_roles_with_surviving_file_bindings();
+  test_background_parent_writer_reader_roles();
   test_background_finite_stdio_choices();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();
