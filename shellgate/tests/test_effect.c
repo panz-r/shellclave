@@ -19033,6 +19033,16 @@ static void test_batch_conflict_excludes_irrelevant_failure_routes(void) {
         "collect a b; if probe; then replace b c; true; "
         "else replace c d; false; fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.join = 0;
+  rule.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = read};
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = write};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect a b; replace c d; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "collect a b; replace c d; false", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(write);
   st_policy_free(read);

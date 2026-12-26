@@ -2765,7 +2765,8 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool route_exclusion_action(sg_effect_action_t action) {
-  return action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+  return command_route_exclusion(action) ||
+         action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
          action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
 }
 
