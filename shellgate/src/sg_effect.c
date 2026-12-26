@@ -941,12 +941,15 @@ static SHELL_NONNULL(1) uint8_t
               : 0u);
 }
 
+static bool auxiliary_modes_are_access_role(unsigned actual, bool read) {
+  unsigned modes = read ? OPEN_BUDGET_READ : OPEN_BUDGET_WRITE;
+  return actual && !(actual & ~(modes | OPEN_BUDGET_RDWR));
+}
+
 static SHELL_NONNULL(1) bool auxiliary_access_role(
     const sg_effect_clause_t *clause, bool read) {
-  unsigned modes = read ? OPEN_BUDGET_READ : OPEN_BUDGET_WRITE;
   return auxiliary_route_binding_kind(clause->kind) &&
-         clause->auxiliary_open_modes &&
-         !(clause->auxiliary_open_modes & ~(modes | OPEN_BUDGET_RDWR));
+         auxiliary_modes_are_access_role(clause->auxiliary_open_modes, read);
 }
 
 static SHELL_NONNULL(1) uint8_t
@@ -2994,8 +2997,11 @@ static bool background_captured_role_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARGV_TAIL;
 }
 
-static SHELL_NONNULL(1) bool background_helper_stdio_role(
+static SHELL_NONNULL(1) bool background_helper_binding_role(
     const sg_effect_clause_t *clause, bool read) {
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
+    return auxiliary_modes_are_access_role(clause->helper_binding_open_modes,
+                                           read);
   return clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE &&
          (clause->helper_binding_descriptor == 0) == read;
 }
@@ -3664,7 +3670,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       background_helper_tail_role(&r->first) ||
       launch_output_binding_kind(r->first.kind) ||
-      background_helper_stdio_role(&r->first, false) ||
+      background_helper_binding_role(&r->first, false) ||
       auxiliary_access_role(&r->first, false);
   bool declared_reader =
       (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY && !r->second.path &&
@@ -3674,7 +3680,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       background_helper_tail_role(&r->second) ||
       launch_input_binding_kind(r->second.kind) ||
-      background_helper_stdio_role(&r->second, true) ||
+      background_helper_binding_role(&r->second, true) ||
       auxiliary_access_role(&r->second, true);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
     return declared_writer && declared_reader &&
@@ -17871,7 +17877,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     return background_helper_key(graph, selector, owner, subjects, visits, read,
                                  paths, memo, unresolved, error);
   sg_effect_clause_t bound;
-  if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE) {
+  if (helper_wrapper_file_operand_kind(selector->kind)) {
     operand_storage_t operands;
     fact_truth_t subject =
         selected_wrapper_subject(node, selector, &operands, subjects, error);
@@ -17886,6 +17892,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
         .owner_policy = selector->owner_policy,
         .output_descriptor = selector->helper_binding_descriptor,
     };
+    if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE) {
+      bound.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+      bound.auxiliary_descriptor = selector->helper_binding_descriptor;
+      bound.auxiliary_open_modes = selector->helper_binding_open_modes;
+    }
     selector = &bound;
   }
   uint16_t choices = read && launch_input_binding_kind(selector->kind)

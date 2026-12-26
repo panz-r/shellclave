@@ -27879,6 +27879,30 @@ static void test_background_helper_path_batches(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.helper_binding_descriptor = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  rule.first.helper_binding_descriptor = 4;
+  rule.first.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  rule.second.helper_binding_descriptor = 5;
+  rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 4>>a & "
+                    "submit -- load_fixture mode --file=/project/a 5<a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 4>>a & "
+                    "submit -- load_fixture mode --file=/project/a 5<a 5<b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 4>>a & "
+                    "submit -- load_fixture mode --file=/project/a 5>a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.helper_binding_open_modes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_effect_rule_t budget = restricted;
   budget.id = 60453;
   budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
