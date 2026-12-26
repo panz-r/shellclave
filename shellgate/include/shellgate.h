@@ -2855,7 +2855,9 @@ typedef enum {
    * determine whether an attempt counts. Alternative branches do not
    * spend each other's budget; repeated keys count once. Unresolved keys,
    * unsupported flow with a possible subject, or an over-budget modeled
-   * route contribute UNKNOWN. Keys are not normalized as file paths. */
+   * route contribute UNKNOWN. Keys are exact bytes by default. A declared
+   * lexical route key may contribute a finite CWD cover to an upper bound;
+   * possible alternatives never supply proof-only excess. */
   /* Require one distinct peer with a proved selected outcome on every
    * compatible completion of an explicitly selected trigger phase.
    * Position is relative source order within one certified run, not a

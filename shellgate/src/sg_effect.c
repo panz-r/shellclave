@@ -17121,6 +17121,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create);
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
+    possible_command_cover_keys(const shell_dep_graph_t *graph,
+                                const shell_dep_node_t *node,
+                                const sg_effect_clause_t *selector,
+                                route_keys_t *keys, operand_storage_t *storage,
+                                sg_error_t *error,
+                                command_subject_index_t *subjects, bool create);
+
 static SHELL_NONNULL(1) command_phase_span_t
     command_budget_span(const shell_flow_command_index_t *phases,
                         uint8_t phase) {
@@ -17282,10 +17290,21 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
       if (command || aux_slots || key_subject) {
-        uint8_t label = 1, slots = 1;
+        uint8_t label = 1, slots = 1, alternate = 0;
         if (key_subject) {
-          label = classified_command_key(graph, node, operand, &stream->keys,
-                                         &storage, &error, subjects, true);
+          if (flow && !proof_only &&
+              operand->operand_model->route_key_relative_to_invocation &&
+              node->cmd.cwd_alternate) {
+            uint16_t cover =
+                possible_command_cover_keys(graph, node, operand, &stream->keys,
+                                            &storage, &error, subjects, true);
+            label = (uint8_t)cover;
+            if (cover != UINT16_MAX)
+              alternate = (uint8_t)(cover >> 8);
+          } else {
+            label = classified_command_key(graph, node, operand, &stream->keys,
+                                           &storage, &error, subjects, true);
+          }
           if (error != SG_OK)
             return error;
           if (!label)
@@ -17293,9 +17312,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           if (label == ROUTE_KEY_UNRESOLVED) {
             if (proof_only)
               continue;
+            if (mode == OPEN_STREAM_VERIFY_BINDINGS) {
+              stream->unproved = OPEN_STREAM_INVOKE | owner;
+              return SG_OK;
+            }
             label = SHELL_FLOW_ANY_ATTEMPT_KEY;
             stream->any_attempt_key = true;
           }
+          if (alternate)
+            slots = 2;
         } else {
           fact_truth_t subject =
               direct_operand_owner(&node->cmd)
@@ -17320,6 +17345,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         }
         invocation_start[owner] = (uint8_t)stream->count;
         memset(source_labels + stream->count, label, slots);
+        if (alternate)
+          source_labels[stream->count + 1u] = alternate;
         stream->count += slots;
         invocation_count[owner] = slots;
         continue;
@@ -18795,8 +18822,18 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       key = possible == UINT16_MAX ? ROUTE_KEY_UNRESOLVED : (uint8_t)possible;
       possible_alternatives = possible != UINT16_MAX && (possible >> 8) != 0;
     } else if (flow && !one_key) {
-      key = classified_route_key(graph, owner, selector, &keys, &storage,
-                                 &error, subjects, true);
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (command_byte_key_kind(selector->kind) &&
+          selector->operand_model->route_key_relative_to_invocation &&
+          node->cmd.cwd_alternate) {
+        uint16_t possible = possible_command_cover_keys(
+            graph, node, selector, &keys, &storage, &error, subjects, true);
+        key = (uint8_t)possible;
+        possible_alternatives = possible != UINT16_MAX && (possible >> 8) != 0;
+      } else {
+        key = classified_route_key(graph, owner, selector, &keys, &storage,
+                                   &error, subjects, true);
+      }
     } else {
       fact_truth_t match =
           route_occurrence(graph, owner, selector, &storage, &error, subjects);

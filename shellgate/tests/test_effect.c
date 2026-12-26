@@ -9033,7 +9033,7 @@ static void test_distinct_helper_keys_are_counted_per_route(void) {
   st_policy_t *owner = command_policy("submit -- * *");
   st_policy_t *helper = command_policy("worker *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t model = {
+  sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("submit"),
       .argument = 2,
@@ -9074,6 +9074,43 @@ static void test_distinct_helper_keys_are_counted_per_route(void) {
         "submit -- worker job=A; submit -- worker job=B; submit -- worker "
         "unknown",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.lexical_absolute_route_key = true;
+  model.route_key_relative_to_invocation = true;
+  model.helper_file_relative_to_invocation = true;
+  rule.action = SG_EFFECT_REQUIRE_SINGLE_KEY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char sole[] = "cd /project/left || cd /project/right || exit 1; "
+                      "submit -- worker job=./A";
+  check(gate, sole, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- worker job=./A; submit -- worker job=/out/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- worker job=./A; submit -- worker job=/project/left/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, sole, SG_EFFECT_NO_MATCH, 0, 0);
+  const char disjoint[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "submit -- worker job=./A && submit -- worker job=/out/A";
+  const char possible[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "submit -- worker job=./A && submit -- worker job=/project/right/A";
+  check(gate, disjoint, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, possible, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, disjoint, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, possible, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, possible, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);
