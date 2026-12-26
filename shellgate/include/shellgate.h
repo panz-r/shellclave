@@ -2861,7 +2861,9 @@ typedef enum {
   SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS,
 
   /* With JOIN_FILE, select original captured writes and reads through
-   * independent COMMAND or BACKGROUND_OPEN_IN_SCOPE clauses. Distinct
+   * independent COMMAND, BACKGROUND_OPEN_IN_SCOPE or COMMAND_ARGV_TAIL
+   * clauses. A helper form gates the wrapper's original opens, not
+   * whether it or its helper actually executes. Distinct
    * selected writers may not overlap, and no selected reader may overlap
    * another owner's write. On a bounded original-open CWD cover, compare
    * each candidate in its own scope; a shared key is certain only when

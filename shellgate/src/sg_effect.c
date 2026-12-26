@@ -2988,6 +2988,12 @@ static bool creator_cleanup_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
 }
 
+static bool background_captured_role_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND ||
+         kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE ||
+         kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+}
+
 static bool background_output_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED ||
@@ -3666,22 +3672,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return declared_writer && declared_reader &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)
-    return declared_writer &&
-           (r->second.kind == SG_EFFECT_COMMAND ||
-            r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+    return declared_writer && background_captured_role_kind(r->second.kind) &&
            r->second.owner_policy && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)
-    return (r->first.kind == SG_EFFECT_COMMAND ||
-            r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+    return background_captured_role_kind(r->first.kind) &&
            r->first.owner_policy && declared_reader &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS)
-    return (r->first.kind == SG_EFFECT_COMMAND ||
-            r->first.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+    return background_captured_role_kind(r->first.kind) &&
            r->first.owner_policy &&
-           (r->second.kind == SG_EFFECT_COMMAND ||
-            r->second.kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) &&
+           background_captured_role_kind(r->second.kind) &&
            r->second.owner_policy && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
@@ -17573,6 +17574,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   uint16_t seen[SHELL_DEP_MAX_NODES] = {0};
+  /* ARGV_TAIL's byte span is a marker, not an original-open filter. */
+  bool path_scope = scope_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
+                    scope_selector->path;
+  bool relative_scope = scope_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
+                        scope_selector->setup_path_at_open_cwd;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
     uint32_t owner = read ? edge->to : edge->from;
@@ -17602,13 +17608,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
         return SG_ERR_TRUNC;
       *visits += 2;
       background_path_scope_t scopes;
-      bool scoped =
-          scope_selector->path || scope_selector->setup_path_at_open_cwd;
+      bool scoped = path_scope || relative_scope;
       if (scoped)
-        background_path_scope(
-            graph, scope_selector, scope_selector->setup_path_at_open_cwd,
-            request->cwd_known && request->cwd_absolute, request->cwd_offset,
-            request->cwd_alternate, &scopes);
+        background_path_scope(graph, scope_selector, relative_scope,
+                              request->cwd_known && request->cwd_absolute,
+                              request->cwd_offset, request->cwd_alternate,
+                              &scopes);
       shell_dep_doc_t scratch = *request;
       bool unresolved = false;
       if (!background_record_covered_document(
@@ -17623,13 +17628,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
       document_key_view_t view =
           retained_document_key(graph, doc, keys, &scratch);
       fact_truth_t scope =
-          scope_selector->setup_path_at_open_cwd
+          relative_scope
               ? test_setup_relative_scope(graph, &graph->nodes[doc].doc, view,
                                           scope_selector)
-          : scope_selector->path
-              ? test_file_identity(view.path, view.length, view.parent,
-                                   scope_selector)
-              : FACT_YES;
+          : path_scope ? test_file_identity(view.path, view.length, view.parent,
+                                            scope_selector)
+                       : FACT_YES;
       if (scope == FACT_NO)
         continue;
       conflict = background_record_graded_key(
@@ -18043,6 +18047,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                               const background_writers_t *writers) {
   shell_flow_owner_set_t selected = {0};
   sg_error_t error = SG_OK;
+  operand_storage_t storage;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
@@ -18052,7 +18057,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (writer == UINT32_MAX || !background_simple_invocation(node))
       continue;
     fact_truth_t match =
-        memoized_command_test(subjects, node, reader->owner_policy, &error);
+        selected_wrapper_subject(node, reader, &storage, subjects, &error);
     if (error != SG_OK)
       return error;
     if (match == FACT_YES)
@@ -18084,14 +18089,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   bool project_captured_writes = reader && (captures & SG_CAPTURE_OUTPUT_OPENS);
   background_writers_t projected = {UINT32_MAX, UINT32_MAX, UINT32_MAX,
                                     UINT32_MAX};
-  bool capture_only = selector->kind == SG_EFFECT_COMMAND ||
-                      selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
+  bool capture_only = background_captured_role_kind(selector->kind);
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX, second_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
   *memo = (background_output_memo_t){
       .selector = selector, .reader = reader, .captures = captures};
   sg_error_t error = SG_OK;
+  operand_storage_t storage;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
@@ -18102,7 +18107,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     bool unresolved;
     if (capture_only) {
       selection =
-          memoized_command_test(subjects, node, selector->owner_policy, &error);
+          selected_wrapper_subject(node, selector, &storage, subjects, &error);
       unresolved = selection == FACT_UNKNOWN;
     } else {
       selection =

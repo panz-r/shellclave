@@ -27805,6 +27805,41 @@ static void test_background_helper_path_batches(void) {
                     "--target=out/a --target=out/footer & "
                     "inspect_fixture <out/a &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS;
+  rule.background_conflict_proof_only = false;
+  const sg_effect_operand_model_t capture_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 1,
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+      .owner_policy = wrapper,
+      .peer_policy = writer,
+      .operand_model = &capture_model,
+      .argument_marker = "--",
+      .argument_marker_length = 2,
+  };
+  rule.second = rule.first;
+  rule.second.peer_policy = reader;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit -- save_fixture --files output >old >new & "
+                    "submit -- load_fixture --files input <old <newer &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture --files output >old >new & "
+                    "submit -- other_fixture --files input <old <newer &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- other_fixture --files output >old >new & "
+                    "submit -- load_fixture --files input <old <newer &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture --files output >old >new & "
+                    "submit -- \"$name\" --files input <old <newer &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t budget = restricted;
   budget.id = 60453;
   budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
