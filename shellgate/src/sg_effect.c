@@ -3089,6 +3089,7 @@ static bool origin_file_operand_scope_kind(sg_effect_kind_t kind) {
 static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
   return origin_scope_action(rule) &&
          (route_binding_kind(rule->second.kind) ||
+          helper_wrapper_file_operand_kind(rule->second.kind) ||
           origin_file_operand_scope_kind(rule->second.kind) ||
           launch_output_mode_tree_kind(rule->second.kind) ||
           rule->second.kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES ||
@@ -3936,7 +3937,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
       umask_kind(r->second.kind) ||
-      (argv_property_kind(r->second.kind) &&
+      (argv_property_kind(r->second.kind) && !origin_binding_scope_rule(r) &&
        !helper_environment_scope_rule(r) &&
        !helper_launch_limit_scope_rule(r) &&
        !helper_launch_umask_scope_rule(r) && !helper_open_scope_rule(r)))
@@ -4809,21 +4810,26 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
     if (step->rule.first.kind ==
-            SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
+        SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind ==
             SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
         step->rule.first.kind ==
-            SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
-        step->rule.first.kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
+            SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE)
       plan->launch_captures |= step->rule.first.wrapper_route_descriptor
                                    ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                    : SG_CAPTURE_LAUNCH_STDIN;
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
-      plan->launch_captures |= step->rule.first.helper_binding_descriptor
-                                   ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
-                                   : SG_CAPTURE_LAUNCH_STDIN;
+    const sg_effect_clause_t *bindings[] = {&step->rule.first,
+                                            &step->rule.second};
+    for (unsigned j = 0; j < 2; ++j) {
+      const sg_effect_clause_t *binding = bindings[j];
+      if (binding->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
+        plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
+      else if (binding->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
+        plan->launch_captures |= binding->helper_binding_descriptor
+                                     ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
+                                     : SG_CAPTURE_LAUNCH_STDIN;
+    }
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
@@ -10933,11 +10939,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    framed_argv_requirement(const shell_dep_node_t *node,
-                            const sg_effect_clause_t *clause,
-                            operand_storage_t *storage, sg_error_t *error,
-                            command_subject_index_t *subjects,
-                            bool proved_helper_only, unsigned maximum_depth) {
+    framed_argv_projection(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *clause,
+                           operand_storage_t *storage, sg_error_t *error,
+                           command_subject_index_t *subjects,
+                           bool proved_helper_only, unsigned maximum_depth,
+                           bool positive_scope) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -10945,6 +10952,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
   if (scope == EFFECT_ARGV_OUTSIDE)
     return FACT_NO;
+  if (positive_scope && scope != EFFECT_ARGV_EXACT)
+    return FACT_UNKNOWN;
   if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
     return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
                                          FACT_UNKNOWN, error, subjects);
@@ -11063,14 +11072,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       }
     }
   }
-  if (*error != SG_OK || proof == FACT_YES)
+  if (positive_scope && shape != FACT_YES)
+    return shape;
+  if (!positive_scope && (*error != SG_OK || proof == FACT_YES))
     return FACT_NO;
   fact_truth_t subject =
       clause->owner_policy == model->shape_policy
           ? shape
           : framed_command_test(node, clause->owner_policy, argv, cursor.used,
                                 subjects, error);
-  return requirement_violation(subject, proof);
+  return positive_scope ? (subject < proof ? subject : proof)
+                        : requirement_violation(subject, proof);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    framed_argv_requirement(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause,
+                            operand_storage_t *storage, sg_error_t *error,
+                            command_subject_index_t *subjects,
+                            bool proved_helper_only, unsigned maximum_depth) {
+  return framed_argv_projection(node, clause, storage, error, subjects,
+                                proved_helper_only, maximum_depth, false);
 }
 
 typedef enum {
@@ -11263,6 +11285,26 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t scope =
         declared_helper_scope(node, clause, storage, error, subjects);
+    if (*error != SG_OK)
+      return scope;
+    memo->truth[owner] = (uint8_t)scope;
+  }
+  return (fact_truth_t)memo->truth[owner];
+}
+
+/* A helper pathname binding can select an origin rule's subject. Reuse
+ * its positive projection, not the complement of an unmet obligation. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
+    memoized_helper_binding_scope(argv_property_memo_t *memo,
+                                  const sg_effect_clause_t *clause,
+                                  const shell_dep_node_t *node, uint32_t owner,
+                                  operand_storage_t *storage, sg_error_t *error,
+                                  command_subject_index_t *subjects) {
+  prepare_argv_property_memo(memo, clause, ARGV_PROPERTY_SCOPE,
+                             subjects->graph->node_count);
+  if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
+    fact_truth_t scope = framed_argv_projection(node, clause, storage, error,
+                                                subjects, false, 0, true);
     if (*error != SG_OK)
       return scope;
     memo->truth[owner] = (uint8_t)scope;
@@ -11888,7 +11930,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (origin_binding_scope) {
       const sg_effect_clause_t *binding = &step->rule.second;
       scope =
-          origin_file_operand_scope_kind(binding->kind)
+          helper_wrapper_file_operand_kind(binding->kind)
+              ? memoized_helper_binding_scope(form_memo, binding, node, owner,
+                                              &storage, &error, subjects)
+          : origin_file_operand_scope_kind(binding->kind)
               ? origin_operand_binding_scope(graph, binding, owner, &storage,
                                              &error, subjects, file_cache)
               : property_test(graph, binding, owner, subjects->document_keys);

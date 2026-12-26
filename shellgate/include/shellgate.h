@@ -1652,7 +1652,8 @@ typedef enum {
    * pathname request to the wrapper's retained auxiliary FILE capability.
    * Select fd 3–9 with helper_binding_descriptor. The optional
    * helper_binding_open_modes mask uses 1u << SHELL_DEP_PATH_OPEN_*.
-   * A descriptor capability does not mean the helper inherited or used it. */
+   * A descriptor capability does not mean the helper inherited or used it.
+   * Also usable as a positive JOIN_OWNER scope for origin requirements. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
 } sg_effect_kind_t;
 

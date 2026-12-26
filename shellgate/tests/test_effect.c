@@ -30819,6 +30819,71 @@ static void test_helper_origin_with_surviving_output_scope(void) {
   st_policy_free(helper);
 }
 
+static void test_helper_origin_with_requested_descriptor_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * * * * *");
+  st_policy_t *helper = command_policy("render_fixture --out * --spec *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62588,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_value_argument = 4,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .helper_path_argument = 2,
+                 .helper_binding_descriptor = 2,
+                 .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "delegate_fixture -- render_fixture --out /project/out "
+                      "--spec \"$SPEC\" 2>out",
+                      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "delegate_fixture -- render_fixture --out /project/out "
+                      "--spec \"$SPEC\" 2>out 2>other",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "delegate_fixture -- other_fixture --out /project/out "
+                      "--spec \"$SPEC\" 2>out",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  rule.second.helper_binding_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- render_fixture --out /project/out "
+                      "--spec \"$SPEC\" 4>out",
+                      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "delegate_fixture -- render_fixture --out /project/out "
+                      "--spec \"$SPEC\" 4>other",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_origin_scope_on_selected_auxiliary_binding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -44506,6 +44571,7 @@ int main(void) {
   test_protected_helper_argument_requires_same_field_data_placement();
   test_literal_code_policy_allows_the_same_field_as_marked_data();
   test_helper_origin_with_surviving_output_scope();
+  test_helper_origin_with_requested_descriptor_scope();
   test_helper_origin_distinct_suffix_starts();
   test_helper_declared_staged_replacement();
   test_matching_relative_staging_and_publish_operands();
