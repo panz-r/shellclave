@@ -2865,7 +2865,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   } else if (pairs.data) {
     return false;
   }
-  if (r->pipeline_peer_raw_return && !pipeline_member_pair_action(r->action))
+  if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases) &&
+      !pipeline_member_pair_action(r->action))
+    return false;
+  if ((r->pipeline_peer_phases & ~SG_EFFECT_PIPE_PEER_ALL) ||
+      (r->pipeline_peer_phases && r->pipeline_peer_raw_return))
     return false;
   if (r->pipeline_completion_phase &&
       ((!pipeline_completion_action(r->action) &&
@@ -3912,6 +3916,15 @@ static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
 
 /* Called after the rank/ID sort. Different ranks, queries or selectors
  * must remain in their original order. Counts exclude the first step. */
+static SHELL_NONNULL(1) uint8_t
+    pipeline_peer_phases(const sg_effect_rule_t *r) {
+  return r->pipeline_peer_phases ? r->pipeline_peer_phases
+                                 : SG_EFFECT_PIPE_PEER_RAW_SUCCESS |
+                                       (r->pipeline_peer_raw_return
+                                            ? SG_EFFECT_PIPE_PEER_RAW_FAILURE
+                                            : 0);
+}
+
 static SHELL_NONNULL(1,
                      2) bool same_pipeline_run(const sg_effect_step_t *head,
                                                const sg_effect_step_t *next) {
@@ -3928,8 +3941,7 @@ static SHELL_NONNULL(1,
          next->rule.second.owner_policy == head->rule.second.owner_policy &&
          next->rule.pipeline_completion_phase ==
              head->rule.pipeline_completion_phase &&
-         next->rule.pipeline_peer_raw_return ==
-             head->rule.pipeline_peer_raw_return;
+         pipeline_peer_phases(&next->rule) == pipeline_peer_phases(&head->rule);
 }
 
 _Static_assert(SG_EFFECT_MAX_RULES <= UINT16_MAX, "pipeline run count");
@@ -19557,8 +19569,19 @@ typedef struct {
   uint8_t proved[SHELL_STATUS_EITHER + 1u];
 } pipeline_member_witness_t;
 
+static SHELL_NONNULL(1) uint8_t
+    pipeline_member_selected(const shell_flow_pipeline_member_status_t *member,
+                             uint8_t phases) {
+  return ((phases & SG_EFFECT_PIPE_PEER_RAW_SUCCESS) ? member->raw_success
+                                                     : 0) |
+         ((phases & SG_EFFECT_PIPE_PEER_RAW_FAILURE) ? member->raw_failure
+                                                     : 0) |
+         ((phases & SG_EFFECT_PIPE_PEER_SETUP_FAILURE) ? member->setup_failure
+                                                       : 0);
+}
+
 /* Work back through each certified source run. For each of the three
- * nonempty failure-completion masks, retain a downstream success witness
+ * nonempty failure-completion masks, retain a downstream selected witness
  * and, separately, a downstream member with no competing terminal result.
  * This is a linear source-order census, not a pairwise walk or a causal
  * ordering of concurrent pipeline members. */
@@ -19571,7 +19594,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
                               uint32_t *visits, sg_effect_result_t *best,
                               int *rank) {
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
-  bool any_return = step->rule.pipeline_peer_raw_return;
+  uint8_t phases = pipeline_peer_phases(&step->rule);
   bool setup = step->rule.pipeline_completion_phase ==
                SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
   pipeline_member_witness_t run, unresolved;
@@ -19619,12 +19642,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
           return SG_OK;
       }
     }
-    uint8_t success =
-        members ? members->member[i].raw_success : SHELL_STATUS_EITHER;
-    if (members && any_return)
-      success |= members->member[i].raw_failure;
-    if (!success)
+    uint8_t possible_phases =
+        SG_EFFECT_PIPE_PEER_RAW_SUCCESS | SG_EFFECT_PIPE_PEER_RAW_FAILURE |
+        (node->cmd.has_redirections ? SG_EFFECT_PIPE_PEER_SETUP_FAILURE : 0);
+    uint8_t selected =
+        members ? pipeline_member_selected(&members->member[i], phases)
+        : phases & possible_phases ? SHELL_STATUS_EITHER
+                                   : 0;
+    if (!selected)
       continue;
+    uint8_t competing =
+        members ? pipeline_member_selected(&members->member[i], ~phases) : 0;
     fact_truth_t second =
         pipeline_member_subject(node, &step->rule.second, subjects, &error);
     if (error != SG_OK)
@@ -19633,12 +19661,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
       continue;
     for (uint8_t mask = SHELL_STATUS_SUCCESS; mask <= SHELL_STATUS_EITHER;
          ++mask) {
-      if (!(success & mask))
+      if (!(selected & mask))
         continue;
       suffix->possible[mask] = (uint8_t)i;
-      if (members && second == FACT_YES && !(mask & ~success) &&
-          !(mask & members->member[i].setup_failure) &&
-          (any_return || !(mask & members->member[i].raw_failure)))
+      if (members && second == FACT_YES && !(mask & ~selected) &&
+          !(mask & competing))
         suffix->proved[mask] = (uint8_t)i;
     }
   }

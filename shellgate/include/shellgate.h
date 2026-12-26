@@ -2720,7 +2720,8 @@ typedef enum {
    * conditions on the first member's raw failure; AFTER_SETUP_FAILURE
    * instead requires failed setup before that body or command. The
    * second member selects raw success unless pipeline_peer_raw_return
-   * selects either raw result. Match only joint outcomes compatible
+   * or a pipeline_peer_phases mask explicitly selects other phases.
+   * Match only joint outcomes compatible
    * with normal pipeline completion, not a later recovery or a
    * different pipeline. A possible-only pair or uncertified membership
    * is UNKNOWN. */
@@ -2775,6 +2776,13 @@ typedef enum {
   /* Either ordinary invocation result, never a failed setup. */
   SG_EFFECT_PIPELINE_AFTER_RAW_RETURN,
 } sg_effect_pipeline_completion_phase_t;
+
+enum {
+  SG_EFFECT_PIPE_PEER_RAW_SUCCESS = 1u,
+  SG_EFFECT_PIPE_PEER_RAW_FAILURE = 2u,
+  SG_EFFECT_PIPE_PEER_SETUP_FAILURE = 4u,
+  SG_EFFECT_PIPE_PEER_ALL = 7u,
+};
 
 typedef struct {
   uint64_t id;
@@ -2927,6 +2935,10 @@ typedef struct {
    * rather than only success. A peer can return after doing work even on
    * failure; failed peer setup still is not an ordinary result. */
   bool pipeline_peer_raw_return;
+  /* Pipeline member pair actions only: an explicit union of
+   * SG_EFFECT_PIPE_PEER_* outcomes. Zero keeps the legacy selection.
+   * An explicit mask cannot be combined with pipeline_peer_raw_return. */
+  uint8_t pipeline_peer_phases;
   /* For metadata prerequisites of declared file operands/tails, input
    * opens or final launch pathnames: also invalidate either observed pathname
    * on represented shell output opens or file routes. Opens count before
