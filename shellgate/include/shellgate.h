@@ -1664,8 +1664,10 @@ typedef enum {
    * JOIN_SCOPE can instead compare distinct represented occurrences across
    * the whole submission; its roles need not share an execution route.
    * A cleanup requirement can use a matching output binding as its
-   * creator's resource. The creator's setup failure does not count
-   * as its ordinary return; a cleanup attempt does not prove removal. */
+   * creator's resource, or a separately admitted cleanup helper binding
+   * as the resource of its attempt. Earlier overwritten bindings are not
+   * witnesses. The creator's setup failure does not count as its ordinary
+   * return; a cleanup attempt does not prove removal. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
   /* As for the helper's standard binding, compare the selected lexical
    * pathname request to the wrapper's retained auxiliary FILE capability.

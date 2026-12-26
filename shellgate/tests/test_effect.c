@@ -20535,9 +20535,48 @@ static void test_cleanup_of_selected_launch_binding(void) {
   rule.first.helper_binding_descriptor = 0;
   rule.first.helper_binding_output_modes = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *file_clean = command_policy("clean_fixture *");
+  rule.first.helper_binding_descriptor = 2;
+  rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  rule.second = rule.first;
+  rule.second.peer_policy = file_clean;
+  rule.second.helper_binding_descriptor = 0;
+  rule.second.helper_binding_output_modes = 0;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  limits.capture_launch_stdin = limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec <session/a || exit 1; "
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; relay_fixture -- clean_fixture "
+                    "/project/session/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; relay_fixture -- clean_fixture "
+                    "/project/session/a <session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; relay_fixture -- clean_fixture "
+                    "/project/session/a <session/a <session/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; relay_fixture -- write_fixture "
+                    "/project/session/a <session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; relay_fixture -- clean_fixture "
+                    "/project/session/a <session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);
+  st_policy_free(file_clean);
   st_policy_free(commands);
   st_policy_free(emit);
   st_policy_free(clean);

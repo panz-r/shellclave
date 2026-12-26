@@ -3710,8 +3710,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
   if (creator_cleanup_action(r->action) &&
-      directional_helper_binding_role(&r->first, false))
-    return r->join == SG_EFFECT_JOIN_FILE && lexical_route_role(&r->second) &&
+      (helper_wrapper_file_operand_kind(r->first.kind) ||
+       helper_wrapper_file_operand_kind(r->second.kind)))
+    return r->join == SG_EFFECT_JOIN_FILE &&
+           (directional_helper_binding_role(&r->first, false) ||
+            lexical_route_role(&r->first)) &&
+           (helper_wrapper_file_operand_kind(r->second.kind) ||
+            lexical_route_role(&r->second)) &&
            valid_clause(&r->second);
   if (creator_cleanup_action(r->action) &&
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
@@ -4392,7 +4397,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       pipeline_completion_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
   if (creator_cleanup_action(rule->action) &&
-      helper_wrapper_file_operand_kind(rule->first.kind))
+      (helper_wrapper_file_operand_kind(rule->first.kind) ||
+       helper_wrapper_file_operand_kind(rule->second.kind)))
     return SG_FLOW_CLEANUP;
   if (command_route_exclusion(rule->action))
     return SG_FLOW_KEYED_PAIR;
