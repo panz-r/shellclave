@@ -138,6 +138,12 @@ typedef enum {
   SG_VERDICT_DENY_ESCALATE = 8,
 } sg_verdict_t;
 
+typedef enum {
+  SG_EFFECT_EDITOR_SCOPE_CURRENT = 0,
+  SG_EFFECT_EDITOR_SCOPE_CHILD,
+  SG_EFFECT_EDITOR_SCOPE_ALL,
+} sg_effect_editor_scope_t;
+
 /* Effect policies match represented graph occurrences, not arbitrary utility
  * semantics. FILE_READ is a modeled file-to-owner byte route. FILE_OUTPUT
  * includes output routes and output opens even if later replaced. NONAPPEND
@@ -1483,8 +1489,9 @@ typedef enum {
   /* Unary proof-only DENY_IF: a selected literal history-editor option
    * assignment has a represented raw return in the current shell. Mask
    * editor_option_writes selects option and assigned direction. A later
-   * restoration does not erase the earlier event. An isolated child is
-   * not a current-shell assignment. No finding does not prove complete
+   * restoration does not erase the earlier event. Current shell is the
+   * default; isolated children can be selected explicitly. No finding
+   * does not prove complete
    * option coverage or any particular entry value. */
   SG_EFFECT_EDITOR_OPTION_WRITE,
 } sg_effect_kind_t;
@@ -1817,6 +1824,8 @@ typedef struct {
   /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
    * Separate from numeric bounds above. Zero is exact. */
   union {
+    /* SG_EFFECT_EDITOR_OPTION_WRITE only; sg_effect_editor_scope_t. */
+    uint8_t editor_option_scope;
     uint8_t setup_file_path_match;
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument;  /* Positive helper-relative index. */
