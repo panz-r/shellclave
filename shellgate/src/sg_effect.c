@@ -5950,20 +5950,23 @@ static fact_truth_t launch_routes_allowed(uint8_t routes, uint8_t allowed,
   return routes & ~allowed ? FACT_UNKNOWN : FACT_YES;
 }
 
+static SHELL_NONNULL(1) uint8_t
+    output_required_file_modes(const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE ||
+                 clause->kind ==
+                     SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST
+             ? (uint8_t)clause->required_output_file_modes
+             : SHELL_DEP_LAUNCH_WRITE_APPEND;
+}
+
 /* Bind one original mode test to a captured launch-output descriptor.
  * Both workspace grammars use this same classification of open facts. */
 static SHELL_NONNULL(1, 2) fact_truth_t
     output_open_mode_test(const shell_dep_cmd_t *cmd,
                           const sg_effect_clause_t *clause) {
-  uint8_t allowed =
-      clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE ||
-              clause->kind ==
-                  SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST
-          ? (uint8_t)clause->required_output_file_modes
-          : SHELL_DEP_LAUNCH_WRITE_APPEND;
   return launch_routes_allowed(
-      cmd->launch_output_modes[clause->output_descriptor - 1u], allowed,
-      SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+      cmd->launch_output_modes[clause->output_descriptor - 1u],
+      output_required_file_modes(clause), SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
 }
 
 static fact_truth_t launch_stdin_allowed(uint8_t routes, uint8_t allowed) {
@@ -6834,10 +6837,8 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
         c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE) {
       if (!c->path && c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
         return output_open_mode_test(cmd, c);
-      uint8_t allowed = c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE
-                            ? (uint8_t)c->required_output_file_modes
-                            : SHELL_DEP_LAUNCH_WRITE_APPEND;
-      return scoped_output_route_test(g, cmd, c, allowed, 0, keys);
+      return scoped_output_route_test(g, cmd, c, output_required_file_modes(c),
+                                      0, keys);
     }
     return launch_binding_tree_test(g, cmd, c, false, keys);
   }
@@ -12531,13 +12532,14 @@ typedef struct {
   sg_effect_operand_bytes_t cwd[2];
   uint8_t root_lanes[4];
   unsigned file_count, cwd_count;
+  bool rejects_mode;
 } workspace_descriptor_paths_t;
 
 static SHELL_NONNULL(2) fact_truth_t
     test_workspace_descriptor_paths(sg_effect_operand_bytes_t bytes,
                                     const void *context) {
   const workspace_descriptor_paths_t *paths = context;
-  unsigned grades = 0;
+  unsigned grades = paths->rejects_mode ? 1u << FACT_NO : 0u;
   for (unsigned i = 0; i < paths->file_count; i++)
     for (unsigned j = 0; j < paths->cwd_count; j++) {
       if (!(paths->root_lanes[i] & (1u << j)))
@@ -12555,16 +12557,20 @@ static SHELL_NONNULL(2) fact_truth_t
 /* Retained opens can survive beyond their original command. Their own
  * lexical paths and the launch's effective relative roots form independent
  * covers unless a separate fact binds their evaluation phases. */
-static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) fact_truth_t
     descriptor_workspace_cover(const env_flow_context_t *ctx,
                                env_prefix_index_t *index,
                                const sg_effect_clause_t *clause, uint8_t owner,
-                               uint16_t documents, document_key_context_t *keys,
-                               uint32_t *visits, sg_error_t *error,
-                               setup_open_index_t *opens) {
+                               uint16_t documents, uint8_t allowed_modes,
+                               document_key_context_t *keys, uint32_t *visits,
+                               sg_error_t *error, setup_open_index_t *opens) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   workspace_descriptor_paths_t paths = {.clause = clause, .cwd_count = 1};
+  unsigned output_lane = allowed_modes ? clause->output_descriptor - 1u : 0u;
+  if (allowed_modes)
+    paths.rejects_mode = (cmd->launch_output_modes[output_lane] &
+                          ~SHELL_DEP_LAUNCH_WRITE_FILE) != 0;
   if (clause->relative_environment_root) {
     paths.cwd[0] = canonical_command_cwd(graph, cmd);
     if (cmd->cwd_alternate) {
@@ -12594,7 +12600,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9) fact_truth_t
   }
   uint8_t all_roots = (uint8_t)((1u << paths.cwd_count) - 1u);
   effect_file_key_t scratch[4];
-  for (uint16_t pending = documents; pending; pending >>= 8) {
+  unsigned slot = 0;
+  for (uint16_t pending = documents; pending; pending >>= 8, ++slot) {
+    if (allowed_modes) {
+      uint8_t modes = shell_dep_launch_path_modes(cmd, output_lane, slot);
+      paths.rejects_mode |= (modes & ~allowed_modes) != 0;
+      if (!(modes & allowed_modes))
+        continue;
+    }
     uint32_t id = (uint8_t)pending - 1u;
     original_file_cover_t cover =
         original_file_cover(graph, id, keys, &scratch[paths.file_count]);
@@ -13197,9 +13210,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         path = retained_document_key(graph, file - 1u, subjects->document_keys,
                                      &scratch);
     }
+    uint8_t correlated_modes = 0;
     if (env_workspace_output_mode_kind(c->kind)) {
       mode = output_open_mode_test(&node->cmd, c);
       path_disproved |= mode == FACT_NO;
+      unsigned lane = c->output_descriptor - 1u;
+      uint16_t pair = node->cmd.launch_output_alternatives[lane];
+      /* Only a complete file subset with a mixed mode verdict needs
+       * the joint cover. A non-file alternative cannot meet this rule. */
+      if (mode == FACT_UNKNOWN && pair && pair != UINT16_MAX) {
+        descriptor_documents = pair;
+        correlated_modes = output_required_file_modes(c);
+        mode = FACT_YES; /* the cover below tests modes per path */
+      }
     }
     if (path_disproved)
       need_row = false;
@@ -13213,9 +13236,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     }
     bool descriptor_cover =
         !path_disproved &&
-        descriptor_needs_workspace_cover(graph, descriptor_documents,
-                                         node->cmd.cwd_alternate &&
-                                             c->relative_environment_root);
+        (correlated_modes ||
+         descriptor_needs_workspace_cover(graph, descriptor_documents,
+                                          node->cmd.cwd_alternate &&
+                                              c->relative_environment_root));
     if (need_row && !operand_choices && !descriptor_cover) {
       error = prepare_env_row(ctx, index, 0, visits);
       if (error != SG_OK)
@@ -13227,7 +13251,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       predicate = FACT_NO;
     } else if (descriptor_cover) {
       predicate = descriptor_workspace_cover(
-          ctx, index, c, (uint8_t)i, descriptor_documents,
+          ctx, index, c, (uint8_t)i, descriptor_documents, correlated_modes,
           subjects->document_keys, visits, &error, opens);
       if (error != SG_OK)
         return error;

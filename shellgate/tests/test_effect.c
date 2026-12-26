@@ -17318,6 +17318,43 @@ static void test_common_lexical_output_across_alternative_opens(void) {
                     "else exec 2>>other/log || exit 1; fi; "
                     "AUDIT_ROOTS=./audit:./other audit_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char both_wrong[] =
+      "if probe; then exec 2>audit/log || exit 1; "
+      "else exec 2>>other/log || exit 1; fi; "
+      "AUDIT_ROOTS=./audit DEFAULT_ROOT=./other audit_fixture";
+  const char one_right[] =
+      "if probe; then exec 2>>audit/log || exit 1; "
+      "else exec 2>other/log || exit 1; fi; "
+      "AUDIT_ROOTS=./audit DEFAULT_ROOT=./other audit_fixture";
+  check_with_limits(gate, both_wrong, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one_right, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 2>&- || exit 1; "
+                    "else exec 2>>other/log || exit 1; fi; "
+                    "AUDIT_ROOTS=./audit audit_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t layered = rule;
+  layered.first.workspace_root_precedence = true;
+  layered.first.environment_precedence = "AUDIT_ROOTS:DEFAULT_ROOT";
+  layered.first.environment_precedence_length =
+      sizeof("AUDIT_ROOTS:DEFAULT_ROOT") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &layered, 1) == SG_OK);
+  check_with_limits(gate, both_wrong, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one_right, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 2>audit/log || exit 1; "
+                    "else exec 2>>other/log || exit 1; fi; "
+                    "AUDIT_ROOTS=$root DEFAULT_ROOT=./other audit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  layered.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &layered, 1) == SG_OK);
+  check_with_limits(gate, both_wrong, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one_right, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.required_output_file_modes =
