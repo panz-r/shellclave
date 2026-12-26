@@ -18533,6 +18533,11 @@ typedef enum {
   OPEN_STREAM_VERIFY_BINDINGS,
 } open_stream_mode_t;
 
+static SHELL_NONNULL(1, 2, 4) uint16_t
+    operand_file_route_labels(const shell_dep_graph_t *graph,
+                              const shell_dep_doc_t *doc, uint16_t alternate,
+                              route_keys_t *keys, bool create);
+
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
     possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
                               const sg_effect_clause_t *selector,
@@ -19825,16 +19830,20 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
-/* Only already interned observer identities matter. A verified known
- * member clears its own lane. When non-NULL, unknown records owners
- * whose possible additional effects must not be used as proof. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
+/* A verified known member clears its own tracked lane. Finite possible
+ * members can reset those lanes, but cannot clear them. Unresolved
+ * possible members still propagate an all-key reset. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const uint16_t *points, uint16_t count, const sg_effect_clause_t *selector,
     route_keys_t *keys, command_subject_index_t *subjects,
-    uint64_t planes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
+    uint64_t proved[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
+    uint64_t possible[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
     shell_flow_owner_set_t *unknown) {
-  memset(planes, 0, sizeof(*planes) * ROUTE_KEY_PLANES);
+  if (proved)
+    memset(proved, 0, sizeof(*proved) * ROUTE_KEY_PLANES);
+  if (possible)
+    memset(possible, 0, sizeof(*possible) * ROUTE_KEY_PLANES);
   if (unknown)
     *unknown = (shell_flow_owner_set_t){0};
   operand_storage_t storage;
@@ -19863,11 +19872,29 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_tail_keys(
           field == FACT_YES
               ? classified_file_target(graph, &doc, keys, false, true)
               : ROUTE_KEY_UNRESOLVED;
-      if (label == ROUTE_KEY_UNRESOLVED)
-        unresolved = true;
-      else if (label) {
-        unsigned bit = label - 1u;
-        planes[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
+      if (label != ROUTE_KEY_UNRESOLVED) {
+        if (label) {
+          unsigned bit = label - 1u;
+          uint64_t mask = UINT64_C(1) << (bit % 64u);
+          if (proved)
+            proved[bit / 64u][owner] |= mask;
+          if (possible)
+            possible[bit / 64u][owner] |= mask;
+        }
+      } else if (possible) {
+        uint16_t cover =
+            field == FACT_YES && node->cmd.cwd_alternate
+                ? operand_file_route_labels(
+                      graph, &doc, node->cmd.cwd_alternate, keys, false)
+                : UINT16_MAX;
+        if (cover == UINT16_MAX) {
+          unresolved = true;
+        } else {
+          for (; cover; cover >>= 8) {
+            unsigned bit = (uint8_t)cover - 1u;
+            possible[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
+          }
+        }
       }
     }
     if (unknown && unresolved)
@@ -19899,7 +19926,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
   sg_error_t error =
       multiple
           ? project_open_tail_keys(graph, flow, stop.points, stop.count, clean,
-                                   keys, subjects, roles.tail, NULL)
+                                   keys, subjects, roles.tail, NULL, NULL)
           : project_open_key_phases(graph, flow, stop.points, stop.count, clean,
                                     keys, subjects, roles.single, false);
   if (error != SG_OK)
@@ -20142,6 +20169,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint8_t single[SHELL_FLOW_MAX_POINTS];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } barrier;
+  union {
+    uint8_t single[SHELL_FLOW_MAX_POINTS];
+    uint16_t bindings[SHELL_DEP_MAX_NODES];
+    uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
+  } attempts;
   shell_flow_owner_set_t opaque_producer;
   const uint16_t *points[2] = {commands->success, commands->failure};
   uint16_t counts[2] = {commands->success_count, commands->failure_count};
@@ -20158,6 +20190,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       multiple_barriers
           ? project_open_tail_keys(graph, flow, projection, count, verifier,
                                    &stream->keys, subjects, barrier.tail,
+                                   freshness_outputs ? attempts.tail : NULL,
                                    freshness_outputs ? &opaque_producer : NULL)
           : classify_command_phases(graph, flow, projection, verifier,
                                     &stream->keys, by_owner, subjects, count);
@@ -20215,7 +20248,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         : multi ? project_open_tail_keys(graph, flow, commands->invocation,
                                          commands->invocation_count,
                                          invalidator, &stream->keys, subjects,
-                                         reset.tail, &opaque_reset)
+                                         NULL, reset.tail, &opaque_reset)
                 : project_open_key_phases(graph, flow, commands->invocation,
                                           commands->invocation_count,
                                           invalidator, &stream->keys, subjects,
@@ -20224,10 +20257,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return error;
   }
   uint64_t writes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
-  union {
-    uint8_t single[SHELL_FLOW_MAX_POINTS];
-    uint16_t bindings[SHELL_DEP_MAX_NODES];
-  } attempts;
   bool binding_attempt = route_binding_kind(verifier->kind) ||
                          helper_wrapper_file_operand_kind(verifier->kind) ||
                          verifier->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
@@ -20294,7 +20323,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                 ? route_invalidated_bits(attempts.single[at], base, all)
             : shell_flow_owner_contains(&opaque_producer, owner)
                 ? all
-                : barrier.tail[lane][owner];
+                : attempts.tail[lane][owner];
         if (invocation)
           seeds[at] |= changed;
         else
@@ -20555,6 +20584,22 @@ static SHELL_NONNULL(1, 3, 4) uint16_t
   return file_cover_route_labels(&cover, keys, packed, create);
 }
 
+static SHELL_NONNULL(1, 2, 4) uint16_t
+    operand_file_route_labels(const shell_dep_graph_t *graph,
+                              const shell_dep_doc_t *doc, uint16_t alternate,
+                              route_keys_t *keys, bool create) {
+  effect_file_key_t scratch[2];
+  scratch[0].length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, doc, &scratch[0]);
+  shell_dep_doc_t lexical = *doc;
+  lexical.cwd_alternate = alternate;
+  document_key_view_t first = {scratch[0].bytes, scratch[0].length,
+                               scratch[0].has_parent_component};
+  original_file_cover_t cover =
+      lexical_file_cover(graph, &lexical, first, scratch);
+  return file_cover_route_labels(&cover, keys, 0, create);
+}
+
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
     possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
                               const sg_effect_clause_t *selector,
@@ -20566,16 +20611,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                                                &doc, error, subjects);
   if (subject != FACT_YES)
     return subject == FACT_NO ? 0 : UINT16_MAX;
-  effect_file_key_t scratch[2];
-  scratch[0].length = FILE_KEY_UNREAD;
-  resolve_file_key(graph, doc, &scratch[0]);
-  shell_dep_doc_t lexical = *doc;
-  lexical.cwd_alternate = graph->nodes[owner].cmd.cwd_alternate;
-  document_key_view_t first = {scratch[0].bytes, scratch[0].length,
-                               scratch[0].has_parent_component};
-  original_file_cover_t cover =
-      lexical_file_cover(graph, &lexical, first, scratch);
-  return file_cover_route_labels(&cover, keys, 0, create);
+  return operand_file_route_labels(
+      graph, doc, graph->nodes[owner].cmd.cwd_alternate, keys, create);
 }
 
 /* A finite wrapper binding is admitted using the same projected argument

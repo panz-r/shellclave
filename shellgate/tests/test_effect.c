@@ -23016,6 +23016,25 @@ static void test_fresh_input_opens_from_batch_producer(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "assemble_fixture a b <a", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, 60181);
+  check_with_limits(gate,
+                    "assemble_fixture /project/a /project/b && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "update_fixture a b; inspect_fixture </project/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture /project/a /project/b && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "assemble_fixture a b; inspect_fixture </project/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture /project/a /project/b && { "
+                    "cd /project || cd /project/right || exit 1; "
+                    "update_fixture a b; inspect_fixture </project/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project || cd /project/right || exit 1; "
+                    "assemble_fixture a b && inspect_fixture </project/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(producer);
