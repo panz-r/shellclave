@@ -339,7 +339,8 @@ static bool helper_glob_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
-  return helper_protected_origin_kind(kind) || helper_glob_kind(kind) ||
+  return helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
+         helper_glob_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
@@ -9348,7 +9349,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       pair ? clause->helper_second_path_argument : clause->helper_path_argument,
       pair ? &other : &field, NULL);
   if (located != FACT_YES)
-    return located;
+    return proved_helper_only ? FACT_UNKNOWN : located;
   if (pair) {
     sg_effect_operand_bytes_t prefix =
         clause->operand_model->helper_path_prefix;

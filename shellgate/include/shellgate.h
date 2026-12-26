@@ -1037,6 +1037,10 @@ typedef enum {
    * helper_window_marker optionally locates helper argv after an exact
    * delimiter not consumed by a policy-declared value-taking option. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+  /* The helper file-tree selectors also accept proof-only DENY_IF.
+   * A known out-of-scope field violates the policy only after the wrapper,
+   * helper and selected target position are established. A different helper,
+   * absent field or unproved pathname is not an out-of-scope request. */
   /* The same independently admitted helper and lexical root, but inspect
    * only the declared helper_path_argument. Later helper fields may be
    * non-path data if admitted by peer_policy. */

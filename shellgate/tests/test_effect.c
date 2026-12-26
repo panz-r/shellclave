@@ -25465,6 +25465,62 @@ static void test_helper_declared_bounded_path_tail_union(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_path_tree_requires_admitted_violation(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("delegate -- * * *");
+  add_command_pattern(owner, "delegate -- * * * *");
+  st_policy_t *helper = command_policy("publish --targets *");
+  add_command_pattern(helper, "publish --targets * *");
+  add_command_pattern(helper, "publish --label *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate"),
+      .argument = 2,
+      .helper_data_marker = OPERAND_TEXT("--targets"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rules[2] = {{
+      .id = 61193,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_path_argument = 1,
+                .operand_model = &model,
+                .path = "/project/out",
+                .path_length = sizeof("/project/out") - 1u},
+  }};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "delegate -- publish --targets /outside/file", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "delegate -- publish --targets /project/out/file",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate -- publish --targets /project/out/../file",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate -- publish --targets relative /outside/file",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "delegate -- other --targets /outside/file", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "delegate -- publish --label --targets", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "false && delegate -- publish --targets /outside/file",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "delegate -- other --targets /outside/file", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[1].id);
+  check(gate, "delegate -- publish --label --targets", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[1].id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_helper_declared_absolute_path_tail(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37283,6 +37339,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_bounded_path_tail_union();
+  test_helper_path_tree_requires_admitted_violation();
   test_helper_declared_decimal_interval();
   test_helper_declared_octal_mode();
   test_helper_declared_destination();
