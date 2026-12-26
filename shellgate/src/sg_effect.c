@@ -20043,34 +20043,24 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   return SG_OK;
 }
 
-/* A possible invalidating file need not reset unrelated keys. Borrow
- * the complete surviving descriptor alternatives if available. A missing
- * alternative list or unproved path still has the all-key reset. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    project_open_binding_resets(
-        const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-        const shell_flow_command_index_t *commands,
-        const sg_effect_clause_t *selector, route_keys_t *keys,
-        command_subject_index_t *subjects,
-        uint64_t planes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
-        shell_flow_owner_set_t *unknown) {
-  memset(planes, 0, sizeof(*planes) * ROUTE_KEY_PLANES);
-  *unknown = (shell_flow_owner_set_t){0};
+/* A possible invalidating binding need not reset unrelated keys.
+ * The same finite owner projection serves explicit invalidators and
+ * producer attempts. No cover is used as a proof of successful repair. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    project_open_binding_resets(const shell_dep_graph_t *graph,
+                                const shell_flow_graph_t *flow,
+                                const shell_flow_command_index_t *commands,
+                                const sg_effect_clause_t *selector,
+                                route_keys_t *keys,
+                                command_subject_index_t *subjects,
+                                uint16_t *by_owner) {
   sg_error_t error = SG_OK;
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint8_t owner = flow->points[commands->invocation[j]].owner;
-    uint16_t labels = possible_binding_keys(graph, owner, selector, keys,
+    by_owner[owner] = possible_binding_keys(graph, owner, selector, keys,
                                             subjects, &error, false);
     if (error != SG_OK)
       return error;
-    if (labels == UINT16_MAX) {
-      shell_flow_owner_insert(unknown, owner);
-      continue;
-    }
-    for (; labels; labels >>= 8) {
-      unsigned bit = (uint8_t)labels - 1u;
-      planes[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
-    }
   }
   return SG_OK;
 }
@@ -20173,6 +20163,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   }
   union {
     uint8_t single[SHELL_FLOW_MAX_POINTS];
+    uint16_t bindings[SHELL_DEP_MAX_NODES];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
   } reset;
   shell_flow_owner_set_t opaque_reset;
@@ -20184,10 +20175,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       (invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL);
   if (invalidator) {
     error =
-        binding_reset
-            ? project_open_binding_resets(graph, flow, commands, invalidator,
-                                          &stream->keys, subjects, reset.tail,
-                                          &opaque_reset)
+        binding_reset ? project_open_binding_resets(graph, flow, commands,
+                                                    invalidator, &stream->keys,
+                                                    subjects, reset.bindings)
         : multi ? project_open_tail_keys(graph, flow, commands->invocation,
                                          commands->invocation_count,
                                          invalidator, &stream->keys, subjects,
@@ -20200,7 +20190,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return error;
   }
   uint64_t writes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
-  uint8_t attempts[SHELL_FLOW_MAX_POINTS];
+  union {
+    uint8_t single[SHELL_FLOW_MAX_POINTS];
+    uint16_t bindings[SHELL_DEP_MAX_NODES];
+  } attempts;
+  bool binding_attempt = route_binding_kind(verifier->kind) ||
+                         helper_wrapper_file_operand_kind(verifier->kind);
   if (freshness_outputs) {
     memset(writes, 0, sizeof writes);
     if (!keyed_fresh_outputs(graph, commands, freshness_outputs, &stream->keys,
@@ -20209,9 +20204,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return SG_OK;
     }
     if (!multiple_barriers) {
-      error = project_open_key_phases(graph, flow, commands->invocation,
-                                      commands->invocation_count, verifier,
-                                      &stream->keys, subjects, attempts, true);
+      error = binding_attempt
+                  ? project_open_binding_resets(graph, flow, commands, verifier,
+                                                &stream->keys, subjects,
+                                                attempts.bindings)
+                  : project_open_key_phases(graph, flow, commands->invocation,
+                                            commands->invocation_count,
+                                            verifier, &stream->keys, subjects,
+                                            attempts.single, true);
       if (error != SG_OK)
         return error;
     }
@@ -20227,7 +20227,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       for (uint16_t k = 0; k < commands->invocation_count; ++k) {
         uint16_t at = commands->invocation[k];
         uint64_t changed =
-            !multi ? route_invalidated_bits(reset.single[at], base, all)
+            binding_reset
+                ? route_possible_reset_bits(
+                      reset.bindings[flow->points[at].owner], base, all)
+            : !multi ? route_invalidated_bits(reset.single[at], base, all)
             : shell_flow_owner_contains(&opaque_reset, flow->points[at].owner)
                 ? all
                 : reset.tail[(base - 1u) / 64u][flow->points[at].owner];
@@ -20249,11 +20252,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         uint16_t at = commands->invocation[k];
         uint8_t owner = flow->points[at].owner;
         seeds[at] |= writes[lane][owner] & all;
-        uint64_t changed = !multiple_barriers
-                               ? route_invalidated_bits(attempts[at], base, all)
-                           : shell_flow_owner_contains(&opaque_producer, owner)
-                               ? all
-                               : barrier.tail[lane][owner];
+        uint64_t changed =
+            binding_attempt
+                ? route_possible_reset_bits(attempts.bindings[owner], base, all)
+            : !multiple_barriers
+                ? route_invalidated_bits(attempts.single[at], base, all)
+            : shell_flow_owner_contains(&opaque_producer, owner)
+                ? all
+                : barrier.tail[lane][owner];
         if (invocation)
           seeds[at] |= changed;
         else

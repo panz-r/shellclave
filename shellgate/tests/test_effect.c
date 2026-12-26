@@ -22733,7 +22733,48 @@ static void test_fresh_input_open(void) {
                     "emit_fixture 2>artifacts/a && { : >artifacts/a >public; "
                     "inspect_fixture <artifacts/a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *helper = command_policy("build_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrap_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &wrap_model,
+      .helper_path_argument = 1,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  rule.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture artifacts/a 2>>artifacts/a "
+                    "&& { cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- build_fixture a 2>>a; "
+                    "inspect_fixture </project/artifacts/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "relay_fixture -- build_fixture artifacts/a 2>>artifacts/a "
+      "&& { cd /project/artifacts || cd /project/right || exit 1; "
+      "relay_fixture -- build_fixture a 2>>a; "
+      "inspect_fixture </project/artifacts/a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/artifacts || cd /project/right || exit 1; "
+                    "relay_fixture -- build_fixture a 2>>a && "
+                    "inspect_fixture </project/artifacts/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(wrapper);
   st_policy_free(update);
   st_policy_free(embedded);
   st_policy_free(produce);
