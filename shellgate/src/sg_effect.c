@@ -20075,10 +20075,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool keyed_fresh_outputs(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
     setup_open_index_t *census, route_keys_t *keys,
-    uint64_t (*writes)[SHELL_DEP_MAX_NODES]);
+    uint64_t (*writes)[SHELL_DEP_MAX_NODES], document_key_context_t *documents);
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     classify_command_phases(const shell_dep_graph_t *graph,
@@ -20204,7 +20204,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   if (freshness_outputs) {
     memset(writes, 0, sizeof writes);
     if (!keyed_fresh_outputs(graph, commands, freshness_outputs, &stream->keys,
-                             writes)) {
+                             writes, subjects->document_keys)) {
       *edge_out = stream->edges[0];
       return SG_OK;
     }
@@ -20461,6 +20461,36 @@ static SHELL_NONNULL(1, 2) uint16_t
                                        whole_launch_stdin_pair(cmd));
 }
 
+/* Map a complete original-open cover into an existing lexical key arena.
+ * An overlap is possible; only an unresolved lane can affect every key.
+ * In lookup mode a known, untracked lane does not contribute a label. */
+static SHELL_NONNULL(1, 3, 4) uint16_t
+    original_route_labels(const shell_dep_graph_t *graph, uint8_t document,
+                          route_keys_t *keys, document_key_context_t *context,
+                          uint16_t packed, bool create) {
+  effect_file_key_t scratch[2];
+  original_file_cover_t cover =
+      original_file_cover(graph, document, context, scratch);
+  if (!cover.count)
+    return UINT16_MAX;
+  for (unsigned lane = 0; lane < cover.count; ++lane) {
+    document_key_view_t file = cover.file[lane];
+    if (file.length == FILE_KEY_UNKNOWN || file.parent)
+      return UINT16_MAX;
+    uint8_t key =
+        create ? route_key_label(keys, file.path, (uint16_t)file.length)
+               : route_key_lookup(keys, file.path, (uint16_t)file.length);
+    if (!key && create)
+      return UINT16_MAX;
+    if (!key || key == (uint8_t)packed || key == (packed >> 8))
+      continue;
+    if (packed >> 8)
+      return UINT16_MAX;
+    packed = packed ? packed | ((uint16_t)key << 8) : key;
+  }
+  return packed;
+}
+
 /* A finite wrapper binding is admitted using the same projected argument
  * and setup-owner proof as a scalar binding. Only then intern the original
  * open's lexical keys. The sparse consumer supports at most two labels. */
@@ -20480,28 +20510,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   if (!documents || documents == UINT16_MAX)
     return UINT16_MAX;
   uint16_t packed = 0;
-  for (; documents; documents >>= 8) {
-    effect_file_key_t scratch[2];
-    original_file_cover_t cover = original_file_cover(
-        graph, (uint8_t)documents - 1u, subjects->document_keys, scratch);
-    if (!cover.count)
-      return UINT16_MAX;
-    for (unsigned lane = 0; lane < cover.count; ++lane) {
-      document_key_view_t file = cover.file[lane];
-      if (file.length == FILE_KEY_UNKNOWN || file.parent)
-        return UINT16_MAX;
-      uint8_t key =
-          create ? route_key_label(keys, file.path, (uint16_t)file.length)
-                 : route_key_lookup(keys, file.path, (uint16_t)file.length);
-      if (!key && create)
-        return UINT16_MAX;
-      if (!key || key == (uint8_t)packed || key == (packed >> 8))
-        continue;
-      if (packed >> 8)
-        return UINT16_MAX;
-      packed = packed ? packed | ((uint16_t)key << 8) : key;
-    }
-  }
+  for (; documents && packed != UINT16_MAX; documents >>= 8)
+    packed = original_route_labels(graph, (uint8_t)documents - 1u, keys,
+                                   subjects->document_keys, packed, create);
   return packed;
 }
 
@@ -21313,16 +21324,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
 /* Return UNKNOWN for an unplaceable possible output. Exact outputs for
  * unrelated keys do not participate. Preserve the existing conservative
  * treatment of retained writes lacking a certified setup/invocation phase. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool keyed_fresh_outputs(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
     setup_open_index_t *census, route_keys_t *keys,
-    uint64_t (*writes)[SHELL_DEP_MAX_NODES]) {
+    uint64_t (*writes)[SHELL_DEP_MAX_NODES],
+    document_key_context_t *documents) {
   index_setup_opens(graph, commands, census);
   /* A single document can have both its opening edge and later byte
    * routes. Normalize it once for this evaluation's exact key table. */
-  enum { DOCUMENT_UNREAD = UINT8_MAX - 1u };
-  uint8_t labels[SHELL_DEP_MAX_NODES];
-  memset(labels, DOCUMENT_UNREAD, sizeof labels);
+  enum { DOCUMENT_UNREAD = UINT16_MAX - 1u };
+  uint16_t labels[SHELL_DEP_MAX_NODES];
+  for (unsigned j = 0; j < graph->node_count; ++j)
+    labels[j] = DOCUMENT_UNREAD;
   uint16_t count = (uint16_t)(census->count + census->other_count);
   for (uint16_t j = 0; j < count; ++j) {
     const shell_dep_edge_t *item =
@@ -21331,10 +21344,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
         freshness_output_phase(commands, item, graph->output_opens_captured);
     if (phase == SHELL_FLOW_SETUP_UNREACHED)
       continue;
-    uint8_t label = labels[item->to];
+    uint16_t label = labels[item->to];
     if (label == DOCUMENT_UNREAD) {
-      label = classified_file_target(graph, &graph->nodes[item->to].doc, keys,
-                                     false, false);
+      label = original_route_labels(graph, (uint8_t)item->to, keys, documents,
+                                    0, false);
       labels[item->to] = label;
     }
     if (!label)
@@ -21343,7 +21356,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
       return false;
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane)
       writes[plane][item->from] |=
-          route_invalidated_bits(label, 1u + 64u * plane, UINT64_MAX);
+          route_possible_reset_bits(label, 1u + 64u * plane, UINT64_MAX);
   }
   return true;
 }
@@ -21499,7 +21512,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   uint64_t writes[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES] = {{0}};
-  if (!keyed_fresh_outputs(graph, commands, index->outputs, &keys, writes)) {
+  if (!keyed_fresh_outputs(graph, commands, index->outputs, &keys, writes,
+                           subjects->document_keys)) {
     witness = first;
     goto done;
   }
