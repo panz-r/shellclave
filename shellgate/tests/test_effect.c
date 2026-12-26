@@ -15802,6 +15802,20 @@ static void test_prior_success_for_declared_batch_invocations(void) {
         "&& { cd /project/left || cd /project/right || exit 1; publish_fixture "
         "b; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "verify_fixture /project/left/a /project/left/b && "
+      "verify_fixture /project/right/a /project/right/b && { "
+      "cd /project/left || cd /project/right || exit 1; publish_fixture a b; }",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "verify_fixture /project/left/a /project/left/b && "
+      "verify_fixture /project/right/a && { "
+      "cd /project/left || cd /project/right || exit 1; publish_fixture a b; }",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(verify);

@@ -19125,6 +19125,21 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             return SG_ERR_TRUNC;
           ++fields;
           doc = &field;
+          if (mode == OPEN_STREAM_VERIFY_BINDINGS && !clause->path &&
+              node->cmd.cwd_alternate && match == FACT_YES) {
+            uint16_t labels = operand_file_route_labels(
+                graph, doc, node->cmd.cwd_alternate, &stream->keys, true);
+            uint8_t count = labels >> 8 ? 2 : labels ? 1 : 0;
+            if (!flow || labels == UINT16_MAX ||
+                count > SHELL_DEP_MAX_NODES - stream->count) {
+              stream->unproved = OPEN_STREAM_INVOKE | owner;
+              return SG_OK;
+            }
+            invocation_count[owner] += count;
+            for (; labels; labels >>= 8)
+              source_labels[stream->count++] = (uint8_t)labels;
+            continue;
+          }
         }
         bool covered_cwd_total = flow && aggregate &&
                                  (cwd_scope || clause->path) && !binding &&
@@ -19190,7 +19205,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                         : ROUTE_KEY_UNRESOLVED;
         }
         if (label) {
-          if (label == ROUTE_KEY_UNRESOLVED) {
+          if (!flow || label == ROUTE_KEY_UNRESOLVED) {
             stream->unproved = OPEN_STREAM_INVOKE | owner;
             return SG_OK;
           }
