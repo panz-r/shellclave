@@ -12595,6 +12595,53 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
              : FACT_YES;
 }
 
+/* Select the key field only within the independently admitted helper frame.
+ * FACT_NO denotes an excluded helper role. The field and head borrow argv. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t framed_helper_key_field(
+    const sg_effect_clause_t *helper, const unsigned char *argv,
+    const effect_argv_cursor_t *cursor, shell_netstring_view_t *head,
+    shell_netstring_view_t *requested, sg_error_t *error) {
+  const sg_effect_operand_model_t *helper_model = helper->operand_model;
+  fact_truth_t located =
+      helper->argument_marker_length
+          ? option_window_tail(
+                helper_model, argv, cursor, head,
+                (sg_effect_operand_bytes_t){helper->argument_marker,
+                                            helper->argument_marker_length},
+                NULL)
+      : framed_modeled_tail(helper_model, argv, cursor, head, NULL)
+          ? FACT_YES
+          : FACT_UNKNOWN;
+  if (located != FACT_YES)
+    return located;
+  if (!head->payload_length)
+    return FACT_NO;
+  size_t tail = cursor->used - (size_t)(head->record - argv);
+  fact_truth_t allowed =
+      match_effect_argv(helper->peer_policy, head->record, tail, error);
+  if (allowed != FACT_YES)
+    return allowed;
+
+  return locate_helper_field(helper_model, head, tail,
+                             helper->helper_key_argument, requested, NULL);
+}
+
+static SHELL_NONNULL(1, 2, 3) bool project_helper_key_bytes(
+    const sg_effect_operand_model_t *helper_model,
+    const shell_netstring_view_t *requested,
+    sg_effect_operand_bytes_t *target) {
+  const sg_effect_operand_bytes_t prefix = helper_model->helper_key_prefix;
+  if (requested->payload_length <= prefix.length ||
+      (prefix.length && !operand_prefix((const char *)requested->payload,
+                                        requested->payload_length, prefix)))
+    return false;
+  *target = (sg_effect_operand_bytes_t){
+      (const char *)requested->payload + prefix.length,
+      requested->payload_length - prefix.length,
+  };
+  return strip_command_key_suffix(target, helper_model->helper_key_suffix);
+}
+
 /* A helper-level key is measured inside the approved helper slice.
  * Observe the outer subject, its two declared grammars and the exact helper
  * suffix from one immutable argv frame. A wrapper flag cannot impersonate
@@ -12626,51 +12673,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       framed_command_test(node, helper_model->shape_policy, argv, cursor.used,
                           subjects, error) != FACT_YES)
     return FACT_UNKNOWN;
-  shell_netstring_view_t head;
-  fact_truth_t located =
-      helper->argument_marker_length
-          ? option_window_tail(
-                helper_model, argv, &cursor, &head,
-                (sg_effect_operand_bytes_t){helper->argument_marker,
-                                            helper->argument_marker_length},
-                NULL)
-      : framed_modeled_tail(helper_model, argv, &cursor, &head, NULL)
-          ? FACT_YES
-          : FACT_UNKNOWN;
-  if (located != FACT_YES)
-    return located == FACT_NO ? invalid_role : FACT_UNKNOWN;
-  if (!head.payload_length)
-    return invalid_role;
-  size_t tail = cursor.used - (size_t)(head.record - argv);
-  fact_truth_t allowed =
-      match_effect_argv(helper->peer_policy, head.record, tail, error);
-  if (allowed != FACT_YES)
-    return allowed == FACT_NO ? invalid_role : FACT_UNKNOWN;
-
+  shell_netstring_view_t head, lock, requested;
+  sg_effect_operand_bytes_t target, lock_key;
+  fact_truth_t projected =
+      framed_helper_key_field(helper, argv, &cursor, &head, &requested, error);
+  if (projected != FACT_YES)
+    return projected == FACT_NO ? invalid_role : FACT_UNKNOWN;
   size_t left = operand_slot_for_width(lock_model, cursor.fields);
-  shell_netstring_view_t lock, requested;
   if (!left ||
       !framed_operand_view((const char *)argv, cursor.used, left, &lock, NULL))
     return FACT_UNKNOWN;
-  fact_truth_t key_field = locate_helper_field(
-      helper_model, &head, tail, helper->helper_key_argument, &requested, NULL);
-  if (key_field != FACT_YES)
-    return key_field == FACT_NO ? invalid_role : FACT_UNKNOWN;
   if (lock.record >= head.record)
     return invalid_role;
-  sg_effect_operand_bytes_t lock_key;
-  const sg_effect_operand_bytes_t prefix = helper_model->helper_key_prefix;
   if (!project_command_key_bytes(lock_model, (const char *)lock.payload,
                                  lock.payload_length, &lock_key) ||
-      requested.payload_length <= prefix.length ||
-      (prefix.length && !operand_prefix((const char *)requested.payload,
-                                        requested.payload_length, prefix)))
-    return FACT_UNKNOWN;
-  sg_effect_operand_bytes_t target = {
-      (const char *)requested.payload + prefix.length,
-      requested.payload_length - prefix.length,
-  };
-  if (!strip_command_key_suffix(&target, helper_model->helper_key_suffix))
+      !project_helper_key_bytes(helper_model, &requested, &target))
     return FACT_UNKNOWN;
   return key_value_violation(graph, rule, &node->cmd, lock_key, target);
 }
