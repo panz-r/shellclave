@@ -10820,6 +10820,47 @@ static void test_unknown_soft_setting_keeps_hard_ceiling(void) {
   st_policy_free(commands);
 }
 
+static void test_repeated_exact_resource_queue(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "ulimit * * * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 61180,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_cpu_seconds = 7u,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -St7 -t 07 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St8 -t 08 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "ulimit -St7 -t8 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "ulimit -St7 -c7 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "ulimit -St7 && { ulimit -St7 -t07 -c >status || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St9 && { ulimit -St7 -t07 -c >status || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.resource_hard_limit = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -t7 -t07 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St7 -t07 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_soft_only_resource_queue_keeps_hard_ceiling(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -36810,6 +36851,7 @@ int main(void) {
   test_caller_entry_hard_limit();
   test_gate_source_entry_resource_limits();
   test_unknown_soft_setting_keeps_hard_ceiling();
+  test_repeated_exact_resource_queue();
   test_soft_only_resource_queue_keeps_hard_ceiling();
   test_caller_entry_resource_floor();
   test_unknown_hard_setting_keeps_soft_floor();

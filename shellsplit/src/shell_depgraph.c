@@ -13614,7 +13614,7 @@ typedef struct {
   uint32_t writes;
   unsigned modes, resource, settings;
   dep_ulimit_mode_t mode;
-  bool single, opaque_amount, may_write_on_failure;
+  bool typed_write, repeated_exact, opaque_amount, may_write_on_failure;
 } dep_ulimit_plan_t;
 
 static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
@@ -13626,6 +13626,16 @@ static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
     plan->amount = *amount;
     plan->resource = resource;
     plan->opaque_amount = opaque;
+    plan->repeated_exact = !opaque && amount->length &&
+                           !amount->decimal.invalid &&
+                           !amount->decimal.overflow;
+  } else {
+    /* Identical concrete writes on one tracked backend have only one
+     * post-write value, even if a later request or report fails. */
+    plan->repeated_exact &=
+        !opaque && resource == plan->resource && amount->length &&
+        !amount->decimal.invalid && !amount->decimal.overflow &&
+        amount->decimal.amount == plan->amount.decimal.amount;
   }
 }
 
@@ -13701,8 +13711,11 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
       return plan;
   if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
-  else if (plan.settings == 1u) {
-    plan.single = true;
+  else if (plan.settings == 1u ||
+           (plan.repeated_exact &&
+            plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
+            shell_dep_resource_tracks_hard(plan.resource))) {
+    plan.typed_write = true;
     /* Another operation can fail or emit output whose write then fails.
      * Raw success proves the setter ran; failure alone does not. */
     plan.may_write_on_failure = operations > 1u;
@@ -13758,7 +13771,7 @@ typedef enum {
  * that supplies the possible writes and reports. */
 static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
     dep_ulimit_setting(const dep_ulimit_plan_t *plan) {
-  if (!plan->single)
+  if (!plan->typed_write)
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
   if (plan->opaque_amount)
     return DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT;
@@ -13777,8 +13790,9 @@ static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
              : DEP_ULIMIT_WRITABLE_INVALID;
 }
 
-/* Only exact single-resource forms get a typed transfer. An opaque
- * invocation can partially mutate a resource, even on failure. */
+/* Typed transfers require one representable write outcome. Repeated
+ * identical numeric requests share that outcome on modern backends.
+ * Other queues can partially mutate resources, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     dep_ulimit_soft_limits(const dep_token_list_t *tokens, uint32_t command,
                            bool child) {
