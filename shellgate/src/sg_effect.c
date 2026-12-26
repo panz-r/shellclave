@@ -5006,6 +5006,8 @@ enum {
   ORIGIN_JOURNAL_CHECKED = 4u,
   ORIGIN_JOURNAL_PRESENT = 8u,
   ORIGIN_BARE_REFERENCE = 16u,
+  ORIGIN_COMPUTED_CHECKED = 32u,
+  ORIGIN_COMPUTED = 64u,
 };
 
 typedef struct {
@@ -8446,6 +8448,13 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   const char *word = node->cmd.tokens[token];
   bool protected = protected_parameter_kind(clause->kind);
   if (prove_nonliteral) {
+    if (!(entry->checked & ORIGIN_COMPUTED_CHECKED)) {
+      entry->checked |= ORIGIN_COMPUTED_CHECKED;
+      if (shell_word_whole_computed_argument(word, word_length))
+        entry->checked |= ORIGIN_COMPUTED;
+    }
+    if (entry->checked & ORIGIN_COMPUTED)
+      return FACT_NO;
     classify_origin_references(entry, word, word_length);
     /* A recognized complete quoted composition with a scalar reference
      * proves a nonliteral source only for its single exact field. */

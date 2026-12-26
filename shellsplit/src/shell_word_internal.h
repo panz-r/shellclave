@@ -94,6 +94,13 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                                       void *context, size_t *decoded_length)
     SHELL_NONNULL(1, 5);
 
+/* A whole bare or double-quoted word whose only fragment is a command
+ * substitution or arithmetic expansion. Inactive quotes, conditional
+ * parameter alternatives and composed fragments are not evidence. This
+ * checks source grammar, not execution or the expanded value. */
+bool shell_word_whole_computed_argument(const char *text, size_t length)
+    SHELL_NONNULL(1);
+
 /* Canonical literal assignment RHS, shared by explicit prefixes and
  * the inherited environment solver. May read a NULL value only when
  * length is zero. Refuses dynamic or unsupported assignment contexts. */

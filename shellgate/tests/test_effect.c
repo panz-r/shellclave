@@ -36866,6 +36866,56 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
   st_policy_free(direct);
 }
 
+static void test_code_origin_from_whole_computed_arguments(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_SUBSHELL | SHELL_FEAT_ARITH)) == SG_OK);
+  st_policy_t *shape = command_policy("interpret_fixture --code *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("interpret_fixture"),
+      .argument = 2,
+  };
+  const sg_effect_rule_t rule = {
+      .id = 62570,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, "interpret_fixture --code \"$(printf fixture)\"",
+                      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "interpret_fixture --code `printf fixture`", buffer,
+                      bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "interpret_fixture --code \"$((1+2))\"", buffer,
+                      bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "interpret_fixture --code '$(printf fixture)'",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "interpret_fixture --code \"${code:-$(printf fixture)}\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "interpret_fixture --code \"prefix$(printf fixture)\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  check_source_fields(gate, "interpret_fixture --code \"$(printf fixture)\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_code_origin_from_certified_pathname_fields(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -40863,6 +40913,7 @@ int main(void) {
   test_glob_fields_bound_to_declared_data_tail();
   test_mixed_glob_expansion_evidence();
   test_pathname_counts_distinguish_static_source_words();
+  test_code_origin_from_whole_computed_arguments();
   test_code_origin_from_certified_pathname_fields();
   test_exact_mixed_expansion_match_count();
   test_all_unmatched_glob_expansion_evidence();

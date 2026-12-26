@@ -386,9 +386,9 @@ typedef enum {
    * or equal to an allowed literal. Missing, unsupported or unresolved
    * origin is unproved. Use the command policy to restrict the literal's
    * content separately; this does not establish that its contents are safe.
-   * Unary DENY_IF instead matches a proved scalar expansion or a
-   * certified pathname match in the selected exact field. Unadmitted and
-   * opaque words are not findings. */
+   * Unary DENY_IF instead matches a proved scalar expansion, a certified
+   * pathname match, or an exact field from a whole command substitution or
+   * arithmetic expansion. Unadmitted and opaque words are not findings. */
   /* With JOIN_OWNER, REQUIRE and DENY_IF can scope the literal operand
    * or suffix check to an observed pipe or output sink. DENY_IF needs
    * both a proved scope match and a proved nonliteral field. A
@@ -1394,8 +1394,8 @@ typedef enum {
   /* As for HELPER_ARG_SOURCE_LITERAL, but require every contributing
    * word from the selected exact helper field through the end of argv
    * to have literal source provenance. DENY_IF for either form
-   * requires an admitted helper and a selected field with proved scalar
-   * expansion or certified pathname matching. Earlier options are not in scope.
+   * requires an admitted helper and a selected field with proved nonliteral
+   * origin as for ARG_SOURCE_LITERAL. Earlier options are not in scope.
    * Does not certify safe contents, execution, or helper semantics. */
   SG_EFFECT_COMMAND_HELPER_ARG_TAIL_SOURCE_LITERAL,
   /* REQUIRE or DENY_IF: after borrowing an exact helper argv policy, require

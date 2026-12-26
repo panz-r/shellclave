@@ -227,6 +227,27 @@ static SHELL_NONNULL(1, 3, 4) bool named_parameter_fragment(
   return true;
 }
 
+bool shell_word_whole_computed_argument(const char *text, size_t length) {
+  size_t first = 0, last = length;
+  if (length >= 2 && text[0] == '"' && text[length - 1u] == '"') {
+    first = 1u;
+    --last;
+  }
+  if (first == last || (text[first] != '$' && text[first] != '`'))
+    return false;
+  shell_source_substitution_scan_t scan = {0};
+  size_t start, after;
+  shell_source_substitution_kind_t kind;
+  return shell_source_next_word_expansion(text, length, &scan, &start, &after,
+                                          &kind) == SHELL_SOURCE_SCAN_FOUND &&
+         start == first && after == last &&
+         (kind == SHELL_SOURCE_SUBST_COMMAND ||
+          kind == SHELL_SOURCE_SUBST_BACKTICK ||
+          kind == SHELL_SOURCE_EXPANSION_ARITHMETIC) &&
+         shell_source_next_word_expansion(text, length, &scan, &start, &after,
+                                          &kind) == SHELL_SOURCE_SCAN_DONE;
+}
+
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {
   return named_parameter_fragment(text, length, name, name_length);
