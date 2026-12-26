@@ -22756,6 +22756,21 @@ static void test_fresh_input_open(void) {
                     "produce_path artifacts/a && update_path artifacts/a && "
                     "inspect_fixture <artifacts/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  check_with_limits(gate,
+                    "produce_path /project/artifacts/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "update_path a; inspect_fixture </project/artifacts/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "produce_path /project/artifacts/a && { "
+                    "cd /project/artifacts || cd /project/right || exit 1; "
+                    "update_path a; inspect_fixture </project/artifacts/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "produce_path /project/artifacts/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "produce_path a; inspect_fixture </project/artifacts/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second = (sg_effect_clause_t){
       .kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
       .path = "/project/artifacts",

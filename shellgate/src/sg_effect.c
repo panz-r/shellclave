@@ -6380,16 +6380,14 @@ typedef struct {
   unsigned count;
 } original_file_cover_t;
 
-/* A single absolute lexical key is still cached per occurrence. Expand a
- * bounded original CWD cover only when that key was not sufficient. Neither
- * rendering is a filesystem identity. The two output keys are borrowed. */
-static SHELL_NONNULL(1, 3, 4) original_file_cover_t
-    original_file_cover(const shell_dep_graph_t *graph, uint32_t document,
-                        document_key_context_t *keys,
-                        effect_file_key_t scratch[2]) {
-  const shell_dep_doc_t *doc = &graph->nodes[document].doc;
+/* Render the finite CWD alternatives of an unresolved lexical request.
+ * Neither rendering is a filesystem identity. The output keys are borrowed. */
+static SHELL_NONNULL(1, 2, 4) original_file_cover_t
+    lexical_file_cover(const shell_dep_graph_t *graph,
+                       const shell_dep_doc_t *doc, document_key_view_t first,
+                       effect_file_key_t scratch[2]) {
   original_file_cover_t cover = {.count = 1};
-  cover.file[0] = retained_document_key(graph, document, keys, &scratch[0]);
+  cover.file[0] = first;
   cover.cwd[0] = doc->cwd_offset;
   if (cover.file[0].length != FILE_KEY_UNKNOWN || !doc->cwd_alternate)
     return cover;
@@ -6406,6 +6404,16 @@ static SHELL_NONNULL(1, 3, 4) original_file_cover_t
                                           scratch[j].has_parent_component};
   }
   return cover;
+}
+
+/* Captured opens begin from the shared document key cache. */
+static SHELL_NONNULL(1, 3, 4) original_file_cover_t
+    original_file_cover(const shell_dep_graph_t *graph, uint32_t document,
+                        document_key_context_t *keys,
+                        effect_file_key_t scratch[2]) {
+  document_key_view_t first =
+      retained_document_key(graph, document, keys, &scratch[0]);
+  return lexical_file_cover(graph, &graph->nodes[document].doc, first, scratch);
 }
 
 /* Equal cover sets do not establish covariance. The reached setup
@@ -20049,11 +20057,18 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
+    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys, operand_storage_t *storage,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error);
+
 /* A possible invalidating binding need not reset unrelated keys.
  * The same finite owner projection serves explicit invalidators and
  * producer attempts. No cover is used as a proof of successful repair. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
-    project_open_binding_resets(const shell_dep_graph_t *graph,
+    project_open_lexical_resets(const shell_dep_graph_t *graph,
                                 const shell_flow_graph_t *flow,
                                 const shell_flow_command_index_t *commands,
                                 const sg_effect_clause_t *selector,
@@ -20061,10 +20076,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                 command_subject_index_t *subjects,
                                 uint16_t *by_owner) {
   sg_error_t error = SG_OK;
+  operand_storage_t storage;
+  bool operand = selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint8_t owner = flow->points[commands->invocation[j]].owner;
-    by_owner[owner] = possible_binding_keys(graph, owner, selector, keys,
-                                            subjects, &error, false);
+    by_owner[owner] =
+        operand ? possible_scalar_path_keys(graph, owner, selector, keys,
+                                            &storage, subjects, &error)
+                : possible_binding_keys(graph, owner, selector, keys, subjects,
+                                        &error, false);
     if (error != SG_OK)
       return error;
   }
@@ -20175,13 +20195,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   shell_flow_owner_set_t opaque_reset;
   bool binding_reset =
       invalidator && (route_binding_kind(invalidator->kind) ||
-                      helper_wrapper_file_operand_kind(invalidator->kind));
+                      helper_wrapper_file_operand_kind(invalidator->kind) ||
+                      invalidator->kind == SG_EFFECT_COMMAND_FILE_OPERAND);
   bool multi =
       binding_reset ||
       (invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL);
   if (invalidator) {
     error =
-        binding_reset ? project_open_binding_resets(graph, flow, commands,
+        binding_reset ? project_open_lexical_resets(graph, flow, commands,
                                                     invalidator, &stream->keys,
                                                     subjects, reset.bindings)
         : multi ? project_open_tail_keys(graph, flow, commands->invocation,
@@ -20201,7 +20222,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     uint16_t bindings[SHELL_DEP_MAX_NODES];
   } attempts;
   bool binding_attempt = route_binding_kind(verifier->kind) ||
-                         helper_wrapper_file_operand_kind(verifier->kind);
+                         helper_wrapper_file_operand_kind(verifier->kind) ||
+                         verifier->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (freshness_outputs) {
     memset(writes, 0, sizeof writes);
     if (!keyed_fresh_outputs(graph, commands, freshness_outputs, &stream->keys,
@@ -20211,7 +20233,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     }
     if (!multiple_barriers) {
       error = binding_attempt
-                  ? project_open_binding_resets(graph, flow, commands, verifier,
+                  ? project_open_lexical_resets(graph, flow, commands, verifier,
                                                 &stream->keys, subjects,
                                                 attempts.bindings)
                   : project_open_key_phases(graph, flow, commands->invocation,
@@ -20493,17 +20515,13 @@ static SHELL_NONNULL(1, 2) uint16_t
 /* Map a complete original-open cover into an existing lexical key arena.
  * An overlap is possible; only an unresolved lane can affect every key.
  * In lookup mode a known, untracked lane does not contribute a label. */
-static SHELL_NONNULL(1, 3, 4) uint16_t
-    original_route_labels(const shell_dep_graph_t *graph, uint8_t document,
-                          route_keys_t *keys, document_key_context_t *context,
-                          uint16_t packed, bool create) {
-  effect_file_key_t scratch[2];
-  original_file_cover_t cover =
-      original_file_cover(graph, document, context, scratch);
-  if (!cover.count)
+static SHELL_NONNULL(1, 2) uint16_t
+    file_cover_route_labels(const original_file_cover_t *cover,
+                            route_keys_t *keys, uint16_t packed, bool create) {
+  if (!cover->count)
     return UINT16_MAX;
-  for (unsigned lane = 0; lane < cover.count; ++lane) {
-    document_key_view_t file = cover.file[lane];
+  for (unsigned lane = 0; lane < cover->count; ++lane) {
+    document_key_view_t file = cover->file[lane];
     if (file.length == FILE_KEY_UNKNOWN || file.parent)
       return UINT16_MAX;
     uint8_t key =
@@ -20518,6 +20536,38 @@ static SHELL_NONNULL(1, 3, 4) uint16_t
     packed = packed ? packed | ((uint16_t)key << 8) : key;
   }
   return packed;
+}
+
+static SHELL_NONNULL(1, 3, 4) uint16_t
+    original_route_labels(const shell_dep_graph_t *graph, uint8_t document,
+                          route_keys_t *keys, document_key_context_t *context,
+                          uint16_t packed, bool create) {
+  effect_file_key_t scratch[2];
+  original_file_cover_t cover =
+      original_file_cover(graph, document, context, scratch);
+  return file_cover_route_labels(&cover, keys, packed, create);
+}
+
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
+    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys, operand_storage_t *storage,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error) {
+  const shell_dep_doc_t *doc;
+  fact_truth_t subject = selected_file_operand(graph, owner, selector, storage,
+                                               &doc, error, subjects);
+  if (subject != FACT_YES)
+    return subject == FACT_NO ? 0 : UINT16_MAX;
+  effect_file_key_t scratch[2] = {{.length = FILE_KEY_UNREAD}};
+  resolve_file_key(graph, doc, &scratch[0]);
+  shell_dep_doc_t lexical = *doc;
+  lexical.cwd_alternate = graph->nodes[owner].cmd.cwd_alternate;
+  document_key_view_t first = {scratch[0].bytes, scratch[0].length,
+                               scratch[0].has_parent_component};
+  original_file_cover_t cover =
+      lexical_file_cover(graph, &lexical, first, scratch);
+  return file_cover_route_labels(&cover, keys, 0, false);
 }
 
 /* A finite wrapper binding is admitted using the same projected argument
