@@ -15956,6 +15956,7 @@ static void test_invocation_relative_auxiliary_binding(void) {
   st_policy_t *commands = command_policy("worker_fixture");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "touch_fixture *");
   st_policy_t *owner = command_policy("worker_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -15979,7 +15980,40 @@ static void test_invocation_relative_auxiliary_binding(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
   check_with_limits(gate, "exec 4<data/a && cd ./tenant; worker_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60647);
+  check_with_limits(gate,
+                    "exec 4</elsewhere/a && { cd ./tenant; worker_fixture; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
+  rule.first.scope_path_at_command_cwd = false;
+  rule.first.path = "/project";
+  rule.first.path_length = sizeof("/project") - 1u;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./tenant; worker_fixture 4<data/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tenant; worker_fixture 4>data/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
+  check_with_limits(gate, "cd /elsewhere; worker_fixture 4<data/a", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60647);
+  check_with_limits(gate, "cd ./tenant; worker_fixture 4<data/a 4<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
+  st_policy_t *touch = command_policy("touch_fixture *");
+  const sg_effect_operand_model_t resource = {
+      .shape_policy = touch,
+      .command = OPERAND_TEXT("touch_fixture"),
+      .argument = 1,
+  };
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = touch,
+                                     .operand_model = &resource};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "cd ./tenant; worker_fixture 4<data/a; touch_fixture /project/data/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60647);
   sg_gate_free(gate);
+  st_policy_free(touch);
   st_policy_free(commands);
   st_policy_free(owner);
 }

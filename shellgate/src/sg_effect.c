@@ -5581,6 +5581,44 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return test_file_identity(view.path, view.length, view.parent, selector);
 }
 
+/* A descriptor's original open and a later launch's directory need not
+ * share a route. Evaluate every possible launch root against the original
+ * path cover without turning scope agreement into a file identity. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    retained_launch_path_scope(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd,
+                               const sg_effect_clause_t *selector,
+                               uint32_t document,
+                               document_key_context_t *keys) {
+  if (!selector->scope_path_at_command_cwd)
+    return retained_path_test(graph, selector, document, keys);
+  if (!cmd->cwd_alternate) {
+    sg_effect_clause_t lexical;
+    char root[SG_EFFECT_MAX_PATH + 1u];
+    return relative_open_selector(command_cwd_bytes(graph, cmd), selector, root,
+                                  &lexical)
+               ? retained_path_test(graph, &lexical, document, keys)
+               : FACT_UNKNOWN;
+  }
+  fact_truth_t first = FACT_UNKNOWN;
+  for (unsigned lane = 0; lane < 2; lane++) {
+    uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    const char *path = graph->cwd_buf.data + offset;
+    sg_effect_clause_t lexical;
+    char root[SG_EFFECT_MAX_PATH + 1u];
+    if (!relative_open_selector((sg_effect_operand_bytes_t){path, strlen(path)},
+                                selector, root, &lexical))
+      return FACT_UNKNOWN;
+    fact_truth_t grade = retained_path_test(graph, &lexical, document, keys);
+    if (lane)
+      return first == grade ? grade : FACT_UNKNOWN;
+    if (grade == FACT_UNKNOWN)
+      return FACT_UNKNOWN;
+    first = grade;
+  }
+  return first;
+}
+
 /* A selected auxiliary role exposes one document, not a byte use or
  * an inherited descriptor outside the graph's tracking contract. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
@@ -5593,10 +5631,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   uint32_t slot = clause->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
   uint16_t file = cmd->launch_files[slot];
   fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
-  if (selected == FACT_NO || file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
-    return selected;
+  if (selected == FACT_NO)
+    return FACT_NO;
+  if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
+    *view = (document_key_view_t){scratch->bytes, FILE_KEY_UNKNOWN, false};
+    return FACT_UNKNOWN;
+  }
   *view = retained_document_key(graph, file - 1u, keys, scratch);
-  fact_truth_t scope = launch_path_selector_test(graph, cmd, clause, *view);
+  fact_truth_t scope =
+      retained_launch_path_scope(graph, cmd, clause, file - 1u, keys);
   return selected < scope ? selected : scope;
 }
 
@@ -14963,6 +15006,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
         graph, &node->cmd, selector, subjects->document_keys, scratch, view);
     if (scope == FACT_NO)
       return FACT_NO;
+    /* Agreement on lexical scope is not a single keyed identity. */
+    if (scope == FACT_YES && (view->length == FILE_KEY_UNKNOWN || view->parent))
+      scope = FACT_UNKNOWN;
     fact_truth_t subject =
         memoized_command_test(subjects, node, selector->owner_policy, error);
     return subject < scope ? subject : scope;
