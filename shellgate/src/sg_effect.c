@@ -4466,6 +4466,7 @@ typedef struct {
   size_t length; /* SIZE_MAX until a field is extracted. */
   uint32_t slot, source_token;
   operand_shape_t shape;
+  uint16_t source_field; /* Index within source_token, for source selection. */
   bool after_marker;
 } operand_selection_t;
 
@@ -4984,6 +4985,7 @@ typedef enum {
 } origin_operand_status_t;
 
 typedef struct {
+  uint16_t field;
   uint8_t status, shape, token;
 } origin_operand_t;
 
@@ -5015,6 +5017,8 @@ typedef struct {
 
 _Static_assert(SHELL_DEP_MAX_TOKENS <= 64u,
                "a source suffix fits a packed token set");
+_Static_assert(EFFECT_ARGV_CAPACITY <= UINT16_MAX,
+               "each certified argv field index fits the origin selection");
 _Static_assert(ORIGIN_WORD_SLOTS >= SHELL_DEP_MAX_TOKENS &&
                    (ORIGIN_WORD_SLOTS & (ORIGIN_WORD_SLOTS - 1u)) == 0,
                "the odd token stride permutes power-of-two cache slots");
@@ -5201,6 +5205,7 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
     }
     if (source_only) {
       selection->source_token = i;
+      selection->source_field = (uint16_t)remaining;
       return;
     }
     shell_netstring_view_t previous = {0};
@@ -8384,11 +8389,34 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
                                               (sg_effect_operand_bytes_t){0},
                                               error, subjects, true);
   observation = (origin_operand_t){
-      candidate ? ORIGIN_OPERAND_CANDIDATE : ORIGIN_OPERAND_OUTSIDE,
-      (uint8_t)selection.shape, (uint8_t)selection.source_token};
+      .field = selection.source_field,
+      .status = candidate ? ORIGIN_OPERAND_CANDIDATE : ORIGIN_OPERAND_OUTSIDE,
+      .shape = (uint8_t)selection.shape,
+      .token = (uint8_t)selection.source_token};
   if (*error == SG_OK)
     memo->selected[owner] = observation;
   return observation;
+}
+
+/* A pathname match is expansion evidence even when its bytes happen to
+ * repeat the spelling. A mixed census without positions proves a suffix
+ * contains a match only when its omitted prefix cannot hold them all. */
+static SHELL_NONNULL(1) bool origin_has_pathname_match(
+    const shell_dep_word_value_t *value, uint16_t field, bool suffix) {
+  if (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED)
+    return true;
+  if (value->pathname_evidence != SHELL_WORD_PATHNAME_MIXED)
+    return false;
+  if (value->pathname_positions_known) {
+    if (field >= 16u)
+      return false;
+    unsigned matches = value->pathname_match_mask >> field;
+    return suffix ? matches != 0 : (matches & 1u) != 0;
+  }
+  if (!suffix)
+    return false;
+  size_t count = shell_word_mixed_match_count(value);
+  return field < (count ? count : 1u);
 }
 
 /* Match the parser word that contributed the selected field, not the
@@ -8400,7 +8428,8 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_word_proof(const shell_dep_node_t *node, uint32_t token,
                       const sg_effect_clause_t *clause,
                       command_subject_index_t *subjects, sg_error_t *error,
-                      bool prove_nonliteral) {
+                      bool prove_nonliteral, uint16_t first_field,
+                      bool suffix) {
   if (!token)
     return FACT_UNKNOWN;
   const shell_dep_word_value_t *value =
@@ -8411,6 +8440,8 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   size_t word_length = node->cmd.token_lens[token];
   if (!value->count || word_length > EFFECT_ARGV_CAPACITY)
     return FACT_UNKNOWN;
+  if (prove_nonliteral && origin_has_pathname_match(value, first_field, suffix))
+    return FACT_NO;
   origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
   bool protected = protected_parameter_kind(clause->kind);
@@ -8475,7 +8506,7 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_tail_proof(const shell_dep_node_t *node, uint32_t first,
                       const sg_effect_clause_t *clause,
                       command_subject_index_t *subjects, sg_error_t *error,
-                      bool prove_nonliteral) {
+                      bool prove_nonliteral, uint16_t first_field) {
   if (!first)
     return FACT_UNKNOWN;
   size_t owner = (size_t)(node - subjects->graph->nodes);
@@ -8496,8 +8527,9 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   for (uint64_t pending = *known & (UINT64_MAX << first); pending;
        pending &= pending - 1u) {
     uint32_t token = shell_ctz64(pending);
-    fact_truth_t next = origin_word_proof(node, token, clause, subjects, error,
-                                          prove_nonliteral);
+    fact_truth_t next = origin_word_proof(
+        node, token, clause, subjects, error, prove_nonliteral,
+        token == first ? first_field : 0u, true);
     if (*error != SG_OK)
       return FACT_UNKNOWN;
     if (next == FACT_NO)
@@ -8525,9 +8557,9 @@ static fact_truth_t source_origin_requirement(const shell_dep_node_t *node,
   fact_truth_t proof =
       source_tail_kind(clause->kind)
           ? origin_tail_proof(node, observation.token, clause, subjects, error,
-                              prove_nonliteral)
+                              prove_nonliteral, observation.field)
           : origin_word_proof(node, observation.token, clause, subjects, error,
-                              prove_nonliteral);
+                              prove_nonliteral, observation.field, false);
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   return operand_requirement_violation(
@@ -9785,9 +9817,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         proved_helper_only && helper_literal_origin_kind(clause->kind);
     if (clause->helper_value_argument && !helper_tail_origin_kind(clause->kind))
       return origin_word_proof(node, selected.source_token, clause, subjects,
-                               error, prove_nonliteral);
+                               error, prove_nonliteral, selected.source_field,
+                               false);
     return origin_tail_proof(node, selected.source_token, clause, subjects,
-                             error, prove_nonliteral);
+                             error, prove_nonliteral, selected.source_field);
   }
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
