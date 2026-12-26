@@ -991,8 +991,13 @@ scope_path_match(const sg_effect_clause_t *clause) {
     return SG_EFFECT_PATH_IN_TREES;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES)
+    return SG_EFFECT_PATH_IN_TREES;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES)
+    return SG_EFFECT_PATH_OUTSIDE_TREES;
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES ||
       launch_file_tree_kind(clause->kind) ||
@@ -3093,6 +3098,14 @@ static SHELL_NONNULL(1) bool relative_nonroute_helper_key(
          !clause->operand_model->route_key_relative_to_invocation;
 }
 
+static SHELL_NONNULL(1) bool background_helper_tail_role(
+    const sg_effect_clause_t *clause) {
+  /* Here the bounds select which requests are compared; don't accept a
+   * unary depth or strict-descendant constraint that this role won't use. */
+  return helper_file_tail_kind(clause->kind) && !clause->path_tail_strict &&
+         !clause->maximum_path_tail_depth && !clause->scope_path_at_command_cwd;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   bool lexical_key = lexical_absolute_route_key(&r->first);
   if ((command_byte_key_kind(r->first.kind) &&
@@ -3136,7 +3149,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
-       !background_file_scope_kind(&r->second)) ||
+       !background_file_scope_kind(&r->second) &&
+       !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
+          r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
+         background_helper_tail_role(&r->second))) ||
       (r->invalidator &&
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;
@@ -3443,6 +3459,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      background_helper_tail_role(&r->first) ||
       launch_output_binding_kind(r->first.kind) ||
       auxiliary_access_role(&r->first, false);
   bool declared_reader =
@@ -3451,6 +3468,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      background_helper_tail_role(&r->second) ||
       launch_input_binding_kind(r->second.kind) ||
       auxiliary_access_role(&r->second, true);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
@@ -4135,6 +4153,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
       rule->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE)
     return SG_FLOW_UNARY_COMMAND;
+  if (background_output_action(rule->action))
+    return 0; /* The independent-owner comparison uses the dependency graph. */
   if (pipeline_member_pair_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
   if (passive_pipeline_open_rule(rule))
@@ -16535,7 +16555,7 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
 static SHELL_NONNULL(1,
                      2) bool equal_route_selector(const sg_effect_clause_t *a,
                                                   const sg_effect_clause_t *b) {
-  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
+  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL || helper_file_tail_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->path_length == b->path_length &&
@@ -16677,7 +16697,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
-  if (helper_workspace_selector_kind(selector->kind)) {
+  bool background_helper = helper_file_tail_kind(selector->kind);
+  if (helper_workspace_selector_kind(selector->kind) || background_helper) {
     shell_netstring_view_t head;
     bool known =
         model->helper_window_marker.length
@@ -16687,9 +16708,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (!known || !head.payload_length)
       return FACT_UNKNOWN;
     size_t length = cursor.used - (size_t)(head.record - argv);
-    if (match_effect_argv(selector->peer_policy, head.record, length, error) !=
-        FACT_YES)
-      return FACT_UNKNOWN;
+    fact_truth_t peer =
+        match_effect_argv(selector->peer_policy, head.record, length, error);
+    if (peer != FACT_YES)
+      return background_helper && peer == FACT_NO ? FACT_NO : FACT_UNKNOWN;
     if (helper_workspace_executable_kind(selector->kind)) {
       /* Only argv[0] is the request. The rest of the admitted suffix
        * constrains the helper grammar but supplies no competing path. */
@@ -17178,7 +17200,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   }
   operand_storage_t storage;
   bool scoped =
-      selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+      selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      helper_file_tail_kind(selector->kind);
   if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL && !scoped) {
     const shell_dep_doc_t *doc;
     fact_truth_t selected = selected_file_operand(

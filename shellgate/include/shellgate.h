@@ -1076,6 +1076,10 @@ typedef enum {
    * claim the helper's runtime CWD, or attribute caller redirects to it.
    * helper_window_marker optionally locates helper argv after an exact
    * delimiter not consumed by a policy-declared value-taking option. */
+  /* A background declared-access role may also select this helper suffix
+   * (or its IN_TREES/OUTSIDE_TREES variant) and compare only included
+   * paths. Unary strict-descendant and depth requirements don't apply to
+   * those roles. No concurrency or actual file use is established. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
   /* The helper file-tree selectors also accept proof-only DENY_IF.
    * A known out-of-scope field violates the policy only after the wrapper,

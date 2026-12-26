@@ -26568,6 +26568,106 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(wrapper);
 }
 
+static void test_background_helper_path_batches(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("submit -- * * *");
+  add_command_pattern(wrapper, "submit -- * * * *");
+  add_command_pattern(wrapper, "submit -- * * * * * *");
+  st_policy_t *writer = command_policy("save_fixture * *");
+  add_command_pattern(writer, "save_fixture * * *");
+  add_command_pattern(writer, "save_fixture * * * * *");
+  st_policy_t *reader = command_policy("load_fixture * *");
+  add_command_pattern(reader, "load_fixture * * *");
+  st_policy_t *direct = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, direct, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--files"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+      .helper_file_relative_to_invocation = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61198,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES,
+                .owner_policy = wrapper,
+                .peer_policy = writer,
+                .operand_model = &model,
+                .helper_path_argument = 1,
+                .path = "12:/project/out,14:/project/cache,",
+                .path_length =
+                    sizeof("12:/project/out,14:/project/cache,") - 1u},
+  };
+  rule.second = rule.first;
+  rule.second.peer_policy = reader;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- save_fixture --files out/a cache/b & "
+        "submit -- load_fixture --files out/c cache/b &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture --files out/a foreign/f & "
+        "submit -- load_fixture --files out/b foreign/f &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture --label --files --files out/a cache/b & "
+        "submit -- load_fixture --files cache/b &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture --label out/v --files out/a cache/b & "
+        "submit -- load_fixture --files out/v &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture --files out/a cache/b & "
+        "submit -- other_fixture --files cache/b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture --files out/a cache/b & "
+        "submit -- load_fixture --files out/sub/../a &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- save_fixture --files out/a & "
+        "submit -- load_fixture --files out/a &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- save_fixture --files out/a foreign/f & "
+        "submit -- load_fixture --files out/b foreign/f &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = direct};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(gate,
+                    "submit -- save_fixture --files out/a cache/b & "
+                    "inspect_fixture <cache/b &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture --files out/a cache/b & "
+                    "inspect_fixture <cache/c &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(direct);
+  st_policy_free(reader);
+  st_policy_free(writer);
+  st_policy_free(wrapper);
+}
+
 static void test_background_relative_declared_role(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -42662,6 +42762,7 @@ int main(void) {
   test_protected_export_report_name();
   test_background_declared_reader_and_writer_roles();
   test_background_declared_helper_paths();
+  test_background_helper_path_batches();
   test_background_relative_declared_role();
   test_background_declared_writes_against_setup_reads();
   test_background_setup_writes_against_declared_reads();
