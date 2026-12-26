@@ -3410,6 +3410,9 @@ static void launch_mixed_file_subsets(void) {
   CHECK(graph.nodes[input - 1u].doc.path_open_mode == SHELL_DEP_PATH_OPEN_READ);
   CHECK(graph.nodes[output - 1u].doc.path_open_mode ==
         SHELL_DEP_PATH_OPEN_APPEND);
+  CHECK(shell_dep_launch_path_modes(worker, 0, 0) ==
+        SHELL_DEP_LAUNCH_WRITE_APPEND);
+  CHECK(!shell_dep_launch_path_modes(worker, 0, 1));
 }
 
 static void mixed_retained_bindings_are_not_control_points(void) {

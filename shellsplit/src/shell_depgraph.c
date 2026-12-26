@@ -20890,7 +20890,7 @@ static SHELL_NONNULL(1) uint8_t
 
 static inline uint8_t dep_launch_stdin_for_route(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edges,
-    uint32_t count, dep_fd_route_t route, uint8_t *documents, uint16_t *file) {
+    uint32_t count, dep_fd_route_t route, uint8_t *documents, uint8_t *file) {
   switch (route.kind) {
   case DEP_ROUTE_DOC: {
     const shell_dep_node_t *node =
@@ -20901,7 +20901,7 @@ static inline uint8_t dep_launch_stdin_for_route(
     if (!*cached)
       *cached = dep_launch_stdin_document_kind(&node->doc);
     if (*cached == SHELL_DEP_LAUNCH_STDIN_FILE)
-      *file = (uint16_t)(node - graph->nodes + 1u);
+      *file = (uint8_t)(node - graph->nodes + 1u);
     return *cached;
   }
   case DEP_ROUTE_PIPE_INPUT:
@@ -21083,29 +21083,30 @@ uint8_t shell_dep_launch_file_relation(const shell_dep_graph_t *graph,
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "bounded launch document IDs");
 enum { DEP_LAUNCH_PACK_NONFILE = 0xff00u };
 
+/* For a known FILE, slot (if requested) selects the representative
+ * that owns its original mode. Path interning never interchanges modes. */
 static SHELL_NONNULL(1) uint16_t
     dep_add_launch_document(const shell_dep_graph_t *graph, uint16_t pack,
-                            uint16_t file) {
-  if (pack == UINT16_MAX || !file)
+                            uint8_t file, unsigned *slot) {
+  if (pack == UINT16_MAX || !file || pack == DEP_LAUNCH_PACK_NONFILE)
     return UINT16_MAX;
-  if (file == SHELL_DEP_LAUNCH_FILE_NONE)
-    return !pack || pack == DEP_LAUNCH_PACK_NONFILE ? DEP_LAUNCH_PACK_NONFILE
-                                                    : UINT16_MAX;
-  if (pack == DEP_LAUNCH_PACK_NONFILE)
-    return UINT16_MAX;
-  if (!pack)
-    return file;
-  const shell_dep_doc_t *doc = &graph->nodes[file - 1u].doc;
   uint8_t first = (uint8_t)pack, second = (uint8_t)(pack >> 8);
-  if (shell_dep_launch_file_relation(graph, &graph->nodes[first - 1u].doc,
-                                     doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED)
-    return pack;
-  if (!second)
-    return (uint16_t)(pack | (file << 8));
-  return shell_dep_launch_file_relation(graph, &graph->nodes[second - 1u].doc,
-                                        doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED
-             ? pack
-             : UINT16_MAX;
+  const shell_dep_doc_t *doc = &graph->nodes[file - 1u].doc;
+  if (!first ||
+      shell_dep_launch_file_relation(graph, &graph->nodes[first - 1u].doc,
+                                     doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED) {
+    if (slot)
+      *slot = 0;
+    return first ? pack : file;
+  }
+  if (!second ||
+      shell_dep_launch_file_relation(graph, &graph->nodes[second - 1u].doc,
+                                     doc) == SHELL_DEP_LAUNCH_OUTPUT_SHARED) {
+    if (slot)
+      *slot = 1;
+    return second ? pack : (uint16_t)(pack | (file << 8));
+  }
+  return UINT16_MAX;
 }
 
 static SHELL_NONNULL(1) uint16_t
@@ -21117,8 +21118,8 @@ static SHELL_NONNULL(1) uint16_t
     return lhs ? lhs : rhs;
   if (lhs == DEP_LAUNCH_PACK_NONFILE)
     lhs = 0;
-  lhs = dep_add_launch_document(graph, lhs, (uint8_t)rhs);
-  return rhs >> 8 ? dep_add_launch_document(graph, lhs, rhs >> 8) : lhs;
+  lhs = dep_add_launch_document(graph, lhs, (uint8_t)rhs, NULL);
+  return rhs >> 8 ? dep_add_launch_document(graph, lhs, rhs >> 8, NULL) : lhs;
 }
 
 static uint16_t dep_common_launch_document(uint16_t pack) {
@@ -21139,12 +21140,12 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
       input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
   uint16_t pair = 0;
   for (uint32_t i = 0; i < input.count; ++i) {
-    uint16_t candidate = 0;
+    uint8_t candidate = 0;
     uint8_t mode = dep_launch_stdin_for_route(
         graph, edges, edge_count, input.routes[i], documents, &candidate);
     mask |= mode;
     if (mode == SHELL_DEP_LAUNCH_STDIN_FILE)
-      pair = dep_add_launch_document(graph, pair, candidate);
+      pair = dep_add_launch_document(graph, pair, candidate, NULL);
   }
   *alternatives = mask & SHELL_DEP_LAUNCH_STDIN_UNKNOWN ? UINT16_MAX : pair;
   return mask;
@@ -21153,7 +21154,45 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
 typedef struct {
   uint16_t alternatives;
   uint8_t modes;
+  uint8_t path_modes;
 } dep_launch_write_t;
+
+/* Fold the per-path mask at the same time as the corresponding document,
+ * including when different original opens coalesce to one pathname. */
+static SHELL_NONNULL(1, 2, 3) void dep_add_launch_write_file(
+    const shell_dep_graph_t *graph, uint16_t *pair, uint8_t *path_modes,
+    uint8_t file, uint8_t modes) {
+  if (*pair == DEP_LAUNCH_PACK_NONFILE)
+    *pair = 0;
+  unsigned slot;
+  *pair = dep_add_launch_document(graph, *pair, file, &slot);
+  if (*pair != UINT16_MAX)
+    *path_modes |=
+        (uint8_t)((modes >> SHELL_DEP_PATH_OPEN_TRUNCATE) << (3u * slot));
+  else
+    *path_modes = 0;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) void dep_merge_launch_write(
+    const shell_dep_graph_t *graph, uint16_t *pair, uint8_t *path_modes,
+    const dep_launch_write_t *other) {
+  if (other->alternatives == UINT16_MAX) {
+    *pair = UINT16_MAX;
+    *path_modes = 0;
+  } else if (other->alternatives == DEP_LAUNCH_PACK_NONFILE) {
+    if (!*pair)
+      *pair = DEP_LAUNCH_PACK_NONFILE;
+  } else if (other->alternatives) {
+    dep_add_launch_write_file(
+        graph, pair, path_modes, (uint8_t)other->alternatives,
+        (uint8_t)((other->path_modes & 7u) << SHELL_DEP_PATH_OPEN_TRUNCATE));
+    uint8_t second = (uint8_t)(other->alternatives >> 8);
+    if (second)
+      dep_add_launch_write_file(
+          graph, pair, path_modes, second,
+          (uint8_t)((other->path_modes >> 3u) << SHELL_DEP_PATH_OPEN_TRUNCATE));
+  }
+}
 
 static SHELL_NONNULL(1) uint8_t
     dep_launch_write_mode(const shell_dep_graph_t *graph, uint16_t file,
@@ -21199,12 +21238,13 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
     uint8_t mode = dep_launch_write_mode(graph, file, routes->routes[j]);
     result.modes |= mode;
     if (mode & SHELL_DEP_LAUNCH_WRITE_FILE)
-      result.alternatives =
-          dep_add_launch_document(graph, result.alternatives, file);
+      dep_add_launch_write_file(graph, &result.alternatives, &result.path_modes,
+                                (uint8_t)file, mode);
   }
-  if (result.modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN)
+  if (result.modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN) {
     result.alternatives = UINT16_MAX;
-  else if (!(result.modes & SHELL_DEP_LAUNCH_WRITE_FILE))
+    result.path_modes = 0;
+  } else if (!(result.modes & SHELL_DEP_LAUNCH_WRITE_FILE))
     result.alternatives = DEP_LAUNCH_PACK_NONFILE;
   return result;
 }
@@ -21340,9 +21380,9 @@ static void dep_publish_launch_bindings(
                                                SHELL_DEP_LAUNCH_OUTPUT_ALL;
       if (output_files) {
         for (unsigned i = 0; i < 2; ++i) {
-          cmd->launch_output_alternatives[i] = dep_merge_launch_documents(
-              graph, cmd->launch_output_alternatives[i],
-              current[i].alternatives);
+          dep_merge_launch_write(graph, &cmd->launch_output_alternatives[i],
+                                 &cmd->launch_output_path_modes[i],
+                                 &current[i]);
           cmd->launch_output_modes[i] |= current[i].modes;
           unsigned mode = cmd->launch_output_modes[i];
           cmd->launch_output_files[i] =
@@ -23167,6 +23207,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_stdin_alternatives = 0;
       node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
       node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
+      memset(node->cmd.launch_output_path_modes, 0,
+             sizeof node->cmd.launch_output_path_modes);
       node->cmd.launch_output_alternatives[0] =
           node->cmd.launch_output_alternatives[1] = 0;
       node->cmd.launch_output_relation = 0;
@@ -37173,6 +37215,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.launch_stdin_alternatives = 0;
     node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
     node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
+    memset(node->cmd.launch_output_path_modes, 0,
+           sizeof node->cmd.launch_output_path_modes);
     node->cmd.launch_output_alternatives[0] =
         node->cmd.launch_output_alternatives[1] = 0;
     node->cmd.launch_output_relation = 0;
@@ -39498,6 +39542,8 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.launch_stdin_alternatives = 0;
         node->cmd.launch_output_files[0] = node->cmd.launch_output_files[1] = 0;
         node->cmd.launch_output_modes[0] = node->cmd.launch_output_modes[1] = 0;
+        memset(node->cmd.launch_output_path_modes, 0,
+               sizeof node->cmd.launch_output_path_modes);
         node->cmd.launch_output_alternatives[0] =
             node->cmd.launch_output_alternatives[1] = 0;
         node->cmd.launch_output_relation = 0;
@@ -55147,6 +55193,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !dep_valid_launch_pair(g, pair)))
           dep_validation_error(
               &r, "CMD node %u: inconsistent output alternatives", i);
+        uint8_t first_modes = shell_dep_launch_path_modes(&n->cmd, slot, 0);
+        uint8_t second_modes = shell_dep_launch_path_modes(&n->cmd, slot, 1);
+        if (pair && pair != UINT16_MAX
+                ? (!first_modes || (!!(pair >> 8) != !!second_modes) ||
+                   (first_modes | second_modes) !=
+                       (modes & SHELL_DEP_LAUNCH_WRITE_FILE))
+                : (first_modes || second_modes))
+          dep_validation_error(
+              &r, "CMD node %u: inconsistent output path modes", i);
         if ((file && !modes) || (file == SHELL_DEP_LAUNCH_FILE_NONE &&
                                  (modes & SHELL_DEP_LAUNCH_WRITE_FILE)))
           dep_validation_error(&r, "CMD node %u: inconsistent output mode", i);

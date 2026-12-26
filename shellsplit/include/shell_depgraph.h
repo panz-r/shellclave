@@ -977,6 +977,10 @@ typedef struct {
    * tests apply to raw returns, never failed setup, and are scope local.
    * Zero is no certificate, not a claim about entry state. */
   uint8_t status_editor_options;
+  /* Packed original mode sets for each launch_output_alternatives slot.
+   * Read via shell_dep_launch_path_modes; no mode is recorded when the
+   * lexical cover is uncollected or incomplete. */
+  uint8_t launch_output_path_modes[2];
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
@@ -1319,6 +1323,16 @@ enum {
       SHELL_DEP_LAUNCH_WRITE_NONE | SHELL_DEP_LAUNCH_WRITE_INHERITED,
 
 };
+
+/* lane 0 or 1 selects stdout or stderr; slot 0 or 1 selects the low or
+ * high document byte. Returns the original modes contributing to that
+ * retained lexical path, not whether the command ever writes to it. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_dep_launch_path_modes(const shell_dep_cmd_t *cmd, unsigned lane,
+                                unsigned slot) {
+  return (uint8_t)(((cmd->launch_output_path_modes[lane] >> (3u * slot)) & 7u)
+                   << SHELL_DEP_PATH_OPEN_TRUNCATE);
+}
 
 /**
  * DOC node - a data artifact
