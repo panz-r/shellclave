@@ -2031,8 +2031,9 @@ typedef struct {
      * one to eight framed canonical roots instead of one lexical root.
      * With scope_path_at_command_cwd, every framed root is relative to the
      * selected invocation's proved directory. Checks the surviving binding,
-     * not earlier opens or later helper effects. For a helper executable
-     * request the roots are absolute only. */
+     * not earlier opens or later helper effects. The fixed-tree single
+     * pathname roles and helper executable requests also accept a union;
+     * these selectors always use absolute roots. */
     bool launch_root_union;
   };
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector
@@ -2060,7 +2061,8 @@ typedef struct {
    * COMMAND_FILE_TAIL_IN_ENV_{TREE,PATH_LIST}, and the helper file tail
    * tree selectors, require each request to be
    * a strict lexical descendant of at least one applicable root.
-   * A root by itself does not satisfy its own tree. */
+   * A root by itself does not satisfy its own tree. Also supported by
+   * the two fixed-tree single declared pathname roles. */
   bool path_tail_strict;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within

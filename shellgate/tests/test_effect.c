@@ -29695,6 +29695,66 @@ static void test_helper_declared_last_option(void) {
   st_policy_free(helper);
 }
 
+static void test_bounded_single_declared_paths(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *direct = command_policy("copy_fixture * --note *");
+  st_policy_t *wrapper =
+      command_policy("delegate_fixture -- copy_fixture * --note *");
+  CHECK(sg_gate_add_policy_borrowed(gate, direct, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = direct,
+      .command = OPERAND_TEXT("copy_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60277,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_IN_TREE,
+                .owner_policy = direct,
+                .operand_model = &model,
+                .path = "8:/staging,7:/review,",
+                .path_length = sizeof("8:/staging,7:/review,") - 1u,
+                .launch_root_union = true,
+                .path_tail_strict = true,
+                .maximum_path_tail_depth = 1},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "copy_fixture /review/item --note /outside", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "copy_fixture /staging --note /staging/item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "copy_fixture /review/deeper/item --note /staging/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "copy_fixture /staging/../item --note /staging/item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t nested = model;
+  nested.shape_policy = wrapper;
+  nested.command = (sg_effect_operand_bytes_t)OPERAND_TEXT("delegate_fixture");
+  nested.helper_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  rule.first.owner_policy = wrapper;
+  rule.first.peer_policy = direct;
+  rule.first.operand_model = &nested;
+  rule.first.helper_path_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture -- copy_fixture /staging/item --note /outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- copy_fixture /review --note /review/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "delegate_fixture -- copy_fixture /review/deeper/item --note /outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.scope_path_at_command_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(direct);
+}
+
 static void test_helper_declared_executable_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -44178,6 +44238,7 @@ int main(void) {
   test_helper_declared_last_marker();
   test_helper_declared_last_option();
   test_helper_declared_executable_scope();
+  test_bounded_single_declared_paths();
   test_helper_protected_origin();
   test_scoped_helper_diagnostic_origin();
   test_helper_literal_code_origin();

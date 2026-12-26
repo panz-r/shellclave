@@ -204,6 +204,11 @@ static bool file_tree_requirement_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
 }
 
+static bool single_declared_tree_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+}
+
 static bool operand_file_binding_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND ||
@@ -997,15 +1002,15 @@ scope_path_match(const sg_effect_clause_t *clause) {
     return SG_EFFECT_PATH_IN_TREES;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+      single_declared_tree_kind(clause->kind))
     return clause->launch_root_union ? SG_EFFECT_PATH_IN_TREES
                                      : SG_EFFECT_PATH_IN_TREE;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES)
     return SG_EFFECT_PATH_IN_TREES;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES)
     return SG_EFFECT_PATH_OUTSIDE_TREES;
-  if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
-      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
+  if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES ||
@@ -2121,7 +2126,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? !c->path && !c->path_length && c->helper_value_argument
         : origin ? valid_environment_name(c->protected_parameter,
                                           c->protected_parameter_length)
-        : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE
+        : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+                single_declared_tree_kind(c->kind)
             ? valid_launch_tree_scope(c)
         : helper_file_root_union(c->kind)
             ? valid_path_root_frames(c->path, c->path_length)
@@ -2498,6 +2504,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
     return c->owner_policy && !c->path && !c->path_length &&
            !model->no_file.length;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_TREE)
+    return c->owner_policy && !model->no_file.length &&
+           valid_launch_tree_scope(c);
   if (file_requirement_kind(c->kind) && !c->path)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -2586,7 +2595,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         !helper_workspace_tail_kind(c->kind) &&
-        !helper_file_tail_kind(c->kind))))
+        !helper_file_tail_kind(c->kind) &&
+        !single_declared_tree_kind(c->kind))))
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
@@ -2657,7 +2667,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
       !launch_tree_union_kind(c->kind) &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
+      c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+      !single_declared_tree_kind(c->kind))
     return false;
   if (c->operand_model)
     return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
@@ -5172,6 +5183,19 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
   sg_effect_path_match_t mode = scope_path_match(c);
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_TREE) {
+    if (parent)
+      return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+        {c->path, c->path_length}};
+    size_t count = c->launch_root_union
+                       ? read_framed_path_roots(c->path, c->path_length, roots)
+                       : 1;
+    return path_in_root_union(path, length, roots, count, c->path_tail_strict,
+                              c->maximum_path_tail_depth)
+               ? FACT_YES
+               : FACT_NO;
+  }
   if (lexical_tree_union_mode(mode)) {
     if (parent)
       return FACT_UNKNOWN;
@@ -10692,7 +10716,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {clause->path, clause->path_length}};
   size_t root_count =
-      helper_file_root_union(clause->kind)
+      lexical_tree_union_mode(scope_path_match(clause))
           ? read_framed_path_roots(clause->path, clause->path_length, roots)
           : 1;
   const sg_effect_operand_model_t *request = clause->operand_model;
