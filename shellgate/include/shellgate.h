@@ -1943,6 +1943,10 @@ typedef struct {
    * contribute zero. Use instead of a
    * literal_fallback list. This does not certify the matched paths. */
   bool count_only_pathname_matches;
+  /* Helper source-word guards only: the admitted helper shape declares
+   * a positional data suffix at helper_path_argument. No inner delimiter
+   * or option scanning is implied. A suffix may start at exact argv end. */
+  bool helper_source_positional_tail;
   /* On the same selectors as path_tail_strict, an optional inclusive
    * lexical depth measured from a root that actually contains the target.
    * Zero is unbounded, a root itself has depth zero, and an immediate

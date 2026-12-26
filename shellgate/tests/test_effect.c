@@ -35943,12 +35943,12 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
   nested.command = (sg_effect_operand_bytes_t)OPERAND_TEXT("delegate_fixture");
   nested.argument = 1;
   nested.helper_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
-  nested.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
   rule.first.operand_model = &nested;
   rule.first.owner_policy = wrapper;
   rule.first.peer_policy = direct;
-  rule.first.helper_path_argument = 1;
+  rule.first.helper_path_argument = 2;
+  rule.first.helper_source_positional_tail = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
@@ -36269,6 +36269,31 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   fields.fields = "11:./*.fixture,11:./b.fixture,";
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
   check_source_fields(gate, counted, buffer, size, SG_EFFECT_NO_MATCH, 0);
+
+  rule.first.helper_source_positional_tail = true;
+  rule.first.helper_path_argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  model.helper_data_value_options = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char positional[] =
+      "delegate_fixture -- archive_fixture header ./*.fixture";
+  fields.fields = "11:./a.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, positional, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture ./*.fixture header",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = NULL;
+  fields.pathname_evidence = 0;
+  check_source_fields(gate, positional, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.minimum_fields = rule.first.maximum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, positional, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.helper_path_argument = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, positional, buffer, size, SG_EFFECT_UNKNOWN,
+                      rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

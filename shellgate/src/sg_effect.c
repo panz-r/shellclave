@@ -1924,7 +1924,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       bool cardinality = helper_field_cardinality(c->kind);
       valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
                                       : !c->path && !c->path_length) &&
-                         model->helper_data_marker.length &&
+                         (model->helper_data_marker.length ||
+                          c->helper_source_positional_tail) &&
+                         c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
                          model->source_spelling.length &&
                          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
                          valid_setting_set(model->source_spelling) &&
@@ -2284,6 +2286,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
          (source_field_bounds(c->kind) &&
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
+    return false;
+  if (c->helper_source_positional_tail &&
+      (!helper_glob_kind(c->kind) || !c->operand_model ||
+       c->operand_model->helper_data_marker.length ||
+       c->operand_model->helper_data_window_offset ||
+       c->operand_model->helper_data_stop_at_operand ||
+       c->operand_model->helper_data_short_option_clusters ||
+       c->operand_model->helper_data_positional ||
+       c->operand_model->helper_data_stop_at_double_dash))
     return false;
   if (pipeline_open_stage_kind(c->kind)) {
     sg_effect_path_match_t mode = scope_path_match(c);
@@ -9286,9 +9297,17 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
                         const shell_netstring_view_t *head, size_t length,
                         size_t position, shell_netstring_view_t *out,
                         size_t *field_index, bool empty_boundary) {
+  shell_netstring_view_t previous = {0};
+  bool positional_end = empty_boundary && !model->helper_data_marker.length;
   if (!framed_operand_view((const char *)head->record, length, position, out,
-                           NULL))
+                           positional_end ? &previous : NULL)) {
+    if (previous.record &&
+        previous.record + previous.record_length == head->record + length) {
+      *field_index = position;
+      return FACT_NO;
+    }
     return FACT_UNKNOWN;
+  }
   if (!model->helper_data_marker.length) {
     if (field_index)
       *field_index = position;
@@ -9874,6 +9893,8 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_glob_source_word == b->helper_glob_source_word &&
+           a->helper_source_positional_tail ==
+               b->helper_source_positional_tail &&
            a->marked_field_from_end == b->marked_field_from_end &&
            (!helper_field_cardinality(a->kind) ||
             (a->minimum_fields == b->minimum_fields &&
