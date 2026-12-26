@@ -1520,6 +1520,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_explicit_over_opaque = model->setting_explicit_over_opaque,
+      .setting_opaque_over_explicit = model->setting_opaque_over_explicit,
   };
 }
 
@@ -2083,9 +2084,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       (!setting_supports_state_sources(c->kind) ||
        !valid_setting_layer_resets(c)))
     return false;
-  if (model->setting_explicit_over_opaque &&
-      !model->setting_opaque_markers.length &&
-      !model->setting_opaque_value_options.length)
+  if ((model->setting_explicit_over_opaque ||
+       model->setting_opaque_over_explicit) &&
+      ((!helper_last_setting_kind(c->kind) &&
+        !setting_supports_state_sources(c->kind)) ||
+       (model->setting_explicit_over_opaque &&
+        model->setting_opaque_over_explicit) ||
+       (!model->setting_opaque_markers.length &&
+        !model->setting_opaque_value_options.length)))
     return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -4498,6 +4504,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_opaque_long_attached_optional ==
               b->setting_opaque_long_attached_optional &&
           a->setting_explicit_over_opaque == b->setting_explicit_over_opaque &&
+          a->setting_opaque_over_explicit == b->setting_opaque_over_explicit &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -9957,7 +9964,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
           (stop_at_operand &&
            !setting_option_shaped(field.payload, field.payload_length)))))
       return expect_value || skip_value || expect_opaque_value ||
-                     selection.opaque_wins
+                     selection.opaque_wins ||
+                     (selection.opaque &&
+                      clause->operand_model->setting_opaque_over_explicit)
                  ? SETTING_UNPROVED
              : selection.value ? setting_value_evidence(clause, selection.value,
                                                         selection.length)

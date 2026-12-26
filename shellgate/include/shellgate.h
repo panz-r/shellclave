@@ -1981,6 +1981,12 @@ typedef struct {
    * clears both selections; precedence applies only to explicit values
    * and opaque selectors after the most recent unconsumed reset. */
   bool setting_explicit_over_opaque;
+  /* Conversely, an active opaque source owns the setting regardless of
+   * a later explicit request. An opaque-only reset exposes any retained
+   * explicit value, while a full reset clears both. No content or default
+   * is inferred for an opaque source. Mutually exclusive with the flag
+   * above; only for an admitted model declaring an opaque selector. */
+  bool setting_opaque_over_explicit;
 } sg_effect_operand_model_t;
 
 typedef enum {
