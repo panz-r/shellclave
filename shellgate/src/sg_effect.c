@@ -10401,6 +10401,37 @@ static SHELL_NONNULL(1) fact_truth_t
              : FACT_NO;
 }
 
+/* An authored root's admission and its target membership are distinct.
+ * A known out-of-scope root excludes every target before resolving it. */
+static fact_truth_t
+helper_declared_target_grade(fact_truth_t root_grade,
+                             sg_effect_operand_bytes_t root,
+                             sg_effect_operand_bytes_t target, unsigned depth) {
+  if (root_grade == FACT_NO)
+    return FACT_NO;
+  if (root_grade != FACT_YES || !target.data)
+    return FACT_UNKNOWN;
+  return path_in_root_union(target.data, target.length, &root, 1, true, depth)
+             ? FACT_YES
+             : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t
+    helper_declared_root_at_launch(const shell_dep_graph_t *graph,
+                                   const sg_effect_clause_t *clause,
+                                   const shell_dep_cmd_t *cmd,
+                                   sg_effect_operand_bytes_t spelling,
+                                   unsigned lane, effect_file_key_t *scratch,
+                                   sg_effect_operand_bytes_t *root) {
+  helper_path_lane_t cwd = {lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
+                            cmd->cwd_alternate ||
+                                (cmd->cwd_known && cmd->cwd_absolute)};
+  *root = helper_file_lane_path(graph, clause, spelling,
+                                clause->operand_model->helper_path_prefix, cwd,
+                                scratch);
+  return helper_declared_root_grade(clause, *root);
+}
+
 /* An admitted path pair and target suffix use one lexical relation. A
  * definite out-of-root target is still a violation when a different target
  * is unproved; the latter cannot make the suffix safe. */
@@ -10422,11 +10453,12 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     effect_file_key_t key;
     sg_effect_operand_bytes_t target =
         helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
-    if (!target.data)
-      result = FACT_UNKNOWN;
-    else if (!path_in_root_union(target.data, target.length, &root, 1, true,
-                                 clause->maximum_path_tail_depth))
+    fact_truth_t member = helper_declared_target_grade(
+        root_grade, root, target, clause->maximum_path_tail_depth);
+    if (member == FACT_NO)
       return FACT_NO;
+    if (member == FACT_UNKNOWN)
+      result = FACT_UNKNOWN;
   }
   return result;
 }
@@ -18402,13 +18434,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
     if (paired) {
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      helper_path_lane_t cwd = {
-          lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
-          cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute)};
-      declared = helper_file_lane_path(
-          graph, helper, tail.declared_root,
-          helper->operand_model->helper_path_prefix, cwd, &root_key);
-      root_grade = helper_declared_root_grade(helper, declared);
+      root_grade = helper_declared_root_at_launch(
+          graph, helper, cmd, tail.declared_root, lane, &root_key, &declared);
     }
     shell_dep_doc_t doc;
     fact_truth_t field;
@@ -18445,10 +18472,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
               !view.parent)
             admitted =
                 paired
-                    ? (path_in_root_union(view.path, view.length, &declared, 1,
-                                          true, helper->maximum_path_tail_depth)
-                           ? FACT_YES
-                           : FACT_NO)
+                    ? helper_declared_target_grade(
+                          root_grade, declared,
+                          (sg_effect_operand_bytes_t){view.path, view.length},
+                          helper->maximum_path_tail_depth)
                     : helper_file_scope(helper, view.path, view.length, roots,
                                         root_count);
           if (admitted < member)
