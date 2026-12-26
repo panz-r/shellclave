@@ -7959,45 +7959,74 @@ static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+/* Keep the conjunction of targets inside each CWD route. The target
+ * witnessing a mismatch may be different on each directory alternative. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
     path_tail_tree_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, const char *root,
                         const shell_netstring_view_t *first, size_t length,
                         size_t root_length, bool strict, unsigned maximum_depth,
-                        bool union_roots) {
+                        bool union_roots, bool cwd_root) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t count = 1;
   if (union_roots)
     count = read_framed_path_roots(root, root_length, roots);
   else
     roots[0] = (sg_effect_operand_bytes_t){root, root_length};
+  uint16_t alternate = cmd->cwd_alternate;
+  unsigned lanes = alternate ? 2 : 1;
+  sg_effect_operand_bytes_t cwd[2];
+  if (cwd_root) {
+    cwd[0] = command_cwd_bytes(graph, cmd);
+    if (alternate) {
+      const char *first_root = graph->cwd_buf.data + cmd->cwd_offset;
+      const char *other_root = graph->cwd_buf.data + alternate - 1u;
+      cwd[0] = (sg_effect_operand_bytes_t){first_root, strlen(first_root)};
+      cwd[1] = (sg_effect_operand_bytes_t){other_root, strlen(other_root)};
+    }
+    for (unsigned lane = 0; lane < lanes; lane++)
+      if (!cwd[lane].data ||
+          !valid_path_components(cwd[lane].data, cwd[lane].length, true))
+        return FACT_UNKNOWN;
+  }
   path_tail_t tail;
   path_tail_init(&tail, first, length);
-  fact_truth_t all = FACT_YES;
+  fact_truth_t all[2] = {FACT_YES, FACT_YES};
   shell_dep_doc_t doc;
   fact_truth_t field;
   while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
-    fact_truth_t inside = FACT_UNKNOWN;
-    if (field == FACT_YES) {
-      effect_file_key_t path;
-      path.length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, &doc, &path);
-      if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component)
-        inside =
-            path_in_root_union(path.bytes, path.length, roots, count, strict)
-                ? FACT_YES
-                : FACT_NO;
-      if (inside == FACT_YES && strict &&
-          !relative_target_depth_allowed(path.bytes, path.length, root_length,
-                                         maximum_depth))
-        inside = FACT_NO;
+    for (unsigned lane = 0; lane < lanes; lane++) {
+      if (all[lane] == FACT_NO)
+        continue;
+      fact_truth_t inside = FACT_UNKNOWN;
+      if (field == FACT_YES) {
+        if (alternate) {
+          doc.cwd_known = doc.cwd_absolute = true;
+          doc.cwd_offset = lane ? alternate - 1u : cmd->cwd_offset;
+        }
+        effect_file_key_t path;
+        path.length = FILE_KEY_UNREAD;
+        resolve_file_key(graph, &doc, &path);
+        if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component) {
+          const sg_effect_operand_bytes_t *scope =
+              cwd_root ? &cwd[lane] : roots;
+          inside =
+              path_in_root_union(path.bytes, path.length, scope, count, strict)
+                  ? FACT_YES
+                  : FACT_NO;
+          if (inside == FACT_YES && strict &&
+              !relative_target_depth_allowed(path.bytes, path.length,
+                                             root_length, maximum_depth))
+            inside = FACT_NO;
+        }
+      }
+      if (inside < all[lane])
+        all[lane] = inside;
     }
-    if (inside == FACT_NO)
+    if (all[0] == FACT_NO && (lanes == 1 || all[1] == FACT_NO))
       return FACT_NO;
-    if (inside == FACT_UNKNOWN)
-      all = FACT_UNKNOWN;
   }
-  return all;
+  return lanes == 1 || all[0] == all[1] ? all[0] : FACT_UNKNOWN;
 }
 
 typedef enum {
@@ -8073,7 +8102,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
     return FACT_UNKNOWN;
   return path_tail_tree_test(graph, cmd, key.bytes, first, length, key.length,
-                             true, maximum_depth, false);
+                             true, maximum_depth, false, false);
 }
 
 typedef struct {
@@ -8644,15 +8673,10 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                           const shell_dep_cmd_t *cmd,
                           const sg_effect_clause_t *clause,
                           const shell_netstring_view_t *first, size_t length) {
-  sg_effect_operand_bytes_t root = {clause->path, clause->path_length};
-  if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE) {
-    root = command_cwd_bytes(graph, cmd);
-    if (!valid_path_components(root.data, root.length, true))
-      return FACT_UNKNOWN;
-  }
   return path_tail_tree_test(
-      graph, cmd, root.data, first, length, root.length, false, 0,
-      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES);
+      graph, cmd, clause->path, first, length, clause->path_length, false, 0,
+      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
+      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t

@@ -31163,6 +31163,30 @@ static void test_declared_target_paths_under_approved_trees(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check(gate, "stage_files -- a/out /workspace/out", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60635);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /project/a && { cd /workspace; stage_files -- out; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/a && { cd /workspace-other; stage_files -- out; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /project/a && { cd /workspace-other; stage_files -- out; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60634);
+  const char separate[] = "14:/project/a/one,14:/workspace/two,";
+  rule.first.path = separate;
+  rule.first.path_length = sizeof separate - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /project/a && { cd /workspace; stage_files -- one/f two/f; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60634);
+  rule.first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /project/a && { cd /workspace; stage_files -- out; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/a && { cd /workspace; stage_files -- /workspace/out; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60634);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
