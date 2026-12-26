@@ -1851,10 +1851,10 @@ typedef struct {
    * any required delimiter (such as the slash after a registry origin).
    * This interprets neither URL components nor external tool behavior. */
   bool setting_allowed_prefixes;
-  /* A layered named setting may restore the environment/default selection
-   * with an exact marker from this nonempty netstring set. It participates
-   * in the same last-wins order as options and flag aliases. Consumed
-   * argument data, opaque fields and malformed values never reset a
+  /* A layered named or paired-flag setting may restore the environment/default
+   * selection with an exact marker from this nonempty netstring set. It
+   * participates in the same last-wins order as options and flag aliases.
+   * Consumed argument data, opaque fields and malformed values never reset a
    * setting. The installed model, not the executable name, declares this. */
   sg_effect_operand_bytes_t setting_fallback_markers;
   /* Exact nonempty no-operand markers selecting an opaque setting source.

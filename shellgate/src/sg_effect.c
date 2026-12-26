@@ -1665,6 +1665,13 @@ static SHELL_NONNULL(1) bool valid_setting_state_markers(
   return true;
 }
 
+static bool setting_supports_state_sources(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
+         kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
+         kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+}
+
 static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
     const sg_effect_clause_t *clause) {
   return valid_setting_state_markers(
@@ -1680,6 +1687,10 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
                                    model->setting_fallback_markers) ||
       !valid_setting_state_markers(clause, options,
                                    model->setting_opaque_markers))
+    return false;
+  if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS &&
+      (!valid_window_value_options(options, model->accepting_marker) ||
+       !valid_window_value_options(options, model->rejecting_marker)))
     return false;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, options.data, options.length);
@@ -1850,30 +1861,21 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if ((model->setting_fallback_markers.data ||
        model->setting_fallback_markers.length) &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
-      ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
+      !helper_last_setting_kind(c->kind) &&
+      (!setting_supports_state_sources(c->kind) ||
        !valid_setting_fallback_markers(c)))
     return false;
   if ((model->setting_opaque_markers.data ||
        model->setting_opaque_markers.length) &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
-      ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
+      !helper_last_setting_kind(c->kind) &&
+      (!setting_supports_state_sources(c->kind) ||
        !valid_setting_state_markers(c, model->setting_opaque_markers,
                                     model->setting_fallback_markers)))
     return false;
   if ((model->setting_opaque_value_options.data ||
        model->setting_opaque_value_options.length) &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
-      ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
+      !helper_last_setting_kind(c->kind) &&
+      (!setting_supports_state_sources(c->kind) ||
        !valid_setting_opaque_value_options(c)))
     return false;
   if (model->setting_explicit_over_opaque &&
@@ -2121,6 +2123,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_operand_bytes_t values = model->helper_data_value_options;
       sg_effect_operand_bytes_t fallback = {c->setting_value,
                                             c->setting_value_length};
+      sg_effect_operand_model_t inner = normalized_helper_setting(model);
+      sg_effect_clause_t setting = {.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS,
+                                    .operand_model = &inner};
       valid_constraint =
           accept.length && reject.length &&
           (!model->helper_data_short_option_clusters ||
@@ -2135,7 +2140,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           !equal_operand_bytes(stop, reject) &&
           valid_window_value_options(values, accept) &&
           valid_window_value_options(values, reject) &&
-          valid_window_value_options(values, stop);
+          valid_window_value_options(values, stop) &&
+          valid_setting_fallback_markers(&setting) &&
+          valid_setting_state_markers(&setting, inner.setting_opaque_markers,
+                                      inner.setting_fallback_markers) &&
+          valid_setting_opaque_value_options(&setting);
     }
     bool last_decimal =
         c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;

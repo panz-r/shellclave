@@ -33050,6 +33050,73 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "VERIFY=off launcher_fixture -- inspect_fixture --note",
         SG_EFFECT_NO_MATCH, 0, 0);
+  verification.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  verification.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=local",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "VERIFY=on launcher_fixture -- inspect_fixture --verify --config=x",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "VERIFY=off launcher_fixture -- inspect_fixture --config=x --verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config --verify",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "VERIFY=off launcher_fixture -- inspect_fixture --config=x --reset",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "VERIFY=on launcher_fixture -- inspect_fixture --config=x --reset",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  verification.setting_explicit_over_opaque = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "VERIFY=off launcher_fixture -- inspect_fixture --verify --config=x",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "VERIFY=on launcher_fixture -- inspect_fixture --insecure --config=x",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  verification.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("10:--insecure,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  verification.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
+  verification.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--verify,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  sg_effect_operand_model_t direct = {
+      .shape_policy = helper,
+      .command = OPERAND_TEXT("inspect_fixture"),
+      .argument = 1,
+      .accepting_marker = OPERAND_TEXT("--verify"),
+      .rejecting_marker = OPERAND_TEXT("--insecure"),
+      .setting_stop_marker = OPERAND_TEXT("--"),
+      .setting_fallback_markers = OPERAND_TEXT("7:--reset,"),
+      .setting_opaque_markers = OPERAND_TEXT("13:--load-config,"),
+  };
+  CHECK(sg_gate_add_policy_borrowed(gate, helper, SG_VERDICT_ALLOW) == SG_OK);
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  rule.first.owner_policy = helper;
+  rule.first.peer_policy = NULL;
+  rule.first.operand_model = &direct;
+  rule.second.owner_policy = helper;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=on inspect_fixture --verify --load-config",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "VERIFY=on inspect_fixture --load-config --reset",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=off inspect_fixture -- --verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=off inspect_fixture --load-config", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "VERIFY=off inspect_fixture --load-config --reset",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);
