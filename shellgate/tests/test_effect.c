@@ -15957,7 +15957,49 @@ static void test_mode_scoped_open_cleanup(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./job && { : >a; true; }", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60262);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *helper = command_policy("clean_task *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+  };
+  rule.cleanup_exits = 0;
+  limits.capture_launch_stdin = limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { : <>a >a >b; "
+                    "relay_fixture -- clean_task /project/job/a <a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/job/a";
+  rule.first.path_length = sizeof("/project/job/a") - 1u;
+  rule.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { : >a >outside; "
+                    "relay_fixture -- clean_task /project/job/a <a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { : >a >outside; "
+                    "relay_fixture -- clean_task /project/job/a <a <outside; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./job && { : >outside; "
+                    "relay_fixture -- clean_task /project/job/a <a <outside; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
   st_policy_free(commands);
   st_policy_free(clean);
 }

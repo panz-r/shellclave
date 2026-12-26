@@ -3727,7 +3727,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        helper_wrapper_file_operand_kind(r->second.kind)))
     return r->join == SG_EFFECT_JOIN_FILE &&
            (directional_helper_binding_role(&r->first, false) ||
-            lexical_route_role(&r->first)) &&
+            lexical_route_role(&r->first) ||
+            (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
+             setup_path_selector_kind(r->first.kind))) &&
            (helper_wrapper_file_operand_kind(r->second.kind) ||
             lexical_route_role(&r->second)) &&
            valid_clause(&r->second);
