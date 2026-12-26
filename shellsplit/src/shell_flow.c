@@ -249,6 +249,8 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
   bool setup = recipe.flags & CONTROL_SETUP;
   uint8_t raw;
   switch (recipe.kind) {
+  case CONTROL_ASYNC_LAUNCH:
+    return SHELL_STATUS_SUCCESS;
   case CONTROL_RETURN:
   case CONTROL_PREDICATE:
     raw = shell_flow_returning_mask(recipe.flags);
@@ -358,6 +360,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         uint16_t swap = success;
         success = failure;
         failure = swap;
+      }
+      if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
+        control_link(out, stage, success);
+        continue;
       }
       if (recipe.kind == CONTROL_REDIRECT_ONLY) {
         /* Bash gives a redirect-only simple command the setup status.
@@ -665,6 +671,11 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     if (setup && recipe.kind < CONTROL_LIST && recipe.kind != CONTROL_PIPELINE)
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
                                                  .kind = SHELL_FLOW_FILE_SETUP};
+    if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_ASYNC_LAUNCH};
+      continue;
+    }
     if (recipe.kind == CONTROL_REDIRECT_ONLY) {
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_SETUP_COMPLETE};

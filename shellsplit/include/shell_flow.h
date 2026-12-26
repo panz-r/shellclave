@@ -41,6 +41,9 @@ typedef enum {
    * its status here; a compound can dispatch its body from here. Neither
    * an invocation nor a raw return, and not a claim the route occurred. */
   SHELL_FLOW_SETUP_COMPLETE,
+  /* A modeled asynchronous launch in the parent list. Its outgoing edge
+   * is the parent's continuation, not a child invocation, setup or return. */
+  SHELL_FLOW_ASYNC_LAUNCH,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -193,6 +196,16 @@ typedef struct {
  */
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
+
+/* Build the same continuation graph with explicit parent launch points for
+ * admitted simple asynchronous commands. This is a parent-only projection:
+ * a launch has ordinary successful continuation under the supported shell
+ * model, but exposes no child status, effects or happens-before relation.
+ * The initial domain excludes compound/conjoined async children, pipelines
+ * and dynamic command forms. A refusal clears point_count. Same borrowing
+ * and disjoint output contract as shell_flow_graph_build. */
+bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
+                                   shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
 /* Optional terminal sink for certified early exits. graph must be the result
  * of a successful build. NO_POINT means no early exit was represented, not

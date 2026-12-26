@@ -7773,6 +7773,52 @@ static void fixed_builtin_skips(void) {
   }
 }
 
+static void parent_async_launch_continuation(void) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t graph;
+  shell_flow_point_set_t reached;
+  const char source[] = "worker & proceed";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&dep, &graph) && !graph.point_count);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  unsigned launches = 0, invocations = 0, returns = 0;
+  for (uint16_t i = 0; i < graph.point_count; ++i) {
+    const shell_flow_point_t *point = &graph.points[i];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH) {
+      ++launches;
+      CHECK(dep.nodes[point->owner].cmd.backgrounded);
+      CHECK(shell_flow_point_contains(&reached, i));
+      CHECK(point->successor_count == 1u);
+      CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_INVOKE);
+    } else if (point->kind == SHELL_FLOW_INVOKE ||
+               point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+               point->kind == SHELL_FLOW_RETURN_FAILURE) {
+      invocations += point->kind == SHELL_FLOW_INVOKE;
+      returns += point->kind != SHELL_FLOW_INVOKE;
+      CHECK(!dep.nodes[point->owner].cmd.backgrounded);
+    }
+  }
+  CHECK(launches == 1 && invocations == 1 && returns == 2);
+  const char final[] = "false &";
+  CHECK(shellsplit_test_dep_graph_parse(final, sizeof final - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+  CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  const char *unsupported[] = {"first && second & next", "first || second &",
+                               "first | second &",       "{ first; } &",
+                               "first >output &",        "! first &"};
+  for (size_t j = 0; j < sizeof unsupported / sizeof *unsupported; ++j) {
+    const char *text = unsupported[j];
+    CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(!shell_flow_parent_graph_build(&dep, &graph) && !graph.point_count);
+  }
+}
+
 static void fixed_return_omissions(void) {
   static const char *const scripts[] = {
       "builtin test -v NAME",
@@ -14917,6 +14963,7 @@ int main(void) {
   umask_certificate_boundary();
   fixed_builtin_skips();
   fixed_return_omissions();
+  parent_async_launch_continuation();
   fixed_return_boundary();
   fixed_return_preserves_setup();
   many_standalone_descriptor_setups();

@@ -16,6 +16,7 @@ typedef enum {
   CONTROL_REDIRECT_ONLY,
   CONTROL_PREDICATE,
   CONTROL_PIPELINE,
+  CONTROL_ASYNC_LAUNCH,
   CONTROL_LIST,
   CONTROL_SUBSHELL,
   CONTROL_IF,
@@ -99,7 +100,7 @@ typedef struct {
 /* Adapter for the unchanged effect graph. model is zero initialized and
  * disjoint from graph. No partially admitted program is published. */
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
-                                      control_shape_t *model)
+                                      control_shape_t *model, bool parent_only)
     SHELL_NONNULL(1, 2);
 
 /* The program is the unchanged result of a successful admission adapter.

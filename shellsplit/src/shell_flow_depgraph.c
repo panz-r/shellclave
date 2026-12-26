@@ -35,6 +35,20 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          !node->execution_ordinal;
 }
 
+/* An async atom has only a parent launch result. Do not select a
+ * conditional result or place any of the child's effects on this graph. */
+static SHELL_NONNULL(1) bool control_async_atom(const shell_dep_node_t *node) {
+  if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
+    return false;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  return cmd->backgrounded && !cmd->group_depth &&
+         cmd->kind == SHELL_COMMAND_SIMPLE && cmd->token_count &&
+         cmd->effective_command_known &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+         !cmd->has_redirections && !cmd->pipeline_negated;
+}
+
 static SHELL_NONNULL(1, 2,
                      3) bool control_inherited_io(const shell_dep_edge_t *edge,
                                                   const shell_dep_node_t *from,
@@ -276,7 +290,8 @@ enum {
 };
 
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
-                                      control_shape_t *model) {
+                                      control_shape_t *model,
+                                      bool parent_only) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
   model->owner_count = (uint8_t)g->node_count;
@@ -391,6 +406,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       return false;
     if (node->type == SHELL_NODE_CMD && !node->execution_ordinal)
       local_status = shell_flow_local_status(&node->cmd);
+    if (parent_only && control_async_atom(node)) {
+      stage[i] = CONTROL_STAGE;
+      model->stages[i].kind = CONTROL_ASYNC_LAUNCH;
+      ++model->stage_count;
+      continue;
+    }
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
@@ -577,11 +598,34 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         model->stages[e->from].kind == CONTROL_RETURN &&
         from->cmd.status_builtin_return)
       continue;
+    /* The dependency graph retains the asynchronous child's implicit stdin
+     * request. It is an observation of that child, not parent's setup. */
+    if (model->stages[e->to].kind == CONTROL_ASYNC_LAUNCH &&
+        e->type == SHELL_EDGE_READ && e->dir == SHELL_DIR_FORWARD &&
+        !e->flags && e->source_fd == SHELL_DEP_FD_NONE && e->target_fd == 0 &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
+        (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT))
+      continue;
+    if (model->stages[e->from].kind == CONTROL_ASYNC_LAUNCH &&
+        e->type == SHELL_EDGE_WRITE && e->dir == SHELL_DIR_FORWARD &&
+        !e->flags && e->source_fd == 0 && e->target_fd == SHELL_DEP_FD_NONE &&
+        to->type == SHELL_NODE_FD && to->fd.number == 0)
+      continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to) ||
         control_retained_binding(g, e, from, to))
       continue;
-    control_connector_t connector = control_connector(e->type);
+    bool async_from = model->stages[e->from].kind == CONTROL_ASYNC_LAUNCH;
+    bool async_to = model->stages[e->to].kind == CONTROL_ASYNC_LAUNCH;
+    control_connector_t connector =
+        e->type == SHELL_EDGE_BACKGROUND && async_from
+            ? CONTROL_SEQUENCE
+            : control_connector(e->type);
+    /* A conjunction adjacent to an async atom can be part of the one
+     * compound child, not two parent stages. Refuse rather than split it. */
+    if ((async_from || async_to) &&
+        (connector == CONTROL_ON_SUCCESS || connector == CONTROL_ON_FAILURE))
+      return false;
     uint8_t from_id = e->from;
     if (stage[from_id] == CONTROL_PIPE_MEMBER) {
       if (!shell_dep_pipeline_tail(from->cmd.status_pipeline))
@@ -728,10 +772,20 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
          (!has_groups || visited == model->stage_count);
 }
 
-bool shell_flow_graph_build(const shell_dep_graph_t *graph,
-                            shell_flow_graph_t *out) {
+static SHELL_NONNULL(1, 2) bool build_continuation_graph(
+    const shell_dep_graph_t *graph, shell_flow_graph_t *out, bool parent_only) {
   control_shape_t shape = {0};
   out->point_count = 0;
-  return shell_flow_program_from_depgraph(graph, &shape) &&
+  return shell_flow_program_from_depgraph(graph, &shape, parent_only) &&
          shell_flow_program_emit(&shape, out);
+}
+
+bool shell_flow_graph_build(const shell_dep_graph_t *graph,
+                            shell_flow_graph_t *out) {
+  return build_continuation_graph(graph, out, false);
+}
+
+bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
+                                   shell_flow_graph_t *out) {
+  return build_continuation_graph(graph, out, true);
 }
