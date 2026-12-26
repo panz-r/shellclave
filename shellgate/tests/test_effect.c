@@ -28997,6 +28997,32 @@ static void test_helper_budget_retains_incomplete_alternate_lane(void) {
   sg_test_set_aggregate_path_field_limit(0);
   for (size_t j = 0; j < sizeof scripts / sizeof scripts[0]; ++j)
     check(gate, scripts[j], SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+  rule.first.helper_second_path_argument = 0;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "3:out,4:work,";
+  rule.first.path_length = sizeof("3:out,4:work,") - 1u;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /workspace && relay_fixture -- build_fixture out/a /project/out/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /workspace && relay_fixture -- build_fixture out/a work/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /workspace; relay_fixture -- build_fixture out/a /project/out/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- build_fixture out/a ./out/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /workspace; relay_fixture -- build_fixture out/a /project/out/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /workspace && relay_fixture -- build_fixture out/a work/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(wrapper);

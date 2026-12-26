@@ -2123,7 +2123,8 @@ typedef struct {
    * For a helper executable list, the wrapper must declare its CWD contract. */
   /* PATH_TAIL_{IN,OUTSIDE}_TREES and unary HELPER_FILE_TAIL_{IN,OUTSIDE}_TREES
    * may instead frame canonical relative roots, checked in the same CWD
-   * lane as their fields. A helper must declare the invocation-CWD contract. */
+   * lane as their fields. A helper must declare the invocation-CWD contract.
+   * Helper attempt budgets use that same per-field scope. */
   /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
   union {
     bool setup_path_at_open_cwd;

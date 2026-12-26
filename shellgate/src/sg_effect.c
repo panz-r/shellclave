@@ -3417,14 +3417,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (r->invalidator && r->invalidator->path_tail_common_root))
     return false;
 
-  if ((helper_file_root_union(r->first.kind) &&
-       r->first.scope_path_at_command_cwd &&
-       (!unary_effect_rule(r) ||
-        (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF))) ||
-      (helper_file_root_union(r->second.kind) &&
-       r->second.scope_path_at_command_cwd) ||
-      (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
-       r->invalidator->scope_path_at_command_cwd))
+  if (((helper_file_root_union(r->first.kind) &&
+        r->first.scope_path_at_command_cwd &&
+        (!unary_effect_rule(r) ||
+         (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF))) ||
+       (helper_file_root_union(r->second.kind) &&
+        r->second.scope_path_at_command_cwd)) &&
+      !helper_path_total_rule(r))
+    return false;
+  if (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
+      r->invalidator->scope_path_at_command_cwd)
     return false;
 
   bool lexical_key = lexical_absolute_route_key(&r->first);
@@ -11126,24 +11128,54 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   return count && !each ? source_field_count_grade(clause, fields) : all;
 }
 
-/* Both unary requirements and attempt budgets grade the same normalized
- * helper target. A parent's existence or the helper's runtime behavior is
- * not part of this lexical role. */
-static SHELL_NONNULL(1, 2, 4) fact_truth_t
-    helper_file_scope(const sg_effect_clause_t *clause, const char *path,
-                      size_t length, const sg_effect_operand_bytes_t *roots,
-                      size_t root_count) {
-  bool member = path_in_root_union(path, length, roots, root_count,
-                                   clause->path_tail_strict,
-                                   clause->maximum_path_tail_depth);
+/* A requested absolute helper pathname requires no directory contract.
+ * An authored relative root needs one even for an absolute target. */
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
+    helper_scope_anchor(const shell_dep_graph_t *graph, uint32_t offset,
+                        bool known) {
+  if (!known)
+    return (sg_effect_operand_bytes_t){0};
+  const char *path = graph->cwd_buf.data + offset;
+  size_t width = strlen(path);
+  return valid_path_components(path, width, true)
+             ? (sg_effect_operand_bytes_t){path, width}
+             : (sg_effect_operand_bytes_t){0};
+}
+
+/* Unary requirements and budgets grade the same normalized target.
+ * Budget callers never request an invocation-wide root intersection. */
+static SHELL_NONNULL(1, 3) fact_truth_t
+    helper_scoped_path_grade(const sg_effect_clause_t *clause,
+                             document_key_view_t file,
+                             const sg_effect_operand_bytes_t *roots,
+                             size_t count, sg_effect_operand_bytes_t cwd,
+                             uint8_t *common_roots) {
+  bool member;
+  if (clause->scope_path_at_command_cwd) {
+    if (!cwd.data)
+      return FACT_UNKNOWN;
+    uint8_t admitted = relative_root_candidates(
+        file, cwd, roots,
+        common_roots ? *common_roots : (uint8_t)((1u << count) - 1u),
+        clause->path_tail_strict, clause->maximum_path_tail_depth);
+    if (common_roots)
+      *common_roots = admitted;
+    member = admitted != 0;
+  } else if (common_roots) {
+    *common_roots = path_common_root_candidates(
+        file.path, file.length, roots, *common_roots, clause->path_tail_strict,
+        clause->maximum_path_tail_depth);
+    member = *common_roots != 0;
+  } else {
+    member = path_in_root_union(file.path, file.length, roots, count,
+                                clause->path_tail_strict,
+                                clause->maximum_path_tail_depth);
+  }
   bool outside =
       clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
   return member != outside ? FACT_YES : FACT_NO;
 }
 
-/* A requested absolute helper pathname requires no directory contract.
- * Relative requests borrow the invocation's covered lexical directory only
- * if the admitted wrapper/helper form explicitly supplies that contract. */
 static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     helper_file_tree_lane(const shell_dep_graph_t *graph,
                           const sg_effect_clause_t *clause, const char *path,
@@ -11157,32 +11189,13 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
       (helper_path_lane_t){cwd_offset, cwd_absolute}, &key);
   if (!projected.data)
     return FACT_UNKNOWN;
-  if (clause->scope_path_at_command_cwd) {
-    if (!cwd_absolute)
-      return FACT_UNKNOWN;
-    const char *cwd_path = graph->cwd_buf.data + cwd_offset;
-    size_t cwd_length = strlen(cwd_path);
-    if (!valid_path_components(cwd_path, cwd_length, true))
-      return FACT_UNKNOWN;
-    uint8_t candidates = relative_root_candidates(
-        (document_key_view_t){projected.data, projected.length, false},
-        (sg_effect_operand_bytes_t){cwd_path, cwd_length}, roots,
-        common_roots ? *common_roots : (uint8_t)((1u << root_count) - 1u),
-        clause->path_tail_strict, clause->maximum_path_tail_depth);
-    if (common_roots)
-      *common_roots = candidates;
-    bool outside =
-        clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
-    return (candidates != 0) != outside ? FACT_YES : FACT_NO;
-  }
-  if (common_roots) {
-    *common_roots = path_common_root_candidates(
-        projected.data, projected.length, roots, *common_roots,
-        clause->path_tail_strict, clause->maximum_path_tail_depth);
-    return *common_roots ? FACT_YES : FACT_NO;
-  }
-  return helper_file_scope(clause, projected.data, projected.length, roots,
-                           root_count);
+  sg_effect_operand_bytes_t cwd =
+      clause->scope_path_at_command_cwd
+          ? helper_scope_anchor(graph, cwd_offset, cwd_absolute)
+          : (sg_effect_operand_bytes_t){0};
+  return helper_scoped_path_grade(
+      clause, (document_key_view_t){projected.data, projected.length, false},
+      roots, root_count, cwd, common_roots);
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -19469,6 +19482,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
     path_tail_t remaining = tail;
     if (distinct)
       route_keys_init(keys);
+    sg_effect_operand_bytes_t anchor = {0};
+    if (helper && !paired && helper->scope_path_at_command_cwd)
+      anchor = helper_scope_anchor(
+          graph, lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
+          cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute));
     distinct_lane_tally_t tally = {.complete = true};
     effect_file_key_t root_key;
     sg_effect_operand_bytes_t declared = {0};
@@ -19518,8 +19536,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                           root_grade, declared,
                           (sg_effect_operand_bytes_t){view.path, view.length},
                           helper->maximum_path_tail_depth)
-                    : helper_file_scope(helper, view.path, view.length, roots,
-                                        root_count);
+                    : helper_scoped_path_grade(helper, view, roots, root_count,
+                                               anchor, NULL);
           if (admitted < member)
             member = admitted;
         }
