@@ -2866,12 +2866,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   }
   if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases ||
-       r->pipeline_trigger_phases || r->pipeline_pair_outcomes) &&
+       r->pipeline_trigger_phases || r->pipeline_pair_outcomes ||
+       r->pipeline_peer_order) &&
       !pipeline_member_pair_action(r->action))
     return false;
   if (((r->pipeline_peer_phases | r->pipeline_trigger_phases) &
        ~SG_EFFECT_PIPE_PEER_ALL) ||
       (r->pipeline_pair_outcomes & ~SHELL_STATUS_EITHER) ||
+      r->pipeline_peer_order > SG_EFFECT_PIPE_PEER_PREVIOUS ||
       (r->pipeline_peer_phases && r->pipeline_peer_raw_return) ||
       (r->pipeline_trigger_phases && r->pipeline_completion_phase))
     return false;
@@ -3958,6 +3960,7 @@ static SHELL_NONNULL(1,
     return head->rule.first.kind == SG_EFFECT_COMMAND;
   return next->rule.second.kind == head->rule.second.kind &&
          next->rule.second.owner_policy == head->rule.second.owner_policy &&
+         next->rule.pipeline_peer_order == head->rule.pipeline_peer_order &&
          pipeline_trigger_phases(&next->rule) ==
              pipeline_trigger_phases(&head->rule) &&
          pipeline_peer_phases(&next->rule) ==
@@ -19602,11 +19605,10 @@ static SHELL_NONNULL(1) uint8_t
                                                        : 0);
 }
 
-/* Work back through each certified source run. For each of the three
- * nonempty failure-completion masks, retain a downstream selected witness
- * and, separately, a downstream member with no competing terminal result.
- * This is a linear source-order census, not a pairwise walk or a causal
- * ordering of concurrent pipeline members. */
+/* Walk each certified source run from the peer's side. For each of the
+ * three completion masks, retain a selected witness and, separately, a
+ * member with no competing terminal result. This linear source census
+ * imposes no causal order on concurrent pipeline members. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
     eval_pipeline_member_pair(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
@@ -19619,12 +19621,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
   uint8_t phases = pipeline_peer_phases(&step->rule);
   uint8_t outcomes = pipeline_pair_outcomes(&step->rule);
   uint8_t trigger = pipeline_trigger_phases(&step->rule);
+  unsigned order = step->rule.pipeline_peer_order;
+  bool earlier = order == SG_EFFECT_PIPE_PEER_EARLIER ||
+                 order == SG_EFFECT_PIPE_PEER_PREVIOUS;
+  bool adjacent = order == SG_EFFECT_PIPE_PEER_NEXT ||
+                  order == SG_EFFECT_PIPE_PEER_PREVIOUS;
   pipeline_member_witness_t run, unresolved;
   memset(&run, SHELL_FLOW_NO_OWNER, sizeof run);
   memset(&unresolved, SHELL_FLOW_NO_OWNER, sizeof unresolved);
   uint8_t current_head = SHELL_FLOW_NO_OWNER;
   sg_error_t error = SG_OK;
-  for (uint32_t i = graph->node_count; i-- > 0;) {
+  for (uint32_t position = 0; position < graph->node_count; ++position) {
+    uint32_t i = earlier ? position : graph->node_count - 1u - position;
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     const shell_dep_node_t *node = &graph->nodes[i];
@@ -19667,6 +19675,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
           return SG_OK;
       }
     }
+    /* Once inspected as a trigger, even a nonmatching stage displaces an
+     * adjacent peer. Avoid pruning conservative witnesses in unknown runs. */
+    if (adjacent && head != SHELL_FLOW_NO_OWNER)
+      memset(suffix, SHELL_FLOW_NO_OWNER, sizeof *suffix);
     uint8_t selected =
         members ? pipeline_member_selected(&members->member[i], phases)
         : phases & possible_phases ? SHELL_STATUS_EITHER

@@ -2784,6 +2784,13 @@ enum {
   SG_EFFECT_PIPE_PEER_ALL = 7u,
 };
 
+typedef enum {
+  SG_EFFECT_PIPE_PEER_LATER,
+  SG_EFFECT_PIPE_PEER_EARLIER,
+  SG_EFFECT_PIPE_PEER_NEXT,
+  SG_EFFECT_PIPE_PEER_PREVIOUS,
+} sg_effect_pipeline_peer_order_t;
+
 typedef struct {
   uint64_t id;
   sg_effect_clause_t first, second;
@@ -2947,6 +2954,10 @@ typedef struct {
    * one of these SHELL_STATUS_* outcomes. Zero includes both. This tests
    * the aggregate after pipeline negation, not later list recovery. */
   uint8_t pipeline_pair_outcomes;
+  /* Pipeline member pair actions only. Choose the peer's relative source
+   * position, never a temporal order. NEXT/PREVIOUS require adjacent
+   * original stages; an incomplete run cannot prove adjacency. */
+  uint8_t pipeline_peer_order; /* sg_effect_pipeline_peer_order_t */
   /* For metadata prerequisites of declared file operands/tails, input
    * opens or final launch pathnames: also invalidate either observed pathname
    * on represented shell output opens or file routes. Opens count before
