@@ -141,6 +141,13 @@ typedef struct {
   shell_expand_word_purpose_t purpose;
   const char *cwd;
   bool cwd_known, cwd_absolute;
+  /* Optional output, initialized to zero by the library. A callback
+   * returning PATHNAME_MIXED may write the exact number of matched
+   * fields (1..65535, strictly less than the returned field count) if
+   * it can certify that count for every reaching state. Otherwise leave
+   * zero. The pointer is non-NULL for callback invocations and must not
+   * be retained. This never identifies individual match positions. */
+  size_t *pathname_match_count;
 } shell_expand_word_request_t;
 
 typedef shell_expand_status_t (*shell_expand_word_netargv_fn)(

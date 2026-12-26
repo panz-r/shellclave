@@ -71,13 +71,23 @@ typedef struct {
   bool loop_frame_reserved : 1;
   /* A certificate from the resolver of this exact word occurrence. */
   unsigned char pathname_evidence : 2;
+  /* Private SAIR one-field abstract value. Zero for all concrete/resolver
+   * values. If nonzero, resolved is false and byte spans are NULL/zero. */
+  uint8_t abstract_kind;
   /* Exact composition fragment bits; not a property of the payload.
    * Raw payload aliases must not copy this occurrence-local certificate. */
   uint16_t retained_fragments;
-  /* Private SAIR one-field abstract value. Zero for all concrete/resolver
-   * values. If nonzero, resolved is false and byte spans are NULL/zero. */
-  shell_dep_scalar_fact_kind_t abstract_kind;
+  /* Nonzero only for a mixed occurrence with an exact match count. */
+  uint16_t pathname_match_count;
 } shell_dep_word_value_t;
+
+#ifdef __cplusplus
+static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES <= UINT8_MAX,
+              "whole-word abstract kind fits its packed byte");
+#else
+_Static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES <= UINT8_MAX,
+               "whole-word abstract kind fits its packed byte");
+#endif
 
 static inline bool shell_expand_display_byte_plain(unsigned char byte) {
   return byte >= 0x20 && byte <= 0x7e && byte != '\\';

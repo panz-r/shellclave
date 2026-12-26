@@ -190,6 +190,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   }
   if (!entry->value.dynamic || !request->eligible || !cache->expand)
     return &entry->value;
+  size_t pathname_match_count = 0;
   shell_expand_word_request_t query = {
       .source = cache->source,
       .source_length = cache->length,
@@ -201,6 +202,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       .cwd = request->cwd_known ? request->cwd : NULL,
       .cwd_known = request->cwd_known,
       .cwd_absolute = request->cwd_absolute,
+      .pathname_match_count = &pathname_match_count,
   };
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
@@ -253,6 +255,13 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
        (entry->value.pathname_evidence == SHELL_WORD_PATHNAME_MIXED &&
         entry->value.count < 2)))
     goto rejected;
+  if (pathname_match_count) {
+    if (entry->value.pathname_evidence != SHELL_WORD_PATHNAME_MIXED ||
+        pathname_match_count > UINT16_MAX ||
+        pathname_match_count >= entry->value.count)
+      goto rejected;
+    entry->value.pathname_match_count = (uint16_t)pathname_match_count;
+  }
   if (shell_expand_purpose_is_scalar(request->purpose) &&
       entry->value.count != 1) {
     goto rejected;

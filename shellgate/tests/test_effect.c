@@ -24778,6 +24778,7 @@ typedef struct {
   const char *distinct_word_fields;
   const char *spelling;
   shell_expand_status_t pathname_evidence;
+  size_t pathname_match_count;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -24798,6 +24799,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
   if (fixture->distinct_word_offset == request->word_offset)
     *argv = fixture->distinct_word_fields;
   *len = *argv ? strlen(*argv) : 0;
+  if (fixture->pathname_match_count)
+    *request->pathname_match_count = fixture->pathname_match_count;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
 }
@@ -36695,6 +36698,57 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
   st_policy_free(direct);
 }
 
+static void test_exact_mixed_expansion_match_count(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("collect_fixture -- * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  static const char source[] = "collect_fixture -- ./*.fixture";
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("11:./*.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61191,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .count_only_pathname_matches = true,
+                .minimum_fields = 2,
+                .maximum_fields = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  glob_fields_fixture_t fields = {
+      .fields = "11:./a.fixture,11:./b.fixture,11:./*.fixture,",
+      .pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(sizeof source);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  fields.pathname_match_count = 3;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_count = 1;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_all_unmatched_glob_expansion_evidence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -40443,6 +40497,7 @@ int main(void) {
   test_glob_fields_bound_to_declared_data_tail();
   test_mixed_glob_expansion_evidence();
   test_pathname_counts_distinguish_static_source_words();
+  test_exact_mixed_expansion_match_count();
   test_all_unmatched_glob_expansion_evidence();
   test_helper_glob_fallback_respects_both_option_windows();
   test_direct_glob_requires_source_occurrence();
