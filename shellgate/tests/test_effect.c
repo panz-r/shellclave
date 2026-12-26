@@ -34868,6 +34868,53 @@ static void test_pipeline_member_any_peer_return(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_member_compiled_cohorts(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  st_policy_t *other = command_policy("other");
+  sg_effect_rule_t rules[512];
+  for (size_t i = 0; i < 512; ++i)
+    rules[i] = (sg_effect_rule_t){
+        .id = 72000u - i,
+        .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+        .outcome = SG_VERDICT_DENY,
+        .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = worker},
+    };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 512) == SG_OK);
+  check(gate, "(( 0 )) | worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rules[511].id);
+  check(gate, "(( 1 )) | worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].pipeline_peer_raw_return = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 512) == SG_OK);
+  check(gate, "(( 0 )) | worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rules[0].id);
+  rules[0].second.owner_policy = other;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 512) == SG_OK);
+  check(gate, "(( 0 )) | worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rules[511].id);
+  check(gate, "(( 0 )) | other", SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  for (size_t i = 0; i < 512; ++i) {
+    rules[i].second =
+        (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY};
+    rules[i].pipeline_peer_raw_return = true;
+  }
+  rules[0].pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 512) == SG_OK);
+  check(gate, "(( 0 )) | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rules[511].id);
+  check(gate, "(( 1 )) <input | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rules[0].id);
+  sg_gate_free(gate);
+  st_policy_free(other);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_required_failure(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -36833,6 +36880,7 @@ int main(void) {
   test_pipeline_member_source_separation();
   test_pipeline_member_setup_failure_policy();
   test_pipeline_member_any_peer_return();
+  test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();
   test_file_predicate_before_exact_open();

@@ -3823,16 +3823,26 @@ static uint8_t compiled_pipeline_query(sg_effect_action_t action) {
 static SHELL_NONNULL(1,
                      2) bool same_pipeline_run(const sg_effect_step_t *head,
                                                const sg_effect_step_t *next) {
-  return (next->flow_queries & SG_FLOW_PIPE_FAILURE) &&
-         next->rank == head->rank && next->rule.outcome == head->rule.outcome &&
-         next->pipeline_query == head->pipeline_query &&
-         !(head->pipeline_query & (SG_PIPE_COMPLETION | SG_PIPE_MEMBER_PAIR)) &&
-         head->rule.first.kind == SG_EFFECT_COMMAND &&
-         next->rule.first.kind == SG_EFFECT_COMMAND &&
-         next->rule.first.owner_policy == head->rule.first.owner_policy;
+  if (!(next->flow_queries & SG_FLOW_PIPE_FAILURE) ||
+      next->rank != head->rank || next->rule.outcome != head->rule.outcome ||
+      next->pipeline_query != head->pipeline_query ||
+      (head->pipeline_query & SG_PIPE_COMPLETION) ||
+      next->rule.first.kind != head->rule.first.kind ||
+      next->rule.first.owner_policy != head->rule.first.owner_policy)
+    return false;
+  if (!(head->pipeline_query & SG_PIPE_MEMBER_PAIR))
+    return head->rule.first.kind == SG_EFFECT_COMMAND;
+  return next->rule.second.kind == head->rule.second.kind &&
+         next->rule.second.owner_policy == head->rule.second.owner_policy &&
+         next->rule.pipeline_completion_phase ==
+             head->rule.pipeline_completion_phase &&
+         next->rule.pipeline_peer_raw_return ==
+             head->rule.pipeline_peer_raw_return;
 }
 
 _Static_assert(SG_EFFECT_MAX_RULES <= UINT16_MAX, "pipeline run count");
+_Static_assert(SG_EFFECT_MAX_RULES *SHELL_DEP_MAX_NODES <= UINT32_MAX,
+               "pipeline pair census charge");
 
 static SHELL_NONNULL(1) void prepare_pipeline_runs(sg_effect_plan_t *plan) {
   size_t emitted = 0;
@@ -19698,11 +19708,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
               graph, &flow, &commands, &pipeline_status, &pipeline_members);
           pipeline_members_ready = true;
         }
+        uint32_t before = visits;
         error = eval_pipeline_member_pair(step, graph, pipeline_status.head,
                                           modeled ? &pipeline_members : NULL,
                                           &subjects, &visits, &best, &rank);
         if (error != SG_OK)
           return error;
+        /* A certain result would stop each original sorted run on its
+         * first rule. Otherwise retain the budget of the equivalent
+         * scans even though their witnesses cannot improve the verdict. */
+        if (rank != step->rank || best.status != SG_EFFECT_MATCH) {
+          uint32_t extra = step->pipeline_repeat * (visits - before);
+          if (extra > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += extra;
+        }
         continue;
       }
       if (query & SG_PIPE_COMPLETION) {
