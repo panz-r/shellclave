@@ -6663,6 +6663,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   return selected < scope ? selected : scope;
 }
 
+static const sg_effect_clause_t launch_relative_cwd_tree = {
+    .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+    .scope_path_at_command_cwd = true,
+    .path = ".",
+    .path_length = 1u,
+};
+
 /* Both fixed and invocation-relative roots use the same normalized
  * post-setup document alternatives. The original open owns the CWD
  * used to resolve each file. A missing file is not an escaping file. */
@@ -6683,14 +6690,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   unsigned fd = input ? 0u : clause->output_descriptor - 1u;
   bool cwd_root = launch_cwd_file_kind(clause->kind) ||
                   (launch_output_mode_tree_kind(clause->kind) && !clause->path);
-  sg_effect_clause_t lexical = {
-      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-      .scope_path_at_command_cwd = true,
-      .path = ".",
-      .path_length = 1u,
-  };
   if (cwd_root)
-    clause = &lexical;
+    clause = &launch_relative_cwd_tree;
   uint16_t docs =
       clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES
           ? launch_binding_documents(0, cmd->launch_stdin_alternatives)
@@ -6735,28 +6736,47 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return resolve_route_grades(grades);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+/* Reduce the conjunction on each retained lexical path before joining
+ * route grades. A mode from one path must not supply a witness for
+ * another. A declined or overflowed capture remains unknown. */
+static SHELL_NONNULL(1, 2, 3, 6) unsigned output_path_mode_grades(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, unsigned lane, uint8_t allowed,
+    document_key_context_t *keys) {
+  uint8_t files = cmd->launch_output_modes[lane] & SHELL_DEP_LAUNCH_WRITE_FILE;
+  if (!(files & allowed))
+    return 1u << FACT_NO;
+  uint16_t pair = cmd->launch_output_alternatives[lane];
+  if (!pair || pair == UINT16_MAX)
+    return 1u << FACT_UNKNOWN;
+  const sg_effect_clause_t *scope =
+      clause->path ? clause : &launch_relative_cwd_tree;
+  unsigned grades = 0;
+  for (unsigned slot = 0; pair; ++slot, pair >>= 8) {
+    uint8_t modes = shell_dep_launch_path_modes(cmd, lane, slot);
+    if (modes & ~allowed)
+      grades |= 1u << FACT_NO;
+    if (modes & allowed)
+      grades |= 1u << retained_launch_path_scope(graph, cmd, scope,
+                                                 (uint8_t)pair - 1u, keys);
+  }
+  return grades;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6) fact_truth_t
     scoped_output_route_test(const shell_dep_graph_t *graph,
                              const shell_dep_cmd_t *cmd,
-                             const sg_effect_clause_t *clause,
+                             const sg_effect_clause_t *clause, uint8_t allowed,
+                             uint8_t allowed_nonfile,
                              document_key_context_t *keys) {
-  uint8_t routes = cmd->launch_output_modes[clause->output_descriptor - 1u];
+  unsigned lane = clause->output_descriptor - 1u;
+  uint8_t routes = cmd->launch_output_modes[lane];
   if (!routes || (routes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN))
     return FACT_UNKNOWN;
-  uint8_t files = routes & SHELL_DEP_LAUNCH_WRITE_FILE;
   unsigned grades = route_class_grades(routes & ~SHELL_DEP_LAUNCH_WRITE_FILE,
-                                       clause->allowed_nonfile_output_routes);
-  if (files) {
-    fact_truth_t mode = resolve_route_grades(
-        route_class_grades(files, clause->scoped_output_file_modes));
-    if (mode != FACT_NO) {
-      fact_truth_t path =
-          launch_binding_tree_test(graph, cmd, clause, false, keys);
-      if (path < mode)
-        mode = path;
-    }
-    grades |= 1u << mode;
-  }
+                                       allowed_nonfile);
+  if (routes & SHELL_DEP_LAUNCH_WRITE_FILE)
+    grades |= output_path_mode_grades(graph, cmd, clause, lane, allowed, keys);
   return resolve_route_grades(grades);
 }
 
@@ -6804,21 +6824,22 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (launch_output_file_kind(c->kind)) {
     unsigned fd = c->output_descriptor - 1u;
     if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES)
-      return scoped_output_route_test(g, cmd, c, keys);
+      return scoped_output_route_test(g, cmd, c, c->scoped_output_file_modes,
+                                      c->allowed_nonfile_output_routes, keys);
     if (c->kind == SG_EFFECT_COMMAND_OUTPUT_ROUTES)
       return launch_routes_allowed(cmd->launch_output_modes[fd],
                                    (uint8_t)c->allowed_output_routes,
                                    SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-    fact_truth_t mode = FACT_YES;
     if (launch_output_append_kind(c->kind) ||
         c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE) {
-      mode = output_open_mode_test(cmd, c);
-      if (mode == FACT_NO ||
-          (!c->path && c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND))
-        return mode;
+      if (!c->path && c->kind == SG_EFFECT_COMMAND_OUTPUT_APPEND)
+        return output_open_mode_test(cmd, c);
+      uint8_t allowed = c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE
+                            ? (uint8_t)c->required_output_file_modes
+                            : SHELL_DEP_LAUNCH_WRITE_APPEND;
+      return scoped_output_route_test(g, cmd, c, allowed, 0, keys);
     }
-    fact_truth_t path = launch_binding_tree_test(g, cmd, c, false, keys);
-    return mode < path ? mode : path;
+    return launch_binding_tree_test(g, cmd, c, false, keys);
   }
   if (c->kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE) {
     uint8_t relation = cmd->launch_output_relation;

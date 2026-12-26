@@ -18459,10 +18459,39 @@ static void test_scoped_append_or_local_output_routes(void) {
                     "if probe; then exec >>outside || exit 1; "
                     "else exec >&- || exit 1; fi; emit_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char both_fail[] = "if probe; then exec >log/a || exit 1; "
+                           "else exec >>outside || exit 1; fi; emit_fixture";
+  const char one_passes[] = "if probe; then exec >>log/a || exit 1; "
+                            "else exec >outside || exit 1; fi; emit_fixture";
+  const char same_path_mixed[] = "if probe; then exec >>log/a || exit 1; "
+                                 "else exec >log/a || exit 1; fi; emit_fixture";
+  check_with_limits(gate, both_fail, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one_passes, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, same_path_mixed, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE;
+  rule.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both_fail, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one_passes, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, same_path_mixed, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES;
+  rule.first.scoped_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  rule.first.allowed_nonfile_output_routes =
+      SHELL_DEP_LAUNCH_WRITE_PIPE | SHELL_DEP_LAUNCH_WRITE_CLOSED;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "emit_fixture >>\"$TARGET\"", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, both_fail, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one_passes, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, same_path_mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.allowed_nonfile_output_routes = SHELL_DEP_LAUNCH_WRITE_APPEND;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
