@@ -21348,6 +21348,20 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
   return mask;
 }
 
+/* Builtin invocation may inherit an input file without opening or reading
+ * it. Keep the same bounded fd-0 binding used for external invocations so
+ * certified control stages can classify that dependency without inventing
+ * another setup point. Replacement and opaque builtins do not qualify. */
+static SHELL_NONNULL(1) bool dep_builtin_stdin_command(
+    const shell_dep_cmd_t *cmd) {
+  return dep_foreground_observation(cmd) &&
+         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+         dep_pipeline_supported_setup(cmd) &&
+         (cmd->status_builtin_return ||
+          cmd->status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST ||
+          shell_dep_child_exit(cmd->status_shell_exit));
+}
+
 static void dep_publish_launch_bindings(
     shell_dep_graph_t *graph, uint32_t owner, const shell_dep_edge_t *edges,
     uint32_t edge_count, const dep_route_journal_t *journal,
@@ -21358,10 +21372,14 @@ static void dep_publish_launch_bindings(
     return;
   if (cmd->backgrounded)
     output_relation = false;
-  if (!cmd->status_search_return && !dep_direct_external(cmd)) {
-    if (!(output_relation || output_files) || !dep_builtin_output_command(cmd))
+  bool builtin = !cmd->status_search_return && !dep_direct_external(cmd);
+  if (builtin) {
+    files = false;
+    stdin_routes = stdin_routes && dep_builtin_stdin_command(cmd);
+    if ((output_relation || output_files) && !dep_builtin_output_command(cmd))
+      output_relation = output_files = false;
+    if (!stdin_routes && !output_relation && !output_files)
       return;
-    files = stdin_routes = false;
   }
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
@@ -21437,6 +21455,10 @@ static void dep_publish_launch_bindings(
   for (unsigned i = 0; i < 2; ++i)
     if (cmd->launch_output_alternatives[i] == DEP_LAUNCH_PACK_NONFILE)
       cmd->launch_output_alternatives[i] = UINT16_MAX;
+  /* This builtin extension covers a retained pathname dependency, not a
+   * census of all input classes for commands that may never read fd 0. */
+  if (builtin && !(cmd->launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_FILE))
+    cmd->launch_stdin_routes = 0;
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
@@ -55220,7 +55242,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              (n->cmd.group_depth || !n->cmd.has_redirections ||
               !dep_direct_external(&n->cmd))) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-            unsupported_wrapped_launch)))
+            (unsupported_wrapped_launch &&
+             !dep_builtin_stdin_command(&n->cmd)))))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
       uint16_t input = n->cmd.launch_stdin_file;

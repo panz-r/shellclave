@@ -510,7 +510,9 @@ typedef struct {
   size_t workspace_size;
   /* Retain bounded per-command launch bindings; ordinary graphs omit them. */
   bool capture_launch_fds;
-  /* Request post-setup fd-0 read bindings for modeled external launches. */
+  /* Request post-setup fd-0 bindings for modeled launches. Certified
+   * builtin invocations may also retain pathname input bindings, which
+   * are capabilities and not proofs of byte reads. */
   bool capture_launch_stdin;
   /* Retain output FILE opens even when their byte use also has an edge. */
   bool capture_output_opens;

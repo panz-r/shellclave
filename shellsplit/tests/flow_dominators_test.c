@@ -3431,6 +3431,9 @@ static void mixed_retained_bindings_are_not_control_points(void) {
       "if probe; then exec >>out || exit 1; fi; worker",
       "if probe; then exec 2>>out || exit 1; fi; worker",
       "if probe; then exec <in >>out || exit 1; fi; worker",
+      "exec </project/in || exit 1; cd /project/build || exit 1; worker",
+      ("exec <in || exit 1; command cd /project/build || exit 1; "
+       "worker"),
   };
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
     CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),

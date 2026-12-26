@@ -21362,6 +21362,11 @@ static void test_combined_open_and_live_binding_budget(void) {
                     "inspect_fixture <log/seed; worker_fixture "
                     "</project/right/log/a",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec </project/right/log/a || exit 1; "
+                    "cd /project/right || exit 1; "
+                    "inspect_fixture <log/seed; worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, rooted_split, &limits, SG_EFFECT_UNKNOWN,
