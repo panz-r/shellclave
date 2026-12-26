@@ -6027,6 +6027,23 @@ static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
     sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *selector,
     char root[SG_EFFECT_MAX_PATH + 1u], sg_effect_clause_t *absolute);
 
+/* A directory cover supplies two genuine absolute invocation lanes even
+ * when the joined single-CWD view is unknown. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) bool launch_relative_scope_lane(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *selector, unsigned lane,
+    sg_effect_clause_t *lexical, char root[SG_EFFECT_MAX_PATH + 1u]) {
+  sg_effect_operand_bytes_t cwd;
+  if (cmd->cwd_alternate) {
+    uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    const char *path = graph->cwd_buf.data + offset;
+    cwd = (sg_effect_operand_bytes_t){path, strlen(path)};
+  } else {
+    cwd = command_cwd_bytes(graph, cmd);
+  }
+  return relative_open_selector(cwd, selector, root, lexical);
+}
+
 /* Original document normalization and invocation-relative scope have
  * different anchors. Neither operation performs filesystem resolution. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -6034,15 +6051,22 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                               const shell_dep_cmd_t *cmd,
                               const sg_effect_clause_t *selector,
                               document_key_view_t view) {
+  if (!selector->scope_path_at_command_cwd)
+    return test_file_identity(view.path, view.length, view.parent, selector);
   sg_effect_clause_t lexical;
   char root[SG_EFFECT_MAX_PATH + 1u];
-  if (selector->scope_path_at_command_cwd) {
-    if (!relative_open_selector(command_cwd_bytes(graph, cmd), selector, root,
-                                &lexical))
-      return FACT_UNKNOWN;
-    selector = &lexical;
-  }
-  return test_file_identity(view.path, view.length, view.parent, selector);
+  if (!launch_relative_scope_lane(graph, cmd, selector, 0, &lexical, root))
+    return FACT_UNKNOWN;
+  fact_truth_t first =
+      test_file_identity(view.path, view.length, view.parent, &lexical);
+  if (!cmd->cwd_alternate || first == FACT_UNKNOWN)
+    return first;
+  if (!launch_relative_scope_lane(graph, cmd, selector, 1, &lexical, root))
+    return FACT_UNKNOWN;
+  return first == test_file_identity(view.path, view.length, view.parent,
+                                     &lexical)
+             ? first
+             : FACT_UNKNOWN;
 }
 
 /* A descriptor's original open and a later launch's directory need not
@@ -6056,31 +6080,26 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                document_key_context_t *keys) {
   if (!selector->scope_path_at_command_cwd)
     return retained_path_test(graph, selector, document, keys);
-  if (!cmd->cwd_alternate) {
-    sg_effect_clause_t lexical;
-    char root[SG_EFFECT_MAX_PATH + 1u];
-    return relative_open_selector(command_cwd_bytes(graph, cmd), selector, root,
-                                  &lexical)
-               ? retained_path_test(graph, &lexical, document, keys)
-               : FACT_UNKNOWN;
-  }
-  fact_truth_t first = FACT_UNKNOWN;
-  for (unsigned lane = 0; lane < 2; lane++) {
-    uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
-    const char *path = graph->cwd_buf.data + offset;
-    sg_effect_clause_t lexical;
-    char root[SG_EFFECT_MAX_PATH + 1u];
-    if (!relative_open_selector((sg_effect_operand_bytes_t){path, strlen(path)},
-                                selector, root, &lexical))
-      return FACT_UNKNOWN;
-    fact_truth_t grade = retained_path_test(graph, &lexical, document, keys);
-    if (lane)
-      return first == grade ? grade : FACT_UNKNOWN;
-    if (grade == FACT_UNKNOWN)
-      return FACT_UNKNOWN;
-    first = grade;
-  }
-  return first;
+  effect_file_key_t scratch;
+  document_key_view_t view =
+      retained_document_key(graph, document, keys, &scratch);
+  if (view.length != FILE_KEY_UNKNOWN ||
+      !graph->nodes[document].doc.cwd_alternate)
+    return launch_path_selector_test(graph, cmd, selector, view);
+  sg_effect_clause_t lexical;
+  char root[SG_EFFECT_MAX_PATH + 1u];
+  if (!launch_relative_scope_lane(graph, cmd, selector, 0, &lexical, root))
+    return FACT_UNKNOWN;
+  fact_truth_t first =
+      test_file_cwd_cover(graph, &graph->nodes[document].doc, &lexical, false);
+  if (!cmd->cwd_alternate || first == FACT_UNKNOWN)
+    return first;
+  if (!launch_relative_scope_lane(graph, cmd, selector, 1, &lexical, root))
+    return FACT_UNKNOWN;
+  return first == test_file_cwd_cover(graph, &graph->nodes[document].doc,
+                                      &lexical, false)
+             ? first
+             : FACT_UNKNOWN;
 }
 
 /* A finite set covers alternatives, not multiple writes on one route.

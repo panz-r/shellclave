@@ -16515,6 +16515,26 @@ static void test_launch_stdin_output_files_distinct(void) {
                     "if probe; then exec <in/a || exit 1; "
                     "else exec <in/b || exit 1; fi; filter_fixture >in/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = ".";
+  rule.first.path_length = 1u;
+  rule.first.scope_path_at_command_cwd = true;
+  const char both_inside[] =
+      "cd ./tenant; filter_fixture </project/tenant/data >/project/tenant/data";
+  const char both_outside[] =
+      "cd ./tenant; filter_fixture </elsewhere/data >/elsewhere/data";
+  const char split_scope[] =
+      "cd ./tenant; filter_fixture </project/data >/project/data";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both_inside, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[result.effect.first_owner].cmd.cwd_alternate != 0);
+  check_with_limits(gate, both_outside, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, split_scope, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both_outside, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, split_scope, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
