@@ -36321,6 +36321,26 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
                       rule.id);
   rule.first.helper_glob_footer_fields = SHELL_DEP_MAX_TOKENS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  rule.first.helper_glob_footer_fields = 1;
+  const char missing[] = "delegate_fixture -- archive_fixture header digest";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, missing, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.helper_require_source_occurrence = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, with_footer, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, missing, buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate, "delegate_fixture -- archive_fixture header './*.fixture' digest",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, missing, buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "delegate_fixture -- other_fixture header digest",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.unresolved = true;
+  check_source_fields(gate, with_footer, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.unresolved = false;
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

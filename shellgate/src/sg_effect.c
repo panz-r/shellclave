@@ -2288,9 +2288,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
-  if (c->helper_glob_footer_fields &&
-      (!helper_glob_kind(c->kind) ||
-       c->helper_glob_footer_fields >= SHELL_DEP_MAX_TOKENS))
+  if (((c->helper_glob_footer_fields || c->helper_require_source_occurrence) &&
+       !helper_glob_kind(c->kind)) ||
+      c->helper_glob_footer_fields >= SHELL_DEP_MAX_TOKENS)
     return false;
   if (c->helper_source_positional_tail &&
       (!helper_glob_kind(c->kind) || !c->operand_model ||
@@ -9478,9 +9478,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     }
     at = next;
   }
-  return !seen            ? FACT_UNKNOWN
-         : count && !each ? source_field_count_grade(clause, fields)
-                          : all;
+  if (!seen)
+    return clause->helper_require_source_occurrence ? FACT_NO : FACT_UNKNOWN;
+  return count && !each ? source_field_count_grade(clause, fields) : all;
 }
 
 /* A requested absolute helper pathname requires no directory contract.
@@ -9915,6 +9915,8 @@ static SHELL_NONNULL(1,
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_glob_source_word == b->helper_glob_source_word &&
            a->helper_glob_footer_fields == b->helper_glob_footer_fields &&
+           a->helper_require_source_occurrence ==
+               b->helper_require_source_occurrence &&
            a->helper_source_positional_tail ==
                b->helper_source_positional_tail &&
            a->marked_field_from_end == b->marked_field_from_end &&

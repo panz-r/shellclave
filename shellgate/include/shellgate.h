@@ -1951,6 +1951,10 @@ typedef struct {
    * helper fields outside the data window. A source contribution must
    * fit wholly before this footer, without splitting any expansion. */
   uint8_t helper_glob_footer_fields;
+  /* Helper source-word guards only: require a selected lexical occurrence
+   * in the proved window. A missing occurrence is distinct from a selected
+   * word that expanded to zero fields, or unavailable argv evidence. */
+  bool helper_require_source_occurrence;
   /* On the same selectors as path_tail_strict, an optional inclusive
    * lexical depth measured from a root that actually contains the target.
    * Zero is unbounded, a root itself has depth zero, and an immediate
