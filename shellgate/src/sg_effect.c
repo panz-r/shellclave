@@ -320,9 +320,14 @@ static bool helper_path_pair_kind(sg_effect_kind_t kind) {
          helper_root_target_kind(kind);
 }
 
+static bool helper_file_root_union(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES ||
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
+}
+
 static bool helper_file_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+         helper_file_root_union(kind);
 }
 
 static bool helper_file_tree_kind(sg_effect_kind_t kind) {
@@ -1884,7 +1889,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? !c->path && !c->path_length && c->helper_value_argument
         : origin ? valid_environment_name(c->protected_parameter,
                                           c->protected_parameter_length)
-        : c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES
+        : helper_file_root_union(c->kind)
             ? valid_path_root_frames(c->path, c->path_length)
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
@@ -2245,6 +2250,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 static bool valid_clause(const sg_effect_clause_t *c) {
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
+       c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES ||
        (!scoped_path_tail_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
@@ -9249,11 +9255,12 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     path = key.bytes;
     length = key.length;
   }
-  return path_in_root_union(path, length, roots, root_count,
-                            clause->path_tail_strict,
-                            clause->maximum_path_tail_depth)
-             ? FACT_YES
-             : FACT_NO;
+  bool member = path_in_root_union(path, length, roots, root_count,
+                                   clause->path_tail_strict,
+                                   clause->maximum_path_tail_depth);
+  bool outside =
+      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
+  return member != outside ? FACT_YES : FACT_NO;
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -9418,7 +9425,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {clause->path, clause->path_length}};
   size_t root_count =
-      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES
+      helper_file_root_union(clause->kind)
           ? read_framed_path_roots(clause->path, clause->path_length, roots)
           : 1;
   const sg_effect_operand_model_t *request = clause->operand_model;

@@ -1475,6 +1475,11 @@ typedef enum {
    * requests on each covered CWD lane. Retained parent components and
    * unresolved paths do not prove an outside request. */
   SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES,
+  /* REQUIRE or proof-only DENY_IF: all targets in the independently
+   * admitted helper suffix must be outside the framed protected root union.
+   * Check lexical requests only, including the roots themselves. Wrapper
+   * paths do not select a helper target and unproved positions stay unknown. */
+  SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES,
 } sg_effect_kind_t;
 
 typedef struct {

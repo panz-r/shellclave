@@ -26007,6 +26007,65 @@ static void test_helper_path_tree_requires_admitted_violation(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_declared_protected_target_trees(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("delegate -- * --emit * *");
+  add_command_pattern(owner, "delegate --label * -- * --emit * *");
+  st_policy_t *helper = command_policy("publish --emit * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .helper_path_prefix = OPERAND_TEXT("--file="),
+      .helper_file_relative_to_invocation = true,
+  };
+  const char roots[] = "12:/project/key,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 61204,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_path_argument = 2,
+                .operand_model = &model,
+                .path = roots,
+                .path_length = sizeof roots - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate -- publish --emit --file=out/a --file=/workspace",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "delegate -- publish --emit --file=key/a --file=/workspace-other",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "delegate --label /workspace/a -- publish --emit --file=out/a "
+        "--file=out/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate -- inspect --emit --file=key/a --file=/workspace/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate -- publish --emit --file=key/../key/a --file=out/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate -- publish --emit --file=key/../key/a --file=out/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /workspace && { cd /project/other; delegate -- publish --emit "
+        "--file=a --file=b; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /workspace && { cd /project/key; delegate -- publish --emit "
+        "--file=a --file=b; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_helper_declared_absolute_path_tail(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37874,6 +37933,7 @@ int main(void) {
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
   test_helper_declared_absolute_path_tail();
+  test_helper_declared_protected_target_trees();
   test_helper_declared_bounded_path_tail_union();
   test_helper_path_tree_requires_admitted_violation();
   test_helper_declared_decimal_interval();
