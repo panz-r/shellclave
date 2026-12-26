@@ -27888,6 +27888,22 @@ static void test_helper_declared_last_option(void) {
         SG_VERDICT_DENY, 60274);
   check(gate, "guard_fixture -- publish_fixture -xt50 -xt", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60274);
+  model.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--payload");
+  model.helper_data_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- publish_fixture -t50 --payload -t61",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -t50 -- -t61",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -xL -- -t50",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -- -t50", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- publish_fixture -t50 -- -t61",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -31688,6 +31704,20 @@ static void test_opaque_config_short_clusters(void) {
   check(gate, "transport -vCvault -pstrict", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "transport -vCpold --profile=old", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  model.setting_stop_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--payload");
+  model.window_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport -pstrict --payload -pold", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -pstrict -- -pold", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport -vL -- -pstrict", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "PROFILE=old transport -- -pstrict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport -p -- -pold", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_stop_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_stop_at_double_dash = false;
   model.setting_explicit_over_opaque = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport --strict -vCvault", SG_EFFECT_NO_MATCH, 0, 0);

@@ -1731,9 +1731,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        c->argument_marker_length) ||
       ((lexical_tail_window_kind(c->kind) || scalar_window) &&
        model->data_window_marker.length);
+  bool named_setting_window =
+      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
+      c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
+      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
   if (((model->window_positional_data &&
         (!direct_data_window || !model->setting_stop_at_operand)) ||
        (model->window_stop_at_double_dash && !direct_data_window &&
+        !named_setting_window &&
         !((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
            c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
           c->argument_marker_length) &&
@@ -1842,10 +1847,6 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         option.length <= 2u || memcmp(option.data, "--", 2) || alias.length)
       return false;
   }
-  bool named_setting_window =
-      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
-      c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
-      c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
   bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
                               c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   if (((model->window_short_option_clusters && !named_setting_window &&
@@ -1913,6 +1914,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->helper_data_stop_at_double_dash &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
       (!model->helper_data_marker.length || helper_last_setting_kind(c->kind)))
     return false;
   if (model->helper_data_positional &&
@@ -2069,6 +2072,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           .setting_marker_values = model->setting_marker_values,
           .setting_equals_only = model->setting_equals_only,
           .setting_stop_at_operand = model->setting_stop_at_operand,
+          .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
           .window_short_option_clusters =
               model->helper_data_short_option_clusters,
           .setting_fallback_markers = model->setting_fallback_markers,
@@ -8999,6 +9003,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
          !expect_opaque_value &&
          ((stop.length &&
            same_operand_word(field.payload, field.payload_length, stop)) ||
+          (clause->operand_model->window_stop_at_double_dash &&
+           field.payload_length == 2u && field.payload[0] == '-' &&
+           field.payload[1] == '-') ||
           (stop_at_operand &&
            !setting_option_shaped(field.payload, field.payload_length)))))
       return expect_value || skip_value || expect_opaque_value
@@ -9832,6 +9839,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .setting_equals_only = model->setting_equals_only,
       .setting_allowed_prefixes = model->setting_allowed_prefixes,
       .setting_stop_at_operand = model->setting_stop_at_operand,
+      .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
       .window_short_option_clusters = model->helper_data_short_option_clusters,
       .setting_fallback_markers = model->setting_fallback_markers,
       .setting_opaque_markers = model->setting_opaque_markers,

@@ -1721,9 +1721,10 @@ typedef struct {
    * positional field. Requires helper_data_stop_at_operand. It never changes
    * wrapper selection or a separately fixed helper root. */
   bool helper_data_positional;
-  /* Stop at an independent "--" in the helper's data window only, without
-   * changing wrapper marker selection. A helper_data_marker of "--" still
-   * starts the requested tail unless a value-taking option consumes it. */
+  /* Stop at an independent "--" in the helper's data window or named setting
+   * scan only, without changing wrapper marker selection. A helper_data_marker
+   * of "--" still starts the requested tail unless a value-taking option
+   * consumes it. */
   bool helper_data_stop_at_double_dash;
   /* Apply the same short-cluster grammar inside helper_data_marker's window.
    * The inner value-taking options come only from helper_data_value_options,
@@ -1783,8 +1784,8 @@ typedef struct {
    * an option never start the data tail. An explicit delimiter still starts
    * after itself. Use only for an admitted nonpermuting form. */
   bool window_positional_data;
-  /* In a declared direct or wrapper marker window, an independent "--" closes
-   * option scanning even when the desired marker has another spelling.
+  /* In a declared direct or wrapper marker window or a named setting scan,
+   * independent "--" closes the window even with another stop marker.
    * If "--" is the desired marker, it still selects the following tail.
    * A separate option value equal to "--" is never the terminator. */
   bool window_stop_at_double_dash;
