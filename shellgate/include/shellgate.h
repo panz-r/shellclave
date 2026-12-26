@@ -1150,7 +1150,9 @@ typedef enum {
    * root (helper_path_argument). Without the relative invocation CWD
    * contract, both are canonical absolute requests.
    * An optional path also bounds the declared root. No actual traversal
-   * or interpretation of runtime links is inferred. */
+   * or interpretation of runtime links is inferred.
+   * The optional enclosing path may use launch_root_union. An optional
+   * maximum_path_tail_depth is measured from the selected helper root. */
   SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT,
   /* Unary REQUIRE or DENY_IF: the selected auxiliary_descriptor must retain a
    * pathname capability matching the command's declared file operand.

@@ -1019,6 +1019,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
     return SG_EFFECT_PATH_IN_TREES;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
+  if (helper_root_target_kind(clause->kind) && clause->launch_root_union)
+    return SG_EFFECT_PATH_IN_TREES;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
       single_declared_tree_kind(clause->kind))
     return clause->launch_root_union ? SG_EFFECT_PATH_IN_TREES
@@ -2315,8 +2317,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            c->helper_path_argument > c->helper_second_path_argument))
         return false;
       valid_constraint =
-          c->path ? valid_path_components(c->path, c->path_length, true)
-                  : !c->path_length;
+          helper_root_target_kind(c->kind) && c->launch_root_union
+              ? valid_launch_tree_scope(c)
+          : c->path ? valid_path_components(c->path, c->path_length, true)
+                    : !c->path_length;
     }
     if (!c->owner_policy || !c->peer_policy ||
         (origin ? c->helper_value_argument >= SHELL_DEP_MAX_TOKENS ||
@@ -2631,7 +2635,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         !helper_workspace_tail_kind(c->kind) &&
         !helper_file_tail_kind(c->kind) &&
-        !single_declared_tree_kind(c->kind))))
+        !single_declared_tree_kind(c->kind) &&
+        !(helper_root_target_kind(c->kind) && !c->path_tail_strict))))
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
@@ -2703,7 +2708,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
       !launch_tree_union_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
-      !single_declared_tree_kind(c->kind))
+      !single_declared_tree_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
   if (c->operand_model)
     return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
@@ -10335,12 +10340,18 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     helper_path_lane_t lane) {
   if (!root.data)
     return FACT_UNKNOWN;
-  if (clause->path &&
-      !path_in_lexical_tree(root.data, root.length, clause->path,
-                            clause->path_length) &&
-      !equal_operand_bytes(
-          root, (sg_effect_operand_bytes_t){clause->path, clause->path_length}))
-    return FACT_NO;
+  if (clause->path) {
+    bool admitted =
+        clause->launch_root_union
+            ? path_in_framed_trees(root.data, root.length, clause->path,
+                                   clause->path_length, false)
+            : (root.length == clause->path_length &&
+               !memcmp(root.data, clause->path, root.length)) ||
+                  path_in_lexical_tree(root.data, root.length, clause->path,
+                                       clause->path_length);
+    if (!admitted)
+      return FACT_NO;
+  }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, first->record,
                             (size_t)(end - first->record));
@@ -10352,9 +10363,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
         helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
     if (!target.data)
       result = FACT_UNKNOWN;
-    else if (target.length <= root.length ||
-             !path_in_lexical_tree(target.data, target.length, root.data,
-                                   root.length))
+    else if (!path_in_root_union(target.data, target.length, &root, 1, true,
+                                 clause->maximum_path_tail_depth))
       return FACT_NO;
     if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT)
       break;

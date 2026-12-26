@@ -31617,6 +31617,30 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture /project/stage "
         "/project/stage/../item",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  sg_effect_rule_t confined = rule;
+  confined.first.launch_root_union = true;
+  confined.first.path = "14:/project/stage,15:/project/review,";
+  confined.first.path_length = strlen(confined.first.path);
+  confined.first.maximum_path_tail_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &confined, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/review/sub "
+        "/project/review/sub/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/review "
+        "/project/review/sub/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, confined.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/review-old "
+        "/project/review-old/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, confined.id);
+  confined.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &confined, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture /project/stage "
+        "/project/stage/a /project/stage/sub/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, confined.id);
   rule.first.helper_second_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   char second_prefix[] = "--target=";
