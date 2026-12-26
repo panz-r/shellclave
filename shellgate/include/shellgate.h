@@ -1845,6 +1845,11 @@ typedef struct {
    * Select the boundary endpoint after duplication, not the local
    * execution descriptor. This does not distinguish underlying OS files. */
   uint16_t inherited_output_destinations;
+  /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE}, an optional inclusive
+   * lexical depth measured from a root that actually contains the target.
+   * Zero is unbounded, a root itself has depth zero, and an immediate
+   * child has depth one. This does not constrain on-disk traversal. */
+  uint16_t maximum_path_tail_depth;
   /* Receiving fd (3 through SHELL_DEP_FD_MAX) for PIPE_OUTPUT_TO_AUXILIARY. */
   uint32_t pipe_receiver_descriptor;
   /* Absolute lexical identity without terminating NUL. Optional for file

@@ -2225,7 +2225,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->path_tail_strict && !scoped_path_tail_kind(c->kind))
+  if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
+      !scoped_path_tail_kind(c->kind))
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
@@ -4432,12 +4433,29 @@ static SHELL_NONNULL(1, 3) size_t read_framed_path_roots(
   return count;
 }
 
+/* The caller proved lexical containment. Count normalized components
+ * after the root, never the number of on-disk directories. */
+static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
+                                                           size_t length,
+                                                           size_t root_length,
+                                                           unsigned maximum) {
+  if (!maximum || length == root_length)
+    return true;
+  size_t depth = 1;
+  for (size_t i = root_length + (root_length != 1u); i < length; ++i)
+    if (path[i] == '/' && ++depth > maximum)
+      return false;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3) bool path_in_root_union(
     const char *path, size_t length, const sg_effect_operand_bytes_t *roots,
-    size_t count, bool strict) {
+    size_t count, bool strict, unsigned maximum_depth) {
   for (size_t i = 0; i < count; ++i)
     if ((!strict || length > roots[i].length) &&
-        path_in_lexical_tree(path, length, roots[i].data, roots[i].length))
+        path_in_lexical_tree(path, length, roots[i].data, roots[i].length) &&
+        relative_target_depth_allowed(path, length, roots[i].length,
+                                      maximum_depth))
       return true;
   return false;
 }
@@ -4450,7 +4468,7 @@ static SHELL_NONNULL(1, 3) bool path_in_framed_trees(const char *path,
                                                      bool strict) {
   sg_effect_operand_bytes_t decoded[EFFECT_PATH_ROOT_LIMIT];
   size_t count = read_framed_path_roots(roots, roots_length, decoded);
-  return path_in_root_union(path, length, decoded, count, strict);
+  return path_in_root_union(path, length, decoded, count, strict, 0);
 }
 
 /* Both tree bounds are lexical. A parent component is not safe to
@@ -8570,22 +8588,6 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return path_field_document(cmd, &field, doc) ? FACT_YES : FACT_UNKNOWN;
 }
 
-/* Keep scanning after an unknown to detect a definite outside request. */
-/* The caller proved strict lexical containment. Count normalized
- * components after the root, never the number of on-disk directories. */
-static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
-                                                           size_t length,
-                                                           size_t root_length,
-                                                           unsigned maximum) {
-  if (!maximum)
-    return true;
-  size_t depth = 1;
-  for (size_t i = root_length + (root_length != 1u); i < length; ++i)
-    if (path[i] == '/' && ++depth > maximum)
-      return false;
-  return true;
-}
-
 typedef struct {
   const sg_effect_operand_bytes_t *roots;
   size_t count;
@@ -8625,14 +8627,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
         if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component) {
           inside =
               path_in_root_union(path.bytes, path.length, scope[lane].roots,
-                                 scope[lane].count, strict)
+                                 scope[lane].count, strict, maximum_depth)
                   ? FACT_YES
                   : FACT_NO;
-          if (inside == FACT_YES && strict &&
-              !relative_target_depth_allowed(path.bytes, path.length,
-                                             scope[lane].roots[0].length,
-                                             maximum_depth))
-            inside = FACT_NO;
         }
       }
       if (inside < all[lane])
@@ -9429,7 +9426,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                           const shell_netstring_view_t *first, size_t length) {
   return path_tail_tree_test(
       graph, cmd, clause->path, first, length, clause->path_length,
-      clause->path_tail_strict, 0,
+      clause->path_tail_strict, clause->maximum_path_tail_depth,
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE);
 }
@@ -9646,6 +9643,7 @@ static SHELL_NONNULL(1,
                                            b->argument_marker_length});
   if (scoped_path_tail_kind(a->kind))
     return a->path_tail_strict == b->path_tail_strict &&
+           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
                (sg_effect_operand_bytes_t){b->path, b->path_length});
