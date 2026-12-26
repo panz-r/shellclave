@@ -8737,7 +8737,11 @@ static void ordered_document_predicate_routes(void) {
     shell_flow_forward_index(&cfg, setup->successor[1], &failed);
     CHECK(!shell_flow_point_contains(&failed, phases.invocation[0]));
     CHECK(shell_flow_point_contains(&failed, SHELL_FLOW_EXIT_FAILURE_ID));
-    CHECK(cfg.points[setup->successor[0]].kind == SHELL_FLOW_PREDICATE);
+    uint16_t complete =
+        shell_flow_setup_completion_point(&cfg, phases.setup[0]);
+    CHECK(complete == setup->successor[0] &&
+          cfg.points[complete].kind == SHELL_FLOW_PREDICATE);
+    CHECK(!shell_flow_point_contains(&failed, complete));
   }
 }
 

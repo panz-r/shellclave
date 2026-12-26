@@ -511,6 +511,24 @@ uint8_t shell_flow_file_observation_edge_status(
   return flow_metadata_lane_truth(lanes, body);
 }
 
+uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
+                                           uint16_t setup) {
+  const shell_flow_point_t *at = &graph->points[setup];
+  uint16_t successor = at->successor[0];
+  const shell_flow_point_t *completion = &graph->points[successor];
+  if (completion->owner != at->owner)
+    return SHELL_FLOW_NO_POINT;
+  switch (completion->kind) {
+  case SHELL_FLOW_INVOKE:
+  case SHELL_FLOW_PREDICATE:
+  case SHELL_FLOW_SCOPE_ENTRY:
+  case SHELL_FLOW_SETUP_COMPLETE:
+    return successor;
+  default:
+    return SHELL_FLOW_NO_POINT;
+  }
+}
+
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {
