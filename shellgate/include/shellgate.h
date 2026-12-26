@@ -1106,8 +1106,10 @@ typedef enum {
    * not runtime enforcement. */
   SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE,
   /* Unary REQUIRE: the independently admitted helper's argv[0] must be
-   * an explicit canonical absolute executable request inside path. Use
-   * a fixed helper offset or helper_window_marker. With launch_root_union,
+   * an explicit absolute executable request strictly inside path after
+   * normalizing redundant slash and dot components. Parent components stay
+   * unknown; a directory-only request cannot qualify. Use a fixed helper
+   * offset or helper_window_marker. With launch_root_union,
    * path contains a framed union of absolute canonical roots. With the
    * explicit helper_file_relative_to_invocation contract, a pathname
    * request can instead be anchored at each covered launch directory.

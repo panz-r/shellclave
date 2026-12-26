@@ -6800,15 +6800,15 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
 static SHELL_NONNULL(1, 3) fact_truth_t
     executable_request_scope(const char *path, size_t path_length,
                              const sg_effect_clause_t *clause) {
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
-    return test_file_identity(path, path_length, false, clause);
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS)
     return path_length == clause->path_length &&
                    !memcmp(path, clause->path, path_length)
                ? FACT_YES
                : FACT_NO;
-  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
+  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
+      (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+       clause->launch_root_union))
     return path_in_framed_trees(path, path_length, clause->path,
                                 clause->path_length, true)
                ? FACT_YES
@@ -11079,29 +11079,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
-    if (clause->operand_model->helper_file_relative_to_invocation) {
-      if (!length || !memchr(path, '/', length))
-        return FACT_NO;
-      if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
-        return FACT_UNKNOWN;
-      return executable_request_covered(subjects->graph, &node->cmd, path,
-                                        length, clause);
-    }
-    if (!length || path[0] != '/')
+    bool relative = clause->operand_model->helper_file_relative_to_invocation;
+    if (!length ||
+        (path[0] != '/' && (!relative || !memchr(path, '/', length))))
       return FACT_NO;
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS) {
-      effect_file_key_t key;
-      if (!absolute_lexical_operand_key(
-              subjects->graph, (sg_effect_operand_bytes_t){path, length}, &key))
-        return FACT_UNKNOWN;
-      return key.length == clause->path_length &&
-                     !memcmp(key.bytes, clause->path, key.length)
-                 ? FACT_YES
-                 : FACT_NO;
-    }
-    if (!valid_path_components(path, length, true))
+    if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
       return FACT_UNKNOWN;
-    return test_file_identity(path, length, false, clause);
+    return executable_request_covered(subjects->graph, &node->cmd, path, length,
+                                      clause);
   }
   const sg_effect_operand_model_t *model = clause->operand_model;
   bool pair = helper_path_pair_kind(clause->kind);

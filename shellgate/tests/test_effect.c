@@ -31382,6 +31382,9 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(helper, "release publish");
   add_command_pattern(helper, "/opt/tools/inspect publish");
   add_command_pattern(helper, "/opt//tools/./release publish");
+  add_command_pattern(helper, "/opt/tools/release/ publish");
+  add_command_pattern(helper, "/opt/tools publish");
+  add_command_pattern(helper, "/opt/tools/release/. publish");
   add_command_pattern(helper, "/opt/tools-old/release publish");
   add_command_pattern(helper, "/opt/tools/../release publish");
   add_command_pattern(helper, "/srv/toolchain/bin/release publish");
@@ -31423,6 +31426,14 @@ static void test_helper_declared_executable_scope(void) {
         SG_VERDICT_DENY, 60269);
   check(gate, "delegate_fixture -- /opt/tools/inspect publish",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt//tools/./release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt/tools/release/ publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "delegate_fixture -- /opt/tools/release/. publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "delegate_fixture -- /opt/tools publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t roots = rule;
   roots.id = 60320;
   roots.first.launch_root_union = true;
@@ -31437,6 +31448,13 @@ static void test_helper_declared_executable_scope(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
   check(gate, "delegate_fixture -- /opt/tools/../release publish",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
+  check(gate, "delegate_fixture -- /opt/tools publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, roots.id);
+  roots.first.path = "10:/opt/tools,4:/opt,";
+  roots.first.path_length = strlen(roots.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools publish", SG_EFFECT_NO_MATCH, 0,
+        0);
   roots.first.path = "4:tool,";
   roots.first.path_length = strlen(roots.first.path);
   CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_ERR_INVALID);
@@ -31456,6 +31474,10 @@ static void test_helper_declared_executable_scope(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60318);
   check(gate, "delegate_fixture -- /opt/tools/release delete", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60318);
+  check(gate, "delegate_fixture -- /opt/tools/release/ publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, exact.id);
+  check(gate, "delegate_fixture -- /opt/tools/release/. publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, exact.id);
   model.helper_file_relative_to_invocation = true;
   exact.first.path = "/project/tools/bin/release";
   exact.first.path_length = strlen(exact.first.path);
