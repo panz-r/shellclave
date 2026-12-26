@@ -37272,7 +37272,21 @@ static void test_pathname_matches_with_literal_siblings(void) {
   char *buffer = malloc(bytes);
   CHECK(buffer);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence =
+      SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  rule.first.source_require_pathname_evidence = false;
+  rule.first.count_only_pathname_matches = true;
+  rule.first.minimum_fields = rule.first.maximum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
   fields.pathname_match_count = 2;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_mask = 3;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   fields.pathname_match_mask = 7;
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
                          &result) == SG_ERR_EXPAND);

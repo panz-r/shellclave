@@ -8258,14 +8258,15 @@ static SHELL_NONNULL(1, 4) source_field_count_t
     if (admitted_static_source_word(value) ||
         evidence == SHELL_WORD_PATHNAME_UNMATCHED)
       return (source_field_count_t){0, 0};
-    if (evidence == SHELL_WORD_PATHNAME_MIXED) {
+    if (shell_word_has_mixed_pathname_matches(evidence)) {
       size_t exact = shell_word_mixed_match_count(value);
       return exact ? (source_field_count_t){exact, exact}
                    : (source_field_count_t){1, count - 1u};
     }
     return (source_field_count_t){0, count};
   }
-  if (!fallback.bytes.length)
+  if (!fallback.bytes.length ||
+      evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS)
     return (source_field_count_t){count, count};
   size_t listed;
   if (count == 1) {
@@ -8322,7 +8323,9 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     return FACT_NO;
   size_t count = shell_command_certified_field_count(value);
   if (!count ||
-      (value && value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED))
+      (value &&
+       (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED ||
+        value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS)))
     return FACT_YES;
   if (require_pathname_evidence)
     return admitted_static_source_word(value) ? FACT_NO : FACT_UNKNOWN;
@@ -8634,7 +8637,7 @@ static SHELL_NONNULL(1) bool origin_has_pathname_match(
     const shell_dep_word_value_t *value, uint16_t field, bool suffix) {
   if (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED)
     return true;
-  if (value->pathname_evidence != SHELL_WORD_PATHNAME_MIXED)
+  if (!shell_word_has_mixed_pathname_matches(value->pathname_evidence))
     return false;
   if (value->pathname_positions_known) {
     if (field >= 16u)

@@ -2003,9 +2003,9 @@ typedef struct {
   bool count_only_pathname_matches;
   /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
    * selected nonempty contribution must be certified as all pathname
-   * matches. Ordinary expansion bytes alone are unknown. Certified static
-   * words, mixed results and retained unmatched fields violate the
-   * requirement. An exact erased
+   * matches or as matches plus ordinary literals with no retained
+   * unmatched pattern. Ordinary expansion bytes alone are unknown; a
+   * certified static word cannot supply pathname evidence. An exact erased
    * contribution is still admissible, distinct from a missing occurrence. */
   bool source_require_pathname_evidence;
   /* Helper source-word guards only: the admitted helper shape declares
