@@ -3241,7 +3241,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return command_byte_key_kind(r->second.kind) && !r->join &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+    return (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+            distinct_target_cap(r->action)) &&
            unary_effect_rule(r) && !r->invalidator;
   if (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return key_operand_relation(r->action) &&

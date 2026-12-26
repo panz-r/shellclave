@@ -2685,6 +2685,9 @@ typedef enum {
    * spend each other's budget; repeated keys count once. Unresolved keys,
    * unsupported flow with a possible subject, or an over-budget modeled
    * route contribute UNKNOWN. Keys are not normalized as file paths. */
+  /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
+   * route-local distinct-byte-key caps. Do not mix keys from exclusive
+   * alternatives or treat several calls with one key as distinct. */
   SG_EFFECT_REQUIRE_SINGLE_KEY = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
   SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS =
       SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,

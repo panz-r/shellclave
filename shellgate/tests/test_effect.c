@@ -8643,6 +8643,60 @@ static void test_bounded_helper_key_may_coincide(void) {
   st_policy_free(owner);
 }
 
+static void test_distinct_helper_keys_are_counted_per_route(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("submit -- * *");
+  st_policy_t *helper = command_policy("worker *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61205,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_SINGLE_KEY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_key_argument = 1,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- worker job=A; submit -- worker job=A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- worker job=A; submit -- worker job=B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- worker job=A; submit -- unrelated job=B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then submit -- worker job=A; "
+        "else submit -- worker job=B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then submit -- worker job=A; "
+        "else submit -- worker job=B; fi; submit -- worker job=C",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "submit -- worker job=A; submit -- worker job=B; submit -- worker job=C",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- worker job=A; submit -- worker job=B; submit -- worker "
+        "unknown",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_declared_attempt_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -38053,6 +38107,7 @@ int main(void) {
   test_declared_attempt_limit();
   test_proved_helper_key_attempt_budget();
   test_bounded_helper_key_may_coincide();
+  test_distinct_helper_keys_are_counted_per_route();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
   test_prior_success();
