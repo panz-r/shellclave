@@ -2255,9 +2255,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? !c->path && !c->path_length && c->helper_value_argument
         : origin ? valid_environment_name(c->protected_parameter,
                                           c->protected_parameter_length)
-        : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
-                single_declared_tree_kind(c->kind)
-            ? valid_launch_tree_scope(c)
+        : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE
+            ? valid_launch_tree_scope(c) &&
+                  (!c->scope_path_at_command_cwd ||
+                   model->helper_file_relative_to_invocation)
+        : single_declared_tree_kind(c->kind) ? valid_launch_tree_scope(c)
         : helper_file_root_union(c->kind)
             ? c->path &&
                   valid_anchored_path_root_frames(
@@ -2828,6 +2830,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
       !path_tail_fixed_root_union(c->kind) &&
       !helper_file_root_union(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES &&
+      !(c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+        c->launch_root_union) &&
       !auxiliary_route_binding_kind(c->kind) &&
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
@@ -2929,7 +2934,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->path && !c->path_length;
   if (c->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
     return c->owner_policy && c->path &&
-           valid_path_root_frames(c->path, c->path_length);
+           valid_anchored_path_root_frames(c->path, c->path_length,
+                                           c->scope_path_at_command_cwd);
   if (executable_path_kind(c->kind))
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
@@ -6892,8 +6898,15 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
              : grade;
 }
 
-static SHELL_NONNULL(1, 3) fact_truth_t
-    executable_request_scope(const char *path, size_t path_length,
+static SHELL_NONNULL(3) uint8_t
+    relative_root_candidates(document_key_view_t file,
+                             sg_effect_operand_bytes_t cwd,
+                             const sg_effect_operand_bytes_t *roots,
+                             uint8_t candidates, bool strict, unsigned depth);
+
+static SHELL_NONNULL(1, 4) fact_truth_t
+    executable_request_scope(const shell_dep_graph_t *graph, uint32_t offset,
+                             bool known, const char *path, size_t path_length,
                              const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS)
@@ -6910,6 +6923,21 @@ static SHELL_NONNULL(1, 3) fact_truth_t
   size_t count =
       framed ? read_framed_path_roots(clause->path, clause->path_length, roots)
              : 1;
+  if (clause->scope_path_at_command_cwd) {
+    if (!known)
+      return FACT_UNKNOWN;
+    const char *cwd = graph->cwd_buf.data + offset;
+    size_t width = strlen(cwd);
+    if (!valid_path_components(cwd, width, true))
+      return FACT_UNKNOWN;
+    return relative_root_candidates(
+               (document_key_view_t){path, path_length, false},
+               (sg_effect_operand_bytes_t){cwd, width}, roots,
+               (uint8_t)((1u << count) - 1u), true,
+               clause->maximum_path_tail_depth)
+               ? FACT_YES
+               : FACT_NO;
+  }
   return path_in_root_union(path, path_length, roots, count, true,
                             clause->maximum_path_tail_depth)
              ? FACT_YES
@@ -6923,20 +6951,24 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                const shell_dep_cmd_t *cmd, const char *word,
                                size_t length,
                                const sg_effect_clause_t *clause) {
-  uint16_t alternate = word[0] == '/' ? 0 : cmd->cwd_alternate;
+  uint16_t alternate = word[0] == '/' && !clause->scope_path_at_command_cwd
+                           ? 0
+                           : cmd->cwd_alternate;
+  bool known = (cmd->cwd_known && cmd->cwd_absolute) || alternate;
   char path[SG_EFFECT_MAX_PATH + 1u];
   size_t path_length;
   fact_truth_t grade = executable_request_path(
-      graph, word, length, cmd->cwd_offset, cmd->cwd_absolute || alternate,
-      path, &path_length);
+      graph, word, length, cmd->cwd_offset, known, path, &path_length);
   if (grade == FACT_YES)
-    grade = executable_request_scope(path, path_length, clause);
+    grade = executable_request_scope(graph, cmd->cwd_offset, known, path,
+                                     path_length, clause);
   if (!alternate || grade == FACT_UNKNOWN)
     return grade;
   fact_truth_t other = executable_request_path(
       graph, word, length, alternate - 1u, true, path, &path_length);
   if (other == FACT_YES)
-    other = executable_request_scope(path, path_length, clause);
+    other = executable_request_scope(graph, alternate - 1u, true, path,
+                                     path_length, clause);
   return grade == other ? grade : FACT_UNKNOWN;
 }
 

@@ -31991,6 +31991,17 @@ static void test_helper_declared_executable_scope(void) {
                     exact.id);
   rule.first.helper_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  roots.first.scope_path_at_command_cwd = true;
+  roots.first.path = "3:bin,";
+  roots.first.path_length = sizeof("3:bin,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "cd /opt/tools; delegate_fixture -- ./bin/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /opt/tools; delegate_fixture -- /opt/tools/bin/release publish",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
+  model.helper_file_relative_to_invocation = false;
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -39940,6 +39951,19 @@ static void test_approved_executable_tree_union(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd /opt/shared; ./worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "/opt/shared", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60632);
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "3:bin,6:shared,";
+  rule.first.path_length = sizeof("3:bin,6:shared,") - 1u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /opt; ./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /opt; /project/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /opt && /project/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /opt && command -- /opt/shared/worker", SG_EFFECT_NO_MATCH, 0,
+        0);
   sg_gate_free(gate);
   st_policy_free(setup);
   st_policy_free(owner);
