@@ -2528,7 +2528,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
-  if ((c->source_footer_fields && !helper_glob_kind(c->kind) &&
+  if ((c->source_footer_fields && c->kind != SG_EFFECT_COMMAND_FILE_TAIL &&
+       !helper_glob_kind(c->kind) &&
        (!source_field_bounds(c->kind) || !c->operand_model ||
         !c->operand_model->data_window_marker.length)) ||
       c->source_footer_fields >= SHELL_DEP_MAX_TOKENS ||
@@ -9600,6 +9601,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
 typedef struct {
   shell_netstring_view_t field;
   shell_netstring_iter_t remainder;
+  size_t remaining;
   sg_effect_operand_bytes_t prefix;
   bool absolute_only;
 } path_tail_t;
@@ -9610,7 +9612,7 @@ static SHELL_NONNULL(1,
                      2) void path_tail_init(path_tail_t *tail,
                                             const shell_netstring_view_t *first,
                                             size_t length) {
-  *tail = (path_tail_t){.field = *first};
+  *tail = (path_tail_t){.field = *first, .remaining = SIZE_MAX};
   shell_netstring_iter_init(&tail->remainder,
                             first->record + first->record_length,
                             length - first->record_length);
@@ -9633,6 +9635,9 @@ static SHELL_NONNULL(1, 2, 3) bool path_field_document(
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
     path_tail_next(path_tail_t *tail, const shell_dep_cmd_t *cmd,
                    shell_dep_doc_t *doc) {
+  if (!tail->remaining)
+    return FACT_NO;
+  --tail->remaining;
   if (!tail->field.record &&
       shell_netstring_iter_next(&tail->remainder, &tail->field) !=
           SHELL_NETSTRING_OK)
@@ -9664,11 +9669,13 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                           const shell_dep_cmd_t *cmd,
                           const path_tail_scope_t scope[2],
                           const shell_netstring_view_t *first, size_t length,
-                          bool strict, unsigned maximum_depth, bool outside) {
+                          bool strict, unsigned maximum_depth, bool outside,
+                          size_t fields) {
   uint16_t alternate = cmd->cwd_alternate;
   unsigned lanes = alternate ? 2 : 1;
   path_tail_t tail;
   path_tail_init(&tail, first, length);
+  tail.remaining = fields;
   fact_truth_t all[2];
   for (unsigned lane = 0; lane < lanes; lane++)
     all[lane] = scope[lane].count ? FACT_YES : FACT_UNKNOWN;
@@ -9737,7 +9744,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return path_tail_scopes_test(
       graph, cmd, scope, first, length, clause->path_tail_strict,
       clause->maximum_path_tail_depth,
-      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES);
+      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES, SIZE_MAX);
 }
 
 typedef enum {
@@ -9798,12 +9805,21 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
                                cursor->used - (size_t)(first.record - argv));
 }
 
+/* Both consumers already located the same logical start in exact argv.
+ * An installed footer is never a filepath or a substitute missing target. */
+static size_t declared_path_tail_count(size_t width, size_t start,
+                                       unsigned footer) {
+  return !footer                  ? SIZE_MAX
+         : footer < width - start ? width - start - footer
+                                  : 0;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     workspace_tail_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd,
                         const shell_netstring_view_t *root,
                         const shell_netstring_view_t *first, size_t length,
-                        unsigned maximum_depth) {
+                        unsigned maximum_depth, size_t fields) {
   shell_dep_doc_t doc;
   if (!path_field_document(cmd, root, &doc))
     return FACT_UNKNOWN;
@@ -9827,7 +9843,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     }
   }
   return path_tail_scopes_test(graph, cmd, scope, first, length, true,
-                               maximum_depth, false);
+                               maximum_depth, false, fields);
 }
 
 typedef struct {
@@ -10785,6 +10801,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     bool workspace = clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     bool data_tail = clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA;
     bool have_tail;
+    size_t index = operand_slot_for_width(model, cursor.fields);
     if (workspace && model->path_window_marker.length) {
       /* The root's declared position precedes the option window, not
        * the delimiter. A marker-shaped option value is not a boundary. */
@@ -10792,17 +10809,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           framed_operand_view((const char *)argv, cursor.used,
                               model->argument - 1u, &root, NULL) &&
           option_window_tail(model, argv, &cursor, &field,
-                             model->path_window_marker, NULL) == FACT_YES;
+                             model->path_window_marker, &index) == FACT_YES;
     } else {
       have_tail = framed_modeled_tail(model, argv, &cursor, &field,
                                       workspace || data_tail ? &root : NULL);
     }
     if (have_tail) {
       size_t tail = cursor.used - (size_t)(field.record - argv);
-      if (workspace)
-        proof = workspace_tail_test(subjects->graph, &node->cmd, &root, &field,
-                                    tail, maximum_depth);
-      else if (data_tail)
+      if (workspace) {
+        size_t fields = declared_path_tail_count(cursor.fields, index,
+                                                 clause->path_footer_fields);
+        if (fields)
+          proof = workspace_tail_test(subjects->graph, &node->cmd, &root,
+                                      &field, tail, maximum_depth, fields);
+      } else if (data_tail)
         proof = same_operand_word(
                     root.payload, root.payload_length,
                     (sg_effect_operand_bytes_t){clause->argument_marker,
@@ -14485,6 +14505,8 @@ static SHELL_NONNULL(1,
                      2) bool same_phase_selector(const sg_effect_clause_t *a,
                                                  const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         (a->kind != SG_EFFECT_COMMAND_FILE_TAIL ||
+          a->path_footer_fields == b->path_footer_fields) &&
          (!setup_path_selector_kind(a->kind) ||
           (a->path_open_modes == b->path_open_modes &&
            open_scope_uses_cwd(a) == open_scope_uses_cwd(b))) &&
@@ -16750,6 +16772,8 @@ static SHELL_NONNULL(1,
   if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL || helper_file_tail_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         (a->kind != SG_EFFECT_COMMAND_FILE_TAIL ||
+          a->path_footer_fields == b->path_footer_fields) &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
          (a->kind != SG_EFFECT_COMMAND_HELPER_KEY ||
@@ -16920,16 +16944,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_YES;
   }
   size_t index = operand_slot_for_width(model, cursor.fields);
-  bool known = model->path_window_marker.length
-                   ? option_window_tail(model, argv, &cursor, &field,
-                                        model->path_window_marker,
-                                        field_start ? &index : NULL) == FACT_YES
-                   : framed_modeled_tail(model, argv, &cursor, &field, NULL);
+  bool known =
+      model->path_window_marker.length
+          ? option_window_tail(model, argv, &cursor, &field,
+                               model->path_window_marker, &index) == FACT_YES
+          : framed_modeled_tail(model, argv, &cursor, &field, NULL);
   if (!known)
     return FACT_UNKNOWN;
   if (field_start)
     *field_start = index;
+  unsigned footer = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL
+                        ? selector->path_footer_fields
+                        : 0;
+  size_t fields = declared_path_tail_count(cursor.fields, index, footer);
+  if (!fields)
+    return FACT_UNKNOWN;
   path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
+  tail->remaining = fields;
   return FACT_YES;
 }
 

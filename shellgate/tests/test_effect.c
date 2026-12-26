@@ -22897,6 +22897,21 @@ static void test_declared_path_tail_route_budgets(void) {
   proved_prefix.max_attempts = 134u;
   CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
   check(gate, varied, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, proved_prefix.id);
+  sg_effect_rule_t footer[] = {combined[1], combined[1]};
+  footer[0].id = 60448;
+  footer[0].max_attempts = 1u;
+  footer[0].first.path_footer_fields = 1u;
+  footer[1].id = 60449;
+  footer[1].max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, footer, 1) == SG_OK);
+  check(gate, "discard_many -- p destination", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "discard_many -- p q destination", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, footer[0].id);
+  check(gate, "discard_many -- destination", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        footer[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, footer, 2) == SG_OK);
+  check(gate, "discard_many -- p destination", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, footer[1].id);
   combined[1].max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_OK);
   check(gate,
@@ -22916,7 +22931,7 @@ static void test_declared_path_tail_route_budgets(void) {
   sg_effect_rule_t *small = malloc(sizeof(*small) * SMALL_BUDGETS);
   CHECK(small);
   for (unsigned j = 0; j < SMALL_BUDGETS; ++j) {
-    small[j] = combined[1];
+    small[j] = footer[0];
     small[j].id = 81000u + j;
     small[j].max_attempts = 3u;
   }
@@ -36202,6 +36217,15 @@ static void test_declared_root_before_movable_target_delimiter(void) {
   check(gate, "clean_fixture job --label -- --", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60742);
   check(gate, "clean_fixture job first -- job/a", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean_fixture job --label -- -- job/a outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean_fixture job --label -- -- outside job/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "clean_fixture job -- outside", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 0;
   targets.setting_stop_at_operand = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "clean_fixture job first -- job/a", SG_EFFECT_UNKNOWN,

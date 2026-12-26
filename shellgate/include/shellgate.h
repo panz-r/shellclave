@@ -502,14 +502,15 @@ typedef enum {
   /* With either disjoint background output action or as the first clause of
    * REQUIRE_FILE_OPERAND_BELOW_ROOT. The admitted direct shape declares
    * all fields from a fixed logical argument index to the end as file
-   * operands. A path_window_marker may locate the suffix for route and
-   * budget roles; BELOW_ROOT still uses adjacent fixed slots. No operand
-   * prefixes, sentinels, or from_end selection.
-   * Route budgets may use this selector alone or as the declared role
-   * of a combined pathname-open budget. Every supplied path is a
-   * separate attempt, but equal lexical identities spend only one
-   * distinct-target slot. More than the graph's bounded observation
-   * capacity or an unresolved tail cannot prove a passing budget.
+   * operands, except any path_footer_fields explicitly reserved by this
+   * clause. The selected data must contain at least one field. A
+   * path_window_marker may locate the suffix, including when its role
+   * uses a separately selected root. No operand prefixes, sentinels, or
+   * from_end selection. Route budgets may use this selector alone or as
+   * the declared role of a combined pathname-open budget. Every supplied
+   * path is a separate attempt, but equal lexical identities spend only
+   * one distinct-target slot. An unresolved tail or exhaustion of the
+   * bounded work allowance cannot establish a passing budget.
    * Normally path-free in route budgets and joins. A unary or binary
    * metadata prerequisite may instead select one exact lexical member;
    * other suffix paths are outside that single prerequisite's scope. */
@@ -2088,10 +2089,13 @@ typedef struct {
   bool helper_source_positional_tail;
   /* Marked direct and helper source-word guards: reserve this many final
    * logical fields outside the data window. A selected contribution must
-   * fit wholly before this footer, without splitting any expansion. */
+   * fit wholly before this footer, without splitting any expansion.
+   * For COMMAND_FILE_TAIL, exclude those logical fields from the path
+   * role; the declared command shape still matches the complete argv. */
   union {
     uint8_t source_footer_fields;
     uint8_t helper_glob_footer_fields;
+    uint8_t path_footer_fields;
   };
   /* Direct or helper source-word guards: require a selected lexical
    * occurrence in the proved window. A missing occurrence is distinct
