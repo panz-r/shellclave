@@ -72,8 +72,11 @@ typedef enum {
   SHELL_EXPAND_UNRESOLVED = 0,
   SHELL_EXPAND_RESOLVED = 1,
   /* Optional pathname evidence for an ARGUMENT with active source glob
-   * syntax. The application certifies this exact expansion at every reaching
-   * state, under the effective pathname-expansion options. MATCHES requires
+   * syntax or one entirely unquoted ordinary named parameter. The latter
+   * can introduce a pattern during expansion; quoted and composed parameter
+   * words are not admitted by this exception. The application certifies
+   * this exact expansion at every reaching state under the effective
+   * pathname-expansion options. MATCHES requires
    * only nonempty NUL-free matched paths and at least one result. UNMATCHED
    * requires one retained nonempty NUL-free fallback field and no matches.
    * MIXED certifies that all fields are nonempty NUL-free, that at least

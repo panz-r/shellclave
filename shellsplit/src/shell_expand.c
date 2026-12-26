@@ -3,6 +3,7 @@
 #include "shell_expand_internal.h"
 #include "shell_netstring.h"
 #include "shell_source_internal.h"
+#include "shell_word_internal.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -219,8 +220,15 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED) {
+    const char *name;
+    size_t name_length;
+    /* An unquoted simple parameter may introduce glob metacharacters
+     * during expansion. Neither its name nor a callback's returned
+     * argument bytes certify a pathname match on their own. */
     if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
-        !shell_source_word_has_glob(request->word, request->word_length))
+        (!shell_source_word_has_glob(request->word, request->word_length) &&
+         !shell_word_bare_named_parameter(request->word, request->word_length,
+                                          &name, &name_length)))
       goto rejected;
     entry->value.pathname_evidence =
         status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES

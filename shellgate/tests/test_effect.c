@@ -37307,6 +37307,64 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
   st_policy_free(direct);
 }
 
+static void test_glob_evidence_from_unquoted_parameter(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("collect_fixture -- *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("8:$PATTERN,10:${PATTERN},"),
+  };
+  const sg_effect_rule_t rule = {
+      .id = 62580,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .source_require_occurrence = true,
+                .source_require_pathname_evidence = true},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  glob_fields_fixture_t fields = {
+      .fields = "11:./a.fixture,",
+      .spelling = "$PATTERN",
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, "collect_fixture -- $PATTERN", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, "collect_fixture -- $PATTERN", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "${PATTERN}";
+  check_source_fields(gate, "collect_fixture -- ${PATTERN}", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  fields.fields = "18:./missing*.fixture,";
+  check_source_fields(gate, "collect_fixture -- ${PATTERN}", buffer, bytes,
+                      SG_EFFECT_MATCH, rule.id);
+
+  static const char quoted[] = "collect_fixture -- \"$PATTERN\"";
+  fields.spelling = "\"$PATTERN\"";
+  CHECK(sg_gate_evaluate(gate, quoted, sizeof quoted - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  static const char composed[] = "collect_fixture -- ${PATTERN}/end";
+  fields.spelling = "${PATTERN}/end";
+  CHECK(sg_gate_evaluate(gate, composed, sizeof composed - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_code_origin_from_whole_computed_arguments(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -41372,6 +41430,7 @@ int main(void) {
   test_declared_source_tail_fields();
   test_glob_fields_bound_to_declared_data_tail();
   test_mixed_glob_expansion_evidence();
+  test_glob_evidence_from_unquoted_parameter();
   test_pathname_counts_distinguish_static_source_words();
   test_code_origin_from_whole_computed_arguments();
   test_code_origin_from_certified_pathname_fields();
