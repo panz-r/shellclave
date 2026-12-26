@@ -3851,10 +3851,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (command_route_exclusion(r->action))
     return (r->first.kind == SG_EFFECT_COMMAND ||
-            r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+            helper_launch_subject_kind(r->first.kind)) &&
            r->first.owner_policy &&
            (r->second.kind == SG_EFFECT_COMMAND ||
-            r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+            helper_launch_subject_kind(r->second.kind)) &&
            r->second.owner_policy && !r->join && valid_clause(&r->second);
   if (r->join == SG_EFFECT_JOIN_SCOPE &&
       (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -4368,6 +4368,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (pipeline_member_pair_action(rule->action) ||
       pipeline_completion_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
+  if (command_route_exclusion(rule->action))
+    return SG_FLOW_KEYED_PAIR;
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
   if (file_observation_kind(rule->second.kind) || prior_pipeline_rule(rule))
@@ -20160,7 +20162,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND)
     return retry_command_subject(subjects, &graph->nodes[owner],
                                  selector->owner_policy, error);
-  if (selector->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+  if (helper_launch_subject_kind(selector->kind)) {
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)

@@ -1655,7 +1655,9 @@ typedef enum {
    * either raw role of a two-member pipeline rule, or as the verifier
    * pipeline member of a prior-completion policy on an explicit raw phase.
    * A total command-attempt budget counts each selected wrapper once
-   * at its invocation or specified ordinary return, never per pathname. */
+   * at its invocation or specified ordinary return, never per pathname.
+   * Command-route exclusions can select launches with this capability
+   * on either role without imposing a common file or a data-flow relation. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
   /* As for the helper's standard binding, compare the selected lexical
    * pathname request to the wrapper's retained auxiliary FILE capability.

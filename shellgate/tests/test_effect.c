@@ -42506,7 +42506,61 @@ static void test_route_exclusion_of_independent_helper_forms(void) {
   check(gate,
         "relay_fixture -- credential_fixture; relay_fixture -- \"$maybe\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, rule.id);
+  st_policy_t *file_wrapper = command_policy("file_relay_fixture -- * *");
+  st_policy_t *read_label = command_policy("credential_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, file_wrapper, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = file_wrapper,
+      .command = OPERAND_TEXT("file_relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+  rule.join = 0;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = file_wrapper,
+      .peer_policy = read_label,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "file_relay_fixture -- credential_fixture "
+                    "/project/key <key; relay_fixture -- third_party_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "file_relay_fixture -- credential_fixture "
+      "/project/key <key <other; relay_fixture -- third_party_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then file_relay_fixture -- credential_fixture "
+      "/project/key <key; else relay_fixture -- third_party_fixture; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t bound = rule.first;
+  rule.first = rule.second;
+  rule.second = bound;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "relay_fixture -- third_party_fixture; "
+      "file_relay_fixture -- credential_fixture /project/key <key",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "relay_fixture -- third_party_fixture; "
+      "file_relay_fixture -- credential_fixture /project/key <key",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(file_wrapper);
+  st_policy_free(read_label);
   st_policy_free(inspect);
   st_policy_free(third_party);
   st_policy_free(credential);
