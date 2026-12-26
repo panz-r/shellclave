@@ -607,6 +607,16 @@ bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
                                       uint8_t witness[2])
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Cross-role variant: both selected roles must be present on the same
+ * route, in either order. Two points solely in either one set cannot
+ * witness a pair. The owner sets may overlap; witness is disjoint. */
+bool shell_flow_parent_cross_role_witness(const shell_flow_graph_t *graph,
+                                          const shell_flow_point_set_t *reached,
+                                          const shell_flow_owner_set_t *first,
+                                          const shell_flow_owner_set_t *second,
+                                          uint8_t witness[2])
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Cross-role route witness with two distinct dependency owners, even
  * on a cycle. The reached set is the complete entry closure, both roles
  * are initialized owner sets for unchanged graph and may alias, and

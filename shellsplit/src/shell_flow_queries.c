@@ -1392,17 +1392,15 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
  * successor reaches target. Matching its outgoing edge against the single
  * backward closure recovers the first owner without per-point provenance
  * in ordinary boolean queries or a pairwise reachability matrix. */
-static SHELL_NONNULL(1, 2, 3, 6) bool flow_parent_pair_witness(
-    const shell_flow_graph_t *graph, const shell_flow_point_set_t *writes,
-    const shell_flow_point_set_t *reads_or_writes, bool from_writer,
+static SHELL_NONNULL(1, 2, 4) bool flow_parent_pair_witness(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *starts,
     uint16_t target, uint8_t witness[2]) {
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t can_reach;
   shell_flow_reverse_build(graph, &reverse);
   shell_flow_reverse_index(graph, &reverse, &target, 1, &can_reach);
   for (uint16_t i = 0; i < graph->point_count; ++i) {
-    if (!shell_flow_point_contains(reads_or_writes, i) ||
-        shell_flow_point_contains(writes, i) != from_writer)
+    if (!shell_flow_point_contains(starts, i))
       continue;
     const shell_flow_point_t *point = &graph->points[i];
     for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
@@ -1422,8 +1420,9 @@ static SHELL_NONNULL(1, 2, 3, 6) bool flow_parent_pair_witness(
 static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *writers,
-    const shell_flow_owner_set_t *readers, uint8_t *witness) {
-  shell_flow_point_set_t writes = {0}, reads_or_writes = {0};
+    const shell_flow_owner_set_t *readers, bool include_writer_pairs,
+    uint8_t *witness) {
+  shell_flow_point_set_t writes = {0}, reads = {0}, writer_targets = {0};
   shell_flow_point_set_t after_write = {0}, after_read = {0};
   bool any_write = false, any_read = false;
   for (uint16_t i = 0; i < graph->point_count; ++i) {
@@ -1435,15 +1434,21 @@ static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
     bool read = readers && shell_flow_owner_contains(readers, point->owner);
     if (!write && !read)
       continue;
-    shell_flow_point_insert(&reads_or_writes, i);
-    any_read |= read;
+    if (read || include_writer_pairs)
+      shell_flow_point_insert(&writer_targets, i);
+    /* If both roles include this source, writer->writer already covers
+     * it for the access query. The exact cross-role query seeds both. */
+    bool read_start = read && (!write || !include_writer_pairs);
+    if (read_start)
+      shell_flow_point_insert(&reads, i);
+    any_read |= read_start;
     any_write |= write;
     if (write)
       shell_flow_point_insert(&writes, i);
     for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
       if (write)
         shell_flow_point_insert(&after_write, point->successor[edge]);
-      else
+      if (read_start)
         shell_flow_point_insert(&after_read, point->successor[edge]);
     }
   }
@@ -1452,7 +1457,7 @@ static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
   shell_flow_point_set_t cuts = {0}, reachable_after;
   shell_flow_forward_cut_index(graph, &after_write, &cuts, &reachable_after);
   uint16_t target =
-      shell_flow_first_intersection(graph, &reads_or_writes, &reachable_after);
+      shell_flow_first_intersection(graph, &writer_targets, &reachable_after);
   bool from_writer = target != SHELL_FLOW_NO_POINT;
   if (!from_writer && any_read) {
     shell_flow_forward_cut_index(graph, &after_read, &cuts, &reachable_after);
@@ -1460,20 +1465,21 @@ static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
   }
   if (target == SHELL_FLOW_NO_POINT)
     return false;
-  return !witness || flow_parent_pair_witness(graph, &writes, &reads_or_writes,
-                                              from_writer, target, witness);
+  return !witness ||
+         flow_parent_pair_witness(graph, from_writer ? &writes : &reads, target,
+                                  witness);
 }
 
 bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *reached) {
-  return flow_parent_may_pair(graph, reached, NULL, NULL, NULL);
+  return flow_parent_may_pair(graph, reached, NULL, NULL, true, NULL);
 }
 
 bool shell_flow_parent_may_share_access_route(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers) {
-  return flow_parent_may_pair(graph, reached, writers, readers, NULL);
+  return flow_parent_may_pair(graph, reached, writers, readers, true, NULL);
 }
 
 /* Two real sources suffice: a target can exclude only its own owner.
@@ -1544,7 +1550,15 @@ bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
                                       const shell_flow_owner_set_t *writers,
                                       const shell_flow_owner_set_t *readers,
                                       uint8_t witness[2]) {
-  return flow_parent_may_pair(graph, reached, writers, readers, witness);
+  return flow_parent_may_pair(graph, reached, writers, readers, true, witness);
+}
+
+bool shell_flow_parent_cross_role_witness(const shell_flow_graph_t *graph,
+                                          const shell_flow_point_set_t *reached,
+                                          const shell_flow_owner_set_t *first,
+                                          const shell_flow_owner_set_t *second,
+                                          uint8_t witness[2]) {
+  return flow_parent_may_pair(graph, reached, first, second, false, witness);
 }
 
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
