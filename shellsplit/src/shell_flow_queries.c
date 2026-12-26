@@ -1894,11 +1894,14 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
     return before;
   /* An opaque invocation can write on failure. Invalidate its possible
    * write footprint at invocation, but do not invalidate on failed setup. */
-  if (effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
-    return phase == SHELL_FLOW_INVOKE &&
-                   (effect.value & (UINT32_C(1) << resource))
-               ? (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}}
-               : before;
+  if (effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT) {
+    if (phase != SHELL_FLOW_INVOKE ||
+        !(effect.value & (UINT32_C(1) << resource)))
+      return before;
+    if (effect.soft_only_footprint && shell_dep_resource_tracks_hard(resource))
+      return (flow_resource_bounds_t){{1, before.hard.upper}, before.hard};
+    return (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}};
+  }
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
     return before;

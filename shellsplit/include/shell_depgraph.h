@@ -138,6 +138,9 @@ typedef struct {
    * Raw failure joins the incoming and post-write ranges; setup never writes.
    */
   bool may_write_on_failure : 1;
+  /* For a bounded COUNT footprint, every selected operation uses -S only.
+   * Tracked hard limits then survive even a partially applied queue. */
+  bool soft_only_footprint : 1;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE

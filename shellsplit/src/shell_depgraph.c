@@ -13791,7 +13791,11 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     return plan.writes
                ? (shell_dep_soft_limit_transfer_t){.value = plan.writes,
                                                    .resource =
-                                                       SHELL_FLOW_SOFT_LIMIT_COUNT}
+                                                       SHELL_FLOW_SOFT_LIMIT_COUNT,
+                                                   .soft_only_footprint =
+                                                       plan.writes !=
+                                                           SHELL_DEP_SOFT_LIMIT_UNKNOWN &&
+                                                       soft}
                : (shell_dep_soft_limit_transfer_t){0};
   unsigned resource = plan.resource;
   dep_ulimit_amount_t amount = plan.amount;
@@ -47714,6 +47718,8 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
          cmd->status_soft_limit.hard_from_soft == limit.hard_from_soft &&
          cmd->status_soft_limit.may_write_on_failure ==
              limit.may_write_on_failure &&
+         cmd->status_soft_limit.soft_only_footprint ==
+             limit.soft_only_footprint &&
          (!child || shell_dep_soft_limit_scoped(limit));
 }
 
@@ -54970,7 +54976,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_soft_limit.raises_soft ||
            n->cmd.status_soft_limit.writes_hard ||
            n->cmd.status_soft_limit.hard_from_soft ||
-           n->cmd.status_soft_limit.may_write_on_failure) &&
+           n->cmd.status_soft_limit.may_write_on_failure ||
+           n->cmd.status_soft_limit.soft_only_footprint) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))
