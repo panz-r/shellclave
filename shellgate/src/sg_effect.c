@@ -17984,7 +17984,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
     const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
     route_keys_t *keys, command_subject_index_t *subjects, sg_error_t *error,
-    bool create, bool prove_all, uint16_t optional_documents);
+    bool create, bool aggregate, bool prove_all, uint16_t optional_documents);
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
     classified_command_key(const shell_dep_graph_t *graph,
@@ -18386,7 +18386,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                         subjects, &error, true)
                 : finite_binding_keys(graph, node, operand, budget_scope,
                                       &stream->keys, subjects, &error, true,
-                                      proof_only, optional_documents);
+                                      aggregate, proof_only,
+                                      optional_documents);
         if (error != SG_OK)
           return error;
         if (!labels || (proof_only && labels == UINT16_MAX))
@@ -19841,7 +19842,38 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   return finite_binding_keys(graph, &graph->nodes[owner], selector, NULL, keys,
-                             subjects, error, create, false, 0);
+                             subjects, error, create, false, false, 0);
+}
+
+/* A fixed lexical scope must follow the actual open, not the directory
+ * of a later owner. Each retained binding contributes at most one use even
+ * when its original open denotes several covered lexical requests. */
+static SHELL_NONNULL(1, 2, 3, 5) uint16_t finite_binding_occurrence(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
+    document_key_context_t *keys, uint16_t pack, bool prove_all) {
+  while (pack) {
+    effect_file_key_t scratch[2];
+    original_file_cover_t cover =
+        original_file_cover(graph, (uint8_t)pack - 1u, keys, scratch);
+    for (unsigned k = 0; k < cover.count; ++k) {
+      document_key_view_t view = cover.file[k];
+      fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
+      if (extra_scope && extra_scope->path && scope != FACT_NO) {
+        fact_truth_t extra = test_file_identity(view.path, view.length,
+                                                view.parent, extra_scope);
+        if (extra < scope)
+          scope = extra;
+      }
+      if (!prove_all && scope != FACT_NO)
+        return 1;
+      if (prove_all &&
+          (scope != FACT_YES || view.length == FILE_KEY_UNKNOWN || view.parent))
+        return 0;
+    }
+    pack >>= 8;
+  }
+  return prove_all;
 }
 
 /* In aggregate proof mode, no pathname labels need interning: prove that
@@ -19852,7 +19884,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
     const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
     route_keys_t *keys, command_subject_index_t *subjects, sg_error_t *error,
-    bool create, bool prove_all, uint16_t optional_documents) {
+    bool create, bool aggregate, bool prove_all, uint16_t optional_documents) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!prove_all && (!pack || pack == UINT16_MAX))
@@ -19864,6 +19896,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
   if (!pack || pack == UINT16_MAX || subject != FACT_YES)
     return UINT16_MAX;
 
+  if (aggregate)
+    return finite_binding_occurrence(graph, cmd, selector, extra_scope,
+                                     subjects->document_keys, pack, prove_all);
   uint16_t labels = 0;
   while (pack) {
     effect_file_key_t scratch;
@@ -19872,8 +19907,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
     fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
     if (scope == FACT_UNKNOWN)
       return UINT16_MAX;
-    if (scope == FACT_NO && prove_all)
-      return 0;
     if (scope == FACT_YES) {
       if (extra_scope && extra_scope->path)
         scope = test_file_identity(view.path, view.length, view.parent,
@@ -19881,17 +19914,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
       if (scope == FACT_UNKNOWN)
         return UINT16_MAX;
       if (scope == FACT_NO) {
-        if (prove_all)
-          return 0;
         pack >>= 8;
         continue;
       }
-      if (prove_all && (view.length == FILE_KEY_UNKNOWN || view.parent))
-        return 0;
       uint8_t key =
-          prove_all ? 1
-          : create  ? route_key_label(keys, view.path, (uint16_t)view.length)
-                    : route_key_lookup(keys, view.path, (uint16_t)view.length);
+          create ? route_key_label(keys, view.path, (uint16_t)view.length)
+                 : route_key_lookup(keys, view.path, (uint16_t)view.length);
       if (!key && create)
         return UINT16_MAX;
       if (key && key != (uint8_t)labels)

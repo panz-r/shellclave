@@ -21324,6 +21324,23 @@ static void test_combined_open_and_live_binding_budget(void) {
                     "if probe; then exec <other/a || exit 1; fi; "
                     "inspect_fixture <in/seed; worker_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = rule.second;
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.first.output_descriptor = 2;
+  rule.first.path = "/project/in";
+  rule.first.path_length = sizeof("/project/in") - 1u;
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  const char original_cwd[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "worker_fixture 2>a; worker_fixture 2>b";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, original_cwd, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/right";
+  rule.first.path_length = sizeof("/project/right") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, original_cwd, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(setup);
   st_policy_free(commands);
