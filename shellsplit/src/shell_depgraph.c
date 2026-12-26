@@ -13643,12 +13643,18 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
 
 enum { DEP_ULIMIT_WORDS = 8 };
 
+typedef enum {
+  DEP_ULIMIT_UNDECIDED,
+  DEP_ULIMIT_REPORT,
+  DEP_ULIMIT_USAGE,
+} dep_ulimit_mode_t;
+
 /* Bash parses the complete option list before -a selects reporting over
  * every queued resource command. Preserve that precedence, including
  * attached amounts and one option-owned separate field. A bare operand
  * stops getopt; after that point only an already selected -a reports. */
-static SHELL_NONNULL(1) bool dep_ulimit_query_words(
-    const dep_token_t *const *words, unsigned count) {
+static SHELL_NONNULL(1) dep_ulimit_mode_t
+    dep_ulimit_mode_words(const dep_token_t *const *words, unsigned count) {
   bool all = false, setting = false, optional_amount = false;
   unsigned i = 0;
   for (; i < count; ++i) {
@@ -13670,21 +13676,25 @@ static SHELL_NONNULL(1) bool dep_ulimit_query_words(
     }
     dep_option_prefix_t operand = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_option_prefix_byte, &operand) ||
-        (operand.dash && !dep_token_static_equals(word, "-")))
-      return false;
+                                            dep_option_prefix_byte, &operand))
+      return DEP_ULIMIT_UNDECIDED;
+    /* Even an already queued write cannot run when later option parsing
+     * finds an invalid option or --help. Resource-owned amounts above
+     * do not stop getopt, but an unconsumed operand does. */
+    if (operand.dash && !dep_token_static_equals(word, "-"))
+      return DEP_ULIMIT_USAGE;
     if (!optional_amount)
       break;
     setting = true;
     optional_amount = false;
   }
   if (!all)
-    return !setting && i == count;
+    return !setting && i == count ? DEP_ULIMIT_REPORT : DEP_ULIMIT_UNDECIDED;
   for (; i < count; ++i)
     if (shell_source_argument_has_dynamic_syntax(words[i]->start,
                                                  words[i]->len))
-      return false;
-  return true;
+      return DEP_ULIMIT_UNDECIDED;
+  return DEP_ULIMIT_REPORT;
 }
 
 /* Return the number of literal spans retained, or capacity + 1 when
@@ -13703,12 +13713,20 @@ static SHELL_NONNULL(1, 3) unsigned dep_bounded_argument_words(
   return count;
 }
 
-static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
-                                              uint32_t command) {
+static SHELL_NONNULL(1) dep_ulimit_mode_t
+    dep_ulimit_mode(const dep_token_list_t *tokens, uint32_t command) {
   const dep_token_t *words[DEP_ULIMIT_WORDS];
   unsigned count =
       dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
-  return count <= DEP_ULIMIT_WORDS && dep_ulimit_query_words(words, count);
+  bool partial = count > DEP_ULIMIT_WORDS;
+  dep_ulimit_mode_t mode =
+      dep_ulimit_mode_words(words, partial ? DEP_ULIMIT_WORDS : count);
+  return partial && mode == DEP_ULIMIT_REPORT ? DEP_ULIMIT_UNDECIDED : mode;
+}
+
+static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
+                                              uint32_t command) {
+  return dep_ulimit_mode(tokens, command) == DEP_ULIMIT_REPORT;
 }
 
 typedef enum {
@@ -13792,7 +13810,7 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
   if (count > DEP_ULIMIT_WORDS)
     return opaque;
-  if (dep_ulimit_query_words(words, count))
+  if (dep_ulimit_mode_words(words, count) != DEP_ULIMIT_UNDECIDED)
     return (shell_dep_soft_limit_transfer_t){0};
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   dep_ulimit_amount_t amount;
@@ -14204,12 +14222,10 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_SUCCESS;
   }
   if (dep_token_static_equals(target, "ulimit")) {
-    /* The only recognized option errors here are reached before any
-     * resource operand: a later resource mutation need not be reversible. */
-    if (dep_bad_short_options(tokens, command, "aSHPRTbcdefiklmnpqrstuvwx",
-                              false, "PRTbcdefiklmnpqrstuvwx"))
+    dep_ulimit_mode_t mode = dep_ulimit_mode(tokens, command);
+    if (mode == DEP_ULIMIT_USAGE)
       return SHELL_DEP_RETURN_FAILURE;
-    if (dep_ulimit_query(tokens, command))
+    if (mode == DEP_ULIMIT_REPORT)
       return SHELL_DEP_RETURN_EITHER;
     /* These single-resource/default forms fail during amount validation,
      * before applying a resource update. Report mode takes precedence. */
