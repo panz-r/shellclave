@@ -13652,10 +13652,18 @@ typedef enum {
 /* Bash parses the complete option list before -a selects reporting over
  * every queued resource command. Preserve that precedence, including
  * attached amounts and one option-owned separate field. A bare operand
- * stops getopt; after that point only an already selected -a reports. */
+ * stops getopt; after that point only an already selected -a reports.
+ * If requested, writes receives a mask of the only possibly written
+ * tracked resources, or UINT32_MAX if the option window is opaque. */
 static SHELL_NONNULL(1) dep_ulimit_mode_t
-    dep_ulimit_mode_words(const dep_token_t *const *words, unsigned count) {
-  bool all = false, setting = false, optional_amount = false;
+    dep_ulimit_mode_words(const dep_token_t *const *words, unsigned count,
+                          uint32_t *writes) {
+  bool all = false, setting = false, optional_amount = false,
+       last_owned = false;
+  unsigned last_resource = SHELL_FLOW_SOFT_LIMIT_FSIZE;
+  uint32_t footprint = 0;
+  if (writes)
+    *writes = UINT32_MAX;
   unsigned i = 0;
   for (; i < count; ++i) {
     const dep_token_t *word = words[i];
@@ -13669,9 +13677,15 @@ static SHELL_NONNULL(1) dep_ulimit_mode_t
         (option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT || option.modes ||
          option.all)) {
       all |= option.all;
-      setting |= option.attached.length != 0;
       optional_amount = option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
                         !option.attached.length;
+      if (option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
+        last_resource = option.resource;
+        last_owned = option.attached.length != 0;
+        setting |= last_owned;
+        if (last_owned && last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+          footprint |= UINT32_C(1) << last_resource;
+      }
       continue;
     }
     dep_option_prefix_t operand = {0};
@@ -13685,11 +13699,18 @@ static SHELL_NONNULL(1) dep_ulimit_mode_t
       return DEP_ULIMIT_USAGE;
     if (!optional_amount)
       break;
-    setting = true;
+    setting = last_owned = true;
+    if (last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+      footprint |= UINT32_C(1) << last_resource;
     optional_amount = false;
   }
-  if (!all)
+  if (!all) {
+    if (i < count && !last_owned && last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+      footprint |= UINT32_C(1) << last_resource;
+    if (writes)
+      *writes = footprint;
     return !setting && i == count ? DEP_ULIMIT_REPORT : DEP_ULIMIT_UNDECIDED;
+  }
   for (; i < count; ++i)
     if (shell_source_argument_has_dynamic_syntax(words[i]->start,
                                                  words[i]->len))
@@ -13720,7 +13741,7 @@ static SHELL_NONNULL(1) dep_ulimit_mode_t
       dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
   bool partial = count > DEP_ULIMIT_WORDS;
   dep_ulimit_mode_t mode =
-      dep_ulimit_mode_words(words, partial ? DEP_ULIMIT_WORDS : count);
+      dep_ulimit_mode_words(words, partial ? DEP_ULIMIT_WORDS : count, NULL);
   return partial && mode == DEP_ULIMIT_REPORT ? DEP_ULIMIT_UNDECIDED : mode;
 }
 
@@ -13810,7 +13831,8 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
   if (count > DEP_ULIMIT_WORDS)
     return opaque;
-  if (dep_ulimit_mode_words(words, count) != DEP_ULIMIT_UNDECIDED)
+  uint32_t writes;
+  if (dep_ulimit_mode_words(words, count, &writes) != DEP_ULIMIT_UNDECIDED)
     return (shell_dep_soft_limit_transfer_t){0};
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   dep_ulimit_amount_t amount;
@@ -13821,7 +13843,11 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   bool soft = selector.modes == DEP_ULIMIT_SOFT;
   bool hard = selector.modes == DEP_ULIMIT_HARD;
   if (kind == DEP_ULIMIT_WRITABLE_UNKNOWN)
-    return opaque;
+    return writes
+               ? (shell_dep_soft_limit_transfer_t){.value = writes,
+                                                   .resource =
+                                                       SHELL_FLOW_SOFT_LIMIT_COUNT}
+               : (shell_dep_soft_limit_transfer_t){0};
   unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
                           ? SHELL_FLOW_SOFT_LIMIT_FSIZE
                           : selector.resource;

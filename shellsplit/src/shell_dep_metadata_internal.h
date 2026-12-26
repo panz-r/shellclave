@@ -234,15 +234,18 @@ shell_dep_resource_tracks_hard(shell_flow_soft_limit_resource_t resource) {
 
 static inline bool
 shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
-  return !limit.caps_soft &&
+  return limit.resource < SHELL_FLOW_SOFT_LIMIT_COUNT && !limit.caps_soft &&
          (limit.unlimited || (limit.value != SHELL_DEP_SOFT_LIMIT_NONE &&
                               limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN));
 }
 
+/* A selected lane can carry an unknown amount without losing the scope of
+ * the write. A complete multi-operation footprint is similarly local,
+ * but an entirely opaque resource invocation remains outside this model. */
 static inline bool
 shell_dep_soft_limit_scoped(shell_dep_soft_limit_transfer_t limit) {
-  return shell_dep_soft_limit_exact(limit) || limit.raises_soft ||
-         limit.caps_soft;
+  return limit.value && (limit.resource < SHELL_FLOW_SOFT_LIMIT_COUNT ||
+                         limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN);
 }
 
 static inline uint16_t shell_dep_env_operation(uint16_t effect) {

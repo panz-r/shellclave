@@ -77,15 +77,16 @@ typedef enum {
  * established only on raw success, as is literal infinity.
  * Zero leaves the limit unchanged. An unknown value with one resource tag
  * affects that resource only on raw success of a certified single operation.
- * COUNT describes an opaque invocation that may partially apply, even on
- * raw failure.
+ * COUNT tags a resource-write mask in value. It describes an opaque
+ * invocation that may partially apply, even on raw failure. All bits set
+ * means the possible writes are not limited to known selected resources.
  */
 #define SHELL_DEP_SOFT_LIMIT_NONE UINT32_C(0)
 #define SHELL_DEP_SOFT_LIMIT_UNKNOWN UINT32_MAX
 #define SHELL_DEP_SOFT_LIMIT_MAX (UINT32_MAX - UINT32_C(2))
 /* Resource identity is shared by graph producers, flow queries and policy.
- * COUNT is not a queryable resource; a transfer tagged COUNT is opaque
- * across modeled resources. A zero value means no transfer. */
+ * COUNT is not a queryable resource; its transfer represents opaque writes
+ * to selected resources. A zero value means no transfer. */
 typedef enum {
   SHELL_FLOW_SOFT_LIMIT_CPU,
   SHELL_FLOW_SOFT_LIMIT_NOFILE,
@@ -105,7 +106,7 @@ typedef enum {
 } shell_flow_soft_limit_resource_t;
 
 typedef struct {
-  uint32_t value; /* Encoded amount or a SHELL_DEP_SOFT_LIMIT_* sentinel. */
+  uint32_t value; /* Encoded amount, or a bit mask for resource COUNT. */
   uint8_t resource;
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount
    * without reducing the encoding's largest finite amount. */

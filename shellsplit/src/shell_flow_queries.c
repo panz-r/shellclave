@@ -1847,9 +1847,12 @@ static inline flow_resource_bounds_t flow_soft_limit_after(
   if (!effect.value)
     return before;
   /* A multi-operation or otherwise opaque invocation may write on
-   * failure. Only a certified single operation waits for raw success. */
+   * failure. Invalidate only its possible write footprint, applying
+   * it at invocation rather than requiring a normal return. */
   if (effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
-    return (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}};
+    return effect.value & (UINT32_C(1) << resource)
+               ? (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}}
+               : before;
   if (effect.resource != resource || point->kind == SHELL_FLOW_INVOKE)
     return before;
   shell_flow_soft_limit_range_t amount =

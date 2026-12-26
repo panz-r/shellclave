@@ -10505,6 +10505,74 @@ static void test_resource_limit_preflight_failure(void) {
   st_policy_free(commands);
 }
 
+static void test_resource_limit_queued_write_footprint(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "ulimit * * * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60620,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 7,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -St 7 && { ulimit -Sn64 -f8; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 7 && { ulimit -St -n64 -f8; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 7 && { ulimit -St9 -n64; worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60620);
+  check(gate, "ulimit -St 7 && { ulimit -Sn64 -t -- 9 || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60620);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
+static void test_scoped_resource_limit_partial_evidence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60621,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 7,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -St 7 && (ulimit -Sn429496729600; worker)",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 7 && (ulimit -St429496729600; worker)",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60621);
+  check(gate, "ulimit -St 7 && { (ulimit -St429496729600; :); worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 7 && (ulimit -Sn -- \"$limit\"; worker)",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60621);
+  check(gate, "ulimit -St 7 && (ulimit -St9 -n64; worker)", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60621);
+  check(gate, "ulimit -St 7 && (ulimit -Sn64 -f8; worker)", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_inherited_as_soft_limit(void) {
   check_inherited_size_limit(SG_EFFECT_COMMAND_AS_SOFT_LIMIT, 4096, 60000,
                              "-v");
@@ -35084,6 +35152,8 @@ int main(void) {
   test_resource_limit_opaque_postmarker_amount();
   test_resource_limit_terminated_literal_tail();
   test_resource_limit_preflight_failure();
+  test_resource_limit_queued_write_footprint();
+  test_scoped_resource_limit_partial_evidence();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
