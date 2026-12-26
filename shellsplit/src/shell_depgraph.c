@@ -35304,7 +35304,8 @@ typedef struct {
   uint32_t si, group_cursor, cmd_node;
   uint32_t command, effective_command, readonly_stop, assignment_stop;
   uint32_t word, token, document_cursor;
-  uint32_t cd_next_cwd_offset, umask_transfer;
+  dep_cwd_state_t cd_next_cwd;
+  uint32_t umask_transfer;
   uint8_t argv_presence, builtin_return;
   int8_t builtin_file_test_polarity;
   uint64_t builtin_metadata_lanes;
@@ -35313,7 +35314,7 @@ typedef struct {
   dep_cd_target_t cd_target_kind;
   bool isolated_setup, dynamic_command, exec_persistent, current_redirects;
   bool is_cd, cd_physical, cwd_isolated, active;
-  bool cd_next_cwd_known, cd_next_cwd_absolute, dynamic_cwd_transition;
+  bool dynamic_cwd_transition;
   bool is_export, command_word_active, readonly_assignment, saw_argv_word;
   bool range_backgrounded, arithmetic_command, conditional_command;
 } dep_command_resume_t;
@@ -36910,9 +36911,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       cwd_alternate = 0;
     }
 
-    uint32_t cd_next_cwd_offset = *range_cwd_offset;
-    bool cd_next_cwd_known = *range_cwd_known;
-    bool cd_next_cwd_absolute = *range_cwd_absolute;
+    dep_cwd_state_t cd_next_cwd = {.offset = *range_cwd_offset,
+                                   .known = *range_cwd_known,
+                                   .absolute = *range_cwd_absolute};
     if (is_cd && active) {
       /* cd's arguments and redirects expand before it changes directory.
        * Compute the next state now, but build any graph-visible effects with
@@ -36953,37 +36954,48 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
          * Rooted dot components cannot leave the root. Preserve the
          * existing conservative failure effects for physical cd. */
         bool entry_is_root =
-            cd_next_cwd_known && cd_next_cwd_absolute &&
-            strcmp(out->cwd_buf.data + cd_next_cwd_offset, "/") == 0;
+            cd_next_cwd.known && cd_next_cwd.absolute &&
+            strcmp(out->cwd_buf.data + cd_next_cwd.offset, "/") == 0;
         if (!arg_buf ||
             (cd_physical && !cwd_root_dot_path(arg_buf, entry_is_root))) {
-          cd_next_cwd_known = false;
+          cd_next_cwd.known = false;
           if (local_destination)
-            cd_next_cwd_absolute = false;
+            cd_next_cwd.absolute = false;
           range_cd_failure_writes[si] = true;
         } else if ((cwd_operand_uses_cdpath(arg_buf) &&
                     !dep_cd_prefix_disables_search(tokens, command)) ||
                    cwd_operand_may_fallback(arg_buf, entry_is_root)) {
-          cd_next_cwd_known = false;
+          cd_next_cwd.known = false;
           range_cd_failure_writes[si] = true;
-        } else if (arg_buf[0] == '/' || cd_next_cwd_known) {
+        } else if (arg_buf[0] == '/' || cd_next_cwd.known || cwd_alternate) {
           if (arg_buf[0] == '/')
-            cd_next_cwd_known = true;
-          if (arg_buf[0] == '/')
-            cd_next_cwd_absolute = true;
+            cd_next_cwd.known = cd_next_cwd.absolute = true;
           uint32_t cwd_status = SHELL_DEP_STATUS_OK;
-          cd_next_cwd_offset =
-              cwd_resolve_dedup(out, &streams->cwd_index, cd_next_cwd_offset,
+          cd_next_cwd.offset =
+              cwd_resolve_dedup(out, &streams->cwd_index, cd_next_cwd.offset,
                                 arg_buf, effective_cwd_buf_size, &cwd_status);
+          if (cwd_alternate && arg_buf[0] != '/' && !cwd_status) {
+            uint32_t other =
+                cwd_resolve_dedup(out, &streams->cwd_index, cwd_alternate - 1u,
+                                  arg_buf, effective_cwd_buf_size, &cwd_status);
+            if (!cwd_status) {
+              /* Parent traversals can converge; use the interner's identity
+               * rather than comparing two reconstructed path strings. */
+              if (other == cd_next_cwd.offset)
+                cd_next_cwd.known = cd_next_cwd.absolute = true;
+              else
+                cd_next_cwd.alternate = (uint16_t)(other + 1u);
+            }
+          }
           out->status |= cwd_status;
           if (cwd_status & SHELL_DEP_STATUS_TRUNCATED)
-            cd_next_cwd_known = false;
+            cd_next_cwd.known = false;
         }
         shell_source_scratch_release(mark);
         shell_source_stack_rewind(word_mark);
       } else if (cd_target_kind == DEP_CD_DYNAMIC && !cwd_isolated &&
-                 cd_next_cwd_known) {
-        cd_next_cwd_known = false;
+                 cd_next_cwd.known) {
+        cd_next_cwd.known = false;
       }
     }
 
@@ -37399,9 +37411,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       cwd_isolated = command_resume->cwd_isolated;
       source_event = SHELL_MAX_GROUPS + si;
       active = command_resume->active;
-      cd_next_cwd_offset = command_resume->cd_next_cwd_offset;
-      cd_next_cwd_known = command_resume->cd_next_cwd_known;
-      cd_next_cwd_absolute = command_resume->cd_next_cwd_absolute;
+      cd_next_cwd = command_resume->cd_next_cwd;
       dynamic_cwd_transition = command_resume->dynamic_cwd_transition;
       is_export = command_resume->is_export;
       cmd_node_idx = command_resume->cmd_node;
@@ -37539,7 +37549,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .readonly_stop = readonly_stop,
         .assignment_stop = assignment_stop,
         .word = command,
-        .cd_next_cwd_offset = cd_next_cwd_offset,
+        .cd_next_cwd = cd_next_cwd,
         .argv_presence = argv_presence,
         .builtin_return = command_resume->builtin_return,
         .builtin_file_test_polarity =
@@ -37558,8 +37568,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .cd_physical = cd_physical,
         .cwd_isolated = cwd_isolated,
         .active = active,
-        .cd_next_cwd_known = cd_next_cwd_known,
-        .cd_next_cwd_absolute = cd_next_cwd_absolute,
         .dynamic_cwd_transition = dynamic_cwd_transition,
         .is_export = is_export,
         .command_word_active = command_word_active,
@@ -38832,22 +38840,24 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
     }
     bool setup_completed = owner_setup_stop[cmd_node_idx] == UINT32_MAX;
-    if (is_cd && active && setup_completed) {
-      *range_cwd_offset = cd_next_cwd_offset;
-      *range_cwd_known = cd_next_cwd_known;
-      *range_cwd_absolute = cd_next_cwd_absolute;
+    bool update_cwd = is_cd && active && setup_completed;
+    if (update_cwd) {
+      *range_cwd_offset = cd_next_cwd.offset;
+      *range_cwd_known = cd_next_cwd.known;
+      *range_cwd_absolute = cd_next_cwd.absolute;
     }
     if (dynamic_cwd_transition && active && setup_completed)
       *range_cwd_known = false;
-    dep_cwd_finish_command(&parse_context, source_event,
-                           (dep_cwd_state_t){.offset = *range_cwd_offset,
-                                             .known = *range_cwd_known,
-                                             .absolute = *range_cwd_absolute},
-                           is_cd && cd_target_kind != DEP_CD_INVALID,
-                           setup_may_fail, range_cd_failure_writes[si],
-                           dynamic_cwd_transition ||
-                               dep_coverage_position_blocked(
-                                   locals->semantic_barrier, range->start));
+    dep_cwd_finish_command(
+        &parse_context, source_event,
+        (dep_cwd_state_t){.offset = *range_cwd_offset,
+                          .known = *range_cwd_known,
+                          .absolute = *range_cwd_absolute,
+                          .alternate = update_cwd ? cd_next_cwd.alternate : 0},
+        is_cd && cd_target_kind != DEP_CD_INVALID, setup_may_fail,
+        range_cd_failure_writes[si],
+        dynamic_cwd_transition || dep_coverage_position_blocked(
+                                      locals->semantic_barrier, range->start));
   }
 
   dep_execution_control_edges(out, &parse_context, max_edges);

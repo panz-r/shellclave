@@ -31768,6 +31768,17 @@ static void test_approved_cwd_tree_union(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
   check(gate, "cd /project/a && { cd /workspace/sub; cd \"$next\"; worker; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
+  check(gate, "cd /project/a && { cd /workspace/sub; cd ./child && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/a && { cd /workspace/sub; cd child && worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
+  check(gate,
+        "cd /project/a && { cd /workspace/sub; cd -P ./child && worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
+  check(gate, "cd /project/a && { cd /project/b; cd .. && worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60631);
+  check(gate, "cd /project/a && { cd /workspace/sub; cd ./child; worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
   root_union[12] = 'a';
   rule.first.kind = SG_EFFECT_CWD_OUTSIDE_TREES;
   rule.action = SG_EFFECT_DENY_IF;
