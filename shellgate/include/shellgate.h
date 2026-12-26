@@ -1413,6 +1413,12 @@ typedef enum {
    * peer_policy for its producer. This never implies the input bytes
    * became a particular argv field or that a utility interpreted them. */
   SG_EFFECT_COMMAND_AUX_PIPE_FROM,
+  /* A union of one to eight canonical absolute CWD trees. Supply
+   * their netstring frames in path/path_length, not a colon list.
+   * Each tree includes its root; the complement requires a proved CWD
+   * outside every tree. Unknown CWD is not evidence for either form. */
+  SG_EFFECT_CWD_IN_TREES,
+  SG_EFFECT_CWD_OUTSIDE_TREES,
 } sg_effect_kind_t;
 
 typedef struct {

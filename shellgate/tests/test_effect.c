@@ -31491,6 +31491,49 @@ static void test_cwd_tree_request(void) {
   st_policy_free(owner);
 }
 
+static void test_approved_cwd_tree_union(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("cd *");
+  st_policy_t *owner = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  char roots[] = "9:/project/a,10:/workspace,";
+  /* Encode the exact length for the first root, including its separator. */
+  char root_union[] = "10:/project/a,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 60631,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_CWD_IN_TREES,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path = root_union;
+  rule.first.path_length = sizeof root_union - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  root_union[12] = 'z'; /* The installed plan owns its snapshot. */
+  check(gate, "cd /project/a && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /workspace/sub && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/ab && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60631);
+  check(gate, "cd /workspace/sub; worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60631);
+  root_union[12] = 'a';
+  rule.first.kind = SG_EFFECT_CWD_OUTSIDE_TREES;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /workspace/sub && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /other && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60631);
+  check(gate, "cd /workspace/sub; worker", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_cwd_within_launch_environment_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -35385,6 +35428,7 @@ int main(void) {
   test_cwd_tree_request();
   test_explicit_relative_executable_request();
   test_exact_executable_request();
+  test_approved_cwd_tree_union();
   test_cwd_within_launch_environment_workspace();
   test_explicit_executable_request_under_effective_root_list();
   test_executable_request_under_effective_root();

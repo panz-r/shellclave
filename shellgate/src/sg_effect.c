@@ -400,8 +400,13 @@ static bool pipe_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
 }
 
+static bool cwd_tree_union_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_CWD_IN_TREES || kind == SG_EFFECT_CWD_OUTSIDE_TREES;
+}
+
 static bool cwd_tree_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_CWD_IN_TREE || kind == SG_EFFECT_CWD_OUTSIDE_TREE;
+  return kind == SG_EFFECT_CWD_IN_TREE || kind == SG_EFFECT_CWD_OUTSIDE_TREE ||
+         cwd_tree_union_kind(kind);
 }
 
 static bool cwd_kind(sg_effect_kind_t kind) {
@@ -2211,6 +2216,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                 : valid_path_components(c->path, c->path_length,
                                         c->file_path_match !=
                                             SG_EFFECT_PATH_EXACT));
+  if (cwd_tree_union_kind(c->kind))
+    return c->path && valid_path_root_frames(c->path, c->path_length);
   if (cwd_tree_kind(c->kind))
     return c->path && valid_path_components(c->path, c->path_length, true);
   if (launch_file_kind(c->kind)) {
@@ -4183,6 +4190,24 @@ static SHELL_NONNULL(1, 3) bool path_in_lexical_tree(const char *path,
           path[root_length] == '/');
 }
 
+/* Root frames were validated and copied at policy installation. Both
+ * operands are canonical absolute spellings. */
+static SHELL_NONNULL(1, 3) bool path_in_framed_trees(const char *path,
+                                                     size_t length,
+                                                     const char *roots,
+                                                     size_t roots_length,
+                                                     bool strict) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)roots, roots_length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    if ((!strict || length > field.payload_length) &&
+        path_in_lexical_tree(path, length, (const char *)field.payload,
+                             field.payload_length))
+      return true;
+  return false;
+}
+
 /* Both tree bounds are lexical. A parent component is not safe to
  * collapse without filesystem identity evidence. */
 static SHELL_NONNULL(1, 4) fact_truth_t
@@ -5529,9 +5554,13 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
     if (!valid_path_components(path, path_length, true))
       return FACT_UNKNOWN;
     bool contained =
-        path_in_lexical_tree(path, path_length, c->path, c->path_length);
-    return contained != (c->kind == SG_EFFECT_CWD_OUTSIDE_TREE) ? FACT_YES
-                                                                : FACT_NO;
+        cwd_tree_union_kind(c->kind)
+            ? path_in_framed_trees(path, path_length, c->path, c->path_length,
+                                   false)
+            : path_in_lexical_tree(path, path_length, c->path, c->path_length);
+    bool outside = c->kind == SG_EFFECT_CWD_OUTSIDE_TREE ||
+                   c->kind == SG_EFFECT_CWD_OUTSIDE_TREES;
+    return contained != outside ? FACT_YES : FACT_NO;
   }
   bool same =
       path_length == c->path_length && !memcmp(path, c->path, c->path_length);
