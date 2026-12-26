@@ -1784,9 +1784,9 @@ semantic_command_step(semantic_command_task_t *command,
           if (!shell_set_preserves_clean(builtin.set_selector_sign,
                                          named_state))
             SEMANTIC_COMMAND_DONE(true);
-          /* A known no-change selector does not hide a later mutator. */
+          /* All selectors before a bad letter still consume their names. */
           builtin.set_selectors--;
-          if (builtin.set_invalid_after_selectors)
+          if (builtin.set_invalid_after_selectors && !builtin.set_selectors)
             builtin.set_builtin = false;
           continue;
         }

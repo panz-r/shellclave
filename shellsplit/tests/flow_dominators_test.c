@@ -2048,6 +2048,10 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
   const char setter[] = "set -o pipefail; [[ a == a ]] | [[ b == b ]]";
   CHECK(shellsplit_test_dep_graph_parse(setter, sizeof setter - 1u, "/project",
                                         NULL, &dep) != SHELL_DEP_OK);
+  const char delayed_setter[] = "set -ooQ braceexpand pipefail; false | true";
+  CHECK(shellsplit_test_dep_graph_parse(delayed_setter,
+                                        sizeof delayed_setter - 1u, "/project",
+                                        NULL, &dep) != SHELL_DEP_OK);
 }
 
 static void status_pipelines_in_compounds(void) {
@@ -6772,6 +6776,18 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("set", "set +oo noglob missing-option && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("set", "set '+fQ' ignored || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("set",
+                        "command -- set -BoQ interactive-comments +B && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("set", "builtin set +oQ -B && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("set", "set +o missing-option +B && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("set", "set +ooQ noglob pipefail || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  unproved_builtin_report("set '--' literal");
   literal_builtin_route("set", "set +o pipefail && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
   literal_builtin_route("set", "command -- set '+f' <config || next",

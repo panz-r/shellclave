@@ -13871,45 +13871,56 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
 
 /* Literal short clusters and named requests share the source semantics'
  * clean-state classification. Each o consumes a name; unsatisfied selectors
- * report the state, including before a following cluster. A report can fail
- * on output even if subsequent options preserve the state. */
+ * report the state, including before a following cluster. A late invalid
+ * letter is fatal only after the preceding selectors have been applied. */
 static SHELL_NONNULL(1) uint8_t
     dep_set_literal_return(const dep_token_list_t *tokens, uint32_t command) {
   size_t pending = 0;
   unsigned char sign = 0;
-  bool seen = false, report = false, bad_name = false;
+  bool seen = false, report = false, invalid_cluster = false;
+  bool failed = false;
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    if (bad_name)
-      return SHELL_DEP_RETURN_UNPROVED;
     const dep_token_t *arg = &tokens->tokens[i];
     shell_set_word_t word = SHELL_SET_WORD_INIT;
     if (!shell_source_visit_static_argument(arg->start, arg->len,
                                             shell_set_word_byte, &word))
       return SHELL_DEP_RETURN_UNPROVED;
+    /* Expansion precedes the builtin even when the argument is never read. */
+    if (failed)
+      continue;
     if (pending && !word.sign) {
       /* An empty word can both trigger a report and become positional. */
       if (!word.position)
         return SHELL_DEP_RETURN_UNPROVED;
       shell_bash_option_state_t name = shell_set_word_named_state(&word);
-      bad_name = name == SHELL_BASH_OPTION_INVALID;
-      if (!bad_name && !shell_set_preserves_clean(sign, name))
+      if (name != SHELL_BASH_OPTION_INVALID &&
+          !shell_set_preserves_clean(sign, name))
         return SHELL_DEP_RETURN_UNPROVED;
       --pending;
+      failed =
+          (invalid_cluster && !pending) || name == SHELL_BASH_OPTION_INVALID;
+    } else if (invalid_cluster) {
+      /* An option following the failed cluster cannot be applied. */
+      failed = true;
     } else {
-      if (!word.sign || word.position <= 1u || !word.valid || word.changes)
+      if (!word.sign || word.position <= 1u || word.changes ||
+          (word.sign == '-' && word.position == 2u &&
+           dep_token_static_equals(arg, "--")))
         return SHELL_DEP_RETURN_UNPROVED;
       report |= pending != 0;
       pending = word.selectors;
       sign = word.sign;
+      invalid_cluster = !word.valid;
+      failed = invalid_cluster && !pending;
     }
     seen = true;
   }
-  return !seen               ? SHELL_DEP_RETURN_UNPROVED
-         : bad_name          ? SHELL_DEP_RETURN_FAILURE
-         : report || pending ? SHELL_DEP_RETURN_EITHER
-                             : SHELL_DEP_RETURN_SUCCESS;
+  return !seen                       ? SHELL_DEP_RETURN_UNPROVED
+         : failed || invalid_cluster ? SHELL_DEP_RETURN_FAILURE
+         : report || pending         ? SHELL_DEP_RETURN_EITHER
+                                     : SHELL_DEP_RETURN_SUCCESS;
 }
 
 /* These reports ignore static surplus operands once option scanning
