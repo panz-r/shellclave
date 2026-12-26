@@ -2868,8 +2868,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
-    bool alternate_return = r->action == SG_EFFECT_REQUIRE_PRIOR_FAILURE ||
-                            r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
     bool file =
         c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
         (fresh_file_action(r->action) || batch_invocation_verification(r) ||
@@ -2878,11 +2876,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (setup_path_selector_kind(r->first.kind) &&
             open_verifier_role(&r->second)) ||
            (lexical_route_role(&r->first) && lexical_route_role(&r->second)))));
-    bool key = (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
-                r->action == SG_EFFECT_REQUIRE_FRESH_KEY || alternate_return) &&
-               r->first.kind == SG_EFFECT_COMMAND_KEY &&
-               r->second.kind == SG_EFFECT_COMMAND_KEY &&
-               c->kind == SG_EFFECT_COMMAND_KEY;
+    bool key = (prior_return_action(r->action) &&
+                command_byte_key_kind(r->first.kind) &&
+                command_byte_key_kind(r->second.kind) &&
+                command_byte_key_kind(c->kind)) ||
+               (r->action == SG_EFFECT_REQUIRE_FRESH_KEY &&
+                r->first.kind == SG_EFFECT_COMMAND_KEY &&
+                r->second.kind == SG_EFFECT_COMMAND_KEY &&
+                c->kind == SG_EFFECT_COMMAND_KEY);
     bool auxiliary_writer =
         auxiliary_route_binding_kind(c->kind) && c->auxiliary_open_modes &&
         !(c->auxiliary_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR));

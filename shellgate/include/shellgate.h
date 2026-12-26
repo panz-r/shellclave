@@ -2766,6 +2766,10 @@ typedef struct {
    * checked pathname (either operand of a comparison). It does not guard
    * unmodeled filesystem effects.
    * NULL leaves the rule without an additional invalidator. */
+  /* A byte-key prior-return prerequisite can also select an admitted
+   * wrapper by its helper key as an invalidator. Only the matching key
+   * is invalidated when known, and wrapper setup failure does not count
+   * as a wrapper invocation. */
   union {
     const sg_effect_clause_t *invalidating_write;
     const sg_effect_clause_t *invalidator;

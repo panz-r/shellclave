@@ -6427,6 +6427,78 @@ static void test_prior_return_for_admitted_helper_key(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_key_invalidates_prior_verification(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *wrapper = command_policy("submit -- * *");
+  st_policy_t *writer = command_policy("write *");
+  st_policy_t *verify = command_policy("verify *");
+  st_policy_t *publish = command_policy("publish *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, verify, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, publish, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t consumer = {
+      .shape_policy = publish,
+      .command = OPERAND_TEXT("publish"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t verifier = {
+      .shape_policy = verify,
+      .command = OPERAND_TEXT("verify"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t writer_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+  };
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_HELPER_KEY,
+      .owner_policy = wrapper,
+      .peer_policy = writer,
+      .helper_key_argument = 1,
+      .operand_model = &writer_model,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61201,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = publish,
+                .operand_model = &consumer},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = verify,
+                 .operand_model = &verifier},
+      .invalidator = &invalidator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify A && { submit -- write job=A; publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "verify A && { submit -- write job=B; publish A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify A && { submit -- observe job=A; publish A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify A && { submit -- write opaque; publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "verify A && { submit -- write job=A || publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "verify A && { submit -- write job=A; verify A && publish A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = invalidator;
+  rule.second.peer_policy = verify;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- verify job=A && { submit -- write job=B; publish A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- verify job=A && { submit -- write job=A; publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(publish);
+  st_policy_free(verify);
+  st_policy_free(writer);
+  st_policy_free(wrapper);
+}
+
 static void test_prior_command_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37761,6 +37833,7 @@ int main(void) {
   test_child_environment_prefix();
   test_prior_command_key();
   test_prior_return_for_admitted_helper_key();
+  test_helper_key_invalidates_prior_verification();
   test_shared_key_route();
   test_shared_route_keys_from_admitted_helpers();
   test_declared_key_cleanup();
