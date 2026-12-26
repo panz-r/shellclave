@@ -19145,6 +19145,11 @@ typedef struct {
   const sg_effect_rule_t *rule;
   uint16_t spent;
   uint8_t owner;
+} keyed_route_result_t;
+
+typedef struct {
+  keyed_route_result_t slot[2];
+  bool most_recent;
 } keyed_route_memo_t;
 
 static SHELL_NONNULL(1,
@@ -19167,12 +19172,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
                      command_subject_index_t *subjects,
                      setup_open_index_t *opens, open_route_index_t *open_memo) {
   uint8_t witness;
-  /* A proof cache hit retains its logical charge, but not a rule result. */
-  if (memo->rule && same_keyed_route_rule(memo->rule, &step->rule)) {
-    if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
+  /* Retain the two most recent proofs, so alternating admit/deny scopes or
+   * terminal phases avoid reconstructing byte keys and traversing flow.
+   * Each hit still pays its logical proof cost, and uses this rule's ID. */
+  unsigned slot = memo->most_recent;
+  if (!memo->slot[slot].rule ||
+      !same_keyed_route_rule(memo->slot[slot].rule, &step->rule))
+    slot ^= 1u;
+  keyed_route_result_t *result = &memo->slot[slot];
+  if (result->rule && same_keyed_route_rule(result->rule, &step->rule)) {
+    if (result->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
-    *visits += memo->spent;
-    witness = memo->owner;
+    *visits += result->spent;
+    witness = result->owner;
+    memo->most_recent = slot != 0;
   } else {
     uint32_t before = *visits;
     sg_error_t error;
@@ -19214,8 +19227,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     }
     if (error != SG_OK)
       return error;
-    *memo = (keyed_route_memo_t){&step->rule, (uint16_t)(*visits - before),
-                                 witness};
+    *result = (keyed_route_result_t){&step->rule, (uint16_t)(*visits - before),
+                                     witness};
+    memo->most_recent = slot != 0;
   }
   if (witness != SHELL_FLOW_NO_OWNER) {
     fact_truth_t grade =

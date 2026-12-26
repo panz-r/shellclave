@@ -7230,6 +7230,64 @@ static void test_shared_route_keys_from_admitted_helpers(void) {
   st_policy_free(owner);
 }
 
+static void test_alternating_helper_route_queries(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("submit -- * *");
+  st_policy_t *helper[] = {
+      command_policy("produce *"),
+      command_policy("erase *"),
+      command_policy("inspect *"),
+      command_policy("upload *"),
+  };
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+  };
+  enum { COUNT = 2400 };
+  sg_effect_rule_t *rules = malloc(COUNT * sizeof *rules);
+  CHECK(rules);
+  for (size_t i = 0; i < COUNT; ++i) {
+    rules[i] = (sg_effect_rule_t){
+        .id = 62000 + i,
+        .outcome = SG_VERDICT_DENY,
+        .action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+        .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                  .owner_policy = owner,
+                  .peer_policy = helper[0],
+                  .helper_key_argument = 1,
+                  .operand_model = &model},
+        .second = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                   .owner_policy = owner,
+                   .peer_policy = helper[1 + (i & 1u)],
+                   .helper_key_argument = 1,
+                   .operand_model = &model},
+    };
+  }
+  /* A late cache miss still supplies the stronger, exact rule result. */
+  rules[COUNT - 1].action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  rules[COUNT - 1].second.peer_policy = helper[3];
+  CHECK(sg_gate_set_effect_rules(gate, rules, COUNT) == SG_OK);
+  check(gate, "submit -- produce job=A; submit -- inspect job=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[1].id);
+  check(
+      gate,
+      "submit -- produce job=A; submit -- erase job=A; submit -- upload job=A",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[COUNT - 1].id);
+  check(
+      gate,
+      "submit -- produce job=A; submit -- erase job=B; submit -- inspect job=B",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  free(rules);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  for (size_t i = 0; i < sizeof helper / sizeof helper[0]; ++i)
+    st_policy_free(helper[i]);
+}
+
 static void test_shared_key_route(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -38162,6 +38220,7 @@ int main(void) {
   test_fresh_output_from_declared_helper_key();
   test_shared_key_route();
   test_shared_route_keys_from_admitted_helpers();
+  test_alternating_helper_route_queries();
   test_declared_key_cleanup();
   test_cleanup_of_selected_helper_resource();
   test_cleanup_after_single_reverse_query();
