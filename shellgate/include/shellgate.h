@@ -1661,6 +1661,8 @@ typedef enum {
    * at its invocation or specified ordinary return, never per pathname.
    * Command-route exclusions can select launches with this capability
    * on either role without imposing a common file or a data-flow relation.
+   * Lexical keyed exclusions with JOIN_FILE instead require a shared
+   * retained pathname on one modeled route.
    * JOIN_SCOPE can instead compare distinct represented occurrences across
    * the whole submission; its roles need not share an execution route.
    * A cleanup requirement can use a matching output binding as its

@@ -20730,7 +20730,52 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60151);
   rule.second.auxiliary_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *helper = command_policy("read_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+  };
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; relay_fixture -- read_fixture "
+                    "/project/private/a <private/./a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "use_fixture_path private/a; relay_fixture -- read_fixture "
+                    "/project/private/b <private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then use_fixture_path private/a; else "
+                    "relay_fixture -- read_fixture /project/private/a "
+                    "<private/a; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t operand = rule.first;
+  rule.first = rule.second;
+  rule.second = operand;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- read_fixture /project/private/a "
+                    "<private/a; use_fixture_path private/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- read_fixture /project/private/a "
+                    "<private/a <private/b; use_fixture_path private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
   st_policy_free(commands);
   st_policy_free(inspect);
   st_policy_free(use);

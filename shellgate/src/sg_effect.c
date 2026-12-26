@@ -3033,6 +3033,11 @@ static bool operand_root_relation(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_FILE_OPERAND_NOT_BELOW_ROOT;
 }
 
+static bool lexical_key_route_exclusion(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+         action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+}
+
 static bool command_route_exclusion(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES ||
          action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
@@ -3896,12 +3901,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (r->second.kind == SG_EFFECT_COMMAND ||
             helper_launch_subject_kind(r->second.kind)) &&
            valid_clause(&r->second);
-  if (r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
-      r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE) {
+  if (lexical_key_route_exclusion(r->action)) {
     if (command_byte_key_kind(r->first.kind))
       return command_byte_key_kind(r->second.kind) && !r->join &&
              valid_clause(&r->second);
-    return lexical_route_role(&r->first) && lexical_route_role(&r->second) &&
+    return (lexical_route_role(&r->first) ||
+            helper_wrapper_file_operand_kind(r->first.kind)) &&
+           (lexical_route_role(&r->second) ||
+            helper_wrapper_file_operand_kind(r->second.kind)) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   }
   if (prior_return_action(r->action) && command_byte_key_kind(r->first.kind))
@@ -4416,7 +4423,10 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_CLEANUP;
   if (prior_helper_file_rule(rule))
     return SG_FLOW_KEYED_PAIR;
-  if (command_route_exclusion(rule->action))
+  if (command_route_exclusion(rule->action) ||
+      (lexical_key_route_exclusion(rule->action) &&
+       (helper_wrapper_file_operand_kind(rule->first.kind) ||
+        helper_wrapper_file_operand_kind(rule->second.kind))))
     return SG_FLOW_KEYED_PAIR;
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
