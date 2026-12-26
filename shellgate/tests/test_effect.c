@@ -31921,6 +31921,76 @@ static void test_admitted_helper_excludes_wrapper_auxiliary_file(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_path_matches_surviving_wrapper_stdio(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  st_policy_t *helper = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62586,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_path_argument = 1},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = limits.capture_input_opens = true;
+  limits.capture_launch_output_files = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a <log/./a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a <log/a <log/b",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture log/a <log/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  rule.first.helper_binding_descriptor = 2;
+  rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "3>>log/a 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/a 2>log/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.helper_file_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture log/a 2>>log/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture log/a "
+                    "2>>/project/left/log/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- other_fixture /project/log/a 2>outside",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.helper_binding_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_admitted_helper_constrains_wrapper_stdio_file(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -44242,6 +44312,7 @@ int main(void) {
   test_admitted_helper_excludes_wrapper_auxiliary_file();
   test_wrapper_scoped_file_or_explicit_routes();
   test_admitted_helper_constrains_wrapper_stdio_file();
+  test_helper_path_matches_surviving_wrapper_stdio();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_protected_target_trees();
   test_helper_declared_bounded_path_tail_union();

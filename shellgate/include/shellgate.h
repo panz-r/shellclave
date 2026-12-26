@@ -1634,6 +1634,15 @@ typedef enum {
    * independently admits the helper. Capture final launch bindings for retained
    * graphs. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE,
+  /* REQUIRE or proof-only DENY_IF: the wrapper's selected final standard
+   * descriptor must bind the lexical path requested at helper_path_argument
+   * of an independently admitted helper. Select fd 0–2 with
+   * helper_binding_descriptor; optionally constrain the original output mode
+   * with helper_binding_output_modes. No alternative nonfile routes are
+   * admitted. Relative operands require the explicit wrapper CWD contract.
+   * Capture final bindings and original opens for a retained graph. This does
+   * not assert descriptor forwarding, byte use, or filesystem identity. */
+  SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1992,6 +2001,7 @@ typedef struct {
     uint8_t setup_file_path_match;
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument;  /* Positive helper-relative index. */
+    uint8_t helper_binding_descriptor;    /* Helper operand binding: fd 0–2. */
     uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
     /* For helper source glob/count rules: a positive parser word index in
      * the wrapper source, before expansion; zero selects by spelling only.
@@ -2004,6 +2014,8 @@ typedef struct {
    * NOFILE also accepts READ. Zero selects all applicable modes. */
   union {
     uint8_t setup_path_open_modes;
+    uint8_t
+        helper_binding_output_modes; /* Optional original WRITE_FILE bits. */
     uint8_t maximum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     /* Nonempty enable/disable mask using SHELL_EDITOR_* bits and shift. */
     uint8_t editor_option_writes;
