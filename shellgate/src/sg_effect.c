@@ -356,6 +356,10 @@ static bool helper_typed_value_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
 }
 
+static bool command_byte_key_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_KEY || kind == SG_EFFECT_COMMAND_HELPER_KEY;
+}
+
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          helper_glob_kind(kind) ||
@@ -3006,9 +3010,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   }
   if (r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED)
-    return (r->first.kind == SG_EFFECT_COMMAND_KEY ||
-            r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
-           unary_effect_rule(r) && !r->invalidator;
+    return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
+           !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -3215,19 +3218,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && valid_clause(&r->second);
-  if (r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) {
-    if (r->first.kind == SG_EFFECT_COMMAND_KEY)
-      return r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+  if (r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
+      r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE) {
+    if (command_byte_key_kind(r->first.kind))
+      return command_byte_key_kind(r->second.kind) && !r->join &&
              valid_clause(&r->second);
     return lexical_route_role(&r->first) && lexical_route_role(&r->second) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   }
-  if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE &&
-      lexical_route_role(&r->first))
-    return lexical_route_role(&r->second) && r->join == SG_EFFECT_JOIN_FILE &&
-           valid_clause(&r->second);
-  if (r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
-      r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
+  if (r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
       (r->first.kind == SG_EFFECT_COMMAND_KEY &&
        (r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS ||
         r->action == SG_EFFECT_REQUIRE_PRIOR_RETURN ||
@@ -16178,8 +16177,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool binding = route_binding_kind(operand->kind);
     bool command = operand->kind == SG_EFFECT_COMMAND;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
-    bool key_subject = operand->kind == SG_EFFECT_COMMAND_KEY ||
-                       operand->kind == SG_EFFECT_COMMAND_HELPER_KEY;
+    bool key_subject = command_byte_key_kind(operand->kind);
     operand_storage_t storage;
     uint16_t fields = 0;
     for (uint16_t j = 0; j < invocation_points.count; ++j) {
@@ -16692,6 +16690,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
                           route_keys_t *keys, operand_storage_t *storage,
                           sg_error_t *error, command_subject_index_t *subjects,
                           bool create) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return 0;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   const sg_effect_operand_model_t *model = selector->operand_model;
@@ -16790,7 +16791,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
                          const sg_effect_clause_t *selector, route_keys_t *keys,
                          operand_storage_t *storage, sg_error_t *error,
                          command_subject_index_t *subjects, bool create) {
-  if (selector->kind == SG_EFFECT_COMMAND_KEY)
+  if (command_byte_key_kind(selector->kind))
     return classified_command_key(&graph->nodes[owner], selector, keys, storage,
                                   error, subjects, create);
   if (route_binding_kind(selector->kind))
@@ -19047,8 +19048,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += 2u * scan;
-  if (!flow && !(lexical_route_role(&step->rule.first) &&
-                 lexical_route_role(&step->rule.second)))
+  if (!flow &&
+      !(lexical_route_role(&step->rule.first) &&
+        lexical_route_role(&step->rule.second)) &&
+      step->rule.first.kind != SG_EFFECT_COMMAND_HELPER_KEY &&
+      step->rule.second.kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return unmodeled_key_exclusion(graph, &step->rule, subjects, owner_out);
   route_keys_t keys;
   route_keys_init(&keys);

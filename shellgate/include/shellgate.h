@@ -2176,9 +2176,10 @@ typedef enum {
    * pipe, a compound endpoint, other descriptors and transitive paths do
    * not establish a subject. No assertion about content or co-execution. */
   SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY,
-  /* Two COMMAND_KEY clauses, no join or invalidator. Require that a modeled
-   * route cannot encounter distinct invocation events matching the two
-   * roles with the same declared byte key, in either order. The same
+  /* Two COMMAND_KEY or COMMAND_HELPER_KEY clauses (including a mix), no
+   * join or invalidator. A helper key labels the wrapper invocation.
+   * Require that a modeled route cannot encounter distinct events matching the
+   * two roles with the same declared byte key, in either order. The same
    * invocation event cannot pair with itself, even if it matches both
    * roles. Reaching an invocation counts regardless of its subsequent
    * exit status. A possible pair (including unresolved keys), or an
@@ -2555,13 +2556,13 @@ typedef enum {
    * certify a shared route. This is a CFG walk, not a runtime prediction. */
   SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE,
 
-  /* Proof-only same-route conflict for two declared COMMAND_KEY roles or
-   * two lexical file roles (a path-free COMMAND_FILE_OPERAND, a declared
-   * COMMAND_FILE_TAIL, or one surviving stdin/output binding per role).
-   * A matching exact byte key
-   * or canonical lexical pathname must be witnessed at two invocations
-   * on one modeled walk. Alternatives without one common identity do not
-   * certify a conflict. No filesystem identity is inferred. */
+  /* Proof-only same-route conflict for two declared byte key roles
+   * (COMMAND_KEY or COMMAND_HELPER_KEY), or two lexical file roles (a path-free
+   * COMMAND_FILE_OPERAND, a declared COMMAND_FILE_TAIL, or one surviving
+   * stdin/output binding per role). A matching exact byte key or canonical
+   * lexical pathname must be witnessed at two invocations on one modeled walk.
+   * Alternatives without one common identity do not certify a conflict. No
+   * filesystem identity is inferred. */
   SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
 
   /* Require a prior raw return (success or failure) of the second

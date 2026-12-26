@@ -6937,6 +6937,82 @@ static void test_keyed_verification_reset(void) {
   st_policy_free(commands);
 }
 
+static void test_shared_route_keys_from_admitted_helpers(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("submit -- * *");
+  st_policy_t *launch = command_policy("launch *");
+  st_policy_t *prepare = command_policy("prepare *");
+  st_policy_t *publish = command_policy("publish *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, launch, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapped = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+  };
+  const sg_effect_operand_model_t direct = {
+      .shape_policy = launch,
+      .command = OPERAND_TEXT("launch"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61199,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = owner,
+                .peer_policy = prepare,
+                .helper_key_argument = 1,
+                .operand_model = &wrapped},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                 .owner_policy = owner,
+                 .peer_policy = publish,
+                 .helper_key_argument = 1,
+                 .operand_model = &wrapped},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- prepare job=A; submit -- publish job=A",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- publish job=A; submit -- prepare job=A",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- prepare job=A; submit -- publish job=B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- prepare job=A; submit -- publish opaque",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then submit -- prepare job=A; "
+        "else submit -- publish job=A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- prepare job=A; submit -- publish opaque",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- prepare job=A; submit -- alternate opaque",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.peer_policy = prepare;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- prepare job=A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- prepare job=A; submit -- prepare job=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_KEY,
+                                     .owner_policy = launch,
+                                     .operand_model = &direct};
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- prepare job=A; launch A", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- prepare job=A; launch B", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(publish);
+  st_policy_free(prepare);
+  st_policy_free(launch);
+  st_policy_free(owner);
+}
+
 static void test_shared_key_route(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37621,6 +37697,7 @@ int main(void) {
   test_child_environment_prefix();
   test_prior_command_key();
   test_shared_key_route();
+  test_shared_route_keys_from_admitted_helpers();
   test_declared_key_cleanup();
   test_cleanup_after_single_reverse_query();
   test_declared_fresh_key();
