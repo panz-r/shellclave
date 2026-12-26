@@ -21478,6 +21478,32 @@ static void test_live_file_binding_route_budgets(void) {
   check_with_limits(
       gate, "exec <logs/a || exit 1; relay_fixture -- log_fixture logs/b",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.owner_policy = owner;
+  rule.action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec <logs/a || exit 1; audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture logs/./a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec <logs/a || exit 1; audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture logs/b <logs/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec <outside || exit 1; audit_fixture <outside; "
+                    "relay_fixture -- log_fixture outside; "
+                    "relay_fixture -- log_fixture outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec <logs/a || exit 1; audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture logs/b <logs/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec <logs/a || exit 1; audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture outside <outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);

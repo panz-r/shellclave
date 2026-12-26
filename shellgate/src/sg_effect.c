@@ -3471,8 +3471,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
          route_binding_kind(path_kind)) ||
         (proved_path_budget_action(r->action) &&
-         (!combined_open_budget(r) ||
-          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
          helper_wrapper_file_operand_kind(path_kind));
     bool bounded_commands = r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
                             (r->first.kind == SG_EFFECT_COMMAND ||
@@ -3679,9 +3677,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                        r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
                       !r->second.path;
       bool binding =
-          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
-          (route_binding_kind(r->second.kind) ||
-           helper_wrapper_file_operand_kind(r->second.kind));
+          helper_wrapper_file_operand_kind(r->second.kind) ||
+          (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+           route_binding_kind(r->second.kind));
       return unary_effect_rule(r) ||
              ((pathname || binding) && r->join == SG_EFFECT_JOIN_FILE &&
               valid_clause(&r->second));
@@ -18991,6 +18989,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
               ? (cwd_union ? clause : scope)
               : NULL;
       if (verify_bindings || budget_scope) {
+        if (proof_only && project_helper_binding && operand != clause &&
+            helper_binding_in_open_scope(graph, owner, operand, clause,
+                                         subjects) != FACT_YES)
+          continue;
         /* Project both scopes before charging a binding. Per-key queries
          * retain each candidate; aggregate queries retain one possible use. */
         uint16_t labels =
