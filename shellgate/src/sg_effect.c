@@ -5228,6 +5228,7 @@ typedef struct {
 
 typedef struct {
   document_key_arena_t *arena;
+  uint8_t original_owner[SHELL_DEP_MAX_NODES];
   const uint8_t *setup_owners; /* Optional reached-open census. */
   bool attempted;
 } document_key_context_t;
@@ -8321,7 +8322,6 @@ typedef struct {
   uint8_t path_truth[SHELL_DEP_MAX_NODES];
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
   /* Zero means a missing witness, 255 conflicting setup owners. */
-  uint8_t original_owner[SHELL_DEP_MAX_NODES];
   /* Zero means no eligible witness of the indicated class can be proved. */
   uint8_t proved_classes, scope_proved_classes;
   bool scope_proof_ready;
@@ -8336,7 +8336,7 @@ _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX &&
 static SHELL_NONNULL(1) void setup_open_note_owner(setup_open_index_t *index,
                                                    uint32_t document,
                                                    uint32_t owner) {
-  uint8_t *current = &index->original_owner[document];
+  uint8_t *current = &index->keys->original_owner[document];
   uint8_t candidate = (uint8_t)(owner + 1u);
   *current = !*current || *current == candidate ? candidate : UINT8_MAX;
 }
@@ -13161,7 +13161,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) fact_truth_t
      * owner keeps the product even if its widened directory set is equal. */
     bool same_phase = paths.cwd_count == 2 &&
                       original_cover_matches_launch(
-                          &cover, cmd, opens->original_owner, id, owner);
+                          &cover, cmd, opens->keys->original_owner, id, owner);
     for (unsigned j = 0; j < cover.count; j++) {
       unsigned at = paths.file_count++;
       paths.file[at] = cover.file[j];
@@ -23002,8 +23002,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   pipeline_open_scope_memo_t pipeline_open_scopes = {0};
   setup_opens.ready = setup_opens.input_ready = false;
   setup_opens.scope = NULL;
-  memset(setup_opens.original_owner, 0,
-         graph->node_count * sizeof(setup_opens.original_owner[0]));
   setup_opens.keys = document_keys;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
@@ -23108,6 +23106,40 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
+    }
+    /* All launch-binding consumers need the same reached setup owners,
+     * including rules dispatched before ordinary invocation predicates. */
+    uint8_t scope_opens = rule_launch_scope_open_captures(&step->rule);
+    bool output =
+        graph->output_opens_captured && (scope_opens & SG_CAPTURE_OUTPUT_OPENS);
+    bool input =
+        graph->input_opens_captured && (scope_opens & SG_CAPTURE_INPUT_OPENS);
+    if (commands_indexed && (input || output)) {
+      if (!launch_cover_checked) {
+        launch_cover_checked = true;
+        if (commands.invocation_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += commands.invocation_count;
+        for (uint16_t j = 0; j < commands.invocation_count; j++) {
+          uint8_t owner = flow.points[commands.invocation[j]].owner;
+          if (graph->nodes[owner].cmd.cwd_alternate) {
+            launch_has_cover = true;
+            break;
+          }
+        }
+      }
+      if (launch_has_cover) {
+        unsigned scans = input ? (!setup_opens.ready + !setup_opens.input_ready)
+                               : !setup_opens.ready;
+        if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += scans * graph->edge_count;
+        if (input)
+          index_input_opens(graph, &commands, &setup_opens);
+        else
+          index_setup_opens(graph, &commands, &setup_opens);
+        document_keys->setup_owners = document_keys->original_owner;
+      }
     }
     if (modeled && !pipeline_status_ready &&
         (predicate_guard || pipeline_guard ||
@@ -23552,38 +23584,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       if (decided)
         break;
       continue;
-    }
-    uint8_t scope_opens = rule_launch_scope_open_captures(&step->rule);
-    bool output =
-        graph->output_opens_captured && (scope_opens & SG_CAPTURE_OUTPUT_OPENS);
-    bool input =
-        graph->input_opens_captured && (scope_opens & SG_CAPTURE_INPUT_OPENS);
-    if (modeled && (input || output)) {
-      if (!launch_cover_checked) {
-        launch_cover_checked = true;
-        if (commands.invocation_count > SG_EFFECT_MAX_VISITS - visits)
-          return SG_ERR_TRUNC;
-        visits += commands.invocation_count;
-        for (uint16_t j = 0; j < commands.invocation_count; j++) {
-          uint8_t owner = flow.points[commands.invocation[j]].owner;
-          if (graph->nodes[owner].cmd.cwd_alternate) {
-            launch_has_cover = true;
-            break;
-          }
-        }
-      }
-      if (launch_has_cover) {
-        unsigned scans = input ? (!setup_opens.ready + !setup_opens.input_ready)
-                               : !setup_opens.ready;
-        if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - visits)
-          return SG_ERR_TRUNC;
-        visits += scans * graph->edge_count;
-        if (input)
-          index_input_opens(graph, &commands, &setup_opens);
-        else
-          index_setup_opens(graph, &commands, &setup_opens);
-        document_keys->setup_owners = setup_opens.original_owner;
-      }
     }
     if ((step->rule.join & SG_EFFECT_JOIN_OPERANDS) ||
         step->rule.action ==
