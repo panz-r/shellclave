@@ -258,6 +258,7 @@ static inline SHELL_NONNULL(1) bool shell_dep_child_state_transfer(
     const shell_dep_cmd_t *cmd) {
   return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
          (cmd->status_umask >= SHELL_DEP_UMASK_TRANSFER ||
+          cmd->status_editor_options ||
           shell_dep_soft_limit_scoped(cmd->status_soft_limit) ||
           cmd->status_env == SHELL_DEP_ENV_CWD ||
           shell_dep_env_operation(cmd->status_env));

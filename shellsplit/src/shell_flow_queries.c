@@ -1814,6 +1814,79 @@ static inline SHELL_NONNULL(1) void flow_scope_requeue(
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
 }
 
+enum {
+  FLOW_EDITOR_UNKNOWN = SHELL_EDITOR_OPTION_ALL |
+                        (SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT),
+};
+
+static SHELL_NONNULL(1, 2) uint8_t
+    flow_editor_after(const shell_dep_graph_t *dep,
+                      const shell_flow_point_t *point, uint8_t before) {
+  if (point->kind != SHELL_FLOW_INVOKE &&
+      point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+      point->kind != SHELL_FLOW_RETURN_FAILURE)
+    return before;
+  const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+  if (cmd->status_pipeline)
+    return before;
+  if (point->kind == SHELL_FLOW_INVOKE)
+    return cmd->status_builtin_return ? before : FLOW_EDITOR_UNKNOWN;
+  uint8_t changed =
+      (cmd->status_editor_options |
+       (cmd->status_editor_options >> SHELL_EDITOR_DISABLE_SHIFT)) &
+      SHELL_EDITOR_OPTION_ALL;
+  unsigned lanes = changed | (changed << SHELL_EDITOR_DISABLE_SHIFT);
+  return (before & ~lanes) | cmd->status_editor_options;
+}
+
+static SHELL_NONNULL(1, 2,
+                     4) void flow_editor_step(const shell_dep_graph_t *dep,
+                                              const shell_flow_graph_t *graph,
+                                              uint16_t at, uint8_t *incoming,
+                                              flow_scheduled_work_t *work) {
+  const shell_flow_point_t *point = &graph->points[at];
+  uint8_t after =
+      point->kind == SHELL_FLOW_SCOPE_RESTORE
+          ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
+          : flow_editor_after(dep, point, incoming[at]);
+  if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
+    flow_scope_requeue(work, at,
+                       incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET] != 0,
+                       incoming[at + SHELL_FLOW_SCOPE_FAILURE_OFFSET] != 0);
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    uint8_t old = incoming[to];
+    incoming[to] = old | after;
+    if (work && old != incoming[to])
+      flow_scheduled_queue(work, to);
+  }
+}
+
+void shell_flow_editor_state_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_editor_state_index_t *out) {
+  uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
+  incoming[SHELL_FLOW_ENTRY_ID] = FLOW_EDITOR_UNKNOWN;
+  if (schedule && schedule->acyclic) {
+    const shell_flow_order_t *order = &schedule->order;
+    for (uint16_t i = 0; i < order->count; ++i)
+      flow_editor_step(dep, graph, order->points[i], incoming, NULL);
+  } else {
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                              schedule ? &schedule->components : NULL);
+    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
+      flow_editor_step(dep, graph, at, incoming, &work);
+  }
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    out->launch[graph->points[at].owner] = incoming[at];
+  }
+}
+
 /* Zero is the unreachable lattice bottom; an all-ones word denotes an
  * unavailable cover. Otherwise two ten-bit slots hold biased exact masks. */
 enum { UMASK_COVER_SHIFT = 10, UMASK_COVER_SLOT = (1u << 10) - 1u };

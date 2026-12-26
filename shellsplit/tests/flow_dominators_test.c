@@ -6282,6 +6282,63 @@ static void editor_write_phases_are_separate_from_setup(void) {
   CHECK(commands.setup_status[success] == SHELL_FLOW_SETUP_REACHED);
 }
 
+static void editor_option_flow_joins_and_restores(void) {
+  enum {
+    ON = SHELL_EDITOR_HISTORY_VERIFY,
+    OFF = ON << SHELL_EDITOR_DISABLE_SHIFT,
+    BOTH = ON | OFF,
+  };
+  static const struct {
+    const char *source;
+    uint8_t inner, outer;
+  } cases[] = {
+      {"shopt -s histverify; : after", 0, ON},
+      {"shopt -u histverify; shopt -s histverify <input; : after", 0, BOTH},
+      {"shopt -s missing_flag histverify || : after", 0, ON},
+      {"shopt -u histverify; ( shopt -s histverify; : inner ); : after", ON,
+       OFF},
+      {"shopt -u histverify; shopt -s histverify | [[ a == a ]]; : after", 0,
+       OFF},
+      {"if probe; then shopt -s histverify; else shopt -u histverify; fi; : "
+       "after",
+       0, BOTH},
+      {"shopt -s histverify; outside; : after", 0, BOTH},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_schedule_t schedule;
+    shell_flow_editor_state_index_t cold, ordered;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_editor_state_index_build(&dep, &flow, &commands, NULL, &cold);
+    shell_flow_editor_state_index_build(&dep, &flow, &commands, &schedule,
+                                        &ordered);
+    uint8_t inner = 0, outer = 0;
+    for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+      uint8_t owner = flow.points[commands.invocation[j]].owner;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      CHECK(cold.launch[owner] == ordered.launch[owner]);
+      if (cmd->token_count != 2 || cmd->token_lens[0] != 1 ||
+          cmd->tokens[0][0] != ':' || cmd->token_lens[1] != 5)
+        continue;
+      if (!memcmp(cmd->tokens[1], "after", 5))
+        outer = cold.launch[owner] & BOTH;
+      else if (!memcmp(cmd->tokens[1], "inner", 5))
+        inner = cold.launch[owner] & BOTH;
+    }
+    CHECK(outer == cases[i].outer && inner == cases[i].inner);
+  }
+}
+
 static void literal_builtin_route(const char *builtin, const char *source,
                                   uint8_t raw, unsigned invoked,
                                   unsigned setups, bool success, bool failure) {
@@ -14404,6 +14461,7 @@ int main(void) {
   quiet_option_routes();
   retained_history_editor_writes();
   editor_write_phases_are_separate_from_setup();
+  editor_option_flow_joins_and_restores();
   exact_umask_pipeline_return();
   read_only_umask_routes();
   preserving_wait_routes();
