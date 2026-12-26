@@ -10307,6 +10307,8 @@ static void test_external_pipeline_prior_success(void) {
 static void test_history_editor_option_write_policy(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 61212,
       .action = SG_EFFECT_DENY_IF,
@@ -10324,6 +10326,14 @@ static void test_history_editor_option_write_policy(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "(shopt -s histverify); true", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false && shopt -s histverify", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -u histreedit; shopt -q histreedit && shopt -s histverify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -q histreedit && shopt -s histverify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "shopt -u histreedit; shopt -q histreedit <input || shopt -s histverify",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "shopt -q histverify; shopt -s histreedit", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "shopt -s histverify <input", SG_EFFECT_MATCH, SG_VERDICT_DENY,

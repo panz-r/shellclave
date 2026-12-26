@@ -19711,10 +19711,11 @@ static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
   return slot == 1u ? &rows->first : &rows->extra[slot - 2u];
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_editor_option_write(const sg_effect_step_t *step,
                              const shell_dep_graph_t *graph,
                              const shell_flow_editor_write_index_t *writes,
+                             const shell_flow_editor_state_index_t *state,
                              command_subject_index_t *subjects,
                              uint32_t *visits, sg_effect_result_t *best,
                              int *rank) {
@@ -19730,6 +19731,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
           shell_flow_owner_contains(&writes->success, (uint8_t)i)) &&
         !((returns & SHELL_STATUS_FAILURE) &&
           shell_flow_owner_contains(&writes->failure, (uint8_t)i)))
+      continue;
+    if (!state->launch[i])
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     bool child = node->cmd.status_pipeline ||
@@ -19975,16 +19978,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                              &pipeline_status);
       pipeline_status_ready = true;
     }
+    if (modeled && !editor_state_ready &&
+        (step->rule.first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
+         step->rule.first.kind == SG_EFFECT_EDITOR_OPTION_WRITE)) {
+      if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+        return SG_ERR_TRUNC;
+      visits += flow.point_count;
+      ensure_flow_schedule(&flow, &reached, &schedule);
+      shell_flow_editor_state_index_build(graph, &flow, &commands,
+                                          &schedule.value, &editor_state);
+      editor_state_ready = true;
+    }
     if (step->rule.first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
-      if (modeled && !editor_state_ready) {
-        if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
-          return SG_ERR_TRUNC;
-        visits += flow.point_count;
-        ensure_flow_schedule(&flow, &reached, &schedule);
-        shell_flow_editor_state_index_build(graph, &flow, &commands,
-                                            &schedule.value, &editor_state);
-        editor_state_ready = true;
-      }
       error = eval_editor_option_state(step, graph, modeled ? &commands : NULL,
                                        modeled ? &editor_state : NULL,
                                        &subjects, &visits, &best, &rank);
@@ -20004,8 +20009,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                             &editor_writes);
         editor_writes_ready = true;
       }
-      error = eval_editor_option_write(step, graph, &editor_writes, &subjects,
-                                       &visits, &best, &rank);
+      error =
+          eval_editor_option_write(step, graph, &editor_writes, &editor_state,
+                                   &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
