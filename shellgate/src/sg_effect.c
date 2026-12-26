@@ -2259,12 +2259,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
-    unsigned on = c->editor_option_required & SHELL_EDITOR_OPTION_ALL;
-    unsigned off = c->editor_option_required >> SHELL_EDITOR_DISABLE_SHIFT;
-    return c->owner_policy && (on || off) && !(on & off) &&
-           !(off & ~SHELL_EDITOR_OPTION_ALL) && !c->editor_option_scope &&
-           !c->editor_option_return_mask && !c->path && !c->path_length &&
-           !c->operand_model && !c->peer_policy;
+    return c->owner_policy && c->editor_option_required &&
+           shell_editor_valid_request(c->editor_option_required) &&
+           !c->editor_option_scope && !c->editor_option_return_mask &&
+           !c->path && !c->path_length && !c->operand_model && !c->peer_policy;
   }
   if (c->kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
     unsigned supported =

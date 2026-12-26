@@ -3678,6 +3678,12 @@ void sg_gate_set_entry_resource_limits(
  * replace the assumption retained by a supplied dependency graph. */
 sg_error_t sg_gate_set_entry_umask(sg_gate_t *gate, uint16_t encoded_umask)
     SHELL_NONNULL(1);
+/* For raw source only, copy caller-enforced SHELL_EDITOR_* enable and
+ * disable lanes. Zero clears them. Conflicting or undefined lanes are
+ * rejected without changing configuration. Does not change shell state
+ * or override entry assumptions in a caller-supplied graph. */
+sg_error_t sg_gate_set_entry_editor_options(sg_gate_t *gate, uint8_t lanes)
+    SHELL_NONNULL(1);
 sg_error_t sg_gate_set_reject_mask(sg_gate_t *gate, uint32_t mask)
     SHELL_NONNULL(1);
 sg_error_t sg_gate_set_stop_mode(sg_gate_t *gate, sg_stop_mode_t mode)

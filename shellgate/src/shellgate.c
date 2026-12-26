@@ -18,6 +18,7 @@
 #include "shell_sequence.h"
 #include "shell_source.h"
 #include "shell_source_runtime_internal.h"
+#include "shell_status.h"
 #include "shell_tokenizer.h"
 #include "shell_tokenizer_full_internal.h"
 #include "shell_word_internal.h"
@@ -325,6 +326,7 @@ struct sg_gate {
 
   const shell_dep_entry_resource_limits_t *entry_resource_limits;
   uint16_t entry_umask;
+  uint8_t entry_editor_options;
   shell_expand_word_netargv_fn expand_word_netargv_fn;
   void *expand_word_netargv_ctx;
 
@@ -483,6 +485,13 @@ sg_error_t sg_gate_set_entry_umask(sg_gate_t *gate, uint16_t encoded_umask) {
   if (encoded_umask > SHELL_DEP_UMASK_BITS + 1u)
     return SG_ERR_INVALID;
   gate->entry_umask = encoded_umask;
+  return SG_OK;
+}
+
+sg_error_t sg_gate_set_entry_editor_options(sg_gate_t *gate, uint8_t lanes) {
+  if (!shell_editor_valid_request(lanes))
+    return SG_ERR_INVALID;
+  gate->entry_editor_options = lanes;
   return SG_OK;
 }
 
@@ -2600,6 +2609,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   shell_dep_limits_t dep_limits = SHELL_DEP_LIMITS_DEFAULT;
   dep_limits.entry_resource_limits = gate->entry_resource_limits;
   dep_limits.entry_umask = gate->entry_umask;
+  dep_limits.entry_editor_options = gate->entry_editor_options;
   uint8_t launch_captures = sg_effect_launch_captures(gate->effect_plan);
   dep_limits.capture_launch_fds =
       (launch_captures & SG_CAPTURE_LAUNCH_AUX) != 0;

@@ -10519,6 +10519,59 @@ static void test_editor_option_state_at_selected_launch(void) {
   st_policy_free(selector);
 }
 
+static void test_enforced_entry_editor_options(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *selector = command_policy("publish");
+  CHECK(sg_gate_add_policy_borrowed(gate, selector, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61219,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_EDITOR_OPTION_STATE,
+                .owner_policy = selector,
+                .editor_option_required = SHELL_EDITOR_HISTORY_VERIFY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  check_with_limits(gate, "publish", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  unsigned on = SHELL_EDITOR_HISTORY_VERIFY;
+  unsigned off = on << SHELL_EDITOR_DISABLE_SHIFT;
+  limits.entry_editor_options = on;
+  CHECK(sg_gate_set_entry_editor_options(gate, on) == SG_OK);
+  check_with_limits(gate, "publish", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "(shopt -u histverify); publish", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "outside; publish", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_entry_editor_options(gate, on | off) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_entry_editor_options(gate, 0x80) == SG_ERR_INVALID);
+  check_with_limits(gate, "publish", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.entry_editor_options = off;
+  CHECK(sg_gate_set_entry_editor_options(gate, off) == SG_OK);
+  check_with_limits(gate, "publish", &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, "shopt -q histverify && publish", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_entry_editor_options(gate, 0) == SG_OK);
+  check(gate, "publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  static const char source[] = "publish";
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_MATCH && borrowed.rule_id == rule.id);
+  limits.entry_editor_options = on | off;
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_EINPUT);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+}
+
 static void test_umask_policy(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -38684,6 +38737,7 @@ int main(void) {
   test_editor_option_policy_selects_pipeline_child_only();
   test_editor_option_policy_selects_original_return();
   test_editor_option_state_at_selected_launch();
+  test_enforced_entry_editor_options();
   test_proved_launch_umask();
   test_enforced_entry_umask();
   test_umask_allowed_permission_bits();
