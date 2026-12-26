@@ -32233,7 +32233,7 @@ static void test_launch_files_under_effective_workspace(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
   check_with_limits(gate,
                     "cd ./stage; JOB_ROOT=x emit_fixture --output=x/a 2>x/log",
-                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60141);
   check_with_limits(gate,
                     "exec 3>before/log && cd ./stage && "
                     "JOB_ROOT=. emit_fixture --output=a 2>&3",
@@ -32253,6 +32253,30 @@ static void test_launch_files_under_effective_workspace(void) {
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
   check_with_limits(gate, "JOB_ROOT=stage:/other emit_fixture not-an-output",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
+  check_with_limits(gate,
+                    "cd ./stage; JOB_ROOT=./job emit_fixture --output=job/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./stage; JOB_ROOT=/outside emit_fixture --output=job/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  check_with_limits(
+      gate,
+      "cd ./stage; JOB_ROOT=/project/stage/job emit_fixture --output=job/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60140);
+  sg_effect_rule_t layered = rules[0];
+  layered.first.workspace_root_precedence = true;
+  layered.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
+  layered.first.environment_precedence_length =
+      sizeof("JOB_ROOT:DEFAULT_ROOT") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &layered, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./stage; JOB_ROOT=./job DEFAULT_ROOT=/outside "
+                    "emit_fixture --output=job/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./stage; JOB_ROOT=/outside DEFAULT_ROOT=./job "
+                    "emit_fixture --output=job/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
   rules[1].first.output_descriptor = 4;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
   rules[0].first.kind = SG_EFFECT_COMMAND_FILE_IS_ENV_PATH;

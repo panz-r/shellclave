@@ -6294,6 +6294,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t origin_operand_binding_scope(
                                    subjects->document_keys);
 }
 
+static SHELL_NONNULL(1, 2, 4) document_key_view_t
+    file_projection_in_cwd(const shell_dep_graph_t *graph,
+                           const file_projection_t *projected, uint32_t offset,
+                           effect_file_key_t *key) {
+  if (!projected->cwd_relative.length)
+    return (document_key_view_t){projected->path, projected->length,
+                                 projected->parent};
+  shell_dep_doc_t request = operand_file_document_at(
+      projected->cwd_relative.data, (uint32_t)projected->cwd_relative.length,
+      offset, true, true);
+  key->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &request, key);
+  return (document_key_view_t){key->bytes, key->length,
+                               key->has_parent_component};
+}
+
 /* The selected lexical argument and its invocation CWD are correlated.
  * Preserve the pair through containment without promoting either candidate
  * to a single file identity or guessing about the actual filesystem. */
@@ -6302,17 +6318,8 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                           const sg_effect_clause_t *clause,
                           const file_projection_t *projected, uint32_t offset) {
   effect_file_key_t key;
-  document_key_view_t file = {projected->path, projected->length,
-                              projected->parent};
-  if (projected->cwd_relative.length) {
-    shell_dep_doc_t request = operand_file_document_at(
-        projected->cwd_relative.data, (uint32_t)projected->cwd_relative.length,
-        offset, true, true);
-    key.length = FILE_KEY_UNREAD;
-    resolve_file_key(graph, &request, &key);
-    file =
-        (document_key_view_t){key.bytes, key.length, key.has_parent_component};
-  }
+  document_key_view_t file =
+      file_projection_in_cwd(graph, projected, offset, &key);
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
       clause->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE) {
     if (file.length == FILE_KEY_UNKNOWN || file.parent)
@@ -10454,15 +10461,50 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
 
 typedef struct {
   workspace_winner_t lane[2];
-} executable_workspace_lanes_t;
+} workspace_lanes_t;
 
 static SHELL_NONNULL(2) fact_truth_t
-    test_executable_workspace_lanes(sg_effect_operand_bytes_t bytes,
-                                    const void *data) {
-  const executable_workspace_lanes_t *paths = data;
+    test_workspace_lanes(sg_effect_operand_bytes_t bytes, const void *data) {
+  const workspace_lanes_t *paths = data;
   fact_truth_t first = test_workspace_winner(bytes, &paths->lane[0]);
   return first == test_workspace_winner(bytes, &paths->lane[1]) ? first
                                                                 : FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
+    workspace_lane_values_test(const env_flow_context_t *ctx,
+                               env_prefix_index_t *index,
+                               const sg_effect_clause_t *clause, uint8_t owner,
+                               uint32_t *visits, sg_error_t *error,
+                               const workspace_lanes_t *paths) {
+  fact_truth_t absence =
+      protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
+  if (clause->workspace_root_precedence)
+    return effective_env_winners_test(ctx, index, owner, visits, error,
+                                      test_workspace_lanes, paths, true,
+                                      absence, NULL);
+  const shell_dep_doc_t *local = index->latest[0][owner];
+  if (!local && ctx->flow) {
+    *error = prepare_env_row(ctx, index, 0, visits);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+  }
+  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+  shell_flow_env_alternatives_t actual = launch_env_alternatives(
+      local, index->active_inherited[0], owner, storage);
+  return launch_env_values_test(&actual, test_workspace_lanes, paths, absence);
+}
+
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    workspace_lane_cwd(const shell_dep_graph_t *graph,
+                       const sg_effect_clause_t *clause, uint32_t offset) {
+  if (!clause->relative_environment_root)
+    return (sg_effect_operand_bytes_t){0};
+  const char *path = graph->cwd_buf.data + offset;
+  size_t length = strlen(path);
+  return valid_path_components(path, length, true)
+             ? (sg_effect_operand_bytes_t){path, length}
+             : (sg_effect_operand_bytes_t){0};
 }
 
 /* Two lexical CWDs require two request projections only when selected by
@@ -10484,16 +10526,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   if (request == FACT_NO)
     return FACT_NO;
   char normalized[2][SG_EFFECT_MAX_PATH + 1u];
-  executable_workspace_lanes_t paths;
+  workspace_lanes_t paths;
   bool rejected[2];
   for (unsigned lane = 0; lane < 2; lane++) {
     uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
-    const char *directory = graph->cwd_buf.data + offset;
-    size_t dir_length = strlen(directory);
-    sg_effect_operand_bytes_t cwd = {0};
-    if (clause->relative_environment_root &&
-        valid_path_components(directory, dir_length, true))
-      cwd = (sg_effect_operand_bytes_t){directory, dir_length};
     size_t length;
     fact_truth_t grade = request;
     if (grade == FACT_YES)
@@ -10505,25 +10541,32 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
         grade == FACT_YES
             ? (document_key_view_t){normalized[lane], length, false}
             : (document_key_view_t){.length = FILE_KEY_UNKNOWN},
-        NULL, cwd};
+        NULL, workspace_lane_cwd(graph, clause, offset)};
   }
   if (rejected[0] && rejected[1])
     return FACT_NO;
-  if (clause->workspace_root_precedence)
-    return effective_env_winners_test(ctx, index, owner, visits, error,
-                                      test_executable_workspace_lanes, &paths,
-                                      true, FACT_NO, NULL);
-  const shell_dep_doc_t *local = index->latest[0][owner];
-  if (!local && ctx->flow) {
-    *error = prepare_env_row(ctx, index, 0, visits);
-    if (*error != SG_OK)
-      return FACT_UNKNOWN;
+  return workspace_lane_values_test(ctx, index, clause, owner, visits, error,
+                                    &paths);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
+    file_workspace_alternatives(const env_flow_context_t *ctx,
+                                env_prefix_index_t *index,
+                                const sg_effect_clause_t *clause, uint8_t owner,
+                                uint32_t *visits, sg_error_t *error,
+                                const file_projection_t *projection) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  effect_file_key_t keys[2];
+  workspace_lanes_t paths;
+  for (unsigned lane = 0; lane < 2; lane++) {
+    uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    paths.lane[lane] = (workspace_winner_t){
+        clause, file_projection_in_cwd(graph, projection, offset, &keys[lane]),
+        NULL, workspace_lane_cwd(graph, clause, offset)};
   }
-  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-  shell_flow_env_alternatives_t actual = launch_env_alternatives(
-      local, index->active_inherited[0], owner, storage);
-  return launch_env_values_test(&actual, test_executable_workspace_lanes,
-                                &paths, FACT_NO);
+  return workspace_lane_values_test(ctx, index, clause, owner, visits, error,
+                                    &paths);
 }
 
 /* Retain each descriptor alternative for this owner only. As with a
@@ -10959,10 +11002,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     effect_file_key_t scratch;
     bool path_disproved = false;
     fact_truth_t mode = FACT_YES;
+    file_projection_t projected;
+    bool operand_choices = has_operand && node->cmd.cwd_alternate;
     if (has_operand) {
-      file_projection_t projected =
-          memo_file_projection(graph, c->operand_model, i, &operands, &scratch,
-                               &error, subjects, file_cache);
+      projected = memo_file_projection(graph, c->operand_model, i, &operands,
+                                       &scratch, &error, subjects, file_cache);
       if (error != SG_OK)
         return error;
       if (projected.outside)
@@ -11055,7 +11099,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (subject == FACT_NO)
         continue;
     }
-    if (need_row) {
+    if (need_row && !operand_choices) {
       error = prepare_env_row(ctx, index, 0, visits);
       if (error != SG_OK)
         return error;
@@ -11064,6 +11108,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     fact_truth_t predicate;
     if (path_disproved) {
       predicate = FACT_NO;
+    } else if (operand_choices) {
+      predicate = file_workspace_alternatives(ctx, index, c, (uint8_t)i, visits,
+                                              &error, &projected);
+      if (error != SG_OK)
+        return error;
     } else if (profile) {
       predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
                                                   visits, &error);
