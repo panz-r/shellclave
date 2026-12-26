@@ -19250,10 +19250,10 @@ typedef struct {
  * and, separately, a downstream member with no competing terminal result.
  * This is a linear source-order census, not a pairwise walk or a causal
  * ordering of concurrent pipeline members. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
     eval_pipeline_member_pair(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
-                              const shell_flow_pipeline_status_index_t *status,
+                              const uint8_t *head_by_owner,
                               const shell_flow_pipeline_member_index_t *members,
                               command_subject_index_t *subjects,
                               uint32_t *visits, sg_effect_result_t *best,
@@ -19262,8 +19262,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
   bool any_return = step->rule.pipeline_peer_raw_return;
   bool setup = step->rule.pipeline_completion_phase ==
                SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
-  pipeline_member_witness_t suffix;
-  memset(&suffix, SHELL_FLOW_NO_OWNER, sizeof suffix);
+  pipeline_member_witness_t run, unresolved;
+  memset(&run, SHELL_FLOW_NO_OWNER, sizeof run);
+  memset(&unresolved, SHELL_FLOW_NO_OWNER, sizeof unresolved);
   uint8_t current_head = SHELL_FLOW_NO_OWNER;
   sg_error_t error = SG_OK;
   for (uint32_t i = graph->node_count; i-- > 0;) {
@@ -19273,30 +19274,33 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
       continue;
-    if (status) {
-      uint8_t head = status->head[i];
-      if (head == SHELL_FLOW_NO_OWNER)
+    uint8_t head = head_by_owner[i];
+    pipeline_member_witness_t *suffix = &run;
+    if (head == SHELL_FLOW_NO_OWNER) {
+      if (members)
         continue;
-      if (head != current_head) {
-        memset(&suffix, SHELL_FLOW_NO_OWNER, sizeof suffix);
-        current_head = head;
-      }
+      /* An incomplete source run cannot be paired with a member of a
+       * different, fully represented run. Its own peers remain unknown. */
+      suffix = &unresolved;
+    } else if (head != current_head) {
+      memset(&run, SHELL_FLOW_NO_OWNER, sizeof run);
+      current_head = head;
     }
     uint8_t failed = members ? setup ? members->member[i].setup_failure
                                      : members->member[i].raw_failure
                      : setup && !node->cmd.has_redirections
                          ? 0
                          : SHELL_STATUS_EITHER;
-    if (failed && suffix.possible[failed] != SHELL_FLOW_NO_OWNER) {
+    if (failed && suffix->possible[failed] != SHELL_FLOW_NO_OWNER) {
       fact_truth_t first =
           pipeline_member_subject(node, &step->rule.first, subjects, &error);
       if (error != SG_OK)
         return error;
       bool proved =
-          first == FACT_YES && suffix.proved[failed] != SHELL_FLOW_NO_OWNER;
+          first == FACT_YES && suffix->proved[failed] != SHELL_FLOW_NO_OWNER;
       if (first != FACT_NO && (!proof_only || proved)) {
         uint8_t second =
-            proved ? suffix.proved[failed] : suffix.possible[failed];
+            proved ? suffix->proved[failed] : suffix->possible[failed];
         consider(best, rank, step, proved ? FACT_YES : FACT_UNKNOWN, UINT32_MAX,
                  UINT32_MAX, i, second);
         if (proved)
@@ -19319,11 +19323,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
          ++mask) {
       if (!(success & mask))
         continue;
-      suffix.possible[mask] = (uint8_t)i;
+      suffix->possible[mask] = (uint8_t)i;
       if (members && second == FACT_YES && !(mask & ~success) &&
           !(mask & members->member[i].setup_failure) &&
           (any_return || !(mask & members->member[i].raw_failure)))
-        suffix.proved[mask] = (uint8_t)i;
+        suffix->proved[mask] = (uint8_t)i;
     }
   }
   return SG_OK;
@@ -19677,6 +19681,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       if (!modeled && proved)
         continue;
       if (query & SG_PIPE_MEMBER_PAIR) {
+        if (!pipeline_status_ready) {
+          if (graph->node_count > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += graph->node_count;
+          shell_flow_pipeline_source_heads(graph, pipeline_status.head);
+          pipeline_status_ready = true;
+        }
         if (modeled && !pipeline_members_ready) {
           unsigned charge = graph->node_count + commands.success_count +
                             commands.failure_count + commands.setup_count;
@@ -19687,8 +19698,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
               graph, &flow, &commands, &pipeline_status, &pipeline_members);
           pipeline_members_ready = true;
         }
-        error = eval_pipeline_member_pair(step, graph,
-                                          modeled ? &pipeline_status : NULL,
+        error = eval_pipeline_member_pair(step, graph, pipeline_status.head,
                                           modeled ? &pipeline_members : NULL,
                                           &subjects, &visits, &best, &rank);
         if (error != SG_OK)

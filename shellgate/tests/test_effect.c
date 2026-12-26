@@ -34755,6 +34755,34 @@ static void test_pipeline_member_failure_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_member_source_separation(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61184,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+      .second = {.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | (( 0 )); [[ a == a ]] | [[ b == b ]]; false | true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check(gate, "(( 0 )) | [[ a == a ]]; false | true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  rule.action = SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 0 )) | [[ a == a ]]; false | true", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_setup_failure_policy(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -36802,6 +36830,7 @@ int main(void) {
   test_unary_open_rules_filter_original_modes();
   test_pipeline_required_failure();
   test_pipeline_member_failure_policy();
+  test_pipeline_member_source_separation();
   test_pipeline_member_setup_failure_policy();
   test_pipeline_member_any_peer_return();
   test_passive_pipeline_body_policy();
