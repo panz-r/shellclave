@@ -2384,7 +2384,9 @@ typedef enum {
    * declared prefix. Unknown keys cannot pass. This can bind a declared
    * lock key to a declared update key, but does not assert lock ownership,
    * acquisition, or filesystem identity. With COMMAND_HELPER_KEY as
-   * second role, the exact helper must also match its declared policy. */
+   * second role, the exact helper must also match its declared policy.
+   * If both roles select helper keys, both must admit the same exact
+   * helper suffix and select distinct logical fields within it. */
   SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS,
 
   /* Same selectors as REQUIRE_DISJOINT_BACKGROUND_OUTPUTS, also considering

@@ -3240,18 +3240,18 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (creator_cleanup_action(r->action) && command_byte_key_kind(r->first.kind))
     return command_byte_key_kind(r->second.kind) && !r->join &&
            valid_clause(&r->second);
-  if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
-            distinct_target_cap(r->action)) &&
-           unary_effect_rule(r) && !r->invalidator;
   if (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return key_operand_relation(r->action) &&
            r->join == SG_EFFECT_JOIN_OPERANDS &&
-           r->first.kind == SG_EFFECT_COMMAND_KEY &&
+           command_byte_key_kind(r->first.kind) &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second) &&
            equal_operand_bytes(r->first.operand_model->command,
                                r->second.operand_model->command);
+  if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
+    return (r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
+            distinct_target_cap(r->action)) &&
+           unary_effect_rule(r) && !r->invalidator;
   if (operand_pair_requirement(r->action)) {
     sg_effect_kind_t kind = key_operand_relation(r->action)
                                 ? SG_EFFECT_COMMAND_KEY
@@ -12690,15 +12690,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       framed_helper_key_field(helper, argv, &cursor, &head, &requested, error);
   if (projected != FACT_YES)
     return projected == FACT_NO ? invalid_role : FACT_UNKNOWN;
-  size_t left = operand_slot_for_width(lock_model, cursor.fields);
-  if (!left ||
-      !framed_operand_view((const char *)argv, cursor.used, left, &lock, NULL))
-    return FACT_UNKNOWN;
-  if (lock.record >= head.record)
-    return invalid_role;
-  if (!project_command_key_bytes(lock_model, (const char *)lock.payload,
-                                 lock.payload_length, &lock_key) ||
-      !project_helper_key_bytes(helper_model, &requested, &target))
+  if (rule->first.kind == SG_EFFECT_COMMAND_HELPER_KEY) {
+    shell_netstring_view_t left_head;
+    projected = framed_helper_key_field(&rule->first, argv, &cursor, &left_head,
+                                        &lock, error);
+    if (projected != FACT_YES)
+      return projected == FACT_NO ? invalid_role : FACT_UNKNOWN;
+    if (left_head.record != head.record || lock.record == requested.record)
+      return invalid_role;
+    if (!project_helper_key_bytes(lock_model, &lock, &lock_key))
+      return FACT_UNKNOWN;
+  } else {
+    size_t left = operand_slot_for_width(lock_model, cursor.fields);
+    if (!left || !framed_operand_view((const char *)argv, cursor.used, left,
+                                      &lock, NULL))
+      return FACT_UNKNOWN;
+    if (lock.record >= head.record)
+      return invalid_role;
+    if (!project_command_key_bytes(lock_model, (const char *)lock.payload,
+                                   lock.payload_length, &lock_key))
+      return FACT_UNKNOWN;
+  }
+  if (!project_helper_key_bytes(helper_model, &requested, &target))
     return FACT_UNKNOWN;
   return key_value_violation(graph, rule, &node->cmd, lock_key, target);
 }

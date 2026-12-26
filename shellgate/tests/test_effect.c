@@ -28900,6 +28900,68 @@ static void test_declared_octal_mode_mask_scoped_to_permission_target(void) {
   st_policy_free(owner);
 }
 
+static void test_equal_distinct_key_fields_in_one_helper(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("submit -- * * *");
+  add_command_pattern(owner, "submit -- * * * *");
+  st_policy_t *helper = command_policy("update * *");
+  add_command_pattern(helper, "update * * *");
+  st_policy_t *inner = command_policy("inner * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t first = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("permit="),
+  };
+  sg_effect_operand_model_t second = first;
+  second.helper_key_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("target=");
+  sg_effect_rule_t rule = {
+      .id = 61206,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS,
+      .join = SG_EFFECT_JOIN_OPERANDS,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_key_argument = 1,
+                .operand_model = &first},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .helper_key_argument = 2,
+                 .operand_model = &second},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- update permit=A target=A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- update permit=A target=B", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- update permit=A opaque", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_COMMAND_KEYS_DIFFER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- other permit=A target=B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- update permit=A target=B", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_EQUAL_COMMAND_KEYS;
+  rule.second.helper_key_argument = 1;
+  second.helper_key_prefix = first.helper_key_prefix;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- update permit=A target=A", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.helper_key_argument = 2;
+  rule.second.peer_policy = inner;
+  second.argument = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- update inner permit=A target=A", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(inner);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_declared_lock_update_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -38021,6 +38083,7 @@ int main(void) {
   test_declared_octal_mode_mask_scoped_to_permission_target();
   test_declared_permission_mode_applies_to_every_target_role();
   test_declared_lock_update_key();
+  test_equal_distinct_key_fields_in_one_helper();
   test_declared_setting_environment_fallback();
   test_helper_setting_environment_fallback();
   test_declared_last_verification_setting();
