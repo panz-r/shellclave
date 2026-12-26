@@ -13571,7 +13571,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_amount_byte(unsigned char byte,
 
 typedef struct {
   unsigned modes, resource;
-  bool opened, all;
+  bool opened, all, terminated;
   dep_ulimit_amount_t attached;
 } dep_ulimit_selector_t;
 
@@ -13606,8 +13606,10 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
     dep_ulimit_selector_t *selector) {
   unsigned i = 0;
   while (i < count) {
-    if (dep_token_static_equals(words[i], "--"))
+    if (dep_token_static_equals(words[i], "--")) {
+      selector->terminated = true;
       return i + 1u;
+    }
     dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
     if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
                                             dep_ulimit_selector_byte, &word) ||
@@ -13713,6 +13715,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
 typedef enum {
   DEP_ULIMIT_WRITABLE_UNKNOWN,
   DEP_ULIMIT_WRITABLE_INVALID,
+  DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT,
   DEP_ULIMIT_WRITABLE_NUMBER,
   DEP_ULIMIT_WRITABLE_SOFT,
   DEP_ULIMIT_WRITABLE_HARD,
@@ -13736,7 +13739,10 @@ static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
   if (!owned &&
       !shell_source_visit_static_argument(words[next]->start, words[next]->len,
                                           dep_ulimit_amount_byte, amount))
-    return DEP_ULIMIT_WRITABLE_UNKNOWN;
+    /* Only the marked operand is opaque: after an exact terminator, its
+     * expansion cannot supply another option or another resource. */
+    return selector->terminated ? DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT
+                                : DEP_ULIMIT_WRITABLE_UNKNOWN;
   if (amount->length == 4u) {
     if (!memcmp(amount->word, "soft", 4u))
       return DEP_ULIMIT_WRITABLE_SOFT;
@@ -13799,6 +13805,12 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   if (child && !soft && !modern)
     return opaque;
   shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
+  if (kind == DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT) {
+    result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+    result.caps_soft = modern && hard;
+    result.writes_hard = modern && !soft;
+    return result;
+  }
   bool from_soft = kind == DEP_ULIMIT_WRITABLE_SOFT;
   bool from_hard = kind == DEP_ULIMIT_WRITABLE_HARD;
   bool unlimited = kind == DEP_ULIMIT_WRITABLE_UNLIMITED;
