@@ -1103,15 +1103,17 @@ typedef enum {
    * this neither observes execution of the helper nor proves emission. */
   SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE: the independently admitted helper's two path roles
-   * must request different canonical absolute files in the same lexical
-   * parent. An optional path bounds that parent. With helper_data_marker
-   * the source stays fixed and the destination follows the helper's
-   * separately declared option window. This proves neither actual file
-   * type nor atomic replacement. */
+   * must request different canonical files in the same lexical parent.
+   * Both requests must be absolute unless the helper declares
+   * helper_file_relative_to_invocation. An optional path bounds that parent.
+   * With helper_data_marker the source stays fixed and the destination follows
+   * the helper's separately declared option window. This proves neither actual
+   * file type nor atomic replacement. */
   SG_EFFECT_COMMAND_HELPER_SIBLING_FILES,
   /* Unary REQUIRE: the independently admitted helper's declared target
    * (helper_second_path_argument) must be strictly below its declared
-   * root (helper_path_argument). Both are canonical absolute requests.
+   * root (helper_path_argument). Without the relative invocation CWD
+   * contract, both are canonical absolute requests.
    * An optional path also bounds the declared root. No actual traversal
    * or interpretation of runtime links is inferred. */
   SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT,
@@ -1725,8 +1727,8 @@ typedef struct {
    * can skip clustered option values. The same restrictions as for direct
    * setting/flag checks apply. The wrapper opts in separately. */
   bool helper_data_short_option_clusters;
-  /* Helper file tree selectors and background JOIN_FILE helper keys.
-   * The policy author
+  /* Helper file tree selectors, lexical path relations and background
+   * JOIN_FILE helper keys. The policy author
    * declares that the admitted wrapper/helper form interprets a relative
    * pathname from the invocation's lexical working directory. This is not
    * inferred from helper argv and does not prove a wrapper's runtime CWD,

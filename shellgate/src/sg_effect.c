@@ -1861,8 +1861,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           scalar_window) &&
          model->helper_window_marker.length)))
     return false;
-  if (model->helper_file_relative_to_invocation &&
-      !helper_file_tree_kind(c->kind) &&
+  if (model->helper_file_relative_to_invocation && !helper_path_kind(c->kind) &&
       !helper_workspace_executable_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
@@ -9569,30 +9568,61 @@ static SHELL_NONNULL(1) size_t
   return end;
 }
 
-static SHELL_NONNULL(1) sg_effect_operand_bytes_t
-    helper_absolute_field(const shell_netstring_view_t *field,
-                          sg_effect_operand_bytes_t prefix) {
-  const char *path = (const char *)field->payload;
-  size_t length = field->payload_length;
-  if (length <= prefix.length ||
-      (prefix.length && !operand_prefix(path, length, prefix)))
+typedef struct {
+  uint32_t offset;
+  bool known_absolute;
+} helper_path_lane_t;
+
+/* Both scalar and relational policy use the same lexical projection.
+ * A relative request is admitted only by a declared wrapper contract. */
+static SHELL_NONNULL(1, 2, 6) sg_effect_operand_bytes_t
+    helper_file_lane_path(const shell_dep_graph_t *graph,
+                          const sg_effect_clause_t *clause,
+                          sg_effect_operand_bytes_t bytes,
+                          sg_effect_operand_bytes_t prefix,
+                          helper_path_lane_t lane, effect_file_key_t *key) {
+  if (bytes.length <= prefix.length ||
+      (prefix.length && !operand_prefix(bytes.data, bytes.length, prefix)))
     return (sg_effect_operand_bytes_t){0};
-  path += prefix.length;
-  length -= prefix.length;
-  return valid_path_components(path, length, true)
-             ? (sg_effect_operand_bytes_t){path, length}
-             : (sg_effect_operand_bytes_t){0};
+  bytes.data += prefix.length;
+  bytes.length -= prefix.length;
+  if (bytes.data[0] == '/')
+    return valid_path_components(bytes.data, bytes.length, true)
+               ? bytes
+               : (sg_effect_operand_bytes_t){0};
+  if (!lane.known_absolute ||
+      !clause->operand_model->helper_file_relative_to_invocation)
+    return (sg_effect_operand_bytes_t){0};
+  key->length = FILE_KEY_UNREAD;
+  shell_dep_doc_t doc = operand_file_document_at(
+      bytes.data, (uint32_t)bytes.length, lane.offset, true, true);
+  resolve_file_key(graph, &doc, key);
+  return key->length == FILE_KEY_UNKNOWN || key->has_parent_component
+             ? (sg_effect_operand_bytes_t){0}
+             : (sg_effect_operand_bytes_t){key->bytes, key->length};
+}
+
+static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
+    helper_file_lane_field(const shell_dep_graph_t *graph,
+                           const sg_effect_clause_t *clause,
+                           const shell_netstring_view_t *field,
+                           sg_effect_operand_bytes_t prefix,
+                           helper_path_lane_t lane, effect_file_key_t *key) {
+  return helper_file_lane_path(
+      graph, clause,
+      (sg_effect_operand_bytes_t){(const char *)field->payload,
+                                  field->payload_length},
+      prefix, lane, key);
 }
 
 /* An admitted path pair and target suffix use one lexical relation. A
  * definite out-of-root target is still a violation when a different target
  * is unproved; the latter cannot make the suffix safe. */
-static SHELL_NONNULL(1, 3, 4) fact_truth_t
-    helper_targets_below_root(const sg_effect_clause_t *clause,
-                              sg_effect_operand_bytes_t root,
-                              const shell_netstring_view_t *first,
-                              const unsigned char *end,
-                              sg_effect_operand_bytes_t prefix) {
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
+    const unsigned char *end, sg_effect_operand_bytes_t prefix,
+    helper_path_lane_t lane) {
   if (!root.data)
     return FACT_UNKNOWN;
   if (clause->path &&
@@ -9607,7 +9637,9 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   fact_truth_t result = FACT_YES;
   shell_netstring_view_t field;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
-    sg_effect_operand_bytes_t target = helper_absolute_field(&field, prefix);
+    effect_file_key_t key;
+    sg_effect_operand_bytes_t target =
+        helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
     if (!target.data)
       result = FACT_UNKNOWN;
     else if (target.length <= root.length ||
@@ -9618,6 +9650,38 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
       break;
   }
   return result;
+}
+
+/* Both operands of this declared helper relation belong to one invocation
+ * directory lane. Unrelated launches do not share this guarantee. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_path_relation_lane(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const shell_netstring_view_t *first, const shell_netstring_view_t *second,
+    const unsigned char *end, helper_path_lane_t lane) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t left_prefix = model->helper_path_prefix;
+  sg_effect_operand_bytes_t right_prefix = model->helper_second_path_prefix;
+  if (!right_prefix.length)
+    right_prefix = left_prefix;
+  effect_file_key_t left_key, right_key;
+  sg_effect_operand_bytes_t left = helper_file_lane_field(
+      graph, clause, first, left_prefix, lane, &left_key);
+  if (helper_root_target_kind(clause->kind))
+    return helper_targets_below_root(graph, clause, left, second, end,
+                                     right_prefix, lane);
+  sg_effect_operand_bytes_t right = helper_file_lane_field(
+      graph, clause, second, right_prefix, lane, &right_key);
+  if (!left.data || !right.data)
+    return FACT_UNKNOWN;
+  size_t parent = lexical_parent_span(left.data, left.length);
+  return parent && parent == lexical_parent_span(right.data, right.length) &&
+                 !memcmp(left.data, right.data, parent) &&
+                 !equal_operand_bytes(left, right) &&
+                 (!clause->path ||
+                  path_in_lexical_tree(left.data, left.length, clause->path,
+                                       clause->path_length))
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* A selected delimiter result already points to the first data field.
@@ -9825,24 +9889,14 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                           size_t root_count, uint32_t cwd_offset,
                           bool cwd_absolute) {
   effect_file_key_t key;
-  if (path[0] == '/') {
-    if (!valid_path_components(path, length, true))
-      return FACT_UNKNOWN;
-  } else {
-    if (!cwd_absolute ||
-        !clause->operand_model->helper_file_relative_to_invocation)
-      return FACT_UNKNOWN;
-    key.length = FILE_KEY_UNREAD;
-    shell_dep_doc_t doc = operand_file_document_at(path, (uint32_t)length,
-                                                   cwd_offset, true, true);
-    resolve_file_key(graph, &doc, &key);
-    if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
-      return FACT_UNKNOWN;
-    path = key.bytes;
-    length = key.length;
-  }
-  bool member = path_in_root_union(path, length, roots, root_count,
-                                   clause->path_tail_strict,
+  sg_effect_operand_bytes_t projected = helper_file_lane_path(
+      graph, clause, (sg_effect_operand_bytes_t){path, length},
+      (sg_effect_operand_bytes_t){0},
+      (helper_path_lane_t){cwd_offset, cwd_absolute}, &key);
+  if (!projected.data)
+    return FACT_UNKNOWN;
+  bool member = path_in_root_union(projected.data, projected.length, roots,
+                                   root_count, clause->path_tail_strict,
                                    clause->maximum_path_tail_depth);
   bool outside =
       clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
@@ -9959,28 +10013,22 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (located != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : located;
   if (pair) {
-    sg_effect_operand_bytes_t prefix =
-        clause->operand_model->helper_path_prefix;
-    sg_effect_operand_bytes_t second =
-        clause->operand_model->helper_second_path_prefix;
-    sg_effect_operand_bytes_t left = helper_absolute_field(&field, prefix);
-    if (!second.length)
-      second = prefix;
-    if (helper_root_target_kind(clause->kind))
-      return helper_targets_below_root(clause, left, &other,
-                                       head->record + tail_length, second);
-    sg_effect_operand_bytes_t right = helper_absolute_field(&other, second);
-    if (!left.data || !right.data)
-      return FACT_UNKNOWN;
-    size_t parent = lexical_parent_span(left.data, left.length);
-    return parent && parent == lexical_parent_span(right.data, right.length) &&
-                   !memcmp(left.data, right.data, parent) &&
-                   !equal_operand_bytes(left, right) &&
-                   (!clause->path ||
-                    path_in_lexical_tree(left.data, left.length, clause->path,
-                                         clause->path_length))
-               ? FACT_YES
-               : FACT_NO;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    uint16_t alternate =
+        model->helper_file_relative_to_invocation ? cmd->cwd_alternate : 0u;
+    const unsigned char *end = head->record + tail_length;
+    fact_truth_t first = helper_path_relation_lane(
+        subjects->graph, clause, &field, &other, end,
+        (helper_path_lane_t){cmd->cwd_offset,
+                             (cmd->cwd_known && cmd->cwd_absolute) ||
+                                 alternate});
+    if (!alternate || first == FACT_UNKNOWN)
+      return first;
+    return helper_path_relation_lane(
+               subjects->graph, clause, &field, &other, end,
+               (helper_path_lane_t){alternate - 1u, true}) == first
+               ? first
+               : FACT_UNKNOWN;
   }
   if (helper_typed_value_kind(clause->kind)) {
     sg_effect_operand_bytes_t prefix =

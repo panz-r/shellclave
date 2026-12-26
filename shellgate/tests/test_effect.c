@@ -29679,6 +29679,53 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture --root=/project/stage --label "
         "--emit target=relative target=/project/stage/b",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  sg_effect_operand_model_t relative = model;
+  relative.helper_file_relative_to_invocation = true;
+  rule.first.operand_model = &relative;
+  rule.first.path = "/project";
+  rule.first.path_length = sizeof("/project") - 1u;
+  rule.first.helper_path_argument = 1;
+  rule.first.helper_second_path_argument = 2;
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_SIBLING_FILES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "cd ./tenant; delegate_fixture -- publish_fixture stage/.new stage/live",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./tenant; delegate_fixture -- publish_fixture stage/live "
+        "./stage/live",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd ./tenant; delegate_fixture -- publish_fixture stage/.new "
+        "/project/stage/live",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "delegate_fixture -- publish_fixture ../stage/.new stage/live",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  relative.helper_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--root=");
+  relative.helper_second_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--target=");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd ./tenant; delegate_fixture -- publish_fixture --root=stage "
+        "--target=stage/a --target=stage/sub/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./tenant; delegate_fixture -- publish_fixture --root=stage "
+        "--target=stage/a --target=stage-old/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd ./tenant; delegate_fixture -- publish_fixture --root=stage "
+        "--target=/project/stage/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  relative.helper_file_relative_to_invocation = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd ./tenant; delegate_fixture -- publish_fixture --root=stage "
+        "--target=stage/a --target=stage/sub/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
