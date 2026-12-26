@@ -18622,6 +18622,18 @@ static bool background_simple_invocation(const shell_dep_node_t *node) {
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count;
 }
 
+/* Only an indexed, unreachable launch is absent. A missing parent
+ * graph or missing owner anchor cannot erase a dependency observation. */
+static bool
+background_unreachable_launch(const background_parent_cache_t *parent,
+                              uint8_t owner) {
+  if (!parent)
+    return false;
+  uint16_t at = parent->launch_point[owner];
+  return at != SHELL_FLOW_NO_POINT &&
+         !shell_flow_point_contains(&parent->reached, at);
+}
+
 /* The parent-only graph contains no child status or effects. Keep one
  * graph and one last role result across opted-in background rules. A
  * positive or unknown command admission stays possible; an exact policy
@@ -18714,7 +18726,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
       return SG_ERR_TRUNC;
     uint32_t writer = owner == first ? second : first;
     if (writer == UINT32_MAX ||
-        !background_simple_invocation(&graph->nodes[owner]))
+        !background_simple_invocation(&graph->nodes[owner]) ||
+        background_unreachable_launch(paths->parent, (uint8_t)owner))
       continue;
     bool unresolved;
     sg_error_t error = SG_OK;
@@ -18751,7 +18764,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     uint32_t writer =
         owner == writers->first ? writers->second : writers->first;
     const shell_dep_node_t *node = &graph->nodes[owner];
-    if (writer == UINT32_MAX || !background_simple_invocation(node))
+    if (writer == UINT32_MAX || !background_simple_invocation(node) ||
+        background_unreachable_launch(paths->parent, (uint8_t)owner))
       continue;
     fact_truth_t match =
         selected_wrapper_subject(node, reader, &storage, subjects, &error);
@@ -18803,7 +18817,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     const shell_dep_node_t *node = &graph->nodes[owner];
-    if (!background_simple_invocation(node))
+    if (!background_simple_invocation(node) ||
+        background_unreachable_launch(parent, (uint8_t)owner))
       continue;
     fact_truth_t selection;
     bool unresolved;
