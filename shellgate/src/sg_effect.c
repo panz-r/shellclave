@@ -90,8 +90,13 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
 }
 
+static bool helper_workspace_tail_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+  return helper_workspace_tail_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
@@ -331,7 +336,7 @@ static bool helper_file_tail_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_file_tree_kind(sg_effect_kind_t kind) {
-  return helper_file_tail_kind(kind) ||
+  return helper_file_tail_kind(kind) || helper_workspace_tail_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
 }
 
@@ -408,9 +413,9 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA || marked_data_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-         helper_argument_kind(kind) || declared_setting_kind(kind) ||
-         scoped_path_tail_kind(kind) || protected_parameter_kind(kind) ||
-         source_field_bounds(kind) ||
+         (helper_argument_kind(kind) && !helper_workspace_tail_kind(kind)) ||
+         declared_setting_kind(kind) || scoped_path_tail_kind(kind) ||
+         protected_parameter_kind(kind) || source_field_bounds(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
 }
@@ -1913,6 +1918,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                           (model->literal_fallback.length &&
                            valid_setting_set(model->literal_fallback)));
     }
+    if (helper_workspace_tail_kind(c->kind))
+      valid_constraint =
+          c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
+          !model->operand_prefix.length && !model->no_file.length &&
+          (c->workspace_root_precedence
+               ? valid_env_profile(c->environment_precedence,
+                                   c->environment_precedence_length)
+               : valid_environment_name(c->environment_name,
+                                        c->environment_name_length));
     if (c->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
       valid_constraint =
           !c->path && !c->path_length && model->helper_data_marker.length &&
@@ -2317,6 +2331,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        (!scoped_path_tail_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        !helper_workspace_tail_kind(c->kind) &&
         !helper_file_tail_kind(c->kind))))
     return false;
   if (c->marked_field_from_end &&
@@ -8841,6 +8856,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
 typedef struct {
   shell_netstring_view_t field;
   shell_netstring_iter_t remainder;
+  sg_effect_operand_bytes_t prefix;
+  bool absolute_only;
 } path_tail_t;
 
 /* The first record was already decoded during selection. The remaining
@@ -8849,7 +8866,7 @@ static SHELL_NONNULL(1,
                      2) void path_tail_init(path_tail_t *tail,
                                             const shell_netstring_view_t *first,
                                             size_t length) {
-  tail->field = *first;
+  *tail = (path_tail_t){.field = *first};
   shell_netstring_iter_init(&tail->remainder,
                             first->record + first->record_length,
                             length - first->record_length);
@@ -8878,6 +8895,15 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     return FACT_NO;
   shell_netstring_view_t field = tail->field;
   tail->field.record = NULL;
+  if (tail->prefix.length) {
+    if (field.payload_length <= tail->prefix.length ||
+        memcmp(field.payload, tail->prefix.data, tail->prefix.length))
+      return FACT_UNKNOWN;
+    field.payload += tail->prefix.length;
+    field.payload_length -= tail->prefix.length;
+  }
+  if (tail->absolute_only && (!field.payload_length || field.payload[0] != '/'))
+    return FACT_UNKNOWN;
   return path_field_document(cmd, &field, doc) ? FACT_YES : FACT_UNKNOWN;
 }
 
@@ -11618,7 +11644,8 @@ workspace_tail_relation(sg_effect_kind_t kind) {
 }
 
 static bool workspace_tail_root_list(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+  return helper_workspace_tail_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
 
@@ -15659,6 +15686,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
+  if (helper_workspace_tail_kind(selector->kind)) {
+    shell_netstring_view_t head;
+    bool known =
+        model->helper_window_marker.length
+            ? option_window_tail(model, argv, &cursor, &head,
+                                 model->helper_window_marker, NULL) == FACT_YES
+            : framed_modeled_tail(model, argv, &cursor, &head, NULL);
+    if (!known || !head.payload_length)
+      return FACT_UNKNOWN;
+    size_t length = cursor.used - (size_t)(head.record - argv);
+    size_t helper_index;
+    if (match_effect_argv(selector->peer_policy, head.record, length, error) !=
+            FACT_YES ||
+        locate_helper_field(model, &head, length,
+                            selector->helper_path_argument, &field,
+                            &helper_index, false) != FACT_YES)
+      return FACT_UNKNOWN;
+    path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
+    tail->prefix = model->helper_path_prefix;
+    tail->absolute_only = !model->helper_file_relative_to_invocation;
+    return FACT_YES;
+  }
   size_t index = operand_slot_for_width(model, cursor.fields);
   bool known = model->path_window_marker.length
                    ? option_window_tail(model, argv, &cursor, &field,

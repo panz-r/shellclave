@@ -35074,6 +35074,117 @@ static void test_declared_file_tail_depth_under_effective_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_file_tail_under_effective_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("wrap_fixture -- * * * *");
+  add_command_pattern(owner, "wrap_fixture -- * * * * * *");
+  st_policy_t *commands = command_policy("wrap_fixture -- * * * *");
+  add_command_pattern(commands, "wrap_fixture -- * * * * * *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exit 1");
+  st_policy_t *helper = command_policy("worker_fixture * * *");
+  add_command_pattern(helper, "worker_fixture * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("wrap_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--"),
+      .helper_data_value_options = OPERAND_TEXT("5:--tag,"),
+      .helper_path_prefix = OPERAND_TEXT("out="),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61199,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST,
+                .environment_name = "JOB_ROOTS",
+                .environment_name_length = sizeof("JOB_ROOTS") - 1u,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_path_argument = 1,
+                .operand_model = &model},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a out=/two/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a out=/outside/x",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "--tag -- -- out=/one/a out=/two/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "--tag -- out=/one/a out=/one/b out=/one/c",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- other_fixture "
+                    "-- out=/one/a out=/two/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/project wrap_fixture -- worker_fixture "
+                    "-- out=a out=b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = true;
+  rule.first.maximum_path_tail_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one out=/two/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a out=/two/deep/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  model.helper_file_relative_to_invocation = true;
+  rule.first.relative_environment_root = true;
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "JOB_ROOTS:DEFAULT_ROOTS";
+  rule.first.environment_precedence_length =
+      sizeof("JOB_ROOTS:DEFAULT_ROOTS") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/stage || exit 1; "
+                    "JOB_ROOTS=one:two DEFAULT_ROOTS=/away wrap_fixture "
+                    "-- worker_fixture -- out=one/a out=two/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/stage || exit 1; "
+                    "JOB_ROOTS=/away DEFAULT_ROOTS=one:two wrap_fixture "
+                    "-- worker_fixture -- out=one/a out=two/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "JOB_ROOTS=one:two wrap_fixture -- worker_fixture "
+                    "-- out=one/a out=two/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- other_fixture "
+                    "-- out=/one/a out=/outside/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a out=/outside/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_declared_file_tail_under_effective_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -39942,6 +40053,7 @@ int main(void) {
   test_explicit_executable_request_under_effective_root_list();
   test_executable_request_under_effective_root();
   test_launch_files_under_effective_workspace();
+  test_helper_file_tail_under_effective_workspace();
   test_declared_file_tail_under_effective_workspace();
   test_declared_file_tail_depth_under_effective_workspace();
   test_inherited_environment_value_alternatives();

@@ -1524,6 +1524,14 @@ typedef enum {
    * each selected original word. One expansion cannot compensate for
    * another missing or oversized expansion in the same helper. */
   SG_EFFECT_COMMAND_HELPER_EACH_SOURCE_WORD_FIELDS,
+  /* REQUIRE or proof-only DENY_IF: every requested pathname in the
+   * separately admitted helper suffix must be inside an effective root
+   * from the wrapper launch. Use the same root list and precedence as
+   * COMMAND_FILE_TAIL_IN_ENV_PATH_LIST, but use the helper's own data
+   * window and pathname prefix. Relative helper pathnames need the
+   * explicit helper_file_relative_to_invocation contract. This is not
+   * a claim that the wrapper forwards its environment or preserves CWD. */
+  SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {
