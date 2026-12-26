@@ -40445,6 +40445,104 @@ static void test_pipeline_member_requires_peer_witness(void) {
   st_policy_free(commands);
 }
 
+static void test_route_exclusion_of_independent_helper_forms(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture * *");
+  st_policy_t *credential = command_policy("credential_fixture");
+  st_policy_t *third_party = command_policy("third_party_fixture");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61199,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = wrapper,
+                .peer_policy = credential,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+  };
+  rule.second = rule.first;
+  rule.second.peer_policy = third_party;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- "
+        "third_party_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "relay_fixture -- third_party_fixture; relay_fixture -- "
+        "credential_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then relay_fixture -- third_party_fixture; "
+        "else relay_fixture -- credential_fixture; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- \"$maybe\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- \"$maybe\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- "
+        "third_party_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[0].second.peer_policy = inspect;
+  pair[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- "
+        "third_party_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, pair[1].id);
+  rule.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- credential_fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- "
+        "credential_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.join = SG_EFFECT_JOIN_SCOPE;
+  rule.second.peer_policy = third_party;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then relay_fixture -- third_party_fixture; "
+        "else relay_fixture -- credential_fixture; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- \"$maybe\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "relay_fixture -- credential_fixture; relay_fixture -- \"$maybe\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(third_party);
+  st_policy_free(credential);
+  st_policy_free(wrapper);
+}
+
 static void test_pipeline_outcomes_scoped_to_admitted_helpers(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -42701,6 +42799,7 @@ int main(void) {
   test_pipeline_pair_resolves_scope_at_redirect_setup();
   test_pipeline_member_requires_peer_witness();
   test_pipeline_outcomes_scoped_to_admitted_helpers();
+  test_route_exclusion_of_independent_helper_forms();
   test_redirect_stage_conditions_pipeline_normal_result();
   test_pipeline_policy_admits_owner_and_captured_open_together();
   test_pipeline_stage_scope_uses_original_open_descriptor();

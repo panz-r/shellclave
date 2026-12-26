@@ -3658,9 +3658,22 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              !r->second.path)) &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (command_route_exclusion(r->action))
-    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
-           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
-           !r->join && valid_clause(&r->second);
+    return (r->first.kind == SG_EFFECT_COMMAND ||
+            r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+           r->first.owner_policy &&
+           (r->second.kind == SG_EFFECT_COMMAND ||
+            r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+           r->second.owner_policy && !r->join && valid_clause(&r->second);
+  if (r->join == SG_EFFECT_JOIN_SCOPE &&
+      (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+       r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL))
+    return (r->action == SG_EFFECT_DENY_IF ||
+            r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+           (r->first.kind == SG_EFFECT_COMMAND ||
+            r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+           (r->second.kind == SG_EFFECT_COMMAND ||
+            r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
       r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE) {
     if (command_byte_key_kind(r->first.kind))
@@ -7553,12 +7566,42 @@ typedef struct {
 /* A scope join has no pairwise predicate except distinct occurrence. The
  * strongest two first-side witnesses suffice: only one can conflict with
  * any given second-side candidate. At most one pass over each domain. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    selected_wrapper_subject(const shell_dep_node_t *node,
+                             const sg_effect_clause_t *clause,
+                             operand_storage_t *storage,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error);
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
+    scope_occurrence(const shell_dep_graph_t *graph,
+                     const sg_effect_clause_t *clause, uint32_t i,
+                     operand_storage_t *storage,
+                     command_subject_index_t *subjects, sg_error_t *error,
+                     uint32_t *owner) {
+  if (clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      return FACT_NO;
+    *owner = i;
+    return selected_wrapper_subject(node, clause, storage, subjects, error);
+  }
+  effect_fact_t fact;
+  if (!project_clause(graph, i, clause, &fact, storage, error, subjects) ||
+      *error != SG_OK)
+    return FACT_NO;
+  *owner = fact.owner;
+  return clause_test(graph, clause, &fact, NULL, error, subjects);
+}
+
 static sg_error_t eval_scope(const sg_effect_step_t *step,
                              const shell_dep_graph_t *graph, uint32_t *visits,
                              sg_effect_result_t *best, int *rank, bool *decided,
                              command_subject_index_t *subjects) {
   const sg_effect_clause_t *a = &step->rule.first, *b = &step->rule.second;
-  bool a_node = node_kind(a->kind), b_node = node_kind(b->kind);
+  bool a_node = node_kind(a->kind) || a->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+  bool b_node = node_kind(b->kind) || b->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
   uint32_t a_count = a_node ? graph->node_count : graph->edge_count;
   uint32_t b_count = b_node ? graph->node_count : graph->edge_count;
   scope_witness_t top = {0}, runner_up = {0};
@@ -7567,19 +7610,16 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   for (uint32_t i = 0; i < a_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
-    effect_fact_t fact;
-    bool projected =
-        project_clause(graph, i, a, &fact, &storage, &error, subjects);
+    uint32_t owner = UINT32_MAX;
+    fact_truth_t truth =
+        scope_occurrence(graph, a, i, &storage, subjects, &error, &owner);
     if (error != SG_OK)
       return error;
-    if (!projected)
+    if (truth == FACT_NO)
       continue;
-    fact_truth_t truth = clause_test(graph, a, &fact, NULL, &error, subjects);
-    if (error != SG_OK)
-      return error;
     if (truth == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF)
       continue;
-    scope_witness_t candidate = {i, fact.owner, truth};
+    scope_witness_t candidate = {i, owner, truth};
     if (truth > top.truth) {
       runner_up = top;
       top = candidate;
@@ -7599,20 +7639,17 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
         (a_node == b_node && top.index == i) ? runner_up : top;
     if (left.truth == FACT_NO)
       continue;
-    effect_fact_t fact;
-    bool projected =
-        project_clause(graph, i, b, &fact, &storage, &error, subjects);
+    uint32_t owner = UINT32_MAX;
+    fact_truth_t truth =
+        scope_occurrence(graph, b, i, &storage, subjects, &error, &owner);
     if (error != SG_OK)
       return error;
-    if (!projected)
+    if (truth == FACT_NO)
       continue;
-    fact_truth_t truth = clause_test(graph, b, &fact, NULL, &error, subjects);
-    if (error != SG_OK)
-      return error;
     if (left.truth < truth)
       truth = left.truth;
     consider(best, rank, step, truth, a_node ? UINT32_MAX : left.index,
-             b_node ? UINT32_MAX : i, left.owner, fact.owner);
+             b_node ? UINT32_MAX : i, left.owner, owner);
     if (truth == FACT_YES) {
       *decided = true;
       return SG_OK;
@@ -19225,6 +19262,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND)
     return retry_command_subject(subjects, &graph->nodes[owner],
                                  selector->owner_policy, error);
+  if (selector->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      return FACT_NO;
+    return selected_wrapper_subject(node, selector, storage, subjects, error);
+  }
   if (command_byte_key_kind(selector->kind)) {
     unsigned char argv[EFFECT_ARGV_CAPACITY];
     effect_file_key_t path;

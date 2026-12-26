@@ -2659,14 +2659,17 @@ typedef enum {
    * return phase. A single or batch cleanup role may discharge them. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN,
 
-  /* Two COMMAND clauses with borrowed owner policies, no join or
-   * invalidator. Require that no modeled route visits distinct
+  /* Two COMMAND or independently scoped COMMAND_ARGV_TAIL clauses
+   * with borrowed owner policies, no join or invalidator. Require that
+   * no modeled route visits distinct
    * invocations matching both command classes in either order. Possible
    * matches count, but an invocation does not pair with itself. This is
    * the key-free variant of NO_SHARED_KEY_ROUTE; separate modeled
    * alternatives do not violate it. Unsupported flow with both roles
    * possibly present is UNKNOWN. For submission-wide exclusion even
-   * across alternatives use JOIN_SCOPE instead. */
+   * across alternatives use JOIN_SCOPE instead. A declared helper
+   * class selects the containing wrapper; it makes no claim of the
+   * helper's actual execution. */
   SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES,
 
   /* Same selectors as REQUIRE_DISTINCT_FILE_OPERANDS, also require a
