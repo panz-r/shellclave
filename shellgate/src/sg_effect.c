@@ -3125,7 +3125,7 @@ static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
 static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
     const sg_effect_rule_t *rule) {
   return rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
-         rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+         helper_launch_subject_kind(rule->second.kind);
 }
 
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
@@ -11452,7 +11452,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
     if (subject == FACT_NO)
       continue;
     if (helper_scope) {
-      fact_truth_t scope = memoized_declared_helper_scope(
+      fact_truth_t scope = memoized_helper_launch_subject(
           memo, &step->rule.second, node, owner, &storage, &error, subjects);
       if (error != SG_OK)
         return error;

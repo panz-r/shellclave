@@ -11583,6 +11583,26 @@ static void test_helper_descriptor_scopes_wrapper_launch_state(void) {
                     "ulimit -St 8 && delegate_fixture -- publish_fixture "
                     "/project/log 2>other",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
+                                    .owner_policy = owner,
+                                    .required_umask = 0077};
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  rule.second.helper_binding_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "umask 077; delegate_fixture -- publish_fixture "
+                    "/project/log 4>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "umask 022; (umask 077); delegate_fixture -- "
+                    "publish_fixture /project/log 4>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "umask 022; delegate_fixture -- publish_fixture "
+                    "/project/log 4>other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_FILE_SETUP_UMASK;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);
