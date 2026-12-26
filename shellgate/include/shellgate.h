@@ -1505,8 +1505,10 @@ typedef enum {
    * literal fallback fields; ambiguous fallback bytes yield a count range.
    * Neither wrapper operands nor unrelated helper data satisfy the bounds. */
   SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS,
-  /* Pipeline member pair actions only: a redirect-only stage, with no
-   * command argv, resource identity, or individual open success asserted. */
+  /* Pipeline member pair actions only: a redirect-only stage. Optional
+   * absolute path and path_open_modes select an original captured pathname
+   * open at that stage, before later redirections can replace it. The
+   * stage's setup outcome is not a verdict on any individual open. */
   SG_EFFECT_PIPE_REDIRECT_STAGE,
 } sg_effect_kind_t;
 

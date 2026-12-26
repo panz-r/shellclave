@@ -785,7 +785,9 @@ static SHELL_NONNULL(1) uint8_t
     return SG_CAPTURE_INPUT_OPENS;
   if (output_open_kind(clause->kind))
     return SG_CAPTURE_OUTPUT_OPENS;
-  if (!pathname_budget_kind(clause->kind))
+  if (!pathname_budget_kind(clause->kind) &&
+      !(clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE &&
+        (clause->path || clause->path_open_modes)))
     return 0;
   uint16_t modes =
       clause->path_open_modes ? clause->path_open_modes : OPEN_BUDGET_MODES;
@@ -2267,7 +2269,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
-           !c->path && !c->path_length;
+           !c->setup_path_at_open_cwd &&
+           !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
+           (c->path ? valid_path_components(c->path, c->path_length, true)
+                    : !c->path_length);
   if (c->cpu_soft_equals_hard && c->kind != SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
@@ -3952,6 +3957,15 @@ static SHELL_NONNULL(1) uint8_t
                                    : SHELL_STATUS_EITHER;
 }
 
+static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         (a->kind != SG_EFFECT_PIPE_REDIRECT_STAGE ||
+          (a->path_open_modes == b->path_open_modes &&
+           a->path_length == b->path_length &&
+           (!a->path_length || !memcmp(a->path, b->path, a->path_length))));
+}
+
 static SHELL_NONNULL(1,
                      2) bool same_pipeline_run(const sg_effect_step_t *head,
                                                const sg_effect_step_t *next) {
@@ -3959,13 +3973,11 @@ static SHELL_NONNULL(1,
       next->rank != head->rank || next->rule.outcome != head->rule.outcome ||
       next->pipeline_query != head->pipeline_query ||
       (head->pipeline_query & SG_PIPE_COMPLETION) ||
-      next->rule.first.kind != head->rule.first.kind ||
-      next->rule.first.owner_policy != head->rule.first.owner_policy)
+      !same_pipeline_selector(&next->rule.first, &head->rule.first))
     return false;
   if (!(head->pipeline_query & SG_PIPE_MEMBER_PAIR))
     return head->rule.first.kind == SG_EFFECT_COMMAND;
-  return next->rule.second.kind == head->rule.second.kind &&
-         next->rule.second.owner_policy == head->rule.second.owner_policy &&
+  return same_pipeline_selector(&next->rule.second, &head->rule.second) &&
          next->rule.pipeline_peer_order == head->rule.pipeline_peer_order &&
          pipeline_trigger_phases(&next->rule) ==
              pipeline_trigger_phases(&head->rule) &&
@@ -4183,6 +4195,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     plan->launch_captures |= open_budget_captures(&step->rule.first) |
                              background_open_captures(step->rule.action);
+    if (step->rule.second.kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+      plan->launch_captures |= open_budget_captures(&step->rule.second);
     if (plan->setup_umask || step->rule.metadata_reset_on_output ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
@@ -19579,17 +19593,70 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+/* One existential owner grade per selector, from the shared original
+ * open census. Input/output aliases cannot create extra stage witnesses. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
+    pipeline_redirect_scope(const shell_dep_graph_t *graph,
+                            const sg_effect_clause_t *clause,
+                            const shell_flow_command_index_t *phases,
+                            setup_open_index_t *opens, uint32_t *visits,
+                            uint8_t *by_owner) {
+  uint8_t requested = open_budget_captures(clause);
+  uint8_t available =
+      requested &
+      ((graph->input_opens_captured ? SG_CAPTURE_INPUT_OPENS : 0u) |
+       (graph->output_opens_captured ? SG_CAPTURE_OUTPUT_OPENS : 0u));
+  memset(by_owner, available == requested ? FACT_NO : FACT_UNKNOWN,
+         graph->node_count);
+  if (!available)
+    return SG_OK;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  if (available & SG_CAPTURE_INPUT_OPENS)
+    index_input_opens(graph, phases, opens);
+  else
+    index_setup_opens(graph, phases, opens);
+  prepare_open_scope(opens, clause);
+  for (unsigned input = 0; input < 2; ++input) {
+    if (!(available &
+          (input ? SG_CAPTURE_INPUT_OPENS : SG_CAPTURE_OUTPUT_OPENS)))
+      continue;
+    uint16_t start = input ? opens->count : 0;
+    uint16_t end = input ? start + opens->input_count : opens->count;
+    for (uint16_t slot = start; slot < end; ++slot) {
+      const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
+      uint32_t owner = input ? edge->to : edge->from;
+      uint32_t doc = input ? edge->from : edge->to;
+      if (by_owner[owner] == FACT_YES)
+        continue;
+      fact_truth_t grade = original_open_mode_grade(
+          graph->nodes[doc].doc.path_open_mode, clause->path_open_modes);
+      if (grade == FACT_NO)
+        continue;
+      fact_truth_t path = cached_open_document(graph, opens, clause, doc, NULL);
+      if (path < grade)
+        grade = path;
+      if (opens->phase_truth[slot] < grade)
+        grade = opens->phase_truth[slot];
+      if (by_owner[owner] < grade)
+        by_owner[owner] = grade;
+    }
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     pipeline_member_subject(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
                             command_subject_index_t *subjects,
-                            sg_error_t *error) {
+                            sg_error_t *error, fact_truth_t redirect_scope) {
   if (clause->kind == SG_EFFECT_PIPE_CONDITIONAL_BODY)
     return node->cmd.kind == SHELL_COMMAND_CONDITIONAL ? FACT_YES : FACT_NO;
   if (clause->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY)
     return node->cmd.kind == SHELL_COMMAND_ARITHMETIC ? FACT_YES : FACT_NO;
   if (clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
-    return node->cmd.status_redirect_only ? FACT_YES
+    return node->cmd.status_redirect_only ? redirect_scope
            : node->cmd.kind == SHELL_COMMAND_SIMPLE && !node->cmd.token_count &&
                    node->cmd.has_redirections
                ? FACT_UNKNOWN
@@ -19624,14 +19691,30 @@ static SHELL_NONNULL(1) uint8_t
  * three completion masks, retain a selected witness and, separately, a
  * member with no competing terminal result. This linear source census
  * imposes no causal order on concurrent pipeline members. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
     eval_pipeline_member_pair(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
                               const uint8_t *head_by_owner,
                               const shell_flow_pipeline_member_index_t *members,
                               command_subject_index_t *subjects,
                               uint32_t *visits, sg_effect_result_t *best,
-                              int *rank) {
+                              int *rank,
+                              const shell_flow_command_index_t *command_phases,
+                              setup_open_index_t *opens) {
+  uint8_t redirect_scope[2][SHELL_DEP_MAX_NODES];
+  const sg_effect_clause_t *roles[2] = {&step->rule.first, &step->rule.second};
+  bool scoped[2];
+  for (unsigned role = 0; role < 2; ++role) {
+    scoped[role] = roles[role]->kind == SG_EFFECT_PIPE_REDIRECT_STAGE &&
+                   open_budget_captures(roles[role]);
+    if (scoped[role]) {
+      sg_error_t scope_error =
+          pipeline_redirect_scope(graph, roles[role], command_phases, opens,
+                                  visits, redirect_scope[role]);
+      if (scope_error != SG_OK)
+        return scope_error;
+    }
+  }
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
   uint8_t phases = pipeline_peer_phases(&step->rule);
   uint8_t outcomes = pipeline_pair_outcomes(&step->rule);
@@ -19680,7 +19763,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
     triggered &= outcomes;
     if (triggered && suffix->possible[triggered] != SHELL_FLOW_NO_OWNER) {
       fact_truth_t first =
-          pipeline_member_subject(node, &step->rule.first, subjects, &error);
+          pipeline_member_subject(node, &step->rule.first, subjects, &error,
+                                  scoped[0] ? redirect_scope[0][i] : FACT_YES);
       if (error != SG_OK)
         return error;
       bool proved =
@@ -19707,7 +19791,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
     uint8_t competing =
         members ? pipeline_member_selected(&members->member[i], ~phases) : 0;
     fact_truth_t second =
-        pipeline_member_subject(node, &step->rule.second, subjects, &error);
+        pipeline_member_subject(node, &step->rule.second, subjects, &error,
+                                scoped[1] ? redirect_scope[1][i] : FACT_YES);
     if (error != SG_OK)
       return error;
     if (second == FACT_NO)
@@ -20235,9 +20320,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
           pipeline_members_ready = true;
         }
         uint32_t before = visits;
-        error = eval_pipeline_member_pair(step, graph, pipeline_status.head,
-                                          modeled ? &pipeline_members : NULL,
-                                          &subjects, &visits, &best, &rank);
+        error = eval_pipeline_member_pair(
+            step, graph, pipeline_status.head,
+            modeled ? &pipeline_members : NULL, &subjects, &visits, &best,
+            &rank, modeled ? &commands : NULL, &setup_opens);
         if (error != SG_OK)
           return error;
         /* A certain result would stop each original sorted run on its
