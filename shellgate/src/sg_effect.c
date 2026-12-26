@@ -3005,8 +3005,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   }
   if (r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED)
-    return r->first.kind == SG_EFFECT_COMMAND_KEY && unary_effect_rule(r) &&
-           !r->invalidator;
+    return (r->first.kind == SG_EFFECT_COMMAND_KEY ||
+            r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
+           unary_effect_rule(r) && !r->invalidator;
   if (total_command_budget_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
@@ -15155,6 +15156,14 @@ static SHELL_NONNULL(1,
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
+         (a->kind != SG_EFFECT_COMMAND_HELPER_KEY ||
+          (a->peer_policy == b->peer_policy &&
+           a->helper_key_argument == b->helper_key_argument &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->argument_marker,
+                                           a->argument_marker_length},
+               (sg_effect_operand_bytes_t){b->argument_marker,
+                                           b->argument_marker_length}))) &&
          (a->kind == SG_EFFECT_COMMAND ||
           (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
                ? scope_path_match(a) == scope_path_match(b) &&
@@ -16165,7 +16174,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool binding = route_binding_kind(operand->kind);
     bool command = operand->kind == SG_EFFECT_COMMAND;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
-    bool key_subject = operand->kind == SG_EFFECT_COMMAND_KEY;
+    bool key_subject = operand->kind == SG_EFFECT_COMMAND_KEY ||
+                       operand->kind == SG_EFFECT_COMMAND_HELPER_KEY;
     operand_storage_t storage;
     uint16_t fields = 0;
     for (uint16_t j = 0; j < invocation_points.count; ++j) {
@@ -16672,6 +16682,41 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return memoized_command_test(subjects, node, policy, error);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
+    classified_helper_key(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *selector,
+                          route_keys_t *keys, operand_storage_t *storage,
+                          sg_error_t *error, command_subject_index_t *subjects,
+                          bool create) {
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope != EFFECT_ARGV_EXACT)
+    return scope == EFFECT_ARGV_OUTSIDE ? 0 : ROUTE_KEY_UNRESOLVED;
+  fact_truth_t subject = framed_command_test(node, selector->owner_policy, argv,
+                                             cursor.used, subjects, error);
+  if (subject != FACT_YES)
+    return subject == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
+  if (selector->owner_policy != model->shape_policy &&
+      framed_command_test(node, model->shape_policy, argv, cursor.used,
+                          subjects, error) != FACT_YES)
+    return ROUTE_KEY_UNRESOLVED;
+  sg_effect_operand_bytes_t key;
+  shell_netstring_view_t head, field;
+  fact_truth_t selected =
+      framed_helper_key_field(selector, argv, &cursor, &head, &field, error);
+  if (selected != FACT_YES)
+    return selected == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
+  if (!project_helper_key_bytes(model, &field, &key))
+    return ROUTE_KEY_UNRESOLVED;
+  if (!create)
+    return route_key_lookup(keys, key.data, (uint16_t)key.length);
+  uint8_t label = route_key_label(keys, key.data, (uint16_t)key.length);
+  return label ? label : ROUTE_KEY_UNRESOLVED;
+}
+
 /* Project one declared command key into the shared table. A lookup-only
  * projection does not add unrelated identities. Callers give unresolved
  * operands or an exhausted insertion arena their query-specific meaning. */
@@ -16681,6 +16726,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
                            route_keys_t *keys, operand_storage_t *storage,
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create) {
+  if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY)
+    return classified_helper_key(node, selector, keys, storage, error, subjects,
+                                 create);
   sg_effect_operand_bytes_t key;
   fact_truth_t match = selected_command_key(node, selector, storage, &key,
                                             error, subjects, NULL);

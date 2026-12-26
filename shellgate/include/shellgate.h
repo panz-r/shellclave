@@ -1027,7 +1027,9 @@ typedef enum {
   /* Second role of REQUIRE_EQUAL_COMMAND_KEYS. Locate and match the
    * declared helper suffix as for COMMAND_ARGV_TAIL, then select its
    * helper_key_argument (relative to helper argv[0]). The outer key must
-   * be before the helper. No runtime lock or helper execution is proved. */
+   * be before the helper. As the first role of a proof-only command key
+   * budget, select the wrapper occurrence by the admitted helper key.
+   * No runtime lock or helper execution is proved. */
   SG_EFFECT_COMMAND_HELPER_KEY,
   /* Unary REQUIRE. First match the exact declared helper argv via
    * peer_policy. Then inspect every field from helper_path_argument
@@ -2613,7 +2615,9 @@ typedef enum {
 
   /* Act when one exact declared COMMAND_KEY exceeds the per-key attempt
    * cap on a modeled walk. Compare logical argument bytes, not pathnames;
-   * an unproved key contributes nothing. Supports attempt_exits. */
+   * an unproved key contributes nothing. Supports attempt_exits.
+   * A COMMAND_HELPER_KEY may instead label the admitted wrapper occurrence.
+   * Selected success/failure phases refer to that wrapper, not its helper. */
   SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED,
 
   /* Like CLEANUP_AFTER_CREATOR_RETURN, but only a raw failure seeds the

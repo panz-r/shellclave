@@ -8157,6 +8157,82 @@ static void test_declared_key_budget(void) {
   st_policy_free(commands);
 }
 
+static void test_proved_helper_key_attempt_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("submit -- * *");
+  add_command_pattern(owner, "submit --label * -- * *");
+  st_policy_t *worker = command_policy("worker *");
+  st_policy_t *other = command_policy("alternate *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 1,
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .helper_key_prefix = OPERAND_TEXT("job="),
+      .helper_key_suffix = OPERAND_TEXT(".request"),
+  };
+  sg_effect_rule_t rules[2] = {{
+      .id = 61196,
+      .action = SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = owner,
+                .peer_policy = other,
+                .argument_marker = "--",
+                .argument_marker_length = 2,
+                .helper_key_argument = 1,
+                .operand_model = &model},
+  }};
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].first.peer_policy = worker;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(
+      gate,
+      "submit -- worker job=A.request; submit -- worker job='A'.request; true",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(
+      gate,
+      "submit -- alternate job=A.request; submit -- worker job=A.request; true",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- worker job=A.request; submit -- worker job=B.request; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- worker job=A.request; submit --label -- -- worker "
+        "job=A.request; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "submit -- worker job=A.request; submit -- worker job=A; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- worker job=A.request; submit -- worker job=A.request; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then submit -- worker job=A.request; "
+        "else submit -- worker job=A.request; fi; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check(
+      gate,
+      "submit -- worker job=A.request || submit -- worker job=A.request; true",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(
+      gate,
+      "submit -- worker job=A.request && submit -- worker job=A.request; true",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(other);
+  st_policy_free(worker);
+  st_policy_free(owner);
+}
+
 static void test_declared_attempt_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37500,6 +37576,7 @@ int main(void) {
   test_declared_fresh_key();
   test_declared_key_budget();
   test_declared_attempt_limit();
+  test_proved_helper_key_attempt_budget();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
   test_prior_success();
