@@ -2478,7 +2478,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE
             ? valid_background_file_scope(c)
         : path_tail_fixed_root_union(c->kind)
-            ? c->path && valid_path_root_frames(c->path, c->path_length)
+            ? c->path &&
+                  valid_anchored_path_root_frames(c->path, c->path_length,
+                                                  c->scope_path_at_command_cwd)
         : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
         : c->kind == SG_EFFECT_COMMAND_FILE_TAIL && c->path
@@ -2820,6 +2822,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       !direct_open_scope_kind(c->kind) && !nonpipe_file_route_kind(c->kind) &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
+      !path_tail_fixed_root_union(c->kind) &&
       !auxiliary_route_binding_kind(c->kind) &&
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
@@ -7009,9 +7012,35 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
              : FACT_UNKNOWN;
 }
 
-/* Compare only the part under the anchored CWD, without materializing
- * a second set of absolute roots. The original open or request supplies
- * the absolute, parent-free file identity. */
+/* All roots are canonical relative paths or "." and cwd is known.
+ * Check their suffixes without allocating absolute copies. The same
+ * mask supports per-field membership and an intersection across fields. */
+static SHELL_NONNULL(3) uint8_t
+    relative_root_candidates(document_key_view_t file,
+                             sg_effect_operand_bytes_t cwd,
+                             const sg_effect_operand_bytes_t *roots,
+                             uint8_t candidates, bool strict, unsigned depth) {
+  if (!path_in_lexical_tree(file.path, file.length, cwd.data, cwd.length))
+    return 0;
+  size_t skip = cwd.length + (cwd.length > 1u && file.length > cwd.length);
+  uint8_t accepted = 0;
+  while (candidates) {
+    unsigned j = shell_ctz32(candidates);
+    candidates &= (uint8_t)(candidates - 1u);
+    sg_effect_operand_bytes_t root = roots[j];
+    bool anchor = root.length == 1u && root.data[0] == '.';
+    if (!anchor && !path_in_lexical_tree(file.path + skip, file.length - skip,
+                                         root.data, root.length))
+      continue;
+    size_t root_length = anchor ? cwd.length : skip + root.length;
+    if ((!strict || file.length > root_length) &&
+        relative_target_depth_allowed(file.path, file.length, root_length,
+                                      depth))
+      accepted |= (uint8_t)(1u << j);
+  }
+  return accepted;
+}
+
 static SHELL_NONNULL(3) fact_truth_t
     relative_root_union_test(document_key_view_t file,
                              sg_effect_operand_bytes_t cwd,
@@ -7019,19 +7048,9 @@ static SHELL_NONNULL(3) fact_truth_t
                              size_t count, bool outside) {
   if (!cwd.data || file.parent || file.length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
-  bool member = false;
-  if (path_in_lexical_tree(file.path, file.length, cwd.data, cwd.length)) {
-    size_t skip = cwd.length + (cwd.length > 1u && file.length > cwd.length);
-    for (size_t j = 0; j < count; ++j) {
-      sg_effect_operand_bytes_t root = roots[j];
-      if ((root.length == 1u && root.data[0] == '.') ||
-          path_in_lexical_tree(file.path + skip, file.length - skip, root.data,
-                               root.length)) {
-        member = true;
-        break;
-      }
-    }
-  }
+  bool member =
+      relative_root_candidates(file, cwd, roots, (uint8_t)((1u << count) - 1u),
+                               false, 0) != 0;
   return member != outside ? FACT_YES : FACT_NO;
 }
 
@@ -10197,6 +10216,7 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 typedef struct {
   const sg_effect_operand_bytes_t *roots;
   size_t count;
+  sg_effect_operand_bytes_t anchor;
 } path_tail_scope_t;
 
 /* Both root and target are interpreted in the same lane. A zero root
@@ -10237,7 +10257,17 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
         resolve_file_key(graph, &doc, &path);
         if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component) {
           bool member;
-          if (common_root) {
+          if (scope[lane].anchor.data) {
+            uint8_t admitted = relative_root_candidates(
+                (document_key_view_t){path.bytes, path.length, false},
+                scope[lane].anchor, scope[lane].roots,
+                common_root ? candidates[lane]
+                            : (uint8_t)((1u << scope[lane].count) - 1u),
+                strict, maximum_depth);
+            if (common_root)
+              candidates[lane] = admitted;
+            member = admitted != 0;
+          } else if (common_root) {
             candidates[lane] = path_common_root_candidates(
                 path.bytes, path.length, scope[lane].roots, candidates[lane],
                 strict, maximum_depth);
@@ -10275,8 +10305,10 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   uint16_t alternate = cmd->cwd_alternate;
   unsigned lanes = alternate ? 2 : 1;
   sg_effect_operand_bytes_t cwd[2];
-  path_tail_scope_t scope[2] = {{roots, count}, {roots, count}};
-  if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE) {
+  path_tail_scope_t scope[2] = {{.roots = roots, .count = count},
+                                {.roots = roots, .count = count}};
+  if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
+      clause->scope_path_at_command_cwd) {
     cwd[0] = command_cwd_bytes(graph, cmd);
     if (alternate) {
       const char *first_root = graph->cwd_buf.data + cmd->cwd_offset;
@@ -10284,11 +10316,17 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       cwd[0] = (sg_effect_operand_bytes_t){first_root, strlen(first_root)};
       cwd[1] = (sg_effect_operand_bytes_t){other_root, strlen(other_root)};
     }
-    for (unsigned lane = 0; lane < lanes; lane++)
-      scope[lane] = (path_tail_scope_t){
-          &cwd[lane],
+    for (unsigned lane = 0; lane < lanes; lane++) {
+      bool known =
           cwd[lane].data &&
-              valid_path_components(cwd[lane].data, cwd[lane].length, true)};
+          valid_path_components(cwd[lane].data, cwd[lane].length, true);
+      scope[lane] = clause->scope_path_at_command_cwd
+                        ? (path_tail_scope_t){.roots = roots,
+                                              .count = known ? count : 0,
+                                              .anchor = cwd[lane]}
+                        : (path_tail_scope_t){.roots = &cwd[lane],
+                                              .count = known ? 1u : 0u};
+    }
   }
   return path_tail_scopes_test(
       graph, cmd, scope, first, length, clause->path_tail_strict,
@@ -10389,7 +10427,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
         !key[lane].has_parent_component) {
       roots[lane] =
           (sg_effect_operand_bytes_t){key[lane].bytes, key[lane].length};
-      scope[lane] = (path_tail_scope_t){&roots[lane], 1};
+      scope[lane] = (path_tail_scope_t){.roots = &roots[lane], .count = 1};
     }
   }
   return path_tail_scopes_test(graph, cmd, scope, first, length, true,
@@ -11672,7 +11710,8 @@ static SHELL_NONNULL(1,
                (sg_effect_operand_bytes_t){b->argument_marker,
                                            b->argument_marker_length});
   if (scoped_path_tail_kind(a->kind))
-    return a->path_tail_strict == b->path_tail_strict &&
+    return a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
+           a->path_tail_strict == b->path_tail_strict &&
            a->path_tail_common_root == b->path_tail_common_root &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            equal_operand_bytes(

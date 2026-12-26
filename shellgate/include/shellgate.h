@@ -2119,6 +2119,8 @@ typedef struct {
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector
    * anchored at the original open's proved absolute CWD. "." is the CWD
    * itself. Otherwise these selectors keep the absolute-path contract. */
+  /* Direct PATH_TAIL_{IN,OUTSIDE}_TREES may instead frame canonical
+   * relative roots, checked in the same invocation CWD lane as its fields. */
   /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
   union {
     bool setup_path_at_open_cwd;

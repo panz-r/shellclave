@@ -39244,6 +39244,32 @@ static void test_declared_target_paths_under_approved_trees(void) {
   check(gate,
         "cd /project/a && { cd /workspace; stage_files -- /workspace/out; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60634);
+  rule.first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "1:a,1:b,";
+  rule.first.path_length = sizeof("1:a,1:b,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /workspace; stage_files -- a/out b/out", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "cd /workspace && stage_files -- /project/a/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /workspace; stage_files -- /workspace/a/out",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_common_root = true;
+  rule.first.path_tail_strict = true;
+  rule.first.maximum_path_tail_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /workspace; stage_files -- a/out a/second",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files -- a/out b/out", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "stage_files -- a/out a/deep/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "stage_files -- a a/out", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.first.path = "2:..,";
+  rule.first.path_length = sizeof("2:..,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
