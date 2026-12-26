@@ -816,6 +816,12 @@ static bool pipeline_completion_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_SUCCESS;
 }
 
+static bool pipeline_raw_phase(sg_effect_pipeline_completion_phase_t phase) {
+  return phase == SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS ||
+         phase == SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE ||
+         phase == SG_EFFECT_PIPELINE_AFTER_RAW_RETURN;
+}
+
 static bool pipeline_setup_masking_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
          action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
@@ -3993,6 +3999,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
+  if (helper_wrapper_file_operand_kind(r->first.kind) &&
+      pipeline_completion_action(r->action))
+    return pipeline_raw_phase(r->pipeline_completion_phase) &&
+           unary_effect_rule(r);
   if (destination_kind(r->first.kind) || helper_proof_only_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -4330,7 +4340,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_COMMAND;
   if (background_output_action(rule->action))
     return 0; /* The independent-owner comparison uses the dependency graph. */
-  if (pipeline_member_pair_action(rule->action))
+  if (pipeline_member_pair_action(rule->action) ||
+      pipeline_completion_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
@@ -10935,24 +10946,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   return framed_argv_tail_membership(clause, argv, &cursor, true, error);
 }
 
-/* A helper filter selects its wrapper command, not the helper's execution.
- * Grade both independent policy subjects against the same modeled argv. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    selected_wrapper_subject(const shell_dep_node_t *node,
-                             const sg_effect_clause_t *clause,
-                             operand_storage_t *storage,
-                             command_subject_index_t *subjects,
-                             sg_error_t *error) {
-  fact_truth_t owner =
-      memoized_command_test(subjects, node, clause->owner_policy, error);
-  if (owner == FACT_NO || *error != SG_OK || !pipeline_helper_selector(clause))
-    return owner;
-
-  fact_truth_t helper =
-      declared_helper_scope(node, clause, storage, error, subjects);
-  return owner < helper ? owner : helper;
-}
-
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_projection(const shell_dep_node_t *node,
                            const sg_effect_clause_t *clause,
@@ -11098,6 +11091,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                 subjects, error);
   return positive_scope ? (subject < proof ? subject : proof)
                         : requirement_violation(subject, proof);
+}
+
+/* A helper filter selects its wrapper command, not the helper's execution.
+ * Grade both independent policy subjects against the same modeled argv. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    selected_wrapper_subject(const shell_dep_node_t *node,
+                             const sg_effect_clause_t *clause,
+                             operand_storage_t *storage,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error) {
+  fact_truth_t owner =
+      memoized_command_test(subjects, node, clause->owner_policy, error);
+  if (owner == FACT_NO || *error != SG_OK)
+    return owner;
+  if (helper_wrapper_file_operand_kind(clause->kind)) {
+    fact_truth_t binding = framed_argv_projection(node, clause, storage, error,
+                                                  subjects, false, 0, true);
+    return owner < binding ? owner : binding;
+  }
+  if (!pipeline_helper_selector(clause))
+    return owner;
+
+  fact_truth_t helper =
+      declared_helper_scope(node, clause, storage, error, subjects);
+  return owner < helper ? owner : helper;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t

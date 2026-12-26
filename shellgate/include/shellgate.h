@@ -1649,7 +1649,9 @@ typedef enum {
    * with helper_binding_output_modes. No alternative nonfile routes are
    * admitted. Relative operands require the explicit wrapper CWD contract.
    * Capture final bindings and original opens for a retained graph. This does
-   * not assert descriptor forwarding, byte use, or filesystem identity. */
+   * not assert descriptor forwarding, byte use, or filesystem identity.
+   * Pipeline completion policies can use it as a positive scope on an
+   * explicit raw wrapper phase, not on setup failure. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
   /* As for the helper's standard binding, compare the selected lexical
    * pathname request to the wrapper's retained auxiliary FILE capability.

@@ -32369,6 +32369,28 @@ static void test_helper_path_matches_surviving_wrapper_stdio(void) {
   check_with_limits(
       gate, "delegate_fixture -- other_fixture /project/log/a 2>outside",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/a | [[ a != a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/other | [[ a != a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/a | [[ a == a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_DENY_IF;
   rule.first.helper_binding_descriptor = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
