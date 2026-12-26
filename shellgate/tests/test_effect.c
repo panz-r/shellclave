@@ -7350,6 +7350,53 @@ static void test_helper_key_pair_on_selected_completion_routes(void) {
   st_policy_free(owner);
 }
 
+static void test_unmodeled_routes_preserve_exact_disjoint_key_sets(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *left = command_policy("publish *");
+  st_policy_t *right = command_policy("archive *");
+  CHECK(sg_gate_add_policy_borrowed(gate, left, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, right, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t publish = {
+      .shape_policy = left,
+      .command = OPERAND_TEXT("publish"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t archive = {
+      .shape_policy = right,
+      .command = OPERAND_TEXT("archive"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61211,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = left,
+                .operand_model = &publish},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = right,
+                 .operand_model = &archive},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false | true; publish A; archive B", SG_EFFECT_NO_MATCH, 0, 0);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check(gate, "publish A; archive ./A; false | true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish 'A B'; false | true; archive A\\ B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "publish A; false | true; archive \"$id\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "false | true; publish A; archive B; publish B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish A; false | true; archive A", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(right);
+  st_policy_free(left);
+}
+
 static void test_shared_key_route(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -38399,6 +38446,7 @@ int main(void) {
   test_helper_key_invalidates_prior_verification();
   test_fresh_output_from_declared_helper_key();
   test_shared_key_route();
+  test_unmodeled_routes_preserve_exact_disjoint_key_sets();
   test_shared_route_keys_from_admitted_helpers();
   test_alternating_helper_route_queries();
   test_helper_key_pair_on_selected_completion_routes();

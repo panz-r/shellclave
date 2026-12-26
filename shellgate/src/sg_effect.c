@@ -18810,10 +18810,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
 /* Without a certified CFG the retained graph can only exclude an absent
  * role; it cannot prove that possible invocations do not share a route. */
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
-    unmodeled_key_exclusion(const shell_dep_graph_t *graph,
-                            const sg_effect_rule_t *rule,
-                            command_subject_index_t *subjects,
-                            uint8_t *owner_out) {
+    unmodeled_command_class_exclusion(const shell_dep_graph_t *graph,
+                                      const sg_effect_rule_t *rule,
+                                      command_subject_index_t *subjects,
+                                      uint8_t *owner_out) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
   operand_storage_t storage;
   sg_error_t error = SG_OK;
@@ -19114,12 +19114,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += 2u * scan;
-  if (!flow &&
-      !(lexical_route_role(&step->rule.first) &&
-        lexical_route_role(&step->rule.second)) &&
-      step->rule.first.kind != SG_EFFECT_COMMAND_HELPER_KEY &&
-      step->rule.second.kind != SG_EFFECT_COMMAND_HELPER_KEY)
-    return unmodeled_key_exclusion(graph, &step->rule, subjects, owner_out);
+  /* A command class has no per-occurrence key to separate the roles.
+   * For all key-based exclusions, keep exact byte or lexical identities
+   * even when a CFG is unavailable. Disjoint represented key sets cannot
+   * share an identity in any execution order; an opaque key can still
+   * coincide with any selected key, so overlap only yields UNKNOWN. */
+  if (!flow && command_route_exclusion(step->rule.action))
+    return unmodeled_command_class_exclusion(graph, &step->rule, subjects,
+                                             owner_out);
   route_keys_t keys;
   route_keys_init(&keys);
   uint8_t labels[2][SHELL_FLOW_MAX_POINTS] = {{0}};

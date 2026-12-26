@@ -2192,7 +2192,7 @@ typedef enum {
    * invocation event cannot pair with itself, even if it matches both
    * roles. Reaching an invocation counts regardless of its subsequent
    * exit status. A possible pair (including unresolved keys), or an
-   * unsupported flow with both roles possibly present, contributes UNKNOWN
+   * unsupported flow with a possible common identity, contributes UNKNOWN
    * with the configured outcome. This is per route and analysis unit, not
    * the graph-wide scope join and not a claim about actual utility effects.
    * For lexical roles use JOIN_FILE. Each side may declare a path-free
