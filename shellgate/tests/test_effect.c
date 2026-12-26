@@ -27577,7 +27577,7 @@ typedef struct {
   const char *distinct_word_fields;
   const char *spelling;
   shell_expand_status_t pathname_evidence;
-  size_t pathname_match_count, pathname_match_mask;
+  size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -27602,6 +27602,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
     *request->pathname_match_count = fixture->pathname_match_count;
   if (fixture->pathname_match_mask)
     *request->pathname_match_mask = fixture->pathname_match_mask;
+  if (fixture->pathname_unmatched_mask)
+    *request->pathname_unmatched_mask = fixture->pathname_unmatched_mask;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
 }
@@ -41664,6 +41666,69 @@ static void test_pathname_matches_with_literal_siblings(void) {
   st_policy_free(shape);
 }
 
+static void test_exact_glob_fallbacks_with_literal_siblings(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("collect_fixture -- * * *");
+  add_command_pattern(shape, "collect_fixture -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  static const char source[] =
+      "collect_fixture -- ./{a*,missing*,literal}.fixture";
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("31:./{a*,missing*,literal}.fixture,"),
+      .literal_fallback =
+          OPERAND_TEXT("18:./missing*.fixture,17:./literal.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62582,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .minimum_fields = 2,
+                .maximum_fields = 2},
+  };
+  glob_fields_fixture_t fields = {
+      .fields = "11:./a.fixture,18:./missing*.fixture,17:./literal.fixture,",
+      .spelling = "./{a*,missing*,literal}.fixture",
+      .pathname_evidence =
+          SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS,
+      .pathname_match_mask = 1,
+      .pathname_unmatched_mask = 2,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof source);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "18:./missing*.fixture,17:./literal.fixture,";
+  fields.pathname_unmatched_mask = 1;
+  fields.pathname_match_mask = 1; /* overlap */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_mask = 2; /* no literal */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_mask = 4; /* outside the word */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_mask = 0;
+  fields.pathname_unmatched_mask = 0;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_pathname_counts_distinguish_static_source_words(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -46357,6 +46422,7 @@ int main(void) {
   test_glob_evidence_from_unquoted_parameter();
   test_pathname_counts_distinguish_static_source_words();
   test_pathname_matches_with_literal_siblings();
+  test_exact_glob_fallbacks_with_literal_siblings();
   test_code_origin_from_whole_computed_arguments();
   test_code_origin_from_certified_pathname_fields();
   test_exact_mixed_expansion_match_count();

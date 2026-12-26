@@ -219,6 +219,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   if (!entry->value.dynamic || !request->eligible || !cache->expand)
     return &entry->value;
   size_t pathname_match_count = 0, pathname_match_mask = 0;
+  size_t pathname_unmatched_mask = 0;
   shell_expand_word_request_t query = {
       .source = cache->source,
       .source_length = cache->length,
@@ -232,6 +233,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       .cwd_absolute = request->cwd_absolute,
       .pathname_match_count = &pathname_match_count,
       .pathname_match_mask = &pathname_match_mask,
+      .pathname_unmatched_mask = &pathname_unmatched_mask,
   };
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
@@ -243,7 +245,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     entry->value.length = 0;
     return &entry->value;
   }
-  if (status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
+  bool classified =
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS;
+  if (classified || status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED ||
@@ -268,6 +272,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     case SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS:
       entry->value.pathname_evidence =
           SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS;
+      break;
+    case SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS:
+      entry->value.pathname_evidence = SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS;
       break;
     default:
       entry->value.pathname_evidence = SHELL_WORD_PATHNAME_UNMATCHED;
@@ -301,7 +308,21 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
        (shell_word_has_mixed_pathname_matches(entry->value.pathname_evidence) &&
         entry->value.count < 2)))
     goto rejected;
-  if (pathname_match_count || pathname_match_mask) {
+  if (classified) {
+    if (entry->value.count < 2 || entry->value.count > 16 ||
+        !pathname_unmatched_mask || pathname_match_count)
+      goto rejected;
+    size_t classified_positions = pathname_match_mask | pathname_unmatched_mask;
+    size_t domain = (UINT32_C(1) << entry->value.count) - 1u;
+    if ((pathname_match_mask & pathname_unmatched_mask) ||
+        (classified_positions & ~domain) || classified_positions == domain)
+      goto rejected;
+    entry->value.pathname_positions_known = true;
+    entry->value.pathname_match_mask = (uint16_t)pathname_match_mask;
+    entry->value.pathname_unmatched_mask = (uint16_t)pathname_unmatched_mask;
+  } else if (pathname_unmatched_mask) {
+    goto rejected;
+  } else if (pathname_match_count || pathname_match_mask) {
     if (!shell_word_has_mixed_pathname_matches(entry->value.pathname_evidence))
       goto rejected;
     if (pathname_match_mask) {

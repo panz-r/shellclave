@@ -53,6 +53,7 @@ enum {
   SHELL_WORD_PATHNAME_UNMATCHED,
   SHELL_WORD_PATHNAME_MIXED,
   SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS,
+  SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS,
 };
 
 typedef struct {
@@ -60,26 +61,28 @@ typedef struct {
   size_t length, count, display_length;
   const char *first;
   size_t first_length;
-  bool resolved : 1;
-  bool dynamic : 1;
+  /* Pack flags and the abstract kind together so adding an exact fallback
+   * mask does not grow every cached word. */
+  uint16_t resolved : 1;
+  uint16_t dynamic : 1;
   /* Set by bounded-loop binding decoding; not a callback-resolution fact. */
-  bool loop_plain : 1;
+  uint16_t loop_plain : 1;
   /* A lowered single-field value is classified during display measurement. */
-  bool loop_path_known : 1;
-  bool loop_path : 1;
+  uint16_t loop_path_known : 1;
+  uint16_t loop_path : 1;
   /* Owned scalar snapshot with reserved, not yet published argv framing.
    * The payload is immutable; only the unused frame bytes may be written. */
-  bool loop_frame_reserved : 1;
+  uint16_t loop_frame_reserved : 1;
   /* All source expansion fragments are protected by quotes, and the
    * remaining source bytes are inert in argument position. Its resolved
    * fields cannot be results of outer pathname expansion. */
-  bool pathname_quote_protected : 1;
+  uint16_t pathname_quote_protected : 1;
   /* A certificate from the resolver of this exact word occurrence. */
-  unsigned char pathname_evidence : 3;
-  bool pathname_positions_known : 1;
+  uint16_t pathname_evidence : 3;
+  uint16_t pathname_positions_known : 1;
   /* Private SAIR one-field abstract value. Zero for all concrete/resolver
    * values. If nonzero, resolved is false and byte spans are NULL/zero. */
-  uint8_t abstract_kind;
+  uint16_t abstract_kind : 5;
   /* Exact composition fragment bits; not a property of the payload.
    * Raw payload aliases must not copy this occurrence-local certificate. */
   uint16_t retained_fragments;
@@ -88,14 +91,16 @@ typedef struct {
     uint16_t pathname_match_count;
     uint16_t pathname_match_mask; /* Only if pathname_positions_known. */
   };
+  /* Nonzero only for exact fallback/literal classification. */
+  uint16_t pathname_unmatched_mask;
 } shell_dep_word_value_t;
 
 #ifdef __cplusplus
-static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES <= UINT8_MAX,
-              "whole-word abstract kind fits its packed byte");
+static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES < (1u << 5),
+              "whole-word abstract kind fits its packed field");
 #else
-_Static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES <= UINT8_MAX,
-               "whole-word abstract kind fits its packed byte");
+_Static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES < (1u << 5),
+               "whole-word abstract kind fits its packed field");
 #endif
 
 static inline unsigned shell_pathname_mask_count(uint16_t mask) {

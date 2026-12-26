@@ -99,6 +99,11 @@ typedef enum {
    * class, all nonempty and NUL-free. Use the same optional match-count
    * or position evidence as PATHNAME_MIXED. */
   SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS = 6,
+  /* Exact classification for 2–16 fields including both retained
+   * unmatched patterns and ordinary literals, with optional matches.
+   * Supply disjoint masks using pathname_unmatched_mask and
+   * pathname_match_mask; their complement must include a literal. */
+  SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS = 7,
   SHELL_EXPAND_FAILED = -1,
 } shell_expand_status_t;
 
@@ -167,6 +172,11 @@ typedef struct {
    * must agree. Like pathname_match_count, this output points to
    * callback-scoped storage initialized to zero. */
   size_t *pathname_match_mask;
+  /* Set only for PATHNAME_FALLBACKS_WITH_LITERALS: bit i marks field i
+   * as a retained unmatched pattern. Initialized to zero and valid only
+   * during the callback, like the match mask. For this status the match
+   * mask is exact even when zero, and match count must be left zero. */
+  size_t *pathname_unmatched_mask;
 } shell_expand_word_request_t;
 
 typedef shell_expand_status_t (*shell_expand_word_netargv_fn)(
