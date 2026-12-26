@@ -256,13 +256,13 @@ typedef enum {
    * No filesystem query is performed.
    */
   SG_EFFECT_COMMAND_WORD_FIELDS,
-  /* Unary REQUIRE or DENY_IF. REQUIRE needs all required umask bits
-   * set on every modeled route to a selected launch. DENY_IF instead
-   * matches only a proven selected launch with at least one required bit
-   * clear on every modeled route to that launch. Unknown state or scope
-   * does not match DENY_IF. Select creators whose modes are governed by
-   * inherited umask; no external utility behavior is implied.
-   * This observes launch state, not earlier shell redirects. */
+  /* Unary REQUIRE or DENY_IF. REQUIRE proves all required umask bits
+   * set and all forbidden umask bits clear on every modeled route to a
+   * selected launch. DENY_IF matches only a proven selected launch with
+   * a particular required bit known clear or forbidden bit known set.
+   * Neither determines the requested mode, existing permissions, or
+   * external utility behavior.
+   */
   SG_EFFECT_COMMAND_UMASK,
   /* Unary REQUIRE or DENY_IF, with the same bit proofs as COMMAND_UMASK
    * at a represented output pathname open before setup. Optional path and
@@ -1729,7 +1729,8 @@ typedef enum {
 typedef struct {
   sg_effect_kind_t kind;
   union {
-    /* Nonzero bit mask in 0001..0777 for umask requirements. */
+    /* COMMAND_UMASK and FILE_SETUP_UMASK: disjoint bit masks in 0000..0777.
+     * At least one mask must be nonzero. */
     uint16_t required_umask;
     /* Inclusive seconds for COMMAND_CPU_SOFT_LIMIT, zero is a bound. */
     uint32_t maximum_cpu_seconds;
@@ -1775,6 +1776,7 @@ typedef struct {
      * This is lexical membership, not on-disk containment. */
     uint16_t file_path_match;
   };
+  uint16_t forbidden_umask;
   /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
    * Separate from numeric bounds above. Zero is exact. */
   union {

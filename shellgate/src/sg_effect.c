@@ -2321,7 +2321,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       env_workspace_kind(c->kind))
     return valid_environment_selector(c);
   if (umask_kind(c->kind)) {
-    if (!c->required_umask || c->required_umask > SHELL_DEP_UMASK_BITS)
+    uint16_t mask = c->required_umask | c->forbidden_umask;
+    if (!mask || mask > SHELL_DEP_UMASK_BITS ||
+        (c->required_umask & c->forbidden_umask))
       return false;
     return c->kind == SG_EFFECT_COMMAND_UMASK
                ? c->owner_policy && !c->path && !c->path_length
@@ -7010,25 +7012,39 @@ static SHELL_NONNULL(3, 4) uint32_t
  * rules out a proof regardless of path or command selector. The setup
  * union may include phases without an output open, which only admits
  * extra candidates to the existing edge census. */
-static SHELL_NONNULL(1, 2, 4) uint16_t
-    umask_clear_union(const shell_flow_graph_t *flow, const uint16_t *points,
-                      uint16_t count, const shell_flow_umask_bits_t *owners) {
-  uint16_t bits = 0;
-  for (uint16_t j = 0; j < count; ++j)
-    bits |= owners[flow->points[points[j]].owner].clear;
-  return bits;
+static SHELL_NONNULL(1, 2, 4) shell_flow_umask_bits_t
+    umask_union(const shell_flow_graph_t *flow, const uint16_t *points,
+                uint16_t count, const shell_flow_umask_bits_t *owners) {
+  shell_flow_umask_bits_t any = {0};
+  for (uint16_t j = 0; j < count; ++j) {
+    shell_flow_umask_bits_t observed = owners[flow->points[points[j]].owner];
+    any.set |= observed.set;
+    any.clear |= observed.clear;
+  }
+  return any;
 }
 
-static bool umask_can_contribute(shell_flow_umask_bits_t bits,
-                                 uint16_t required, bool proof_only) {
-  return proof_only ? (bits.clear & required) != 0
-                    : (bits.set & required) != required;
+static SHELL_NONNULL(2) bool umask_conflicts(shell_flow_umask_bits_t bits,
+                                             const sg_effect_clause_t *clause) {
+  return (bits.clear & clause->required_umask) ||
+         (bits.set & clause->forbidden_umask);
 }
 
-static fact_truth_t umask_violation(shell_flow_umask_bits_t bits,
-                                    uint16_t required, fact_truth_t subject) {
-  return subject == FACT_YES && (bits.clear & required) ? FACT_YES
-                                                        : FACT_UNKNOWN;
+static SHELL_NONNULL(2) bool umask_can_contribute(
+    shell_flow_umask_bits_t bits, const sg_effect_clause_t *clause,
+    bool proof_only) {
+  return proof_only
+             ? umask_conflicts(bits, clause)
+             : (bits.set & clause->required_umask) != clause->required_umask ||
+                   (bits.clear & clause->forbidden_umask) !=
+                       clause->forbidden_umask;
+}
+
+static SHELL_NONNULL(2) fact_truth_t
+    umask_violation(shell_flow_umask_bits_t bits,
+                    const sg_effect_clause_t *clause, fact_truth_t subject) {
+  return subject == FACT_YES && umask_conflicts(bits, clause) ? FACT_YES
+                                                              : FACT_UNKNOWN;
 }
 
 /* NULL evidence means a possible subject remains unproved. An entirely
@@ -7041,7 +7057,6 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
                         command_subject_index_t *subjects, uint32_t *visits,
                         sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
-  uint16_t required = clause->required_umask;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   sg_error_t error = SG_OK;
   uint32_t next = 0;
@@ -7058,7 +7073,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       continue;
     shell_flow_umask_bits_t bits =
         umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
-    if (!umask_can_contribute(bits, required, proof_only))
+    if (!umask_can_contribute(bits, clause, proof_only))
       continue;
     fact_truth_t subject =
         memoized_command_test(subjects, node, clause->owner_policy, &error);
@@ -7066,7 +7081,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
-    fact_truth_t violation = umask_violation(bits, required, subject);
+    fact_truth_t violation = umask_violation(bits, clause, subject);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
     if (violation == FACT_YES) {
@@ -7565,7 +7580,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     shell_flow_umask_bits_t bits = opens->phase_truth[j] == FACT_YES
                                        ? umask->setup[edge->from]
                                        : (shell_flow_umask_bits_t){0};
-    if (!umask_can_contribute(bits, clause->required_umask, proof_only))
+    if (!umask_can_contribute(bits, clause, proof_only))
       continue;
     fact_truth_t target = setup_attribute_scope(graph, opens, clause, j);
     if (target == FACT_NO)
@@ -7581,8 +7596,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     if (target < subject)
       subject = target;
-    fact_truth_t violation =
-        umask_violation(bits, clause->required_umask, subject);
+    fact_truth_t violation = umask_violation(bits, clause, subject);
     consider(best, rank, step, violation, i, UINT32_MAX, edge->from,
              UINT32_MAX);
     if (violation == FACT_YES) {
@@ -19310,8 +19324,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_pipeline_masking_t passive_pipe_open;
   bool passive_pipe_open_ready = false;
   bool umask_indexed = false;
-  uint8_t umask_clear_indexed = 0;
-  uint16_t umask_clear[2];
+  uint8_t umask_union_indexed = 0;
+  shell_flow_umask_bits_t any_umask[2];
   shell_flow_umask_index_t umask;
   shell_flow_soft_limit_setup_index_t setup_limits[2];
   uint32_t limit_indexed = 0, limit_seeds = 0;
@@ -19660,19 +19674,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
       if (step->rule.action == SG_EFFECT_DENY_IF) {
         unsigned bit = 1u << setup;
-        if (!(umask_clear_indexed & bit)) {
-          umask_clear[setup] =
-              !modeled ? 0
-              : !setup
-                  ? umask_clear_union(&flow, commands.invocation,
-                                      commands.invocation_count, umask.launch)
+        if (!(umask_union_indexed & bit)) {
+          any_umask[setup] =
+              !modeled ? (shell_flow_umask_bits_t){0}
+              : !setup ? umask_union(&flow, commands.invocation,
+                                     commands.invocation_count, umask.launch)
               : graph->output_opens_captured
-                  ? umask_clear_union(&flow, commands.setup,
-                                      commands.setup_count, setup_umask.setup)
-                  : 0;
-          umask_clear_indexed |= bit;
+                  ? umask_union(&flow, commands.setup, commands.setup_count,
+                                setup_umask.setup)
+                  : (shell_flow_umask_bits_t){0};
+          umask_union_indexed |= bit;
         }
-        if (!(umask_clear[setup] & step->rule.first.required_umask)) {
+        if (!umask_conflicts(any_umask[setup], &step->rule.first)) {
           uint32_t charge = setup ? graph->edge_count : graph->node_count;
           /* Retain the logical charge of an exhaustive miss, without a
            * repeated owner/edge walk or command policy lookup. */
