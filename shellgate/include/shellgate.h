@@ -1446,6 +1446,12 @@ typedef enum {
    * Resolved names not listed in the declared fallback set are not tested as
    * patterns. Optional data-window placement remains part of the proof. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+  /* REQUIRE or proof-only DENY_IF: apply the declared no-glob-fallback
+   * test to selected helper source words after separately admitting the
+   * wrapper and helper argv. A wrapper word cannot satisfy this obligation.
+   * Each selected helper word must start in the independently modeled helper
+   * data window, including the insertion point of an erased word. */
+  SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK,
 } sg_effect_kind_t;
 
 typedef struct {

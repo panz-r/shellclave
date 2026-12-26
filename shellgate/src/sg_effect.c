@@ -325,8 +325,12 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
          helper_path_pair_kind(kind);
 }
 
+static bool helper_glob_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK;
+}
+
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
-  return helper_protected_origin_kind(kind) ||
+  return helper_protected_origin_kind(kind) || helper_glob_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
@@ -344,6 +348,7 @@ static bool helper_typed_value_kind(sg_effect_kind_t kind) {
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
+         helper_glob_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          helper_executable_kind(kind) || helper_typed_value_kind(kind) ||
@@ -1718,7 +1723,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
         c->kind != SG_EFFECT_COMMAND_HELPER_KEY && !helper_path_kind(c->kind) &&
-        !helper_origin_kind(c->kind) && !helper_typed_value_kind(c->kind)) ||
+        !helper_origin_kind(c->kind) && !helper_typed_value_kind(c->kind) &&
+        !helper_glob_kind(c->kind)) ||
        !model->helper_data_stop_at_operand))
     return false;
   if ((model->helper_data_stop_at_operand ||
@@ -1744,6 +1750,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool target = helper_path_pair_kind(c->kind);
     bool key = c->kind == SG_EFFECT_COMMAND_HELPER_KEY;
     if ((!target && !key && !helper_origin_kind(c->kind) &&
+         !helper_glob_kind(c->kind) &&
          c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
          !helper_typed_value_kind(c->kind) &&
@@ -1781,6 +1788,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
+    if (helper_glob_kind(c->kind))
+      valid_constraint =
+          !c->path && !c->path_length && model->helper_data_marker.length &&
+          !model->helper_data_window_offset && model->source_spelling.length &&
+          model->literal_fallback.length &&
+          valid_setting_set(model->source_spelling) &&
+          valid_setting_set(model->literal_fallback);
     if (c->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
       valid_constraint =
           !c->path && !c->path_length && model->helper_data_marker.length &&
@@ -1889,6 +1903,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       return !model->operand_prefix.length && !model->no_file.length;
     sg_effect_operand_model_t location = *model;
     location.helper_path_prefix = (sg_effect_operand_bytes_t){0};
+    if (helper_glob_kind(c->kind)) {
+      location.source_spelling = (sg_effect_operand_bytes_t){0};
+      location.literal_fallback = (sg_effect_operand_bytes_t){0};
+    }
     return valid_tail_marker_option(&location, marker);
   }
   if (c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -8814,6 +8832,57 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
                            : SETTING_UNPROVED;
 }
 
+/* The helper has already passed its own exact argv policy. Use the same
+ * option scanner that places other helper roles, then follow source-word
+ * spans in the full frame. Do not count wrapper-only expansions or let a
+ * recognized glob supply the helper spelling itself. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
+    helper_glob_window_test(const sg_effect_clause_t *clause,
+                            const shell_netstring_view_t *head, size_t length,
+                            const shell_dep_node_t *node,
+                            command_subject_index_t *subjects,
+                            operand_storage_t *storage, size_t head_index,
+                            bool proved_helper_only) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  shell_netstring_view_t first;
+  size_t data_start = 0;
+  fact_truth_t window = locate_helper_field(
+      model, head, length, clause->helper_path_argument, &first, &data_start);
+  if (window != FACT_YES && (window != FACT_NO || !data_start))
+    return proved_helper_only ? FACT_UNKNOWN : window;
+  data_start += head_index;
+  setting_test_t source = {.kind = SETTING_SET,
+                           .bytes = model->source_spelling};
+  setting_test_t fallback = {.kind = SETTING_SET,
+                             .bytes = model->literal_fallback};
+  size_t at = 1;
+  bool seen = false;
+  fact_truth_t all = FACT_YES;
+  for (uint32_t t = 1; t < node->cmd.token_count; t++) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, subjects->arguments, t);
+    size_t next = at + shell_command_certified_field_count(value);
+    sg_effect_operand_bytes_t spelling = {node->cmd.tokens[t],
+                                          node->cmd.token_lens[t]};
+    if (next > head_index &&
+        compare_setting_value(spelling, source) == FACT_YES) {
+      if (at <= head_index)
+        return FACT_UNKNOWN;
+      if (at < data_start)
+        return FACT_NO;
+      seen = true;
+      fact_truth_t grade =
+          source_word_fallback_free(&node->cmd, t, fallback, storage, value);
+      if (grade == FACT_NO)
+        return FACT_NO;
+      if (grade == FACT_UNKNOWN)
+        all = FACT_UNKNOWN;
+    }
+    at = next;
+  }
+  return seen ? all : FACT_UNKNOWN;
+}
+
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The helper's CWD is not known
  * from the wrapper's CWD, so require canonical absolute requested paths. */
@@ -8830,6 +8899,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : policy;
+  if (helper_glob_kind(clause->kind))
+    return helper_glob_window_test(clause, head, tail_length, node, subjects,
+                                   storage, head_index, proved_helper_only);
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(
         helper_setting_evidence(clause, head, tail_length));
@@ -9199,6 +9271,9 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->minimum_decimal == b->minimum_decimal &&
            a->maximum_decimal == b->maximum_decimal;
+  if (helper_glob_kind(a->kind))
+    return a->peer_policy == b->peer_policy &&
+           a->helper_path_argument == b->helper_path_argument;
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&

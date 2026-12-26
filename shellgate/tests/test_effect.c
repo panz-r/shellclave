@@ -33456,6 +33456,83 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   st_policy_free(shape);
 }
 
+static void test_helper_glob_fallback_respects_both_option_windows(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture * * *");
+  add_command_pattern(owner, "delegate_fixture * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * *");
+  st_policy_t *helper = command_policy("archive_fixture *");
+  add_command_pattern(helper, "archive_fixture * *");
+  add_command_pattern(helper, "archive_fixture * * *");
+  add_command_pattern(helper, "archive_fixture * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+      .source_spelling = OPERAND_TEXT("11:./*.fixture,"),
+      .literal_fallback = OPERAND_TEXT("11:./*.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61174,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .helper_path_argument = 1,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(180);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  glob_fields_fixture_t fields = {.fields = "11:./*.fixture,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  const char source[] =
+      "delegate_fixture --label -- -- archive_fixture --data ./*.fixture";
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "delegate_fixture -- archive_fixture --label ./*.fixture --data final",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "delegate_fixture --label ./*.fixture -- archive_fixture --data final",
+      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "delegate_fixture -- other_fixture --data ./*.fixture",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_evidence = 0;
+  fields.fields = NULL;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_static_effect_argument_shape(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -36064,6 +36141,7 @@ int main(void) {
   test_declared_source_fields();
   test_declared_source_tail_fields();
   test_glob_fields_bound_to_declared_data_tail();
+  test_helper_glob_fallback_respects_both_option_windows();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();
