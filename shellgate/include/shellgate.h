@@ -1580,6 +1580,13 @@ typedef enum {
    * retained graph. This does not assert forwarding, I/O, or actual identity.
    */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE,
+  /* REQUIRE or proof-only DENY_IF: the wrapper's selected final standard
+   * descriptor must bind a lexical file in path. Select fd 0–2 with
+   * wrapper_route_descriptor; for fd 1–2, allowed_wrapper_routes can
+   * additionally require original WRITE_FILE modes. Zero leaves those modes
+   * unrestricted. As with other wrapper checks, peer_policy independently
+   * admits the helper. Capture final launch bindings for retained graphs. */
+  SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1921,7 +1928,7 @@ typedef struct {
   /* Also permit a bounded exact cover to prove a violation when every
    * possible mask fails but its conflicting bit may differ by route. */
   bool umask_cover_violations;
-  /* COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES only. */
+  /* Wrapper standard-descriptor policy fields. */
   uint8_t wrapper_route_descriptor; /* fd 0–2. */
   uint8_t allowed_wrapper_routes;   /* Nonempty input or output classes. */
   /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
