@@ -21988,7 +21988,46 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
       "2>private/a && { relay_fixture -- /project/private/b request; "
       "inspect_fixture <private/a; }",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *make_file = command_policy("make_fixture *");
+  st_policy_t *update_file = command_policy("update_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, make_file, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, update_file, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  const sg_effect_operand_model_t make_model = {
+      .shape_policy = make_file,
+      .command = OPERAND_TEXT("make_fixture"),
+      .argument = 1};
+  const sg_effect_operand_model_t update_model = {
+      .shape_policy = update_file,
+      .command = OPERAND_TEXT("update_fixture"),
+      .argument = 1};
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = make_file,
+                                     .operand_model = &make_model};
+  const sg_effect_clause_t update = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = update_file,
+                                     .operand_model = &update_model};
+  rule.invalidator = &update;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "make_fixture /project/private/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "update_fixture a; inspect_fixture </project/private/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "make_fixture /project/private/a && { "
+                    "cd /project/private || cd /project/right || exit 1; "
+                    "update_fixture a; inspect_fixture </project/private/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "make_fixture /project/private/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "make_fixture a; inspect_fixture </project/private/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(make_file);
+  st_policy_free(update_file);
   st_policy_free(consume);
   st_policy_free(wrapper);
   st_policy_free(helper);

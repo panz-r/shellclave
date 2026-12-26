@@ -21616,8 +21616,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       return error;
     if (producer[owner] == ROUTE_KEY_UNRESOLVED &&
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-        retained_binding_path_cover_available(graph, &graph->nodes[owner],
-                                              &step->rule.second))
+        (retained_binding_path_cover_available(graph, &graph->nodes[owner],
+                                               &step->rule.second) ||
+         (step->rule.second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+          graph->nodes[owner].cmd.cwd_alternate)))
       return verify_binding_choices(step, graph, flow, commands, reached, opens,
                                     open_memo, schedule, visits, subjects,
                                     owner_out);
@@ -21626,6 +21628,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
           graph, owner, writer, &keys, &storage, &error, subjects, false);
       if (error != SG_OK)
         return error;
+      if (invalidator[owner] == ROUTE_KEY_UNRESOLVED &&
+          step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+          writer->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+          graph->nodes[owner].cmd.cwd_alternate)
+        return verify_binding_choices(step, graph, flow, commands, reached,
+                                      opens, open_memo, schedule, visits,
+                                      subjects, owner_out);
     }
   }
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
