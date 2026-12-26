@@ -6247,6 +6247,37 @@ static void retained_history_editor_writes(void) {
   }
 }
 
+static void editor_write_phases_are_separate_from_setup(void) {
+  const char source[] =
+      "shopt -s histverify <input; shopt -s missing_flag histreedit; "
+      "false && shopt -u histverify; shopt -q histverify";
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_editor_write_index_t result;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  shell_flow_editor_write_index_build(&dep, &flow, &commands, &result);
+  uint8_t success = shell_flow_owner_next(&result.success, 0);
+  uint8_t failure = shell_flow_owner_next(&result.failure, 0);
+  CHECK(success != SHELL_FLOW_NO_OWNER && failure != SHELL_FLOW_NO_OWNER);
+  CHECK(success != failure);
+  CHECK(dep.nodes[success].cmd.status_editor_options ==
+        SHELL_EDITOR_HISTORY_VERIFY);
+  CHECK(dep.nodes[failure].cmd.status_editor_options ==
+        SHELL_EDITOR_HISTORY_REEDIT);
+  CHECK(shell_flow_owner_next(&result.success, success + 1u) ==
+        SHELL_FLOW_NO_OWNER);
+  CHECK(shell_flow_owner_next(&result.failure, failure + 1u) ==
+        SHELL_FLOW_NO_OWNER);
+  CHECK(commands.setup_status[success] == SHELL_FLOW_SETUP_REACHED);
+}
+
 static void literal_builtin_route(const char *builtin, const char *source,
                                   uint8_t raw, unsigned invoked,
                                   unsigned setups, bool success, bool failure) {
@@ -14368,6 +14399,7 @@ int main(void) {
   printed_option_routes();
   quiet_option_routes();
   retained_history_editor_writes();
+  editor_write_phases_are_separate_from_setup();
   exact_umask_pipeline_return();
   read_only_umask_routes();
   preserving_wait_routes();

@@ -633,6 +633,21 @@ static inline SHELL_NONNULL(1) shell_flow_invocation_status_t
              : SHELL_FLOW_INVOCATION_UNMODELED;
 }
 
+typedef struct {
+  shell_flow_owner_set_t success, failure;
+} shell_flow_editor_write_index_t;
+
+/* Record retained editor option writes on reached ordinary return phases.
+ * A diagnosed named request can still write; failed setup alone cannot.
+ * The index contains both parent and local writes, distinguished by the
+ * dependency owner scope. Absence is not a completeness certificate.
+ * dep and graph are the unchanged result pair; commands is their reached
+ * phase index and out is disjoint. O(reached returns), no heap allocation. */
+void shell_flow_editor_write_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_editor_write_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
 /* Return the first reached invocation owner at or after start, or NO_OWNER.
  * start is in 0..SHELL_DEP_MAX_NODES (the upper bound is past the end).
  * This enumerates in dependency owner order, not CFG point order, without

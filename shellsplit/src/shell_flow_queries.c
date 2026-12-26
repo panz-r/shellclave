@@ -597,6 +597,27 @@ uint8_t shell_flow_owner_next(const shell_flow_owner_set_t *set,
   return flow_owner_next(set->bits, NULL, start, SHELL_DEP_MAX_NODES);
 }
 
+static SHELL_NONNULL(1, 2, 3, 5) void flow_editor_write_owners(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const uint16_t *points, uint16_t count, shell_flow_owner_set_t *out) {
+  *out = (shell_flow_owner_set_t){0};
+  for (uint16_t i = 0; i < count; ++i) {
+    uint8_t owner = graph->points[points[i]].owner;
+    if (dep->nodes[owner].cmd.status_editor_options)
+      shell_flow_owner_insert(out, owner);
+  }
+}
+
+void shell_flow_editor_write_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    shell_flow_editor_write_index_t *out) {
+  flow_editor_write_owners(dep, graph, commands->success,
+                           commands->success_count, &out->success);
+  flow_editor_write_owners(dep, graph, commands->failure,
+                           commands->failure_count, &out->failure);
+}
+
 uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
                                         uint8_t start) {
   return flow_owner_next(index->invoked, NULL, start, SHELL_DEP_MAX_NODES);
