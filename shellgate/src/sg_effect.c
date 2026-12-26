@@ -2914,6 +2914,13 @@ static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
           rule->second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES);
 }
 
+static SHELL_NONNULL(1) bool helper_environment_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+         (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL);
+}
+
 static bool origin_data_position_rule(const sg_effect_rule_t *rule) {
   sg_effect_kind_t origin = rule->first.kind;
   sg_effect_kind_t placement = rule->second.kind;
@@ -3643,7 +3650,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
           scoped_origin_rule(r)))) ||
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
-      umask_kind(r->second.kind) || argv_property_kind(r->second.kind))
+      umask_kind(r->second.kind) ||
+      (argv_property_kind(r->second.kind) && !helper_environment_scope_rule(r)))
     return false;
   if (umask_kind(r->first.kind) || setup_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -3801,6 +3809,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second);
   if (unary_env_kind(r->second.kind))
     return false;
+  if (helper_environment_scope_rule(r))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+           r->join == SG_EFFECT_JOIN_OWNER &&
+           r->first.owner_policy == r->second.owner_policy &&
+           valid_clause(&r->second);
+
   if (environment_pipe_subject_kind(r->first.kind) &&
       environment_pipe_kind(r->second.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -10337,6 +10351,24 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    declared_helper_scope(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+  if (scope != EFFECT_ARGV_EXACT)
+    return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
+  if (framed_command_test(node, model->shape_policy, argv, cursor.used,
+                          subjects, error) != FACT_YES)
+    return FACT_UNKNOWN;
+  return framed_argv_tail_membership(clause, argv, &cursor, true, error);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
                             operand_storage_t *storage, sg_error_t *error,
@@ -10473,10 +10505,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   return requirement_violation(subject, proof);
 }
 
+typedef enum {
+  ARGV_PROPERTY_REQUIREMENT,
+  ARGV_PROPERTY_PROOF_ONLY,
+  ARGV_PROPERTY_SCOPE,
+} argv_property_query_t;
+
 typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
-  bool proof_variant;
+  argv_property_query_t query;
 } argv_property_memo_t;
 
 static SHELL_NONNULL(1,
@@ -10620,6 +10658,38 @@ static SHELL_NONNULL(1,
                                   b->argument_marker_length});
 }
 
+/* A positive selected scope is not the inverse of an out-of-scope
+ * requirement. Keep those projections distinct in the one borrowed memo. */
+static SHELL_NONNULL(1, 2) void prepare_argv_property_memo(
+    argv_property_memo_t *memo, const sg_effect_clause_t *clause,
+    argv_property_query_t query, uint16_t owners) {
+  if (memo->clause && memo->query == query &&
+      same_argv_property(memo->clause, clause))
+    return;
+  memo->query = query;
+  memo->clause = clause;
+  memset(memo->truth, EFFECT_SUBJECT_UNTESTED, owners);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
+    memoized_declared_helper_scope(argv_property_memo_t *memo,
+                                   const sg_effect_clause_t *clause,
+                                   const shell_dep_node_t *node, uint32_t owner,
+                                   operand_storage_t *storage,
+                                   sg_error_t *error,
+                                   command_subject_index_t *subjects) {
+  prepare_argv_property_memo(memo, clause, ARGV_PROPERTY_SCOPE,
+                             subjects->graph->node_count);
+  if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
+    fact_truth_t scope =
+        declared_helper_scope(node, clause, storage, error, subjects);
+    if (*error != SG_OK)
+      return scope;
+    memo->truth[owner] = (uint8_t)scope;
+  }
+  return (fact_truth_t)memo->truth[owner];
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     memoized_argv_property(argv_property_memo_t *memo,
                            const sg_effect_clause_t *clause,
@@ -10631,13 +10701,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   bool proved_helper_only = deny_if && helper_proof_only_kind(clause->kind);
   bool prove_nonliteral = deny_if && literal_source_kind(clause->kind) &&
                           !helper_origin_kind(clause->kind);
-  bool proof_variant = proved_helper_only || prove_nonliteral;
-  if (!memo->clause || memo->proof_variant != proof_variant ||
-      !same_argv_property(memo->clause, clause)) {
-    memo->proof_variant = proof_variant;
-    memo->clause = clause;
-    memset(memo->truth, EFFECT_SUBJECT_UNTESTED, subjects->graph->node_count);
-  }
+  argv_property_query_t query = proved_helper_only || prove_nonliteral
+                                    ? ARGV_PROPERTY_PROOF_ONLY
+                                    : ARGV_PROPERTY_REQUIREMENT;
+  prepare_argv_property_memo(memo, clause, query, subjects->graph->node_count);
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t value;
     switch (clause->kind) {
@@ -12483,13 +12550,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
 }
 
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
                       const env_flow_context_t *ctx, env_prefix_index_t *index,
                       command_subject_index_t *subjects, uint32_t *visits,
                       sg_effect_result_t *best, int *rank, bool *decided,
                       file_projection_cache_t *file_cache,
-                      pipe_endpoint_index_t *pipes, setup_open_index_t *opens) {
+                      pipe_endpoint_index_t *pipes, setup_open_index_t *opens,
+                      argv_property_memo_t *forms) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_flow_graph_t *flow = ctx->flow;
   const shell_flow_command_index_t *reachable = ctx->reachable;
@@ -12506,6 +12574,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11) sg_error_t
   size_t value_length = 0;
   sg_error_t error;
   bool pipe_scope = environment_pipe_kind(step->rule.second.kind);
+  bool helper_scope = helper_environment_scope_rule(&step->rule);
   if (pipe_scope) {
     error = prepare_environment_pipe(ctx, &step->rule.second, pipes, subjects,
                                      visits);
@@ -12583,6 +12652,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11) sg_error_t
       edge = (uint32_t)(witness & ~ENV_PIPE_SCOPE_UNKNOWN) - 1u;
       peer = pipes->environment_reverse ? graph->edges[edge].from
                                         : graph->edges[edge].to;
+    } else if (helper_scope) {
+      scope = memoized_declared_helper_scope(forms, &step->rule.second, node, i,
+                                             &operands, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
+        continue;
     } else if (need_absence && step->rule.second.kind != SG_EFFECT_NONE) {
       scope =
           property_test(graph, &step->rule.second, i, subjects->document_keys);
@@ -22045,7 +22121,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         error = eval_required_env(
             step, &context, &env_prefix, &subjects, &visits, &best, &rank,
             &decided, plan->file_projection_reuse ? &file_cache : NULL, &pipes,
-            &setup_opens);
+            &setup_opens, &data_form);
       if (error != SG_OK)
         return error;
       if (decided)

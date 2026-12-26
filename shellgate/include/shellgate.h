@@ -454,6 +454,12 @@ typedef enum {
    * finds the helper after a declared option window starting at argument.
    * As for ARG_TAIL_AFTER_MARKER, a spelling consumed by a value-taking
    * option is not a marker. The offset is measured from argv start. */
+  /* With JOIN_OWNER, as second clause of COMMAND_ENV_ABSENT or
+   * COMMAND_ENV_EFFECTIVE_LITERAL, the admitted helper suffix is a scope
+   * for the wrapper's launch environment. Both clauses use the same
+   * owner_policy. An excluded helper is outside scope; an unresolved
+   * suffix cannot prove that the wrapper is outside it. This does not
+   * infer which environment the helper receives. */
   SG_EFFECT_COMMAND_ARGV_TAIL,
   /* Unary REQUIRE or DENY_IF. In the admitted direct argv form, scan from the
    * declared fixed logical argument index to the end. The last field

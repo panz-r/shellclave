@@ -4591,6 +4591,93 @@ static void test_proved_launch_environment_presence(void) {
   st_policy_free(commands);
 }
 
+static void test_admitted_helper_scopes_wrapper_environment(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  add_command_pattern(owner, "delegate_fixture --label * -- * *");
+  add_command_pattern(owner, "delegate_fixture --label * * *");
+  st_policy_t *helper = command_policy("publish_fixture artifact");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62585,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .owner_policy = owner,
+                .environment_name = "RELEASE_KEY",
+                .environment_name_length = sizeof("RELEASE_KEY") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .argument_marker = "--",
+                 .argument_marker_length = 2,
+                 .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(
+      gate, "RELEASE_KEY=fixture delegate_fixture -- publish_fixture artifact",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export RELEASE_KEY=fixture && delegate_fixture --label -- "
+                    "-- publish_fixture artifact",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "unset -v RELEASE_KEY && delegate_fixture -- publish_fixture artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "RELEASE_KEY=fixture delegate_fixture -- other_fixture artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "RELEASE_KEY=fixture delegate_fixture --label -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "RELEASE_KEY=fixture delegate_fixture --label -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
+      .owner_policy = owner,
+      .environment_assignment = "VERIFY=on",
+      .environment_assignment_length = sizeof("VERIFY=on") - 1u,
+  };
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export VERIFY=off && VERIFY=on delegate_fixture -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && VERIFY=off delegate_fixture -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "VERIFY=off delegate_fixture -- other_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  rule.second.owner_policy = helper;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_effective_launch_environment(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -41940,6 +42027,7 @@ int main(void) {
   test_effective_environment_precedence_set();
   test_launch_environment_absence();
   test_effective_launch_environment();
+  test_admitted_helper_scopes_wrapper_environment();
   test_proved_launch_environment_presence();
   test_proved_environment_literal_mismatch();
   test_effective_environment_on_pipe_producer();
