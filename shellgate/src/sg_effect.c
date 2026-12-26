@@ -1363,6 +1363,32 @@ static SHELL_NONNULL(1) sg_effect_kind_t
   }
 }
 
+/* Read the same independently declared inner grammar when installing and
+ * evaluating a helper rule. Wrapper options are not part of this layout. */
+static SHELL_NONNULL(1) sg_effect_operand_model_t
+    normalized_helper_setting(const sg_effect_operand_model_t *model) {
+  return (sg_effect_operand_model_t){
+      .operand_prefix = model->helper_value_prefix,
+      .no_file = model->helper_second_path_prefix,
+      .setting_stop_marker = model->helper_data_marker,
+      .window_value_options = model->helper_data_value_options,
+      .setting_empty_is_value = model->setting_empty_is_value,
+      .decimal_units = model->decimal_units,
+      .decimal_unbounded_values = model->decimal_unbounded_values,
+      .maximum_fraction_digits = model->maximum_fraction_digits,
+      .setting_marker_values = model->setting_marker_values,
+      .setting_equals_only = model->setting_equals_only,
+      .setting_allowed_prefixes = model->setting_allowed_prefixes,
+      .setting_stop_at_operand = model->setting_stop_at_operand,
+      .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
+      .window_short_option_clusters = model->helper_data_short_option_clusters,
+      .setting_fallback_markers = model->setting_fallback_markers,
+      .setting_opaque_markers = model->setting_opaque_markers,
+      .setting_opaque_value_options = model->setting_opaque_value_options,
+      .setting_explicit_over_opaque = model->setting_explicit_over_opaque,
+  };
+}
+
 static SHELL_NONNULL(1) bool valid_setting_alias(
     const sg_effect_operand_model_t *model) {
   sg_effect_operand_bytes_t alias = model->setting_short_alias;
@@ -2120,22 +2146,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       sg_effect_operand_bytes_t alias = model->helper_second_path_prefix;
       sg_effect_operand_bytes_t stop = model->helper_data_marker;
       sg_effect_operand_bytes_t values = model->helper_data_value_options;
-      sg_effect_operand_model_t inner = {
-          .setting_option = option,
-          .setting_short_alias = alias,
-          .setting_stop_marker = stop,
-          .window_value_options = values,
-          .setting_empty_is_value = model->setting_empty_is_value,
-          .setting_marker_values = model->setting_marker_values,
-          .setting_equals_only = model->setting_equals_only,
-          .setting_stop_at_operand = model->setting_stop_at_operand,
-          .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
-          .window_short_option_clusters =
-              model->helper_data_short_option_clusters,
-          .setting_fallback_markers = model->setting_fallback_markers,
-          .setting_opaque_markers = model->setting_opaque_markers,
-          .setting_opaque_value_options = model->setting_opaque_value_options,
-      };
+      sg_effect_operand_model_t inner = normalized_helper_setting(model);
       sg_effect_clause_t setting = {.kind = helper_setting_projection_kind(c),
                                     .operand_model = &inner};
       valid_constraint =
@@ -10053,27 +10064,8 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
 static SHELL_NONNULL(1, 2) setting_evidence_t
     helper_setting_evidence(const sg_effect_clause_t *clause,
                             const shell_netstring_view_t *head, size_t length) {
-  const sg_effect_operand_model_t *model = clause->operand_model;
-  sg_effect_operand_model_t inner = {
-      .operand_prefix = model->helper_value_prefix,
-      .no_file = model->helper_second_path_prefix,
-      .setting_stop_marker = model->helper_data_marker,
-      .window_value_options = model->helper_data_value_options,
-      .setting_empty_is_value = model->setting_empty_is_value,
-      .decimal_units = model->decimal_units,
-      .decimal_unbounded_values = model->decimal_unbounded_values,
-      .maximum_fraction_digits = model->maximum_fraction_digits,
-      .setting_marker_values = model->setting_marker_values,
-      .setting_equals_only = model->setting_equals_only,
-      .setting_allowed_prefixes = model->setting_allowed_prefixes,
-      .setting_stop_at_operand = model->setting_stop_at_operand,
-      .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
-      .window_short_option_clusters = model->helper_data_short_option_clusters,
-      .setting_fallback_markers = model->setting_fallback_markers,
-      .setting_opaque_markers = model->setting_opaque_markers,
-      .setting_opaque_value_options = model->setting_opaque_value_options,
-      .setting_explicit_over_opaque = model->setting_explicit_over_opaque,
-  };
+  sg_effect_operand_model_t inner =
+      normalized_helper_setting(clause->operand_model);
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);
   setting.operand_model = &inner;
