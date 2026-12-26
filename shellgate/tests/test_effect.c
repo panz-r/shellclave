@@ -41709,8 +41709,27 @@ static void test_exact_glob_fallbacks_with_literal_siblings(void) {
   char *buffer = malloc(bytes);
   CHECK(buffer);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  model.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("17:./literal.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  model.literal_fallback = (sg_effect_operand_bytes_t){0};
+  rule.first.count_only_pathname_matches = true;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   fields.fields = "18:./missing*.fixture,17:./literal.fixture,";
+  fields.pathname_match_mask = 0;
   fields.pathname_unmatched_mask = 1;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
+  rule.first.count_only_pathname_matches = false;
+  rule.first.source_require_pathname_evidence = true;
+  rule.first.minimum_fields = rule.first.maximum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+
   fields.pathname_match_mask = 1; /* overlap */
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
                          &result) == SG_ERR_EXPAND);

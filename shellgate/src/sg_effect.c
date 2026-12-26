@@ -8885,8 +8885,8 @@ static SHELL_NONNULL(1) fact_truth_t
              : FACT_UNKNOWN;
 }
 
-/* Count listed fields not known to be matches. A listed spelling at a
- * certified matched position is a real operand, not a retained fallback. */
+/* Count listed fields that could be fallback at their positions. Exact
+ * classification ignores literal siblings even when their bytes are listed. */
 static SHELL_NONNULL(1) size_t
     source_listed_fields(const shell_dep_word_value_t *value,
                          setting_test_t fallback) {
@@ -8894,14 +8894,16 @@ static SHELL_NONNULL(1) size_t
   shell_netstring_iter_init(&iter, value->netargv, value->length);
   shell_netstring_view_t field;
   size_t listed = 0;
-  unsigned matched =
+  unsigned excluded =
       value->pathname_positions_known ? value->pathname_match_mask : 0u;
+  if (value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS)
+    excluded = ~(unsigned)value->pathname_unmatched_mask;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     sg_effect_operand_bytes_t bytes = {(const char *)field.payload,
                                        field.payload_length};
     listed +=
-        !(matched & 1u) && compare_setting_value(bytes, fallback) == FACT_YES;
-    matched >>= 1;
+        !(excluded & 1u) && compare_setting_value(bytes, fallback) == FACT_YES;
+    excluded >>= 1;
   }
   return listed;
 }
@@ -8929,6 +8931,13 @@ static SHELL_NONNULL(1, 4) source_field_count_t
   unsigned evidence = value ? value->pathname_evidence : 0;
   if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED)
     return (source_field_count_t){count, count};
+  if (evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS) {
+    size_t exact =
+        matches_only ? shell_pathname_mask_count(value->pathname_match_mask)
+        : fallback.bytes.length ? count - source_listed_fields(value, fallback)
+                                : count;
+    return (source_field_count_t){exact, exact};
+  }
   if (matches_only) {
     if (admitted_source_excludes_pathname(value) ||
         evidence == SHELL_WORD_PATHNAME_UNMATCHED)
@@ -8993,8 +9002,10 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                               operand_storage_t *storage,
                               const shell_dep_word_value_t *value,
                               bool require_pathname_evidence) {
-  if (value && (value->pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED ||
-                value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED))
+  if (value &&
+      (value->pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED ||
+       value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED ||
+       value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS))
     return FACT_NO;
   size_t count = shell_command_certified_field_count(value);
   if (!count ||
@@ -9314,7 +9325,8 @@ static SHELL_NONNULL(1) bool origin_has_pathname_match(
     const shell_dep_word_value_t *value, uint16_t field, bool suffix) {
   if (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED)
     return true;
-  if (!shell_word_has_mixed_pathname_matches(value->pathname_evidence))
+  if (!shell_word_has_mixed_pathname_matches(value->pathname_evidence) &&
+      value->pathname_evidence != SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS)
     return false;
   if (value->pathname_positions_known) {
     if (field >= 16u)
