@@ -1126,6 +1126,29 @@ static SHELL_NONNULL(1) bool valid_path_root_frames(const char *text,
   }
 }
 
+static SHELL_NONNULL(1) bool background_file_scope_kind(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE ||
+         clause->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+}
+
+/* Authored unions are absolute. An invocation- or setup-relative scope
+ * still names one root with its original directory anchor. */
+static SHELL_NONNULL(1) bool valid_background_file_scope(
+    const sg_effect_clause_t *clause) {
+  sg_effect_path_match_t mode = scope_path_match(clause);
+  if (!clause->path)
+    return false;
+  if (mode == SG_EFFECT_PATH_IN_TREES || mode == SG_EFFECT_PATH_OUTSIDE_TREES)
+    return !clause->scope_path_at_command_cwd &&
+           valid_path_root_frames(clause->path, clause->path_length);
+  return mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+         (clause->scope_path_at_command_cwd
+              ? valid_relative_setup_path(clause->path, clause->path_length)
+              : valid_path_components(clause->path, clause->path_length,
+                                      mode != SG_EFFECT_PATH_EXACT));
+}
+
 /* Installation rejects NULL, malformed names, embedded NULs and
  * assignments whose name or value exceeds the operand bound. */
 static bool valid_env_assignment(const char *p, size_t n) {
@@ -2128,12 +2151,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) {
     bool path_ok =
         c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE
-            ? c->path && c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-                  (c->scope_path_at_command_cwd
-                       ? valid_relative_setup_path(c->path, c->path_length)
-                       : valid_path_components(c->path, c->path_length,
-                                               c->file_path_match !=
-                                                   SG_EFFECT_PATH_EXACT))
+            ? valid_background_file_scope(c)
         : path_tail_fixed_root_union(c->kind)
             ? c->path && valid_path_root_frames(c->path, c->path_length)
         : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
@@ -2518,14 +2536,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->maximum_soft_limit <= SHELL_DEP_SOFT_LIMIT_MAX &&
            valid_setup_path_scope(c);
   if (c->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
-    return c->owner_policy && c->path &&
-           !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
-           c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-           (c->setup_path_at_open_cwd
-                ? valid_relative_setup_path(c->path, c->path_length)
-                : valid_path_components(c->path, c->path_length,
-                                        c->file_path_match !=
-                                            SG_EFFECT_PATH_EXACT));
+    return c->owner_policy && !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
+           valid_background_file_scope(c);
   if (cwd_tree_union_kind(c->kind))
     return c->path && valid_path_root_frames(c->path, c->path_length);
   if (cwd_tree_kind(c->kind))
@@ -2932,7 +2944,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       return false;
   }
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
-       r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL) ||
+       r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
+       !background_file_scope_kind(&r->second)) ||
       (r->invalidator &&
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;

@@ -827,9 +827,10 @@ typedef enum {
   SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE,
   SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE,
   /* Select a background simple-command class via owner_policy and limit
-   * its captured pathname census to path, using file_path_match. Only
-   * valid as the unary subject of a captured background disjointness
-   * requirement; outside-scope opens are not compared. */
+   * its captured pathname census to path, using file_path_match. A
+   * tree-union mode selects one to eight framed absolute roots. The
+   * scope can select one or both valid roles of a captured background
+   * disjointness requirement; outside-scope opens are not compared. */
   SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
   /* Unary REQUIRE or DENY_IF at a certified operand-free Bash export
    * listing (export, declare -x, or typeset -x) selected by owner_policy.
@@ -1247,7 +1248,8 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE,
   /* A declared background writer or reader's file suffix, filtered by
    * path and file_path_match before it participates in independence.
-   * May start after path_window_marker. With scope_path_at_command_cwd,
+   * Tree-union modes use one to eight framed absolute roots. The suffix
+   * may start after path_window_marker. With scope_path_at_command_cwd,
    * the path is instead a canonical relative selector (or ".") against
    * each invocation's proved CWD. On a bounded CWD cover, test the
    * scope in the same lane as the operand and compare all included

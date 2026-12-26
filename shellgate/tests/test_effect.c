@@ -26047,6 +26047,24 @@ static void test_background_relative_declared_role(void) {
   rule.second.path = "../work";
   rule.second.path_length = sizeof("../work") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  reads.path_window_marker = (sg_effect_operand_bytes_t){0};
+  reads.window_value_options = (sg_effect_operand_bytes_t){0};
+  reads.setting_stop_at_operand = false;
+  reads.window_positional_data = false;
+  reads.argument = 1u;
+  rule.second.scope_path_at_command_cwd = false;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  static const char roots[] = "13:/project/work,14:/project/other,";
+  rule.second.path = roots;
+  rule.second.path_length = sizeof roots - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture other/out & inspect_fixture a other/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "assemble_fixture other-old/out & inspect_fixture a other-old/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.path_length--;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
@@ -26263,6 +26281,29 @@ static void test_background_captured_access_for_independent_roles(void) {
   check_with_limits(gate,
                     "write_fixture >private/a & read_fixture <private/a &",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
+  static const char roots[] = "16:/project/private,13:/project/work,";
+  rule.second.path = roots;
+  rule.second.path_length = sizeof roots - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture >work/a & read_fixture <work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "write_fixture >work-old/a & read_fixture <work-old/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture >work/a & read_fixture <work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >work-old/a & read_fixture <work-old/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.second.setup_path_at_open_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.setup_path_at_open_cwd = false;
+  rule.second.path = "/project/private";
+  rule.second.path_length = sizeof("/project/private") - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREE;
   rule.first = rule.second;
   rule.first.owner_policy = writer;
   rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
