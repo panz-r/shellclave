@@ -6417,6 +6417,25 @@ static void unproved_builtin_report(const char *source) {
   CHECK(commands == 1u);
 }
 
+static void numeric_shift_routes(void) {
+  literal_builtin_route("shift", "shift 0 || fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shift", "builtin shift -- '-1' && unreachable",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shift", "( command shift -- 0 ) || fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shift", "[[ -n ready ]] | shift 0 || fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shift", "[[ -n ready ]] | shift -1 && unreachable",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shift", "shift 0 >/tmp/sink && launch",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  unproved_builtin_report("shift 1");
+  unproved_builtin_report("shift 0 extra");
+  unproved_builtin_report("shift -- 9223372036854775808");
+  unproved_builtin_report("shift \"$count\"");
+}
+
 static void printed_option_routes(void) {
   literal_builtin_route("umask", "umask 09", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
@@ -14545,6 +14564,7 @@ int main(void) {
   component_capacity();
   occurrence_planes();
   fixed_builtin_points();
+  numeric_shift_routes();
   printed_option_routes();
   quiet_option_routes();
   retained_history_editor_writes();

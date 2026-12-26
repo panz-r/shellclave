@@ -12915,9 +12915,13 @@ static SHELL_NONNULL(2) bool dep_bounded_decimal_byte(unsigned char byte,
 
 /* Bash returns before inspecting or mutating positional parameters for
  * zero and negative counts. A positive count outside the range of its
- * positional parameter count also fails, even if numeric parsing overflows. */
+ * positional parameter count also cannot succeed. For an ordinary-return
+ * certificate, exclude oversized words: integer conversion can instead
+ * terminate a POSIX-mode shell. The legacy success feasibility check does
+ * not require a distinction between these two kinds of failure. */
 static SHELL_NONNULL(1) uint8_t
-    dep_shift_decimal_status(const dep_token_list_t *tokens, uint32_t command) {
+    dep_shift_decimal_status(const dep_token_list_t *tokens, uint32_t command,
+                             bool certify_return) {
   bool options_ended = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -12934,6 +12938,8 @@ static SHELL_NONNULL(1) uint8_t
       return DEP_STATUS_EITHER;
     if (!number.nonzero)
       return DEP_STATUS_MAY_SUCCEED;
+    if (certify_return && number.too_large)
+      return DEP_STATUS_EITHER;
     return number.negative || number.too_large ? DEP_STATUS_MAY_FAIL
                                                : DEP_STATUS_EITHER;
   }
@@ -14314,6 +14320,9 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "set"))
     return dep_set_literal_return(tokens, command);
+  if (dep_token_static_equals(target, "shift"))
+    return dep_exact_builtin_return(
+        dep_shift_decimal_status(tokens, command, true));
   if (dep_token_static_equals(target, "wait"))
     return dep_wait_return(tokens, command);
   if (dep_token_static_equals(target, "unset"))
@@ -38828,12 +38837,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_bad_short_options(tokens, effective_command, "f", false, NULL))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "shift"))
-        outcomes = dep_shift_decimal_status(tokens, effective_command);
-      if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shift") &&
-          dep_caller_bad_frame(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_FAIL;
+          !command_resume->builtin_return)
+        outcomes =
+            dep_caller_bad_frame(tokens, effective_command)
+                ? DEP_STATUS_MAY_FAIL
+                : dep_shift_decimal_status(tokens, effective_command, false);
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
@@ -47807,6 +47816,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "history") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
+      dep_token_static_equals(&target, "shift") ||
       dep_token_static_equals(&target, "wait") ||
       dep_token_static_equals(&target, "unset") ||
       dep_is_export_declaration(&target) ||
