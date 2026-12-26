@@ -291,6 +291,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
      * Eligibility records only that this source can contribute a pattern. */
     if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
         (!shell_source_word_has_glob(request->word, request->word_length) &&
+         !shell_source_word_has_parameter_value_glob(request->word,
+                                                     request->word_length) &&
          !expand_pathname_named_fragment(request->word, request->word_length)))
       goto rejected;
     switch (status) {
