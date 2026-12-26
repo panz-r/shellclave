@@ -30004,11 +30004,13 @@ static void test_background_parent_writer_reader_roles(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   st_policy_t *commands = command_policy("emit_fixture *");
   add_command_pattern(commands, "read_fixture *");
+  add_command_pattern(commands, "read_fixture");
   add_command_pattern(commands, "other_fixture");
   add_command_pattern(commands, "probe");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *writer = command_policy("emit_fixture *");
   st_policy_t *reader = command_policy("read_fixture *");
+  add_command_pattern(reader, "read_fixture");
   const sg_effect_operand_model_t output = {.shape_policy = writer,
                                             .command =
                                                 OPERAND_TEXT("emit_fixture"),
@@ -30044,6 +30046,19 @@ static void test_background_parent_writer_reader_roles(void) {
         "if probe; then emit_fixture a & else read_fixture a & fi; "
         "read_fixture b &",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* Unknown readers on one route do not conflict with each other or
+   * with an exclusive writer. Keep a real writer/read pair if one exists. */
+  check(gate,
+        "if probe; then read_fixture & read_fixture & "
+        "else emit_fixture a & read_fixture b & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t uncertain =
+      check(gate,
+            "if probe; then read_fixture & emit_fixture a & "
+            "else read_fixture b & fi",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[uncertain.first_owner].cmd.token_count == 1 &&
+        graph.nodes[uncertain.second_owner].cmd.token_count == 2);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
