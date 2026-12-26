@@ -6508,6 +6508,19 @@ static void test_helper_key_invalidates_prior_verification(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "verify A && { submit -- write job=A; verify A && publish A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t phases[2] = {rule, rule};
+  phases[0].invalidator_requires_success = true;
+  phases[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, phases, 2) == SG_OK);
+  const char failed_writer[] =
+      "verify A && { submit -- write job=A || publish A; }";
+  check(gate, failed_writer, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, phases[1].id);
+  check(gate, "verify A && { submit -- write job=A && publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, phases[0].id);
+  phases[0].invalidator_requires_success = false;
+  phases[1].invalidator_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, phases, 2) == SG_OK);
+  check(gate, failed_writer, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, phases[0].id);
   rule.second = invalidator;
   rule.second.peer_policy = verify;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -6589,6 +6602,32 @@ static void test_fresh_output_from_declared_helper_key(void) {
         "submit -- build artifact=A && { submit -- erase artifact=A; "
         "submit -- build artifact=A && publish A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.invalidator_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- build artifact=A && { submit -- erase artifact=A || publish "
+        "A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- build artifact=A && { ! submit -- erase artifact=A || "
+        "publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=A && { submit -- build artifact=A || publish "
+        "A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=A && submit -- build artifact=B && "
+        "{ submit -- erase artifact=A || publish A; } && publish B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- build artifact=A && submit -- build artifact=B && "
+        "{ submit -- erase artifact=A && publish A; } && publish B",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.invalidator = &invalidator;
+  rule.invalidator_requires_success = false;
   direct.lexical_absolute_route_key = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   wrapped.lexical_absolute_route_key = true;
@@ -6804,6 +6843,24 @@ static void test_prior_command_key(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "verify_job A && probe >out && publish_job A", SG_EFFECT_NO_MATCH,
         0, 0);
+  sg_effect_operand_model_t reset_model = produce;
+  reset_model.argument = 2;
+  sg_effect_clause_t reset = rule.second;
+  reset.operand_model = &reset_model;
+  rule.invalidator = &reset;
+  rule.invalidator_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify_job A A && publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A A && verify_job B B && publish_job A && "
+        "publish_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_job A A && verify_job B A && publish_job B && "
+        "publish_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 941);
+  rule.invalidator = NULL;
+  rule.invalidator_requires_success = false;
   sg_effect_operand_model_t signed_key = {
       .shape_policy = verifier,
       .command = OPERAND_TEXT("verify_job"),

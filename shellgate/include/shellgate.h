@@ -3025,6 +3025,12 @@ typedef struct {
    * one unresolved key contributes to each key's possible count; it does
    * not make an otherwise short route exceed the cap on its own.
    * Completion filters still apply separately. */
+  /* For keyed freshness and keyed prior-return rules, the separately
+   * declared invalidator may change its resource only on raw success.
+   * Inversion or list recovery is not success of this command. Producer
+   * attempts still invalidate freshness at invocation. Same-return
+   * verification for that key can restore the proof. */
+  bool invalidator_requires_success;
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight nonempty netstring values.

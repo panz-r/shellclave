@@ -3125,6 +3125,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
       !route_binding_kind(r->first.kind))
     return false;
+  if (r->invalidator_requires_success &&
+      (!r->invalidator ||
+       !(prior_return_action(r->action) ||
+         r->action == SG_EFFECT_REQUIRE_FRESH_KEY) ||
+       !command_byte_key_kind(r->first.kind) ||
+       !command_byte_key_kind(r->second.kind) ||
+       !command_byte_key_kind(r->invalidator->kind)))
+    return false;
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
     bool file =
@@ -15378,8 +15386,8 @@ typedef struct {
 } command_phase_span_t;
 
 static SHELL_NONNULL(1) command_phase_span_t
-    cleanup_stops(const shell_flow_command_index_t *commands,
-                  bool requires_success) {
+    invocation_or_success_span(const shell_flow_command_index_t *commands,
+                               bool requires_success) {
   return requires_success ? (command_phase_span_t){commands->success,
                                                    commands->success_count}
                           : (command_phase_span_t){commands->invocation,
@@ -15645,10 +15653,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       return SG_ERR_TRUNC;
     *visits += size;
     cleanup_cut_t cut;
-    error = file_cleanup_cut(
-        graph, flow,
-        cleanup_stops(commands, step->rule.cleanup_requires_success), clean,
-        index, subjects, &cut);
+    error = file_cleanup_cut(graph, flow,
+                             invocation_or_success_span(
+                                 commands, step->rule.cleanup_requires_success),
+                             clean, index, subjects, &cut);
     if (error != SG_OK)
       return error;
     cleanup_seed_view_t seeds =
@@ -18091,9 +18099,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                command_subject_index_t *subjects,
                                uint16_t *edge_out, bool requires_success) {
   cleanup_cut_t cut;
-  sg_error_t error =
-      file_cleanup_cut(graph, flow, cleanup_stops(commands, requires_success),
-                       clean, exits, subjects, &cut);
+  sg_error_t error = file_cleanup_cut(
+      graph, flow, invocation_or_success_span(commands, requires_success),
+      clean, exits, subjects, &cut);
   if (error != SG_OK)
     return error;
   if (stream->only_setup != SHELL_FLOW_NO_POINT) {
@@ -18159,7 +18167,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
                         graph, flow, commands, clean, exits, &memo->stream,
                         subjects, &memo->cleanup_witness, requires_success)
                   : scoped_open_cleanup_witness(
-                        graph, flow, cleanup_stops(commands, requires_success),
+                        graph, flow,
+                        invocation_or_success_span(commands, requires_success),
                         reached, clean, exits, schedule, &memo->stream,
                         subjects, &memo->cleanup_witness);
       if (error != SG_OK)
@@ -19034,7 +19043,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint16_t witness;
   error = batch_cleanup_bypass(
       graph, flow, reached,
-      cleanup_stops(commands, step->rule.cleanup_requires_success),
+      invocation_or_success_span(commands, step->rule.cleanup_requires_success),
       &step->rule.second, exits, schedule, &keys, offsets, observe, subjects,
       &witness, true);
   if (error == SG_OK && witness != SHELL_FLOW_NO_POINT)
@@ -19108,7 +19117,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   *visits += size;
 
   command_phase_span_t stops =
-      cleanup_stops(commands, step->rule.cleanup_requires_success);
+      invocation_or_success_span(commands, step->rule.cleanup_requires_success);
   if (step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
     if (SHELL_DEP_MAX_NODES > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -19605,71 +19614,81 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   uint16_t p = route_missing_barrier(flow, commands, observe, producer, barrier,
                                      return_mask);
   if (p == SHELL_FLOW_NO_POINT) {
-    struct {
-      uint16_t at;
-      uint16_t other; /* Up to two possible keys of a surviving binding. */
-      uint8_t producer;
-    } resets[SHELL_DEP_MAX_NODES];
-    uint16_t count = 0;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
     /* The producer's attempt already carries this exact role's evidence. */
     if (fresh && invalidator &&
         equal_route_selector(invalidator, &step->rule.second))
       invalidator = NULL;
-    if (fresh || invalidator) {
-      for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-        uint16_t at = commands->invocation[j];
-        uint8_t owner = flow->points[at].owner;
-        uint8_t written = fresh ? producer[owner] : 0;
-        uint16_t changed = 0;
-        if (invalidator) {
-          if (route_binding_kind(invalidator->kind))
-            changed = possible_binding_keys(graph, owner, invalidator, &keys,
-                                            subjects, &error, false);
-          else {
-            uint8_t label =
-                classified_route_key(graph, owner, invalidator, &keys, &storage,
-                                     &error, subjects, false);
-            changed = label == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : label;
-          }
+    command_phase_span_t resets = invocation_or_success_span(
+        commands, step->rule.invalidator_requires_success);
+    uint16_t changed[SHELL_DEP_MAX_NODES];
+    if (invalidator) {
+      if (step->rule.invalidator_requires_success) {
+        if (resets.count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += resets.count;
+      }
+      for (uint16_t j = 0; j < resets.count; ++j) {
+        uint8_t owner = flow->points[resets.points[j]].owner;
+        if (route_binding_kind(invalidator->kind)) {
+          changed[j] = possible_binding_keys(graph, owner, invalidator, &keys,
+                                             subjects, &error, false);
+        } else {
+          uint8_t label =
+              classified_route_key(graph, owner, invalidator, &keys, &storage,
+                                   &error, subjects, false);
+          changed[j] = label == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : label;
         }
         if (error != SG_OK)
           return error;
-        if (written || changed) {
-          resets[count].at = at;
-          resets[count].producer = written;
-          resets[count++].other = changed;
-        }
       }
+    } else {
+      resets.count = 0;
     }
     if (keys.count == 1) {
       shell_flow_point_set_t roots = {0};
       shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
       /* The current invocation observes before either declared reset. */
-      for (uint16_t j = 0; j < count; ++j)
-        shell_flow_insert_successors(flow, resets[j].at, &roots);
+      if (fresh) {
+        for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+          uint16_t at = commands->invocation[j];
+          if (producer[flow->points[at].owner])
+            shell_flow_insert_successors(flow, at, &roots);
+        }
+      }
+      for (uint16_t j = 0; j < resets.count; ++j) {
+        uint16_t at = resets.points[j];
+        if (changed[j] && !barrier[at])
+          shell_flow_insert_successors(flow, at, &roots);
+      }
       p = project_single_key_cut(flow, commands, &roots, observe, barrier,
                                  cache, return_mask);
     } else {
       uint64_t seed[SHELL_FLOW_MAX_POINTS];
-      memset(seed, 0, size * sizeof(*seed));
       for (unsigned base = 1; base <= keys.count; base += 64u) {
-        if (count && base > 1)
-          memset(seed, 0, size * sizeof(*seed));
+        memset(seed, 0, size * sizeof(*seed));
         uint64_t all = shell_flow_label_plane(base, keys.count);
         seed[SHELL_FLOW_ENTRY_ID] = all;
-        /* Observe a target's prerequisite on entry to its invocation. A
-         * possible reset caused by that invocation only affects later phases.
-         */
-        for (uint16_t j = 0; j < count; ++j) {
+        if (fresh) {
+          for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+            uint16_t at = commands->invocation[j];
+            route_seed_after(flow, at, seed,
+                             route_invalidated_bits(
+                                 producer[flow->points[at].owner], base, all));
+          }
+        }
+        for (uint16_t j = 0; j < resets.count; ++j) {
+          uint16_t at = resets.points[j];
+          uint16_t labels = changed[j];
           uint64_t stale =
-              route_invalidated_bits(resets[j].producer, base, all);
-          uint16_t labels = resets[j].other;
-          stale |= labels == UINT16_MAX
-                       ? all
-                       : shell_flow_label_bit((uint8_t)labels, base) |
-                             shell_flow_label_bit((uint8_t)(labels >> 8), base);
-          route_seed_after(flow, resets[j].at, seed, stale);
+              labels == UINT16_MAX
+                  ? all
+                  : shell_flow_label_bit((uint8_t)labels, base) |
+                        shell_flow_label_bit((uint8_t)(labels >> 8), base);
+          /* A verification at the very same raw return restores its
+           * own key, even when that return invalidates other keys. */
+          stale &= ~shell_flow_label_bit(barrier[at], base);
+          route_seed_after(flow, at, seed, stale);
         }
         p = route_plane_witness(flow, reached, schedule, seed, observe, barrier,
                                 (uint8_t)base);
@@ -20218,6 +20237,7 @@ static SHELL_NONNULL(1,
                      2) bool same_keyed_route_rule(const sg_effect_rule_t *a,
                                                    const sg_effect_rule_t *b) {
   return a->action == b->action &&
+         a->invalidator_requires_success == b->invalidator_requires_success &&
          a->route_conflict_exits == b->route_conflict_exits &&
          equal_route_selector(&a->first, &b->first) &&
          equal_route_selector(&a->second, &b->second) &&
