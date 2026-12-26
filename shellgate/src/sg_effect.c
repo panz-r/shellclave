@@ -3872,13 +3872,19 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-      helper_wrapper_file_operand_kind(r->second.kind))
+      (helper_wrapper_file_operand_kind(r->first.kind) ||
+       helper_wrapper_file_operand_kind(r->second.kind)))
     return r->join == SG_EFFECT_JOIN_FILE &&
            (launch_input_binding_kind(r->first.kind) ||
             auxiliary_access_role(&r->first, true) ||
+            directional_helper_binding_role(&r->first, true) ||
             (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->first.path)) &&
-           directional_helper_binding_role(&r->second, false) &&
+           (launch_output_binding_kind(r->second.kind) ||
+            auxiliary_access_role(&r->second, false) ||
+            directional_helper_binding_role(&r->second, false) ||
+            (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->second.path)) &&
            valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
       (launch_output_binding_kind(r->second.kind) ||
@@ -4426,6 +4432,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (pipeline_member_pair_action(rule->action) ||
       pipeline_completion_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
+  if (rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+      helper_wrapper_file_operand_kind(rule->first.kind))
+    return SG_FLOW_KEYED_PAIR;
   if (creator_cleanup_action(rule->action) &&
       (helper_wrapper_file_operand_kind(rule->first.kind) ||
        helper_wrapper_file_operand_kind(rule->second.kind)))
@@ -22190,7 +22199,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     case SG_EFFECT_REQUIRE_FRESH_FILE:
     case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
       if (launch_input_binding_kind(step->rule.first.kind) ||
-          auxiliary_route_binding_kind(step->rule.first.kind)) {
+          auxiliary_route_binding_kind(step->rule.first.kind) ||
+          helper_wrapper_file_operand_kind(step->rule.first.kind)) {
         witness = SHELL_FLOW_NO_OWNER;
         if (!flow || !graph->output_opens_captured)
           error = unmodeled_key_subject(graph, &step->rule.first, subjects,

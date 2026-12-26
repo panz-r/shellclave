@@ -1674,7 +1674,9 @@ typedef enum {
    * role. The prerequisite is the verifier's raw return for the
    * consumer's own retained lexical file. A captured freshness rule
    * can use the authorized helper's matched output as the producer;
-   * its raw success and later original writes are checked separately. */
+   * its raw success and later original writes are checked separately.
+   * The consumer may likewise select an admitted matched input; this
+   * compares the two wrapper capabilities, not actual transfer. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
   /* As for the helper's standard binding, compare the selected lexical
    * pathname request to the wrapper's retained auxiliary FILE capability.

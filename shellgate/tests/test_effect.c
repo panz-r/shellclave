@@ -21538,6 +21538,35 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
                     "2>private/a && { : >private/b >public; "
                     "inspect_fixture <private/a; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *consume = command_policy("consume_fixture *");
+  rule.first = rule.second;
+  rule.first.peer_policy = consume;
+  rule.first.helper_binding_descriptor = 0;
+  rule.first.helper_binding_output_modes = 0;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture /project/private/a "
+                    "2>private/a && relay_fixture -- consume_fixture "
+                    "/project/private/a <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture /project/private/b "
+                    "2>private/b && relay_fixture -- consume_fixture "
+                    "/project/private/a <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- consume_fixture /project/private/a "
+                    "<private/a <private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture /project/private/a "
+                    "2>private/a && { : >private/a; "
+                    "relay_fixture -- consume_fixture /project/private/a "
+                    "<private/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first = (sg_effect_clause_t){
       .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
       .path = "/project/private",
@@ -21564,6 +21593,7 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
       "inspect_fixture <private/a; }",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(consume);
   st_policy_free(wrapper);
   st_policy_free(helper);
   st_policy_free(commands);
