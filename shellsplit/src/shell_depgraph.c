@@ -13606,10 +13606,22 @@ typedef enum {
 typedef struct {
   dep_ulimit_amount_t amount;
   uint32_t writes;
-  unsigned modes, resource;
+  unsigned modes, resource, settings;
   dep_ulimit_mode_t mode;
-  bool single, opaque_amount;
+  bool single, opaque_amount, may_write_on_failure;
 } dep_ulimit_plan_t;
+
+static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
+    dep_ulimit_plan_t *plan, const dep_ulimit_amount_t *amount,
+    unsigned resource, bool opaque, uint32_t *footprint) {
+  if (resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+    *footprint |= UINT32_C(1) << resource;
+  if (++plan->settings == 1u) {
+    plan->amount = *amount;
+    plan->resource = resource;
+    plan->opaque_amount = opaque;
+  }
+}
 
 /* Compile option ownership once for reports, preflight errors and
  * transfers. Bash queues all resource operations, with -a overriding
@@ -13618,11 +13630,10 @@ typedef struct {
  * remaining field is used only if the final resource lacks an amount. */
 static SHELL_NONNULL(1) dep_ulimit_plan_t
     dep_ulimit_plan_words(const dep_token_t *const *words, unsigned count) {
-  dep_ulimit_plan_t plan = {.writes = UINT32_MAX,
-                            .resource = SHELL_FLOW_SOFT_LIMIT_FSIZE};
-  unsigned operations = 0, i = 0;
-  bool all = false, owned = false, optional = false, setting = false;
-  bool terminated = false, use_fallback = false;
+  dep_ulimit_plan_t plan = {.writes = UINT32_MAX};
+  dep_ulimit_amount_t fallback = {0};
+  unsigned operations = 0, i = 0, last_resource = SHELL_FLOW_SOFT_LIMIT_FSIZE;
+  bool all = false, owned = false, optional = false, terminated = false;
   uint32_t footprint = 0;
   for (; i < count; ++i) {
     const dep_token_t *word = words[i];
@@ -13642,12 +13653,11 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
                  !option.attached.length;
       if (option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         ++operations;
-        plan.resource = option.resource;
-        plan.amount = option.attached;
+        last_resource = option.resource;
         owned = option.attached.length != 0;
-        setting |= owned;
-        if (owned && plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
-          footprint |= UINT32_C(1) << plan.resource;
+        if (owned)
+          dep_ulimit_record_write(&plan, &option.attached, last_resource, false,
+                                  &footprint);
       }
       continue;
     }
@@ -13662,31 +13672,20 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
       return plan;
     }
     if (!optional) {
-      if (!owned) {
-        plan.amount = operand;
-        use_fallback = true;
-      }
+      fallback = operand;
       break;
     }
-    plan.amount = operand;
-    setting = owned = true;
-    if (plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
-      footprint |= UINT32_C(1) << plan.resource;
+    dep_ulimit_record_write(&plan, &operand, last_resource, false, &footprint);
+    owned = true;
     optional = false;
   }
   if (!all && !owned && i < count) {
-    if (terminated) {
-      plan.amount = (dep_ulimit_amount_t){0};
-      plan.opaque_amount = !shell_source_visit_static_argument(
-          words[i]->start, words[i]->len, dep_ulimit_amount_byte, &plan.amount);
-    }
-    /* On the literal bare-operand route the field was decoded above. */
-    if (terminated || use_fallback) {
-      ++i;
-      setting = true;
-      if (plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
-        footprint |= UINT32_C(1) << plan.resource;
-    }
+    bool opaque = terminated && !shell_source_visit_static_argument(
+                                    words[i]->start, words[i]->len,
+                                    dep_ulimit_amount_byte, &fallback);
+    dep_ulimit_record_write(&plan, &fallback, last_resource, opaque,
+                            &footprint);
+    ++i;
   }
   if (!all)
     plan.writes = footprint;
@@ -13694,10 +13693,14 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
     if (shell_source_argument_has_dynamic_syntax(words[i]->start,
                                                  words[i]->len))
       return plan;
-  if (all || !setting)
+  if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
-  else
-    plan.single = operations <= 1u;
+  else if (plan.settings == 1u) {
+    plan.single = true;
+    /* Another operation can fail or emit output whose write then fails.
+     * Raw success proves the setter ran; failure alone does not. */
+    plan.may_write_on_failure = operations > 1u;
+  }
   return plan;
 }
 
@@ -13800,7 +13803,10 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   bool modern = shell_dep_resource_tracks_hard(resource);
   if (child && !soft && !modern)
     return opaque;
-  shell_dep_soft_limit_transfer_t result = {.resource = (uint8_t)resource};
+  shell_dep_soft_limit_transfer_t result = {
+      .resource = (uint8_t)resource,
+      .may_write_on_failure = plan.may_write_on_failure,
+  };
   if (kind == DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT) {
     result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
     result.caps_soft = modern && hard;
@@ -47702,6 +47708,8 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
          cmd->status_soft_limit.raises_soft == limit.raises_soft &&
          cmd->status_soft_limit.writes_hard == limit.writes_hard &&
          cmd->status_soft_limit.hard_from_soft == limit.hard_from_soft &&
+         cmd->status_soft_limit.may_write_on_failure ==
+             limit.may_write_on_failure &&
          (!child || shell_dep_soft_limit_scoped(limit));
 }
 
@@ -54957,7 +54965,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_soft_limit.caps_soft ||
            n->cmd.status_soft_limit.raises_soft ||
            n->cmd.status_soft_limit.writes_hard ||
-           n->cmd.status_soft_limit.hard_from_soft) &&
+           n->cmd.status_soft_limit.hard_from_soft ||
+           n->cmd.status_soft_limit.may_write_on_failure) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))

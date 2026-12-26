@@ -1836,25 +1836,10 @@ typedef struct {
   shell_flow_soft_limit_range_t soft, hard;
 } flow_resource_bounds_t;
 
-static inline flow_resource_bounds_t flow_soft_limit_after(
-    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
-    flow_resource_bounds_t before, shell_flow_soft_limit_resource_t resource) {
-  if (point->kind != SHELL_FLOW_INVOKE &&
-      point->kind != SHELL_FLOW_RETURN_SUCCESS)
-    return before;
-  shell_dep_soft_limit_transfer_t effect =
-      dep->nodes[point->owner].cmd.status_soft_limit;
-  if (!effect.value)
-    return before;
-  /* A multi-operation or otherwise opaque invocation may write on
-   * failure. Invalidate only its possible write footprint, applying
-   * it at invocation rather than requiring a normal return. */
-  if (effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
-    return effect.value & (UINT32_C(1) << resource)
-               ? (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}}
-               : before;
-  if (effect.resource != resource || point->kind == SHELL_FLOW_INVOKE)
-    return before;
+static inline flow_resource_bounds_t
+flow_limit_apply(flow_resource_bounds_t before,
+                 shell_dep_soft_limit_transfer_t effect,
+                 shell_flow_soft_limit_resource_t resource) {
   shell_flow_soft_limit_range_t amount =
       effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN && !effect.unlimited
           ? (shell_flow_soft_limit_range_t){1, UINT32_MAX}
@@ -1890,6 +1875,36 @@ flow_limit_join(shell_flow_soft_limit_range_t a,
                 shell_flow_soft_limit_range_t b) {
   return (shell_flow_soft_limit_range_t){a.lower < b.lower ? a.lower : b.lower,
                                          a.upper > b.upper ? a.upper : b.upper};
+}
+
+static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
+    flow_soft_limit_after(const shell_dep_graph_t *dep,
+                          const shell_flow_point_t *point,
+                          flow_resource_bounds_t before,
+                          shell_flow_soft_limit_resource_t resource) {
+  shell_flow_point_kind_t phase = point->kind;
+  if (phase != SHELL_FLOW_INVOKE && phase != SHELL_FLOW_RETURN_SUCCESS &&
+      phase != SHELL_FLOW_RETURN_FAILURE)
+    return before;
+  shell_dep_soft_limit_transfer_t effect =
+      dep->nodes[point->owner].cmd.status_soft_limit;
+  if (!effect.value)
+    return before;
+  /* An opaque invocation can write on failure. Invalidate its possible
+   * write footprint at invocation, but do not invalidate on failed setup. */
+  if (effect.resource == SHELL_FLOW_SOFT_LIMIT_COUNT)
+    return phase == SHELL_FLOW_INVOKE &&
+                   (effect.value & (UINT32_C(1) << resource))
+               ? (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}}
+               : before;
+  if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
+      (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
+    return before;
+  flow_resource_bounds_t after = flow_limit_apply(before, effect, resource);
+  if (phase == SHELL_FLOW_RETURN_FAILURE)
+    return (flow_resource_bounds_t){flow_limit_join(after.soft, before.soft),
+                                    flow_limit_join(after.hard, before.hard)};
+  return after;
 }
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(

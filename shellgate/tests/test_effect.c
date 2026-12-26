@@ -10593,13 +10593,45 @@ static void test_resource_query_cannot_consume_the_next_selector(void) {
                 .owner_policy = worker},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
-  check(gate, "ulimit -Sn -St8 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+  check(gate, "ulimit -Sn -St8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         60622);
   check(gate, "ulimit -Sn -- -St8 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -St 7 && { ulimit -St -Sn64; worker; }",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -St 7 && { ulimit -Sn -St8; worker; }", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60622);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
+static void test_resource_report_and_write_return_phases(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60623,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 7,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -Sn -St7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St7 -n && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St7 && { ulimit -St9 -n || worker; }", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 60623);
+  check(gate, "ulimit -St7 && { ulimit -St6 -n || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St7 && { ulimit -St9 -n <missing || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60623);
+  check(gate, "ulimit -Sn -Stinvalid && worker", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
@@ -35187,6 +35219,7 @@ int main(void) {
   test_resource_limit_queued_write_footprint();
   test_scoped_resource_limit_partial_evidence();
   test_resource_query_cannot_consume_the_next_selector();
+  test_resource_report_and_write_return_phases();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();

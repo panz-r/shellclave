@@ -76,7 +76,8 @@ typedef enum {
  * A finite value is in the tagged resource’s units plus one,
  * established only on raw success, as is literal infinity.
  * Zero leaves the limit unchanged. An unknown value with one resource tag
- * affects that resource only on raw success of a certified single operation.
+ * affects that resource on raw success of a certified setter. A mixed
+ * report/write queue can also have run that setter before a raw failure.
  * COUNT tags a resource-write mask in value. It describes an opaque
  * invocation that may partially apply, even on raw failure. All bits set
  * means the possible writes are not limited to known selected resources.
@@ -122,7 +123,10 @@ typedef struct {
   bool writes_hard : 1;
   /* Hard-bound update equal to the incoming soft bound. */
   bool hard_from_soft : 1;
-
+  /* A queued report can fail after the setter (including output failure).
+   * Raw failure joins the incoming and post-write ranges; setup never writes.
+   */
+  bool may_write_on_failure : 1;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE
