@@ -3464,8 +3464,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          proved_path_budget_action(r->action) ||
          distinct_target_cap(r->action));
     bool proved_launch_binding =
-        r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
-        route_binding_kind(path_kind);
+        (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+         route_binding_kind(path_kind)) ||
+        (proved_path_budget_action(r->action) &&
+         r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+         !combined_open_budget(r) &&
+         helper_wrapper_file_operand_kind(path_kind));
     bool bounded_commands = r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
                             (r->first.kind == SG_EFFECT_COMMAND ||
                              r->first.kind == SG_EFFECT_COMMAND_KEY ||
@@ -3670,6 +3674,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     }
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+            (r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+             helper_wrapper_file_operand_kind(r->first.kind)) ||
             (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
              route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
@@ -18839,11 +18845,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool multiple =
         operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
     bool binding = route_binding_kind(operand->kind);
-    bool verify_helper_binding =
-        mode == OPEN_STREAM_VERIFY_BINDINGS &&
+    bool project_helper_binding =
+        (mode == OPEN_STREAM_VERIFY_BINDINGS || (proof_only && !aggregate)) &&
         helper_wrapper_file_operand_kind(operand->kind);
     bool helper =
-        helper_launch_subject_kind(operand->kind) && !verify_helper_binding;
+        helper_launch_subject_kind(operand->kind) && !project_helper_binding;
     bool command = operand->kind == SG_EFFECT_COMMAND || helper;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
     bool key_subject = command_byte_key_kind(operand->kind);
@@ -18933,9 +18939,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         invocation_count[owner] = slots;
         continue;
       }
-      bool verify_bindings =
-          mode == OPEN_STREAM_VERIFY_BINDINGS &&
-          (binding || helper_wrapper_file_operand_kind(operand->kind));
+      bool verify_bindings = project_helper_binding ||
+                             (mode == OPEN_STREAM_VERIFY_BINDINGS && binding);
       sg_effect_clause_t budget_cwd;
       char relative_root[SG_EFFECT_MAX_PATH + 1u];
       const sg_effect_clause_t *scope = clause;
@@ -18968,7 +18973,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                       optional_documents);
         if (error != SG_OK)
           return error;
-        if (!labels || (proof_only && labels == UINT16_MAX))
+        /* Multiple possible bindings are not multiple attempts, nor is
+         * either key individually proved for this invocation. */
+        if (!labels ||
+            (proof_only && (labels == UINT16_MAX ||
+                            (project_helper_binding && (labels >> 8)))))
           continue;
         if (aggregate)
           labels = 1; /* A possible binding contributes at most one use. */
