@@ -1927,9 +1927,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                          model->helper_data_marker.length &&
                          model->source_spelling.length &&
                          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
-                         model->literal_fallback.length &&
                          valid_setting_set(model->source_spelling) &&
-                         valid_setting_set(model->literal_fallback);
+                         (c->count_only_pathname_matches ||
+                          (model->literal_fallback.length &&
+                           valid_setting_set(model->literal_fallback)));
     }
     if (c->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
       valid_constraint =
@@ -2278,6 +2279,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->count_only_pathname_matches &&
+      (!(helper_field_cardinality(c->kind) ||
+         (source_field_bounds(c->kind) &&
+          c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
+       !c->operand_model || c->operand_model->literal_fallback.length))
+    return false;
   if (pipeline_open_stage_kind(c->kind)) {
     sg_effect_path_match_t mode = scope_path_match(c);
     bool redirect_only = c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE;
@@ -7942,16 +7949,33 @@ static SHELL_NONNULL(1) size_t
   return listed;
 }
 
+/* These projections run only after exact argv admission. Framing visits
+ * a static source word whenever there is no resolved expansion record,
+ * so that word cannot supply a pathname match. Do not retry its decoder. */
+static bool admitted_static_source_word(const shell_dep_word_value_t *value) {
+  return !value || !value->resolved;
+}
+
 /* Cardinality and data placement use the same validated argv contribution.
  * An ordinary fallback-looking field can be an actual matched name. */
 static SHELL_NONNULL(1, 4) source_field_count_t
     source_word_cardinality(const shell_dep_cmd_t *cmd, uint32_t token,
                             setting_test_t fallback, operand_storage_t *storage,
-                            const shell_dep_word_value_t *value) {
+                            const shell_dep_word_value_t *value,
+                            bool matches_only) {
   size_t count = shell_command_certified_field_count(value);
   unsigned evidence = value ? value->pathname_evidence : 0;
-  if (!count || !fallback.bytes.length ||
-      evidence == SHELL_WORD_PATHNAME_MATCHED)
+  if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED)
+    return (source_field_count_t){count, count};
+  if (matches_only) {
+    if (admitted_static_source_word(value) ||
+        evidence == SHELL_WORD_PATHNAME_UNMATCHED)
+      return (source_field_count_t){0, 0};
+    if (evidence == SHELL_WORD_PATHNAME_MIXED)
+      return (source_field_count_t){1, count - 1u};
+    return (source_field_count_t){0, count};
+  }
+  if (!fallback.bytes.length)
     return (source_field_count_t){count, count};
   size_t listed;
   if (count == 1) {
@@ -7980,7 +8004,8 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
                              .bytes = clause->operand_model->literal_fallback};
   return source_field_count_grade(
       clause,
-      source_word_cardinality(cmd, (uint32_t)token, fallback, storage, value));
+      source_word_cardinality(cmd, (uint32_t)token, fallback, storage, value,
+                              clause->count_only_pathname_matches));
 }
 
 /* Check every exact field, not just singleton expansions: a split or
@@ -8049,16 +8074,17 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                 ? source_word_fallback_free(&node->cmd, (uint32_t)t, fallback,
                                             storage, value)
                 : source_field_count_grade(
-                      clause,
-                      source_word_cardinality(&node->cmd, (uint32_t)t, fallback,
-                                              storage, value));
+                      clause, source_word_cardinality(
+                                  &node->cmd, (uint32_t)t, fallback, storage,
+                                  value, clause->count_only_pathname_matches));
         if (grade == FACT_NO)
           return FACT_NO;
         if (grade == FACT_UNKNOWN)
           all = FACT_UNKNOWN;
       } else {
-        source_field_count_t contribution = source_word_cardinality(
-            &node->cmd, (uint32_t)t, fallback, storage, value);
+        source_field_count_t contribution =
+            source_word_cardinality(&node->cmd, (uint32_t)t, fallback, storage,
+                                    value, clause->count_only_pathname_matches);
         total.lower += contribution.lower;
         total.upper += contribution.upper;
       }
@@ -8270,7 +8296,7 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   const shell_dep_word_value_t *value =
       shell_command_argument_value(node, subjects->arguments, token);
   /* Positive exact-argv membership already certified the static words. */
-  if (!value || !value->resolved)
+  if (admitted_static_source_word(value))
     return FACT_YES;
   size_t word_length = node->cmd.token_lens[token];
   if (value->count != 1u || word_length > EFFECT_ARGV_CAPACITY)
@@ -9395,7 +9421,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
       fact_truth_t grade;
       if (count) {
         source_field_count_t contribution =
-            source_word_cardinality(&node->cmd, t, fallback, storage, value);
+            source_word_cardinality(&node->cmd, t, fallback, storage, value,
+                                    clause->count_only_pathname_matches);
         if (!each) {
           fields.lower += contribution.lower;
           fields.upper += contribution.upper;
@@ -9850,7 +9877,8 @@ static SHELL_NONNULL(1,
            a->marked_field_from_end == b->marked_field_from_end &&
            (!helper_field_cardinality(a->kind) ||
             (a->minimum_fields == b->minimum_fields &&
-             a->maximum_fields == b->maximum_fields));
+             a->maximum_fields == b->maximum_fields &&
+             a->count_only_pathname_matches == b->count_only_pathname_matches));
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->path_tail_strict == b->path_tail_strict &&
@@ -9895,7 +9923,8 @@ static SHELL_NONNULL(1,
            a->maximum_decimal == b->maximum_decimal;
   if (source_field_bounds(a->kind))
     return a->minimum_fields == b->minimum_fields &&
-           a->maximum_fields == b->maximum_fields;
+           a->maximum_fields == b->maximum_fields &&
+           a->count_only_pathname_matches == b->count_only_pathname_matches;
   if (a->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
       (a->marked_field_argument != b->marked_field_argument ||
        a->marked_field_from_end != b->marked_field_from_end))

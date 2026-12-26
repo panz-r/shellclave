@@ -1937,6 +1937,12 @@ typedef struct {
    * Select the boundary endpoint after duplication, not the local
    * execution descriptor. This does not distinguish underlying OS files. */
   uint16_t inherited_output_destinations;
+  /* For source-word field bounds, count only fields certified as actual
+   * pathname matches. Unknown expansion provenance contributes a range;
+   * static source words, confirmed erasure, and all-unmatched fallback
+   * contribute zero. Use instead of a
+   * literal_fallback list. This does not certify the matched paths. */
+  bool count_only_pathname_matches;
   /* On the same selectors as path_tail_strict, an optional inclusive
    * lexical depth measured from a root that actually contains the target.
    * Zero is unbounded, a root itself has depth zero, and an immediate
