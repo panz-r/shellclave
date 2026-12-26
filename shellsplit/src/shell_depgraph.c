@@ -23293,6 +23293,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_file_redirections = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
+      node->cmd.status_async_atom = false;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
@@ -37492,6 +37493,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.status_file_redirections = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
+      node->cmd.status_async_atom = false;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
       const char *value = NULL, *name = NULL;
@@ -38754,6 +38756,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           &streams->has_bash_candidate);
     }
 
+    uint32_t async_event = SHELL_MAX_GROUPS + si;
+    node->cmd.status_async_atom =
+        !depth && node->cmd.kind == SHELL_COMMAND_SIMPLE &&
+        node->cmd.effective_command_known &&
+        async->unit[async_event] == async_event + 1u &&
+        async->last[async_event] == async_event && !async->early[async_event] &&
+        (cwd_group < 0 || !group_exec[cwd_group].inherited_background);
     /* Status proof is construction metadata, not a reason to rescan graph
      * edges later. Keep ordinary return outcomes distinct from expansion,
      * exit, and command-replacement outcomes that terminate this shell. */
@@ -39674,6 +39683,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_search_return = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
+      node->cmd.status_async_atom = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -55365,6 +55375,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               !dep_builtin_output_command(&n->cmd))))))
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
+      if (n->cmd.status_async_atom &&
+          (!n->cmd.backgrounded || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+           !n->cmd.effective_command_known || n->execution_ordinal))
+        dep_validation_error(&r, "CMD node %u: inconsistent async atom", i);
       if ((n->cmd.status_background_path_opens && !g->output_opens_captured) ||
           (n->cmd.status_background_path_reads && !g->input_opens_captured) ||
           ((n->cmd.status_background_path_opens ||

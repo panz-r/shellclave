@@ -1020,10 +1020,13 @@ typedef struct {
    * aggregate result. Import and argv truncation discard it. */
   bool status_search_return;
   shell_dep_command_wrapper_t effective_command_wrapper;
-  uint32_t cwd_offset;  /* Offset into graph->cwd_buf.data */
-  uint16_t group_depth; /* Enclosing command-group nesting depth */
-  uint8_t group_kinds;  /* shell_group_kind_t bitset of enclosing groups */
-  bool backgrounded;    /* Stage of an async list or its compound body */
+  uint32_t cwd_offset;   /* Offset into graph->cwd_buf.data */
+  uint16_t group_depth;  /* Enclosing command-group nesting depth */
+  uint8_t group_kinds;   /* shell_group_kind_t bitset of enclosing groups */
+  bool backgrounded : 1; /* Stage of an async list or its compound body. */
+  /* Starts and ends its own simple asynchronous unit in the parent
+   * continuation. An inherited background member never gets this bit. */
+  bool status_async_atom : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;

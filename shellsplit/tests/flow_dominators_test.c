@@ -7808,9 +7808,35 @@ static void parent_async_launch_continuation(void) {
   shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
   CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
-  const char *unsupported[] = {"first && second & next", "first || second &",
-                               "first | second &",       "{ first; } &",
-                               "first >output &",        "! first &"};
+  const char arms[] = "if probe; then first & else second & fi; proceed";
+  CHECK(shellsplit_test_dep_graph_parse(arms, sizeof arms - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  uint16_t launches_by_arm[2];
+  unsigned found = 0;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  for (uint16_t i = 0; i < graph.point_count; ++i) {
+    const shell_flow_point_t *point = &graph.points[i];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH) {
+      CHECK(found < 2 && dep.nodes[point->owner].cmd.status_async_atom);
+      CHECK(shell_flow_point_contains(&reached, i));
+      launches_by_arm[found++] = i;
+    }
+  }
+  CHECK(found == 2);
+  shell_flow_forward_index(&graph, launches_by_arm[0], &reached);
+  CHECK(!shell_flow_point_contains(&reached, launches_by_arm[1]));
+  shell_flow_forward_index(&graph, launches_by_arm[1], &reached);
+  CHECK(!shell_flow_point_contains(&reached, launches_by_arm[0]));
+
+  const char *unsupported[] = {"first && second & next",
+                               "first || second &",
+                               "first | second &",
+                               "{ first; } &",
+                               "{ first & } &",
+                               "first >output &",
+                               "! first &"};
   for (size_t j = 0; j < sizeof unsupported / sizeof *unsupported; ++j) {
     const char *text = unsupported[j];
     CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,

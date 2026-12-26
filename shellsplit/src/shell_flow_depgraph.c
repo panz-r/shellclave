@@ -41,9 +41,7 @@ static SHELL_NONNULL(1) bool control_async_atom(const shell_dep_node_t *node) {
   if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
     return false;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  return cmd->backgrounded && !cmd->group_depth &&
-         cmd->kind == SHELL_COMMAND_SIMPLE && cmd->token_count &&
-         cmd->effective_command_known &&
+  return cmd->status_async_atom && cmd->token_count &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          !cmd->has_redirections && !cmd->pipeline_negated;
@@ -621,9 +619,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         e->type == SHELL_EDGE_BACKGROUND && async_from
             ? CONTROL_SEQUENCE
             : control_connector(e->type);
-    /* A conjunction adjacent to an async atom can be part of the one
-     * compound child, not two parent stages. Refuse rather than split it. */
-    if ((async_from || async_to) &&
+    /* The producer's atom flag excludes AND/OR members of one child.
+     * Permit guarded entry at a certified if-list boundary, not an
+     * unqualified short-circuit link at the same level. */
+    if ((async_from || async_to) && !control_entry(to) &&
         (connector == CONTROL_ON_SUCCESS || connector == CONTROL_ON_FAILURE))
       return false;
     uint8_t from_id = e->from;
