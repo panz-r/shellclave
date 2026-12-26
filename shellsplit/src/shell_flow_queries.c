@@ -1958,11 +1958,17 @@ flow_limit_entry(const shell_dep_entry_resource_limits_t *entry,
   if (entry) {
     if (entry->soft_upper[resource])
       bounds.soft.upper = entry->soft_upper[resource];
-    if (shell_dep_resource_tracks_hard(resource) &&
-        entry->hard_upper[resource]) {
-      bounds.hard.upper = entry->hard_upper[resource];
+    if (entry->soft_lower[resource])
+      bounds.soft.lower = entry->soft_lower[resource];
+    if (shell_dep_resource_tracks_hard(resource)) {
+      if (entry->hard_upper[resource])
+        bounds.hard.upper = entry->hard_upper[resource];
+      if (entry->hard_lower[resource])
+        bounds.hard.lower = entry->hard_lower[resource];
       if (bounds.soft.upper > bounds.hard.upper)
         bounds.soft.upper = bounds.hard.upper;
+      if (bounds.hard.lower < bounds.soft.lower)
+        bounds.hard.lower = bounds.soft.lower;
     }
   }
   return bounds;
@@ -1979,7 +1985,8 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
     for (unsigned i = 0; i < SHELL_FLOW_SOFT_LIMIT_COUNT; ++i) {
       flow_resource_bounds_t bounds =
           flow_limit_entry(dep->entry_resource_limits, i);
-      if (bounds.soft.upper != SHELL_DEP_SOFT_LIMIT_UNKNOWN)
+      if (bounds.soft.upper != SHELL_DEP_SOFT_LIMIT_UNKNOWN ||
+          bounds.soft.lower > 1u || bounds.hard.lower > 1u)
         seeds |= UINT32_C(1) << i;
     }
   for (uint16_t i = 0; i < commands->success_count; ++i) {

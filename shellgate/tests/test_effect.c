@@ -10857,6 +10857,66 @@ static void test_soft_only_resource_queue_keeps_hard_ceiling(void) {
   st_policy_free(commands);
 }
 
+static void test_caller_entry_resource_floor(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, worker, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60629,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.owner_policy = worker},
+  };
+  const shell_dep_entry_resource_limits_t entry = {
+      .soft_lower =
+          {[SHELL_FLOW_SOFT_LIMIT_CPU] = 6, [SHELL_FLOW_SOFT_LIMIT_NOFILE] = 6},
+      .soft_upper = {[SHELL_FLOW_SOFT_LIMIT_CPU] = 8},
+  };
+  const shell_dep_entry_resource_limits_t hard_only = {
+      .hard_lower = {[SHELL_FLOW_SOFT_LIMIT_CPU] = 6},
+  };
+  const struct {
+    const shell_dep_entry_resource_limits_t *entry;
+    sg_effect_kind_t kind;
+    uint32_t minimum, maximum;
+    bool hard;
+    sg_effect_status_t expected;
+  } cases[] = {
+      {&entry, SG_EFFECT_COMMAND_CPU_SOFT_LIMIT, 5, 7, false,
+       SG_EFFECT_NO_MATCH},
+      {&entry, SG_EFFECT_COMMAND_CPU_SOFT_LIMIT, 0, 4, false, SG_EFFECT_MATCH},
+      {&entry, SG_EFFECT_COMMAND_CPU_SOFT_LIMIT, 0, 4, true, SG_EFFECT_MATCH},
+      {&hard_only, SG_EFFECT_COMMAND_CPU_SOFT_LIMIT, 0, 4, true,
+       SG_EFFECT_MATCH},
+      {&hard_only, SG_EFFECT_COMMAND_CPU_SOFT_LIMIT, 0, 4, false,
+       SG_EFFECT_UNKNOWN},
+      {&entry, SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT, 0, 4, false,
+       SG_EFFECT_MATCH},
+  };
+  const char cmd[] = "worker";
+  size_t size = sg_gate_evaluate_size_hint(sizeof cmd - 1u);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    sg_gate_set_entry_resource_limits(gate, cases[i].entry);
+    rule.first.kind = cases[i].kind;
+    rule.first.minimum_soft_limit = cases[i].minimum;
+    rule.first.maximum_soft_limit = cases[i].maximum;
+    rule.first.resource_hard_limit = cases[i].hard;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    CHECK(sg_gate_evaluate(gate, cmd, sizeof cmd - 1u, buffer, size, &result) ==
+          SG_OK);
+    CHECK(result.effect.status == cases[i].expected);
+    if (result.effect.status != SG_EFFECT_NO_MATCH)
+      CHECK(result.effect.rule_id == 60629 &&
+            result.effect.verdict == SG_VERDICT_DENY);
+  }
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+}
+
 static void test_unknown_hard_setting_keeps_soft_floor(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -35477,6 +35537,7 @@ int main(void) {
   test_gate_source_entry_resource_limits();
   test_unknown_soft_setting_keeps_hard_ceiling();
   test_soft_only_resource_queue_keeps_hard_ceiling();
+  test_caller_entry_resource_floor();
   test_unknown_hard_setting_keeps_soft_floor();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();

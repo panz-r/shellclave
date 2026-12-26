@@ -3458,7 +3458,7 @@ sg_gate_anomaly_type_model_borrowed(const sg_gate_t *gate) SHELL_NONNULL(1);
 
 sg_error_t sg_gate_set_cwd(sg_gate_t *gate, const char *cwd)
     SHELL_NONNULL(1, 2);
-/* For raw source evaluation, borrow the caller's enforced entry ceilings.
+/* For raw source evaluation, borrow the caller's enforced entry bounds.
  * Keep the snapshot immutable and alive until detached or the gate is
  * freed and all borrowed evaluations have finished. NULL detaches it.
  * Configuration changes require the same caller synchronization as other

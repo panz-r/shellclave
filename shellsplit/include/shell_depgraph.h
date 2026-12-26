@@ -107,14 +107,18 @@ typedef enum {
 } shell_flow_soft_limit_resource_t;
 
 /* Trusted bounds on the caller shell at entry, indexed by resource. A
- * positive element is a finite ceiling in the same units plus one as a
- * transfer. Zero supplies no evidence. FSIZE and NOFILE do not use the
- * hard row; their Bash backends lack the hard-limit transfer contract.
- * The caller must enforce every supplied ceiling before running the
- * script; the graph does not read kernel limits or infer them from policy. */
+ * positive element is a bound in the same units plus one as a transfer.
+ * Zero supplies no evidence for that endpoint; UINT32_MAX means infinity.
+ * The caller must enforce every supplied bound before running the script
+ * and supply jointly consistent lower and upper endpoints, including
+ * soft <= hard. FSIZE and NOFILE do not use the hard rows; their Bash
+ * backends lack the hard-limit transfer contract. The graph does not read
+ * kernel limits or infer them from policy. */
 typedef struct {
   uint32_t soft_upper[SHELL_FLOW_SOFT_LIMIT_COUNT];
   uint32_t hard_upper[SHELL_FLOW_SOFT_LIMIT_COUNT];
+  uint32_t soft_lower[SHELL_FLOW_SOFT_LIMIT_COUNT];
+  uint32_t hard_lower[SHELL_FLOW_SOFT_LIMIT_COUNT];
 } shell_dep_entry_resource_limits_t;
 
 typedef struct {
