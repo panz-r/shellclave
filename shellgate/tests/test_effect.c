@@ -20489,7 +20489,55 @@ static void test_cleanup_of_selected_launch_binding(void) {
       "else exec 2>session/b || exit 1; fi; "
       "emit_fixture; cleanup_path session/a; cleanup_path session/b",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60149);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *helper = command_policy("write_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  rule.cleanup_requires_success = false;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; cleanup_path session/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a; cleanup_path session/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a 2>outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a || cleanup_path session/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture /project/session/a "
+                    "2>>session/a && cleanup_path session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_descriptor = 0;
+  rule.first.helper_binding_output_modes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
   st_policy_free(commands);
   st_policy_free(emit);
   st_policy_free(clean);

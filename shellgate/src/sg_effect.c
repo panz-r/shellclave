@@ -2997,7 +2997,7 @@ static bool background_captured_role_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARGV_TAIL;
 }
 
-static SHELL_NONNULL(1) bool background_helper_binding_role(
+static SHELL_NONNULL(1) bool directional_helper_binding_role(
     const sg_effect_clause_t *clause, bool read) {
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return auxiliary_modes_are_access_role(clause->helper_binding_open_modes,
@@ -3670,7 +3670,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       background_helper_tail_role(&r->first) ||
       launch_output_binding_kind(r->first.kind) ||
-      background_helper_binding_role(&r->first, false) ||
+      directional_helper_binding_role(&r->first, false) ||
       auxiliary_access_role(&r->first, false);
   bool declared_reader =
       (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY && !r->second.path &&
@@ -3680,7 +3680,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       background_helper_tail_role(&r->second) ||
       launch_input_binding_kind(r->second.kind) ||
-      background_helper_binding_role(&r->second, true) ||
+      directional_helper_binding_role(&r->second, true) ||
       auxiliary_access_role(&r->second, true);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
     return declared_writer && declared_reader &&
@@ -3709,6 +3709,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
+  if (creator_cleanup_action(r->action) &&
+      directional_helper_binding_role(&r->first, false))
+    return r->join == SG_EFFECT_JOIN_FILE && lexical_route_role(&r->second) &&
+           valid_clause(&r->second);
   if (creator_cleanup_action(r->action) &&
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
     return r->join == SG_EFFECT_JOIN_FILE &&
@@ -4387,6 +4391,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (pipeline_member_pair_action(rule->action) ||
       pipeline_completion_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
+  if (creator_cleanup_action(rule->action) &&
+      helper_wrapper_file_operand_kind(rule->first.kind))
+    return SG_FLOW_CLEANUP;
   if (command_route_exclusion(rule->action))
     return SG_FLOW_KEYED_PAIR;
   if (passive_pipeline_open_rule(rule))
@@ -17863,6 +17870,29 @@ static SHELL_NONNULL(1, 2) uint16_t
   return 0;
 }
 
+/* Once admitted, the helper binding uses the ordinary retained-file
+ * projector. The pathname is still the shell's original open identity. */
+static SHELL_NONNULL(1) sg_effect_clause_t
+    helper_retained_route_clause(const sg_effect_clause_t *clause) {
+  unsigned fd = clause->helper_binding_descriptor;
+  sg_effect_clause_t bound = {
+      .kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
+                 : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      /* The admitted helper supplies the scope. The retained path
+       * projector still requires an explicit absolute lexical root. */
+      .path = "/",
+      .path_length = 1u,
+      .owner_policy = clause->owner_policy,
+      .output_descriptor = fd,
+  };
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE) {
+    bound.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
+    bound.auxiliary_descriptor = fd;
+    bound.auxiliary_open_modes = clause->helper_binding_open_modes;
+  }
+  return bound;
+}
+
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -17886,17 +17916,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       return subject;
     /* The helper request selects the binding. Join the original captured
      * lexical identity, not a second file inferred from the helper argv. */
-    bound = (sg_effect_clause_t){
-        .kind = read ? SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
-                     : SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
-        .owner_policy = selector->owner_policy,
-        .output_descriptor = selector->helper_binding_descriptor,
-    };
-    if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE) {
-      bound.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
-      bound.auxiliary_descriptor = selector->helper_binding_descriptor;
-      bound.auxiliary_open_modes = selector->helper_binding_open_modes;
-    }
+    bound = helper_retained_route_clause(selector);
     selector = &bound;
   }
   uint16_t choices = read && launch_input_binding_kind(selector->kind)
@@ -19600,6 +19620,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
                          const sg_effect_clause_t *selector, route_keys_t *keys,
                          operand_storage_t *storage, sg_error_t *error,
                          command_subject_index_t *subjects, bool create) {
+  if (helper_wrapper_file_operand_kind(selector->kind)) {
+    fact_truth_t subject = selected_wrapper_subject(
+        &graph->nodes[owner], selector, storage, subjects, error);
+    if (subject != FACT_YES || *error != SG_OK)
+      return subject == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
+    sg_effect_clause_t bound = helper_retained_route_clause(selector);
+    return bound_route_key(graph, owner, &bound, keys, subjects, error, create);
+  }
   if (command_byte_key_kind(selector->kind))
     return classified_command_key(graph, &graph->nodes[owner], selector, keys,
                                   storage, error, subjects, create);
@@ -23410,6 +23438,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       } else if (command_byte_key_kind(step->rule.first.kind) ||
                  step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
                  route_binding_kind(step->rule.first.kind) ||
+                 helper_wrapper_file_operand_kind(step->rule.first.kind) ||
                  (modeled && !step->rule.first.path))
         error =
             eval_keyed_cleanup(step, graph, modeled ? &flow : NULL, &commands,
