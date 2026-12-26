@@ -2262,16 +2262,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && c->editor_option_required &&
            shell_editor_valid_request(c->editor_option_required) &&
            !c->editor_option_scope && !c->editor_option_return_mask &&
-           !c->path && !c->path_length && !c->operand_model && !c->peer_policy;
+           !c->editor_option_requires_change && !c->path && !c->path_length &&
+           !c->operand_model && !c->peer_policy;
   }
   if (c->kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
-    unsigned supported =
-        SHELL_EDITOR_OPTION_ALL |
-        (SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT);
     return c->editor_option_scope <= SG_EFFECT_EDITOR_SCOPE_ALL &&
            !(c->editor_option_return_mask & ~SHELL_STATUS_EITHER) &&
-           c->editor_option_writes && !(c->editor_option_writes & ~supported) &&
-           !c->path && !c->path_length && !c->operand_model && !c->peer_policy;
+           c->editor_option_writes &&
+           !(c->editor_option_writes & ~SHELL_EDITOR_WRITE_ALL) && !c->path &&
+           !c->path_length && !c->operand_model && !c->peer_policy;
   }
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
@@ -19730,15 +19729,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         !((returns & SHELL_STATUS_FAILURE) &&
           shell_flow_owner_contains(&writes->failure, (uint8_t)i)))
       continue;
-    if (!state->launch[i])
+    unsigned entry = state->launch[i];
+    if (!entry)
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
+    unsigned selected =
+        node->cmd.status_editor_options & clause->editor_option_writes;
     bool child = node->cmd.status_pipeline ||
                  (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL);
-    if (!(node->cmd.status_editor_options & clause->editor_option_writes) ||
+    if (!selected ||
         (clause->editor_option_scope != SG_EFFECT_EDITOR_SCOPE_ALL &&
          child !=
              (clause->editor_option_scope == SG_EFFECT_EDITOR_SCOPE_CHILD)))
+      continue;
+    /* If any entry already agrees with every selected written value, the
+     * assignment is not a proved change. An unselected write cannot count. */
+    if (clause->editor_option_requires_change &&
+        (entry & shell_editor_matching_configurations(selected)))
       continue;
     fact_truth_t subject =
         clause->owner_policy ? memoized_command_test(

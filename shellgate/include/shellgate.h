@@ -1875,6 +1875,10 @@ typedef struct {
   union {
     bool setup_path_at_open_cwd;
     bool scope_path_at_command_cwd; /* Declared tail or retained file scope. */
+    /* SG_EFFECT_EDITOR_OPTION_WRITE only. Require proof that a selected
+     * value changes on every modeled entry to this invocation rather than
+     * just detecting its assignment. Unknown entry values are not proof. */
+    bool editor_option_requires_change;
   };
   /* For an environment workspace rule, use environment_precedence
    * instead of environment_name. The first present
