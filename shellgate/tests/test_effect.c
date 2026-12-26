@@ -35230,6 +35230,41 @@ static void test_protected_diagnostic_origin(void) {
                       buffer, bytes, SG_EFFECT_UNKNOWN, 4915);
   check_source_fields(gate, "diagnose_fixture --message literal 2>log", buffer,
                       bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t scoped_file = file;
+  scoped_file.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  scoped_file.second.path = "12:/project/log,14:/project/audit,";
+  scoped_file.second.path_length = strlen(scoped_file.second.path);
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>audit/a",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>audits/a", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  scoped_file.second.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>audit/a",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>audits/a", buffer,
+      bytes, SG_EFFECT_MATCH, 4915);
+  scoped_file.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  scoped_file.second.setup_path_at_open_cwd = true;
+  scoped_file.second.path = "3:log,5:audit,";
+  scoped_file.second.path_length = strlen(scoped_file.second.path);
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_OK);
+  check_source_fields(gate,
+                      "cd /work && exec 2>audit/a && cd /other && "
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "cd /work && exec 2>/other/audit/a && cd /other && "
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  scoped_file.second.path = "8:../audit,";
+  scoped_file.second.path_length = strlen(scoped_file.second.path);
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_ERR_INVALID);
   sg_effect_rule_t launch = tail;
   launch.id = 60235;
   launch.second = (sg_effect_clause_t){

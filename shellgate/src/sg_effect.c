@@ -951,12 +951,16 @@ static bool nonpipe_output_kind(sg_effect_kind_t kind) {
   return nonpipe_output_lane(kind) != NONPIPE_OUTPUT_ABSENT;
 }
 
+static bool nonpipe_file_route_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_STDERR_FILE_ROUTE ||
+         kind == SG_EFFECT_STDOUT_FILE_ROUTE;
+}
+
 static bool graph_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_INPUT_OPEN ||
          pathname_budget_kind(kind) || kind == SG_EFFECT_FILE_OUTPUT ||
          kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND ||
-         (nonpipe_output_kind(kind) && !(nonpipe_output_lane(kind) & 1u)) ||
-         output_open_kind(kind);
+         nonpipe_file_route_kind(kind) || output_open_kind(kind);
 }
 
 static bool file_kind(sg_effect_kind_t kind) {
@@ -1792,6 +1796,8 @@ static SHELL_NONNULL(1) bool valid_environment_selector(
 static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
     return false;
+  if (nonpipe_file_route_kind(c->kind))
+    return valid_open_path_scope(c, true);
   if (direct_open_scope_kind(c->kind)) {
     uint16_t modes = c->kind == SG_EFFECT_INPUT_OPEN
                          ? OPEN_BUDGET_READ | OPEN_BUDGET_RDWR
@@ -2615,7 +2621,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
            !c->path && !c->path_length && !c->required_umask;
   if (c->setup_path_at_open_cwd && !setup_attribute_kind(c->kind) &&
-      !direct_open_scope_kind(c->kind) &&
+      !direct_open_scope_kind(c->kind) && !nonpipe_file_route_kind(c->kind) &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
       !auxiliary_route_binding_kind(c->kind) &&
@@ -3174,6 +3180,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
+       !(nonpipe_file_route_kind(r->second.kind) && scoped_origin_rule(r)) &&
        !pipeline_open_stage_kind(r->second.kind) &&
        !background_file_scope_kind(&r->second) &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
@@ -5159,6 +5166,22 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return FACT_UNKNOWN;
 }
 
+/* A diagnostic destination may borrow an original file open, or be
+ * absolute. Its lexical scope never follows a later diagnostic owner. */
+static SHELL_NONNULL(1, 4) fact_truth_t
+    lexical_document_scope(const shell_dep_graph_t *graph,
+                           const shell_dep_doc_t *doc, document_key_view_t file,
+                           const sg_effect_clause_t *clause) {
+  bool original_cwd =
+      nonpipe_file_route_kind(clause->kind) && clause->setup_path_at_open_cwd;
+  if (doc && doc->cwd_alternate &&
+      (original_cwd || file.length == FILE_KEY_UNKNOWN))
+    return test_file_cwd_cover(graph, doc, clause, original_cwd);
+  return original_cwd && doc
+             ? test_setup_relative_scope(graph, doc, file, clause)
+             : test_file_identity(file.path, file.length, file.parent, clause);
+}
+
 /* key is optional; when present it is initialized for this same document. */
 static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
                                      const shell_dep_doc_t *doc,
@@ -5172,10 +5195,10 @@ static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
     key = &local;
   }
   resolve_file_key(g, doc, key);
-  if (key->length == FILE_KEY_UNKNOWN && doc && doc->cwd_alternate)
-    return test_file_cwd_cover(g, doc, c, false);
-  return test_file_identity(key->bytes, key->length, key->has_parent_component,
-                            c);
+  return lexical_document_scope(
+      g, doc,
+      (document_key_view_t){key->bytes, key->length, key->has_parent_component},
+      c);
 }
 
 static fact_truth_t path_test(const shell_dep_graph_t *g,
@@ -5194,9 +5217,7 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   effect_file_key_t scratch;
   document_key_view_t view =
       retained_document_key(graph, document, keys, &scratch);
-  if (view.length == FILE_KEY_UNKNOWN && doc->cwd_alternate)
-    return test_file_cwd_cover(graph, doc, clause, false);
-  return test_file_identity(view.path, view.length, view.parent, clause);
+  return lexical_document_scope(graph, doc, view, clause);
 }
 
 static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
@@ -13612,11 +13633,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
     uint8_t other = (uint8_t)(reverse ? edge->from : edge->to);
     sg_error_t error = SG_OK;
     fact_truth_t peer =
-        nonpipe ? ((kind & 1u)
-                       ? match_inherited_output_destination(
-                             graph->nodes[edge->to].fd.number,
-                             sink->inherited_output_destinations)
-                       : path_test(graph, &graph->nodes[edge->to].doc, sink))
+        nonpipe ? ((kind & 1u) ? match_inherited_output_destination(
+                                     graph->nodes[edge->to].fd.number,
+                                     sink->inherited_output_destinations)
+                               : retained_path_test(graph, sink, edge->to,
+                                                    subjects->document_keys))
                 : memoized_command_test(subjects, &graph->nodes[other],
                                         sink->peer_policy, &error);
     if (error != SG_OK)
