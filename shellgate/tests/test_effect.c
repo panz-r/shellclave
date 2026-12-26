@@ -28373,6 +28373,21 @@ static void test_disjoint_background_output_sets(void) {
         "elif probe; then assemble_fixture -- a & "
         "else assemble_fixture -- a & fi; assemble_fixture -- b &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then assemble_fixture -- & "
+        "else assemble_fixture -- a & assemble_fixture -- b & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t uncertain =
+      check(gate,
+            "if probe; then assemble_fixture -- & assemble_fixture -- a & "
+            "else assemble_fixture -- b & fi",
+            SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[uncertain.first_owner].cmd.token_count == 2 &&
+        graph.nodes[uncertain.second_owner].cmd.token_count == 3);
+  uncertain = check(gate, "assemble_fixture -- a & assemble_fixture -- &",
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[uncertain.first_owner].cmd.token_count == 3 &&
+        graph.nodes[uncertain.second_owner].cmd.token_count == 2);
   /* Unreachable lexical keys must not exhaust the live cohort's
    * bounded witness set or take part in an unknown-output comparison. */
   check(gate,

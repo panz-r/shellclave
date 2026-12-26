@@ -18806,7 +18806,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   bool capture_only = background_captured_role_kind(selector->kind);
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX, second_unknown = UINT32_MAX;
-  shell_flow_owner_set_t selected = {0};
+  shell_flow_owner_set_t selected = {0}, opaque_writers = {0},
+                         possible_writers = {0};
+  /* Declared-output rules have a complete selected-launch census and no
+   * separate captured setup or reader roles to invalidate that census. */
+  bool refine_unknown_writers = parent && !reader && !captures;
+  bool any_opaque_writer = false;
   *memo = (background_output_memo_t){.selector = selector,
                                      .reader = reader,
                                      .captures = captures,
@@ -18843,8 +18848,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
         background_project_writer(&projected, owner, true);
       continue;
     }
-    if (first_owner != UINT32_MAX &&
-        (unresolved || first_unknown != UINT32_MAX))
+    if (refine_unknown_writers) {
+      shell_flow_owner_insert(&possible_writers, (uint8_t)owner);
+      if (unresolved) {
+        shell_flow_owner_insert(&opaque_writers, (uint8_t)owner);
+        any_opaque_writer = true;
+      }
+    } else if (first_owner != UINT32_MAX &&
+               (unresolved || first_unknown != UINT32_MAX))
       background_open_unproved(memo, owner,
                                unresolved ? first_owner : first_unknown);
     if (first_owner == UINT32_MAX)
@@ -18857,6 +18868,17 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
       else if (second_unknown == UINT32_MAX)
         second_unknown = owner;
     }
+  }
+  if (refine_unknown_writers && any_opaque_writer &&
+      memo->conflict == FACT_NO) {
+    if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += parent->graph.point_count;
+    uint8_t witness[2];
+    if (shell_flow_parent_distinct_route_witness(
+            &parent->graph, &parent->reached, &opaque_writers,
+            &possible_writers, witness))
+      background_open_unproved(memo, witness[1], witness[0]);
   }
   const background_writers_t writers = {first_owner, second_owner,
                                         first_unknown, second_unknown};
