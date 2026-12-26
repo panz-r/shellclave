@@ -18005,6 +18005,15 @@ static void background_mark_writer(background_access_cohorts_t *cohorts,
   }
 }
 
+static SHELL_NONNULL(1) void background_mark_reader(
+    background_access_cohorts_t *cohorts, uint8_t owner, bool unresolved) {
+  shell_flow_owner_insert(&cohorts->all, owner);
+  if (unresolved) {
+    shell_flow_owner_insert(&cohorts->opaque_readers, owner);
+    cohorts->any_opaque_reader = true;
+  }
+}
+
 static SHELL_NONNULL(1) void background_project_writer(
     background_writers_t *projected, uint32_t owner, bool unresolved,
     background_access_cohorts_t *cohorts) {
@@ -18169,8 +18178,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
           owner == writers->first ? writers->second : writers->first;
       if (writer != UINT32_MAX &&
           shell_flow_owner_contains(selected, (uint8_t)owner)) {
-        background_open_unproved(memo, owner, writer);
-        break;
+        if (read && paths->cohorts)
+          background_mark_reader(paths->cohorts, (uint8_t)owner, true);
+        else {
+          background_open_unproved(memo, owner, writer);
+          break;
+        }
       }
     }
     return SG_OK;
@@ -18254,6 +18267,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
                                 paths->cohorts);
       continue;
     }
+    if (read && paths->cohorts) {
+      background_mark_reader(paths->cohorts, (uint8_t)owner,
+                             conflict == FACT_UNKNOWN);
+      continue;
+    }
     uint32_t opaque =
         owner == writers->unknown ? writers->next_unknown : writers->unknown;
     if (conflict == FACT_UNKNOWN || (read && opaque != UINT32_MAX))
@@ -18280,6 +18298,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
         (cmd->has_redirections && coverage != 1u + seen[owner])) {
       if (projected)
         background_project_writer(projected, owner, true, paths->cohorts);
+      else if (read && paths->cohorts)
+        background_mark_reader(paths->cohorts, (uint8_t)owner, true);
       else
         background_open_unproved(memo, owner, writer);
     }
@@ -18770,14 +18790,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
       return error;
     if (selected == FACT_NO)
       continue;
-    if (paths->cohorts) {
-      shell_flow_owner_insert(&paths->cohorts->all, (uint8_t)owner);
-      if (unresolved) {
-        shell_flow_owner_insert(&paths->cohorts->opaque_readers,
-                                (uint8_t)owner);
-        paths->cohorts->any_opaque_reader = true;
-      }
-    } else {
+    if (paths->cohorts)
+      background_mark_reader(paths->cohorts, (uint8_t)owner, unresolved);
+    else {
       uint32_t opaque_writer = owner == unknown ? next_unknown : unknown;
       if (unresolved || opaque_writer != UINT32_MAX)
         background_open_unproved(memo, owner,
@@ -18847,8 +18862,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (match == FACT_YES)
       shell_flow_owner_insert(&selected, (uint8_t)owner);
     else if (match == FACT_UNKNOWN &&
-             (node->cmd.has_redirections || node->cmd.group_depth))
-      background_open_unproved(memo, owner, writer);
+             (node->cmd.has_redirections || node->cmd.group_depth)) {
+      if (paths->cohorts)
+        background_mark_reader(paths->cohorts, (uint8_t)owner, true);
+      else
+        background_open_unproved(memo, owner, writer);
+    }
   }
   return background_open_conflict(graph, &selected, writers, reader, paths,
                                   visits, memo, true, subjects->document_keys,
@@ -18874,15 +18893,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   route_keys_init(&paths.keys);
-  bool project_captured_writes = reader && (captures & SG_CAPTURE_OUTPUT_OPENS);
-  paths.cohorts =
-      parent && (!captures || (project_captured_writes &&
-                               !(captures & SG_CAPTURE_INPUT_OPENS)))
-          ? &cohorts
-          : NULL;
+  bool capture_only = background_captured_role_kind(selector->kind);
+  bool implicit_captured_roles =
+      parent && !reader && capture_only && (captures & SG_CAPTURE_OUTPUT_OPENS);
+  bool project_captured_writes = (reader || implicit_captured_roles) &&
+                                 (captures & SG_CAPTURE_OUTPUT_OPENS);
+  paths.cohorts = parent && (!captures || reader || implicit_captured_roles)
+                      ? &cohorts
+                      : NULL;
   background_writers_t projected = {UINT32_MAX, UINT32_MAX, UINT32_MAX,
                                     UINT32_MAX};
-  bool capture_only = background_captured_role_kind(selector->kind);
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX, second_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
@@ -18918,8 +18938,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
       shell_flow_owner_insert(&selected, (uint8_t)owner);
     if (project_captured_writes) {
       if (selection == FACT_UNKNOWN &&
-          (node->cmd.has_redirections || node->cmd.group_depth))
+          (node->cmd.has_redirections || node->cmd.group_depth)) {
         background_project_writer(&projected, owner, true, paths.cohorts);
+        if (implicit_captured_roles && (captures & SG_CAPTURE_INPUT_OPENS))
+          background_mark_reader(&cohorts, (uint8_t)owner, true);
+      }
       continue;
     }
     if (paths.cohorts) {
@@ -18954,24 +18977,31 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
                                projected.first == projected.unknown
                                    ? projected.second
                                    : projected.first);
-    if (captures & SG_CAPTURE_INPUT_OPENS)
-      return background_captured_reads(graph, reader, subjects, visits, &paths,
-                                       memo, &projected);
-    error = background_declared_reads(
-        graph, reader, subjects, visits, &paths, memo, projected.first,
-        projected.second, projected.unknown, projected.next_unknown);
-    if (error == SG_OK && paths.cohorts)
+    if (implicit_captured_roles) {
+      if (captures & SG_CAPTURE_INPUT_OPENS)
+        error = background_open_conflict(graph, &selected, &projected, selector,
+                                         &paths, visits, memo, true,
+                                         subjects->document_keys, NULL);
+    } else if (captures & SG_CAPTURE_INPUT_OPENS)
+      error = background_captured_reads(graph, reader, subjects, visits, &paths,
+                                        memo, &projected);
+    else
+      error = background_declared_reads(
+          graph, reader, subjects, visits, &paths, memo, projected.first,
+          projected.second, projected.unknown, projected.next_unknown);
+    if (error == SG_OK && parent)
       error =
           background_access_route_uncertainty(parent, &cohorts, visits, memo);
     return error;
   }
-  if (reader && first_owner != UINT32_MAX && captures == SG_CAPTURE_INPUT_OPENS)
-    return background_captured_reads(graph, reader, subjects, visits, &paths,
-                                     memo, &writers);
   if (reader && first_owner != UINT32_MAX) {
-    error = background_declared_reads(graph, reader, subjects, visits, &paths,
-                                      memo, first_owner, second_owner,
-                                      first_unknown, second_unknown);
+    if (captures == SG_CAPTURE_INPUT_OPENS)
+      error = background_captured_reads(graph, reader, subjects, visits, &paths,
+                                        memo, &writers);
+    else
+      error = background_declared_reads(graph, reader, subjects, visits, &paths,
+                                        memo, first_owner, second_owner,
+                                        first_unknown, second_unknown);
     if (error != SG_OK)
       return error;
   }

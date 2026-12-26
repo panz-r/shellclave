@@ -29601,6 +29601,18 @@ static void test_background_declared_writes_against_setup_reads(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60178);
   check_with_limits(gate, "assemble_fixture unknown/../out & inspect_fixture &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.background_use_parent_routes = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then { inspect_fixture & } <outer; "
+                    "else assemble_fixture a & inspect_fixture <b & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then { inspect_fixture & } <outer; "
+                    "assemble_fixture a & else inspect_fixture <b & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.background_use_parent_routes = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char missing[] = "assemble_fixture out & inspect_fixture <out &";
 
   limits.capture_input_opens = false;
@@ -29774,6 +29786,21 @@ static void test_background_captured_access_for_independent_roles(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
   check_with_limits(gate, "write_fixture >work/a & read_fixture <$maybe &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60241);
+  rule.background_use_parent_routes = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then { read_fixture & } <outer; "
+                    "else write_fixture >a & read_fixture <b & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then { read_fixture & } <outer; "
+                    "write_fixture >a & else read_fixture <b & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then { read_fixture & } <outer; "
+                    "else write_fixture >a & read_fixture <a & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_use_parent_routes = false;
   rule.second.kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
   rule.second.path = "/project/private";
   rule.second.path_length = sizeof("/project/private") - 1u;
@@ -30281,6 +30308,18 @@ static void test_background_path_access_separates_readers_and_writers(void) {
                     "else worker_fixture <report & fi; "
                     "worker_fixture <other &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then { worker_fixture & } <outer; "
+                    "else worker_fixture >a & worker_fixture <b & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then { worker_fixture & } <outer; "
+                    "worker_fixture >a & else worker_fixture <b & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then { worker_fixture & } <outer; "
+                    "else worker_fixture >a & worker_fixture <a & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker_fixture <in & worker_fixture <./in &",
