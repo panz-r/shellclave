@@ -600,7 +600,10 @@ static bool executable_path_kind(sg_effect_kind_t kind) {
 static bool executable_tree_depth_kind(sg_effect_kind_t kind) {
   return (executable_path_kind(kind) &&
           kind != SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS) ||
-         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
 }
 
 static bool launch_cwd_file_kind(sg_effect_kind_t kind) {
@@ -12813,9 +12816,11 @@ static SHELL_NONNULL(3) launch_environment_root_t
 /* A value is an authored list of roots, not PATH lookup. The entire
  * declaration must be valid; a matching early entry cannot mask malformed
  * later entries. A relative entry borrows only the known launch CWD. */
-static fact_truth_t executable_in_environment_roots(
-    document_key_view_t request, sg_effect_operand_bytes_t roots,
-    sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+static fact_truth_t
+executable_in_environment_roots(document_key_view_t request,
+                                sg_effect_operand_bytes_t roots,
+                                sg_effect_operand_bytes_t cwd,
+                                bool relative_enabled, unsigned maximum_depth) {
   bool matched = false, opaque = false;
   for (size_t next = 0; next <= roots.length;) {
     launch_environment_root_t root =
@@ -12823,7 +12828,7 @@ static fact_truth_t executable_in_environment_roots(
     if (root.valid == FACT_NO)
       return FACT_NO;
     fact_truth_t member = launch_path_in_environment_scope(
-        request, root, LAUNCH_PATH_STRICT_TREE, 0);
+        request, root, LAUNCH_PATH_STRICT_TREE, maximum_depth);
     opaque |= member == FACT_UNKNOWN;
     matched |= member == FACT_YES;
   }
@@ -13010,7 +13015,8 @@ static SHELL_NONNULL(1) fact_truth_t
   sg_effect_operand_bytes_t cwd = {wanted, wanted_length};
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
     return executable_in_environment_roots(path, bytes, cwd,
-                                           clause->relative_environment_root);
+                                           clause->relative_environment_root,
+                                           clause->maximum_path_tail_depth);
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH ||
       kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH ||
       kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH ||
@@ -13065,7 +13071,9 @@ static SHELL_NONNULL(1) fact_truth_t
         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
             ? LAUNCH_PATH_STRICT_TREE
             : LAUNCH_PATH_TREE,
-        0);
+        kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
+            ? clause->maximum_path_tail_depth
+            : 0);
   if (env_path_list_kind(kind))
     return env_path_list_test(bytes, clause, wanted, wanted_length);
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;

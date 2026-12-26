@@ -39742,6 +39742,18 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                 .owner_policy = owner},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t depth_limits = SHELL_DEP_LIMITS_DEFAULT;
+  depth_limits.capture_launch_env = true;
+  check_with_limits(gate, "TOOL_ROOTS=/project/release ./release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "TOOL_ROOTS=/project/release:/project/release/bin "
+                    "./release/bin/tool",
+                    &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.maximum_path_tail_depth = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
   check_with_limits(
@@ -40217,6 +40229,16 @@ static void test_helper_executable_under_effective_toolchain(void) {
   check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.helper_file_relative_to_invocation = true;
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOLS=/project wrap_cli -- native/cc task", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOLS=/project:native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "TOOLS=/project:/project/native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.maximum_path_tail_depth = 0;
   rule.first.relative_environment_root = true;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "TOOLS:DEFAULT_TOOLS";
