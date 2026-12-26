@@ -963,11 +963,11 @@ typedef struct {
    * retains the identifier length. A child mutation is local to that
    * synchronous scope; only a raw successful return proves the update. */
   uint16_t status_env;
-  /* Disjoint enable/disable masks from a certified literal shopt write.
-   * Printed queries have no transition. A diagnosed invalid name does not
-   * undo other writes: apply on reached raw success or failure, never on
-   * failed setup. Subshell mutations belong to their isolated execution
-   * scope. Zero is no retained transition and not a claim about entry state. */
+  /* Disjoint enable/disable masks from a certified literal shopt write,
+   * or a singleton quiet option query at SHELL_EDITOR_QUERY_SHIFT.
+   * A diagnosed invalid name does not undo other writes. Transfers and
+   * tests apply to raw returns, never failed setup, and are scope local.
+   * Zero is no certificate, not a claim about entry state. */
   uint8_t status_editor_options;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */

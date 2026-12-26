@@ -603,7 +603,7 @@ static SHELL_NONNULL(1, 2, 3, 5) void flow_editor_write_owners(
   *out = (shell_flow_owner_set_t){0};
   for (uint16_t i = 0; i < count; ++i) {
     uint8_t owner = graph->points[points[i]].owner;
-    if (dep->nodes[owner].cmd.status_editor_options)
+    if (dep->nodes[owner].cmd.status_editor_options & SHELL_EDITOR_WRITE_ALL)
       shell_flow_owner_insert(out, owner);
   }
 }
@@ -1822,21 +1822,27 @@ enum {
 static SHELL_NONNULL(1, 2) uint8_t
     flow_editor_after(const shell_dep_graph_t *dep,
                       const shell_flow_point_t *point, uint8_t before) {
-  if (point->kind != SHELL_FLOW_INVOKE &&
-      point->kind != SHELL_FLOW_RETURN_SUCCESS &&
-      point->kind != SHELL_FLOW_RETURN_FAILURE)
+  if (!before || (point->kind != SHELL_FLOW_INVOKE &&
+                  point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+                  point->kind != SHELL_FLOW_RETURN_FAILURE))
     return before;
   const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
   if (cmd->status_pipeline)
     return before;
   if (point->kind == SHELL_FLOW_INVOKE)
     return cmd->status_builtin_return ? before : FLOW_EDITOR_UNKNOWN;
-  uint8_t changed =
-      (cmd->status_editor_options |
-       (cmd->status_editor_options >> SHELL_EDITOR_DISABLE_SHIFT)) &
-      SHELL_EDITOR_OPTION_ALL;
+  unsigned editor = cmd->status_editor_options;
+  unsigned query = editor >> SHELL_EDITOR_QUERY_SHIFT;
+  if (query) {
+    unsigned off = query << SHELL_EDITOR_DISABLE_SHIFT;
+    bool success = point->kind == SHELL_FLOW_RETURN_SUCCESS;
+    return before & (success ? query : off) ? before & ~(success ? off : query)
+                                            : 0;
+  }
+  unsigned changed = (editor | (editor >> SHELL_EDITOR_DISABLE_SHIFT)) &
+                     SHELL_EDITOR_OPTION_ALL;
   unsigned lanes = changed | (changed << SHELL_EDITOR_DISABLE_SHIFT);
-  return (before & ~lanes) | cmd->status_editor_options;
+  return (before & ~lanes) | editor;
 }
 
 static SHELL_NONNULL(1, 2,
@@ -1846,7 +1852,7 @@ static SHELL_NONNULL(1, 2,
                                               flow_scheduled_work_t *work) {
   const shell_flow_point_t *point = &graph->points[at];
   uint8_t after =
-      point->kind == SHELL_FLOW_SCOPE_RESTORE
+      point->kind == SHELL_FLOW_SCOPE_RESTORE && incoming[at]
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
           : flow_editor_after(dep, point, incoming[at]);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)

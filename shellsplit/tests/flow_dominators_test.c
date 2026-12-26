@@ -6221,7 +6221,8 @@ static void retained_history_editor_writes(void) {
        {SHELL_EDITOR_HISTORY_VERIFY},
        1},
       {"(shopt -s histreedit); shopt -q histverify",
-       {SHELL_EDITOR_HISTORY_REEDIT, 0},
+       {SHELL_EDITOR_HISTORY_REEDIT,
+        SHELL_EDITOR_HISTORY_VERIFY << SHELL_EDITOR_QUERY_SHIFT},
        2},
       {"shopt -su histverify; shopt -u -- histreedit",
        {0, SHELL_EDITOR_HISTORY_REEDIT << SHELL_EDITOR_DISABLE_SHIFT},
@@ -6231,6 +6232,13 @@ static void retained_history_editor_writes(void) {
        {SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT},
        1},
       {"shopt -s histverify | true", {0, 0}, 2},
+      {"shopt -q -- histreedit",
+       {SHELL_EDITOR_HISTORY_REEDIT << SHELL_EDITOR_QUERY_SHIFT},
+       1},
+      {"shopt -qp histverify; shopt -q histverify histreedit", {0, 0}, 2},
+      {"shopt -q histverify | [[ a == a ]]",
+       {SHELL_EDITOR_HISTORY_VERIFY << SHELL_EDITOR_QUERY_SHIFT},
+       1},
   };
   static shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

@@ -10445,6 +10445,24 @@ static void test_editor_option_state_at_selected_launch(void) {
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -q histverify && publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -u histverify; shopt -q histverify && publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -s histverify; shopt -q histverify || publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -s histverify; shopt -q histverify <input || publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -u histverify; shopt -q histverify <input || publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "! shopt -q histverify || publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -q histverify || publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -q histverify <input || publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -q histverify histreedit || publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "(shopt -q histverify && publish); publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "shopt -s histverify; publish", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "shopt -u histverify; publish", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);

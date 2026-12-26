@@ -19780,10 +19780,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
-    unsigned cover =
-        commands && shell_flow_command_is_invoked(commands, (uint8_t)owner)
-            ? state->launch[owner]
-            : 0;
+    unsigned cover = state ? state->launch[owner] : 0;
+    /* The structural index includes both raw query edges. A computed
+     * empty cover excludes this launch; an unavailable CFG does not. */
+    if (state && !cover)
+      continue;
     fact_truth_t met = !cover                       ? FACT_UNKNOWN
                        : (cover & wanted) != wanted ? FACT_NO
                        : (cover & opposite)         ? FACT_UNKNOWN

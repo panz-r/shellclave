@@ -13163,7 +13163,8 @@ static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command,
                            uint8_t *editor_transfer) {
   bool options = true;
-  uint8_t editor_writes = 0;
+  uint8_t editor_writes = 0, editor_query = 0;
+  bool saw_operand = false;
   if (editor_transfer)
     *editor_transfer = 0;
   unsigned flags = 0;
@@ -13208,13 +13209,17 @@ static SHELL_NONNULL(1) uint8_t
       any_failing |= fact.option_state == SHELL_BASH_OPTION_INVALID ||
                      fact.option_state == SHELL_BASH_OPTION_OFF;
       any_unknown |= fact.option_state == SHELL_BASH_OPTION_UNKNOWN;
+      editor_query =
+          !saw_operand && flags == SHELL_SHOPT_QUIET ? fact.editor_option : 0;
+      saw_operand = true;
     }
   }
   /* A named mutation does not print an option report, including under
    * -p. In the set -o namespace, invalid-name diagnostics also do not
    * force a failing return; in the ordinary namespace they do. */
   if (editor_transfer)
-    *editor_transfer = editor_writes;
+    *editor_transfer =
+        editor_writes | (editor_query << SHELL_EDITOR_QUERY_SHIFT);
   if ((flags & SHELL_SHOPT_MUTATE) && (any_setting || any_failing))
     return any_failing && !(flags & SHELL_SHOPT_SET_NAMESPACE)
                ? SHELL_DEP_RETURN_FAILURE
@@ -16684,15 +16689,20 @@ enum {
    * Keep the existing per-range byte: reserve unused orientations for
    * three nonempty enable masks and three nonempty disable masks. */
   DEP_PIPE_EDITOR_BASE = 2u * DEP_PIPE_FILE_POLARITY_BIAS + 1u,
+  DEP_PIPE_EDITOR_QUERY_BASE =
+      DEP_PIPE_EDITOR_BASE + 2u * SHELL_EDITOR_OPTION_ALL,
 };
 
-_Static_assert(DEP_PIPE_EDITOR_BASE + 2u * SHELL_EDITOR_OPTION_ALL - 1u <=
+_Static_assert(DEP_PIPE_EDITOR_QUERY_BASE + SHELL_EDITOR_HISTORY_REEDIT - 1u <=
                    (UINT8_MAX >> DEP_PIPE_CANDIDATE_BITS),
                "pipeline candidate payload fits");
 
 static unsigned dep_pipeline_builtin_payload(int8_t polarity, uint8_t editor) {
   if (!editor)
     return polarity + DEP_PIPE_FILE_POLARITY_BIAS;
+  unsigned query = editor >> SHELL_EDITOR_QUERY_SHIFT;
+  if (query)
+    return DEP_PIPE_EDITOR_QUERY_BASE + query - 1u;
   unsigned enabled = editor & SHELL_EDITOR_OPTION_ALL;
   return DEP_PIPE_EDITOR_BASE +
          (enabled ? enabled
@@ -16707,6 +16717,9 @@ static SHELL_NONNULL(1) void dep_pipeline_publish_builtin_payload(
   unsigned payload = candidate >> DEP_PIPE_CANDIDATE_BITS;
   if (payload < DEP_PIPE_EDITOR_BASE)
     cmd->status_file_test_polarity = (int)payload - DEP_PIPE_FILE_POLARITY_BIAS;
+  else if (payload >= DEP_PIPE_EDITOR_QUERY_BASE)
+    cmd->status_editor_options = (payload - DEP_PIPE_EDITOR_QUERY_BASE + 1u)
+                                 << SHELL_EDITOR_QUERY_SHIFT;
   else {
     unsigned code = payload - DEP_PIPE_EDITOR_BASE + 1u;
     cmd->status_editor_options = code <= SHELL_EDITOR_OPTION_ALL

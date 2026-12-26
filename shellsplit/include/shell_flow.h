@@ -946,7 +946,8 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
 
 typedef struct {
   /* Possibility mask in the SHELL_EDITOR_* lanes. Both bits for a given
-   * option mean either value is possible. Only reached owners are written. */
+   * option mean either value is possible. Zero excludes the invocation
+   * in this projection. Only structurally reached owners are written. */
   uint8_t launch[SHELL_DEP_MAX_NODES];
 } shell_flow_editor_state_index_t;
 
@@ -955,7 +956,8 @@ typedef struct {
  * return; failed setup does not transfer. Restore the parent at child
  * scope exits and do not export a pipeline member's local writes. Opaque
  * current-shell invocations forget both options. This is a conservative
- * projection over the same reached flow, not a way to narrow that flow.
+ * projection over the same reached flow. Exact quiet query returns can
+ * exclude launches from this projection without changing the shared graph.
  * dep and graph are the unchanged result pair, commands is their phase
  * index, schedule is optional and belongs to the entry closure, and out
  * is separate. O(point count) working memory, no heap allocation. */
