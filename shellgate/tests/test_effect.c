@@ -26479,6 +26479,34 @@ static void test_background_relative_declared_role(void) {
         "cd /project/left || cd /project/right || exit 1; "
         "inspect_fixture /project/left/work/out work/log &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_clause_t single = rule.second;
+  rule.second.path = "4:work,5:cache,";
+  rule.second.path_length = sizeof("4:work,5:cache,") - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture cache/out & inspect_fixture a cache/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "assemble_fixture cache-old/out & inspect_fixture a cache-old/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture /project/right/cache/out & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture a cache/out &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "assemble_fixture /project/other/out & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture a cache/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture cache/out & inspect_fixture a cache/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture cache-old/out & inspect_fixture a cache-old/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.second = single;
   sg_effect_clause_t relative = rule.second;
   rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
   rule.second.path = NULL;
@@ -26779,6 +26807,27 @@ static void test_background_captured_access_for_independent_roles(void) {
                     "write_fixture >work-old/a & read_fixture <work-old/a &",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.second.setup_path_at_open_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.path = "4:work,5:cache,";
+  rule.second.path_length = sizeof("4:work,5:cache,") - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "write_fixture >/project/cache/a & "
+                    "cd /project/sub || exit 1; "
+                    "read_fixture </project/cache/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >/project/sub/cache/a & "
+                    "cd /project/sub || exit 1; read_fixture <cache/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "write_fixture >/project/right/cache/a & "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "read_fixture <cache/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.path = "4:work,2:..,";
+  rule.second.path_length = sizeof("4:work,2:..,") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.second.setup_path_at_open_cwd = false;
   rule.second.path = "/project/private";

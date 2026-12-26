@@ -1116,8 +1116,9 @@ static bool valid_env_profile(const char *spec, size_t length) {
 
 enum { EFFECT_PATH_ROOT_LIMIT = 8 };
 
-static SHELL_NONNULL(1) bool valid_path_root_frames(const char *text,
-                                                    size_t length) {
+static SHELL_NONNULL(1) bool valid_anchored_path_root_frames(const char *text,
+                                                             size_t length,
+                                                             bool relative) {
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, (const unsigned char *)text, length);
   unsigned count = 0;
@@ -1127,10 +1128,18 @@ static SHELL_NONNULL(1) bool valid_path_root_frames(const char *text,
     if (status == SHELL_NETSTRING_DONE)
       return count != 0;
     if (status != SHELL_NETSTRING_OK || ++count > EFFECT_PATH_ROOT_LIMIT ||
-        !valid_path_components((const char *)field.payload,
-                               field.payload_length, true))
+        !field.payload_length)
+      return false;
+    const char *path = (const char *)field.payload;
+    if (relative ? !valid_relative_setup_path(path, field.payload_length)
+                 : !valid_path_components(path, field.payload_length, true))
       return false;
   }
+}
+
+static SHELL_NONNULL(1) bool valid_path_root_frames(const char *text,
+                                                    size_t length) {
+  return valid_anchored_path_root_frames(text, length, false);
 }
 
 static SHELL_NONNULL(1) bool background_file_scope_kind(
@@ -1139,16 +1148,16 @@ static SHELL_NONNULL(1) bool background_file_scope_kind(
          clause->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
 }
 
-/* Authored unions are absolute. An invocation- or setup-relative scope
- * still names one root with its original directory anchor. */
+/* An anchored union uses only relative members; an unanchored union
+ * uses only absolute members. Do not mix directory contracts. */
 static SHELL_NONNULL(1) bool valid_background_file_scope(
     const sg_effect_clause_t *clause) {
   sg_effect_path_match_t mode = scope_path_match(clause);
   if (!clause->path)
     return false;
   if (mode == SG_EFFECT_PATH_IN_TREES || mode == SG_EFFECT_PATH_OUTSIDE_TREES)
-    return !clause->scope_path_at_command_cwd &&
-           valid_path_root_frames(clause->path, clause->path_length);
+    return valid_anchored_path_root_frames(clause->path, clause->path_length,
+                                           clause->scope_path_at_command_cwd);
   return mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
          (clause->scope_path_at_command_cwd
               ? valid_relative_setup_path(clause->path, clause->path_length)
@@ -7814,6 +7823,32 @@ static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
   return true;
 }
 
+/* Compare only the part under the anchored CWD, without materializing
+ * a second set of absolute roots. The original open or request supplies
+ * the absolute, parent-free file identity. */
+static SHELL_NONNULL(3) fact_truth_t
+    relative_root_union_test(document_key_view_t file,
+                             sg_effect_operand_bytes_t cwd,
+                             const sg_effect_operand_bytes_t *roots,
+                             size_t count, bool outside) {
+  if (!cwd.data || file.parent || file.length == FILE_KEY_UNKNOWN)
+    return FACT_UNKNOWN;
+  bool member = false;
+  if (path_in_lexical_tree(file.path, file.length, cwd.data, cwd.length)) {
+    size_t skip = cwd.length + (cwd.length > 1u && file.length > cwd.length);
+    for (size_t j = 0; j < count; ++j) {
+      sg_effect_operand_bytes_t root = roots[j];
+      if ((root.length == 1u && root.data[0] == '.') ||
+          path_in_lexical_tree(file.path + skip, file.length - skip, root.data,
+                               root.length)) {
+        member = true;
+        break;
+      }
+    }
+  }
+  return member != outside ? FACT_YES : FACT_NO;
+}
+
 /* The document owns the original open's CWD. Do not rebase a shell
  * redirect using any later descriptor handoff or command-local path. */
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
@@ -7825,6 +7860,18 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
       file.length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
   const char *cwd = graph->cwd_buf.data + doc->cwd_offset;
+  size_t cwd_length = strlen(cwd);
+  sg_effect_path_match_t mode = scope_path_match(selector);
+  if (selector->path && lexical_tree_union_mode(mode)) {
+    if (!valid_path_components(cwd, cwd_length, true))
+      return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+    size_t count =
+        read_framed_path_roots(selector->path, selector->path_length, roots);
+    return relative_root_union_test(
+        file, (sg_effect_operand_bytes_t){cwd, cwd_length}, roots, count,
+        mode == SG_EFFECT_PATH_OUTSIDE_TREES);
+  }
   sg_effect_clause_t absolute;
   char root[SG_EFFECT_MAX_PATH + 1u];
   return relative_open_selector((sg_effect_operand_bytes_t){cwd, strlen(cwd)},
@@ -16513,6 +16560,10 @@ typedef struct {
   const sg_effect_clause_t *selector[2];
   sg_effect_clause_t lexical[2];
   char root[2][SG_EFFECT_MAX_PATH + 1u];
+  sg_effect_operand_bytes_t relative_cwd[2];
+  sg_effect_operand_bytes_t relative_roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t relative_root_count;
+  bool outside;
 } background_path_scope_t;
 
 /* Prepare a scope once for all fields with the same represented CWD.
@@ -16522,9 +16573,17 @@ static SHELL_NONNULL(1, 2, 7) void background_path_scope(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
     bool relative, bool cwd_absolute, uint32_t offset, uint16_t alternate,
     background_path_scope_t *scope) {
+  sg_effect_path_match_t mode = scope_path_match(selector);
+  scope->relative_root_count =
+      relative && selector->path && lexical_tree_union_mode(mode)
+          ? read_framed_path_roots(selector->path, selector->path_length,
+                                   scope->relative_roots)
+          : 0;
+  scope->outside = mode == SG_EFFECT_PATH_OUTSIDE_TREES;
   unsigned lanes = 1u + !!alternate;
   for (unsigned lane = 0; lane < lanes; ++lane) {
     scope->selector[lane] = selector;
+    scope->relative_cwd[lane] = (sg_effect_operand_bytes_t){0};
     if (!relative)
       continue;
     if (!alternate && !cwd_absolute) {
@@ -16532,8 +16591,14 @@ static SHELL_NONNULL(1, 2, 7) void background_path_scope(
       continue;
     }
     const char *path = graph->cwd_buf.data + (lane ? alternate - 1u : offset);
+    size_t length = strlen(path);
+    if (scope->relative_root_count) {
+      if (valid_path_components(path, length, true))
+        scope->relative_cwd[lane] = (sg_effect_operand_bytes_t){path, length};
+      continue;
+    }
     scope->selector[lane] =
-        relative_open_selector((sg_effect_operand_bytes_t){path, strlen(path)},
+        relative_open_selector((sg_effect_operand_bytes_t){path, length},
                                selector, scope->root[lane],
                                &scope->lexical[lane])
             ? &scope->lexical[lane]
@@ -16562,6 +16627,12 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
     key->length = FILE_KEY_UNREAD;
     resolve_file_key(graph, doc, key);
     members[lane] = !scope ? FACT_YES
+                    : scope->relative_root_count
+                        ? relative_root_union_test(
+                              (document_key_view_t){key->bytes, key->length,
+                                                    key->has_parent_component},
+                              scope->relative_cwd[lane], scope->relative_roots,
+                              scope->relative_root_count, scope->outside)
                     : scope->selector[lane]
                         ? test_file_identity(key->bytes, key->length,
                                              key->has_parent_component,

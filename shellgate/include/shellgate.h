@@ -843,6 +843,8 @@ typedef enum {
    * tree-union mode selects one to eight framed absolute roots. The
    * scope can select one or both valid roles of a captured background
    * disjointness requirement; outside-scope opens are not compared. */
+  /* A relative tree union frames each root relative to the original
+   * open directory; a later launch directory never supplies its anchor. */
   SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
   /* Unary REQUIRE or DENY_IF at a certified operand-free Bash export
    * listing (export, declare -x, or typeset -x) selected by owner_policy.
@@ -1264,11 +1266,12 @@ typedef enum {
    * path and file_path_match before it participates in independence.
    * Tree-union modes use one to eight framed absolute roots. The suffix
    * may start after path_window_marker. With scope_path_at_command_cwd,
-   * the path is instead a canonical relative selector (or ".") against
-   * each invocation's proved CWD. On a bounded CWD cover, test the
-   * scope in the same lane as the operand and compare all included
-   * identities. A possibly in-scope opaque field or directory prevents
-   * independence proof. No async lifetime or runtime identity is inferred. */
+   * the path is instead a canonical relative selector (or "."), or a
+   * framed union of those relative roots, against the invocation's CWD. On a
+   * bounded CWD cover, test the scope in the same lane as the operand and
+   * compare all included identities. A possibly in-scope opaque field or
+   * directory prevents independence proof. No async lifetime or runtime
+   * identity is inferred. */
   SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE,
   /* Unary REQUIRE_PIPE_FAILURE_STATUS or DENY_IF_PIPE_FAILURE_MASKED
    * for a local conditional or arithmetic stage, respectively. Neither
