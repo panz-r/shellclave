@@ -1938,6 +1938,27 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
   }
 }
 
+/* Only hard limits whose transfer backend tracks them can supply an
+ * inherited ceiling. That ceiling also bounds soft at entry. */
+static inline flow_resource_bounds_t
+flow_limit_entry(const shell_dep_entry_resource_limits_t *entry,
+                 shell_flow_soft_limit_resource_t resource) {
+  const shell_flow_resource_limit_range_t unknown = {
+      1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
+  flow_resource_bounds_t bounds = {unknown, unknown};
+  if (entry) {
+    if (entry->soft_upper[resource])
+      bounds.soft.upper = entry->soft_upper[resource];
+    if (shell_dep_resource_tracks_hard(resource) &&
+        entry->hard_upper[resource]) {
+      bounds.hard.upper = entry->hard_upper[resource];
+      if (bounds.soft.upper > bounds.hard.upper)
+        bounds.soft.upper = bounds.hard.upper;
+    }
+  }
+  return bounds;
+}
+
 _Static_assert(SHELL_FLOW_SOFT_LIMIT_COUNT <= 32, "resource seed mask");
 
 uint32_t
@@ -1946,9 +1967,12 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
                                 const shell_flow_command_index_t *commands) {
   uint32_t seeds = 0;
   if (dep->entry_resource_limits)
-    for (unsigned i = 0; i < SHELL_FLOW_SOFT_LIMIT_COUNT; ++i)
-      if (dep->entry_resource_limits->soft_upper[i])
+    for (unsigned i = 0; i < SHELL_FLOW_SOFT_LIMIT_COUNT; ++i) {
+      flow_resource_bounds_t bounds =
+          flow_limit_entry(dep->entry_resource_limits, i);
+      if (bounds.soft.upper != SHELL_DEP_SOFT_LIMIT_UNKNOWN)
         seeds |= UINT32_C(1) << i;
+    }
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
     shell_dep_soft_limit_transfer_t effect =
@@ -1992,11 +2016,8 @@ void shell_flow_resource_limit_index_build(
   flow_resource_bounds_t incoming[SHELL_FLOW_MAX_POINTS];
   for (uint16_t j = 0; j < graph->point_count; ++j)
     incoming[j] = (flow_resource_bounds_t){{UINT32_MAX, 0}, {UINT32_MAX, 0}};
-  incoming[SHELL_FLOW_ENTRY_ID] = (flow_resource_bounds_t){unknown, unknown};
-  if (dep->entry_resource_limits &&
-      dep->entry_resource_limits->soft_upper[resource])
-    incoming[SHELL_FLOW_ENTRY_ID].soft.upper =
-        dep->entry_resource_limits->soft_upper[resource];
+  incoming[SHELL_FLOW_ENTRY_ID] =
+      flow_limit_entry(dep->entry_resource_limits, resource);
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
       flow_soft_limit_step(dep, graph, schedule->order.points[j], incoming,

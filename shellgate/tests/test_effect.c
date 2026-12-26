@@ -10689,6 +10689,54 @@ static void test_caller_entry_resource_ceiling(void) {
   st_policy_free(worker);
 }
 
+static void test_caller_entry_hard_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60625,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 7,
+                .owner_policy = worker},
+  };
+  const shell_dep_entry_resource_limits_t entry = {
+      .soft_upper = {[SHELL_FLOW_SOFT_LIMIT_CPU] = 9},
+      .hard_upper =
+          {[SHELL_FLOW_SOFT_LIMIT_CPU] = 8, [SHELL_FLOW_SOFT_LIMIT_NOFILE] = 8},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_resource_limits = &entry;
+  const char *before = "worker";
+  const char *changed = "ulimit -Ht 10 && worker";
+  sg_effect_result_t effect;
+  for (unsigned hard = 0; hard < 2; ++hard) {
+    rule.first.resource_hard_limit = hard != 0;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    CHECK(shell_dep_graph_parse(before, strlen(before), "/project", &limits,
+                                &graph) == SHELL_DEP_OK);
+    CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+          SG_OK);
+    CHECK(effect.status == SG_EFFECT_NO_MATCH);
+    CHECK(shell_dep_graph_parse(changed, strlen(changed), "/project", &limits,
+                                &graph) == SHELL_DEP_OK);
+    CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+          SG_OK);
+    CHECK(effect.status == (hard ? SG_EFFECT_MATCH : SG_EFFECT_NO_MATCH));
+  }
+  rule.first.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT;
+  rule.first.resource_hard_limit = false;
+  rule.first.maximum_open_descriptors = 7;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(shell_dep_graph_parse(before, strlen(before), "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_UNKNOWN && effect.rule_id == 60625);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+}
+
 static void test_inherited_as_soft_limit(void) {
   check_inherited_size_limit(SG_EFFECT_COMMAND_AS_SOFT_LIMIT, 4096, 60000,
                              "-v");
@@ -35273,6 +35321,7 @@ int main(void) {
   test_resource_query_cannot_consume_the_next_selector();
   test_resource_report_and_write_return_phases();
   test_caller_entry_resource_ceiling();
+  test_caller_entry_hard_limit();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
