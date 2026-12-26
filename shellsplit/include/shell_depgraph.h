@@ -525,6 +525,9 @@ typedef struct {
   /* Enforced exact entry umask plus one (0000..0777), or zero if unknown.
    * The executor, not the parser, is responsible for setting this mask. */
   uint16_t entry_umask;
+  /* Known entry values in disjoint SHELL_EDITOR_* enable/disable lanes.
+   * Zero is unknown. The executor must establish every supplied value. */
+  uint8_t entry_editor_options;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -542,6 +545,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     NULL,
+    0,
     0};
 
 /**
@@ -1637,6 +1641,8 @@ typedef struct {
   bool input_opens_captured;
   /* The caller's encoded entry umask copied from parse limits. */
   uint16_t entry_umask;
+  /* Entry option values retained from the successful source parse. */
+  uint8_t entry_editor_options;
 } shell_dep_graph_t;
 
 /**

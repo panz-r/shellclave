@@ -1875,7 +1875,8 @@ void shell_flow_editor_state_index_build(
     const shell_flow_schedule_t *schedule,
     shell_flow_editor_state_index_t *out) {
   uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
-  incoming[SHELL_FLOW_ENTRY_ID] = SHELL_EDITOR_CONFIG_ALL;
+  incoming[SHELL_FLOW_ENTRY_ID] =
+      shell_editor_matching_configurations(dep->entry_editor_options);
   if (schedule && schedule->acyclic) {
     const shell_flow_order_t *order = &schedule->order;
     for (uint16_t i = 0; i < order->count; ++i)

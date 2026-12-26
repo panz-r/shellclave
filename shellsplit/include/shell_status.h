@@ -23,6 +23,13 @@ enum {
   SHELL_EDITOR_CONFIG_ALL = (1u << (SHELL_EDITOR_OPTION_ALL + 1u)) - 1u,
 };
 
+/* Known option values may be partial but cannot require both values. */
+static inline int shell_editor_valid_request(unsigned request) {
+  return !(request & ~SHELL_EDITOR_WRITE_ALL) &&
+         !(request & (request >> SHELL_EDITOR_DISABLE_SHIFT) &
+           SHELL_EDITOR_OPTION_ALL);
+}
+
 /* A configuration index is its exact enable mask. Return the bitset of
  * configurations satisfying the requested enable/disable lanes. */
 static inline unsigned shell_editor_matching_configurations(unsigned request) {

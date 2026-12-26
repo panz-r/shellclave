@@ -23718,6 +23718,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
   out->entry_umask = 0;
+  out->entry_editor_options = 0;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -45464,6 +45465,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_scalar_count = 0;
   out->entry_resource_limits = NULL;
   out->entry_umask = 0;
+  out->entry_editor_options = 0;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -45480,6 +45482,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
    * public caller's input error. */
   if (limits->cwd_buf_size == 1 || cmd_len == 0 || cmd_len > UINT32_MAX ||
       limits->entry_umask > SHELL_DEP_UMASK_BITS + 1u ||
+      !shell_editor_valid_request(limits->entry_editor_options) ||
       (entry_mode && (entry_count > SHELL_MAX_GROUPS ||
                       (entry != NULL) != (entry_count != 0)))) {
     out->node_count = out->edge_count = 0;
@@ -45597,6 +45600,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   if (status == SHELL_DEP_OK) {
     out->entry_resource_limits = limits->entry_resource_limits;
     out->entry_umask = limits->entry_umask;
+    out->entry_editor_options = limits->entry_editor_options;
   }
   if (unresolved_paths) {
     memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
@@ -47282,6 +47286,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_scalar_count = 0;
     out->entry_resource_limits = NULL;
     out->entry_umask = 0;
+    out->entry_editor_options = 0;
     out->sair_source = NULL;
     out->output_opens_captured = false;
     out->input_opens_captured = false;
@@ -54335,6 +54340,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   if ((g->status & ~DEP_KNOWN_STATUS) != 0)
     dep_validation_error(&r, "graph status has undefined bits %#x",
                          g->status & ~DEP_KNOWN_STATUS);
+
+  if (!shell_editor_valid_request(g->entry_editor_options))
+    dep_validation_error(&r, "invalid entry editor option values");
 
   /* Counts are caller-controlled fields in front of fixed arrays. Validate
    * every bound before the node and edge walks below so this diagnostic helper

@@ -952,7 +952,8 @@ typedef struct {
 } shell_flow_editor_state_index_t;
 
 /* Track editor option values immediately before a reached invocation.
- * Entry is unknown. A reached certified write transfers on either raw
+ * Entry uses only caller-enforced values retained in the dependency graph.
+ * A reached certified write transfers on either raw
  * return; failed setup does not transfer. Restore the parent at child
  * scope exits and do not export a pipeline member's local writes. Opaque
  * current-shell invocations forget both options. This is a conservative
