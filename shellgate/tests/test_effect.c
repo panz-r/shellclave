@@ -24869,7 +24869,11 @@ static void test_declared_code_literal_origin(void) {
 
   sg_effect_rule_t invalid = rule;
   invalid.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_OK);
+  check(gate, "render_fragment --code \"$program\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fragment --code 'literal program'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   invalid = rule;
   invalid.first.argument_marker = "--";
   invalid.first.argument_marker_length = 2;
@@ -25136,6 +25140,25 @@ static void test_expanded_code_literal_origin(void) {
       check_source_fields(gate, erased, buffer, size, SG_EFFECT_NO_MATCH, 0);
     }
   }
+  sg_effect_rule_t nonliteral = rule;
+  nonliteral.action = SG_EFFECT_DENY_IF;
+  nonliteral.id = 61190;
+  CHECK(sg_gate_set_effect_rules(gate, &nonliteral, 1) == SG_OK);
+  fields.argv = "6:--code,6:say hi,";
+  check_source_fields(gate, replacement, buffer, size, SG_EFFECT_MATCH, 61190);
+  fields.argv = "5:label,6:--code,";
+  check_source_fields(gate, literal, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.argv = NULL;
+  check_source_fields(gate, erased, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  nonliteral.first.kind = SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL;
+  sg_effect_operand_model_t suffix = model;
+  suffix.argument = 3;
+  suffix.from_end = false;
+  nonliteral.first.operand_model = &suffix;
+  CHECK(sg_gate_set_effect_rules(gate, &nonliteral, 1) == SG_OK);
+  fields.argv = "6:--code,6:say hi,";
+  check_source_fields(gate, replacement, buffer, size, SG_EFFECT_MATCH, 61190);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   CHECK(shell_dep_graph_parse(replacement, sizeof replacement - 1u, "/project",
                               NULL, &graph) == SHELL_DEP_OK);
   sg_effect_result_t retained;

@@ -385,7 +385,9 @@ typedef enum {
    * command expansion is not certified just because its bytes are known
    * or equal to an allowed literal. Missing, unsupported or unresolved
    * origin is unproved. Use the command policy to restrict the literal's
-   * content separately; this does not establish that its contents are safe. */
+   * content separately; this does not establish that its contents are safe.
+   * Unary DENY_IF instead matches a proved scalar expansion in the
+   * selected exact field. Unadmitted and opaque words are not findings. */
   /* With JOIN_OWNER, REQUIRE can limit the literal operand or literal
    * suffix requirement to an observed pipe or stderr sink. A
    * COMMAND_STDIN_PIPE_FROM second clause selects the same invocation

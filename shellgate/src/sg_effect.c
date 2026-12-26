@@ -3538,6 +3538,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              helper_proof_only_kind(r->first.kind))) &&
            unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
+      literal_source_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
       numeric_argv_bounds(r->first.kind) || marked_data_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)
@@ -3928,8 +3929,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       numeric_argv_bounds(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
-      helper_proof_only_kind(rule->first.kind) ||
-      source_tail_kind(rule->first.kind))
+      literal_source_kind(rule->first.kind) ||
+      helper_proof_only_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
@@ -8274,12 +8275,10 @@ static SHELL_NONNULL(1, 2) origin_word_entry_t *origin_word_entry(
   return entry;
 }
 
-/* Most words have few directly referenced names. An overflow is not an
- * incomplete list of possible matches: consult the same scanner. */
-static SHELL_NONNULL(1, 2, 4) source_reference_match_t
-    memoized_source_reference(origin_word_entry_t *entry, const char *word,
-                              size_t word_length, const char *name,
-                              size_t length, bool bare_only) {
+/* Exact source evidence is shared by the literal and protected-name
+ * obligations; neither observes the contents of the variable. */
+static SHELL_NONNULL(1, 2) void classify_origin_references(
+    origin_word_entry_t *entry, const char *word, size_t word_length) {
   if (!(entry->checked & ORIGIN_REFERENCES)) {
     const char *bare;
     size_t width;
@@ -8295,6 +8294,15 @@ static SHELL_NONNULL(1, 2, 4) source_reference_match_t
     }
     entry->checked |= ORIGIN_REFERENCES;
   }
+}
+
+/* Most words have few directly referenced names. An overflow is not an
+ * incomplete list of possible matches: consult the same scanner. */
+static SHELL_NONNULL(1, 2, 4) source_reference_match_t
+    memoized_source_reference(origin_word_entry_t *entry, const char *word,
+                              size_t word_length, const char *name,
+                              size_t length, bool bare_only) {
+  classify_origin_references(entry, word, word_length);
   if (bare_only && !(entry->checked & ORIGIN_BARE_REFERENCE))
     return SOURCE_REFERENCE_NOT_CLASSIFIED;
   if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW)
@@ -8397,7 +8405,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_word_proof(const shell_dep_node_t *node, uint32_t token,
                       const sg_effect_clause_t *clause,
-                      command_subject_index_t *subjects, sg_error_t *error) {
+                      command_subject_index_t *subjects, sg_error_t *error,
+                      bool prove_nonliteral) {
   if (!token)
     return FACT_UNKNOWN;
   const shell_dep_word_value_t *value =
@@ -8411,6 +8420,17 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
   bool protected = protected_parameter_kind(clause->kind);
+  if (prove_nonliteral) {
+    classify_origin_references(entry, word, word_length);
+    /* A recognized complete quoted composition with a scalar reference
+     * proves a nonliteral source only for its single exact field. */
+    if ((entry->checked & ORIGIN_BARE_REFERENCE) ||
+        (value->count == 1u &&
+         (entry->status == SHELL_WORD_REFERENCES_OVERFLOW ||
+          (entry->status == SHELL_WORD_REFERENCES_COMPLETE &&
+           entry->set.count))))
+      return FACT_NO;
+  }
   if (value->count != 1u) {
     return protected &&
                    memoized_source_reference(entry, word, word_length,
@@ -8460,7 +8480,8 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_tail_proof(const shell_dep_node_t *node, uint32_t first,
                       const sg_effect_clause_t *clause,
-                      command_subject_index_t *subjects, sg_error_t *error) {
+                      command_subject_index_t *subjects, sg_error_t *error,
+                      bool prove_nonliteral) {
   if (!first)
     return FACT_UNKNOWN;
   size_t owner = (size_t)(node - subjects->graph->nodes);
@@ -8481,7 +8502,8 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   for (uint64_t pending = *known & (UINT64_MAX << first); pending;
        pending &= pending - 1u) {
     uint32_t token = shell_ctz64(pending);
-    fact_truth_t next = origin_word_proof(node, token, clause, subjects, error);
+    fact_truth_t next = origin_word_proof(node, token, clause, subjects, error,
+                                          prove_nonliteral);
     if (*error != SG_OK)
       return FACT_UNKNOWN;
     if (next == FACT_NO)
@@ -8494,11 +8516,12 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
 
 /* Only a selection from the admitted direct shape owns a source proof.
  * Policy membership alone is not origin. */
-static fact_truth_t
-source_origin_requirement(const shell_dep_node_t *node,
-                          const sg_effect_clause_t *clause,
-                          operand_storage_t *storage, sg_error_t *error,
-                          command_subject_index_t *subjects) {
+static fact_truth_t source_origin_requirement(const shell_dep_node_t *node,
+                                              const sg_effect_clause_t *clause,
+                                              operand_storage_t *storage,
+                                              sg_error_t *error,
+                                              command_subject_index_t *subjects,
+                                              bool prove_nonliteral) {
   origin_operand_t observation = memoized_origin_operand(
       node, clause->operand_model, storage, error, subjects);
   if (observation.status == ORIGIN_OPERAND_OUTSIDE)
@@ -8507,8 +8530,10 @@ source_origin_requirement(const shell_dep_node_t *node,
     return FACT_UNKNOWN;
   fact_truth_t proof =
       source_tail_kind(clause->kind)
-          ? origin_tail_proof(node, observation.token, clause, subjects, error)
-          : origin_word_proof(node, observation.token, clause, subjects, error);
+          ? origin_tail_proof(node, observation.token, clause, subjects, error,
+                              prove_nonliteral)
+          : origin_word_proof(node, observation.token, clause, subjects, error,
+                              prove_nonliteral);
   if (*error != SG_OK)
     return FACT_UNKNOWN;
   return operand_requirement_violation(
@@ -9764,9 +9789,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                              (sg_effect_operand_bytes_t){0}, true, 0);
     if (clause->helper_value_argument && !helper_tail_origin_kind(clause->kind))
       return origin_word_proof(node, selected.source_token, clause, subjects,
-                               error);
+                               error, false);
     return origin_tail_proof(node, selected.source_token, clause, subjects,
-                             error);
+                             error, false);
   }
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
@@ -10040,7 +10065,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
-  bool proved_helper_only;
+  bool proof_variant;
 } argv_property_memo_t;
 
 static SHELL_NONNULL(1,
@@ -10171,9 +10196,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   /* A wrong helper or missing marker can fail REQUIRE. DENY_IF needs
    * an admitted helper and a proved violation of its selected data rule. */
   bool proved_helper_only = deny_if && helper_proof_only_kind(clause->kind);
-  if (!memo->clause || memo->proved_helper_only != proved_helper_only ||
+  bool prove_nonliteral = deny_if && literal_source_kind(clause->kind) &&
+                          !helper_origin_kind(clause->kind);
+  bool proof_variant = proved_helper_only || prove_nonliteral;
+  if (!memo->clause || memo->proof_variant != proof_variant ||
       !same_argv_property(memo->clause, clause)) {
-    memo->proved_helper_only = proved_helper_only;
+    memo->proof_variant = proof_variant;
     memo->clause = clause;
     memset(memo->truth, EFFECT_SUBJECT_UNTESTED, subjects->graph->node_count);
   }
@@ -10211,7 +10239,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER:
     case SG_EFFECT_COMMAND_ARG_TAIL_SOURCE_LITERAL:
     case SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER:
-      value = source_origin_requirement(node, clause, storage, error, subjects);
+      value = source_origin_requirement(node, clause, storage, error, subjects,
+                                        prove_nonliteral);
       break;
     default:
       value = helper_argument_kind(clause->kind)
