@@ -17906,18 +17906,16 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t end =
       input || output ? opens->count + (input ? opens->input_count : 0u) : 0;
   shell_flow_owner_set_t live_setup = {0};
+  shell_flow_point_set_t completed_setup = {0};
   if (proof_only && captures) {
-    for (uint16_t j = 0; j < phases->invocation_count; ++j) {
-      uint16_t at = phases->invocation[j];
-      if (!completion_live || shell_flow_point_contains(completion_live, at))
-        shell_flow_owner_insert(&live_setup, flow->points[at].owner);
-    }
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
-      const shell_flow_point_t *setup = &flow->points[phases->setup[j]];
-      uint16_t at = setup->successor[0];
-      if (flow->points[at].kind == SHELL_FLOW_SETUP_COMPLETE &&
-          (!completion_live || shell_flow_point_contains(completion_live, at)))
-        shell_flow_owner_insert(&live_setup, setup->owner);
+      uint16_t at = shell_flow_setup_completion_point(flow, phases->setup[j]);
+      if (at != SHELL_FLOW_NO_POINT &&
+          (!completion_live ||
+           shell_flow_point_contains(completion_live, at))) {
+        shell_flow_owner_insert(&live_setup, flow->points[at].owner);
+        shell_flow_point_insert(&completed_setup, at);
+      }
     }
   } else if (flow && completion_live) {
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
@@ -18260,7 +18258,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   /* Setup and invocation censuses are already in point order. Preserve
    * every concrete setup and argument attempt in its original phase.
    * Suffix observations share the graph's bounded policy work space. */
-  uint16_t next = 0, setup = 0, proof_setup = 0, invoke = 0;
+  uint16_t next = 0, setup = 0, invoke = 0;
   stream->only_setup = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     stream->offsets[at] = next;
@@ -18274,19 +18272,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       ++setup;
     }
-    /* Successful setup can lead to invocation or finish a certified
-     * redirect-only command. Charge neither on the setup-failure edge. */
-    bool starts = proof_setup < phases->invocation_count &&
-                  phases->invocation[proof_setup] == at;
-    if (proof_only && captures &&
-        (starts || flow->points[at].kind == SHELL_FLOW_SETUP_COMPLETE)) {
+    /* Completed setup is a Shellsplit phase fact, independent of
+     * whether an invocation, local test or isolated body follows. */
+    if (shell_flow_point_contains(&completed_setup, at)) {
       uint8_t owner = flow->points[at].owner;
       if (counts[owner]) {
         cursor[owner] = next;
         stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
         next += counts[owner];
       }
-      proof_setup += starts;
     }
     if (operand && invoke < invocation_points.count &&
         invocation_points.points[invoke] == at) {
