@@ -2001,6 +2001,13 @@ typedef struct {
    * contribute zero. Use instead of a
    * literal_fallback list. This does not certify the matched paths. */
   bool count_only_pathname_matches;
+  /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
+   * selected nonempty contribution must be certified as all pathname
+   * matches. Ordinary expansion bytes alone are unknown. Certified static
+   * words, mixed results and retained unmatched fields violate the
+   * requirement. An exact erased
+   * contribution is still admissible, distinct from a missing occurrence. */
+  bool source_require_pathname_evidence;
   /* Helper source-word guards only: the admitted helper shape declares
    * a positional data suffix at helper_path_argument. No inner delimiter
    * or option scanning is implied. A suffix may start at exact argv end. */

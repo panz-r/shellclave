@@ -2006,6 +2006,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
                          valid_setting_set(model->source_spelling) &&
                          (c->count_only_pathname_matches ||
+                          c->source_require_pathname_evidence ||
                           (model->literal_fallback.length &&
                            valid_setting_set(model->literal_fallback)));
     }
@@ -2242,7 +2243,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       return false;
     if (source_field_tail_kind(c->kind)) {
       if (c->kind == SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK &&
-          (!model->source_spelling.length || !model->literal_fallback.length ||
+          (!model->source_spelling.length ||
+           (!model->literal_fallback.length &&
+            !c->source_require_pathname_evidence) ||
            c->minimum_fields || c->maximum_fields))
         return false;
       sg_effect_operand_model_t layout = *model;
@@ -2361,6 +2364,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->source_require_pathname_evidence &&
+      ((c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK) ||
+       !c->operand_model || c->operand_model->literal_fallback.length))
+    return false;
   if (c->count_only_pathname_matches &&
       (!(helper_field_cardinality(c->kind) ||
          (source_field_bounds(c->kind) &&
@@ -8307,7 +8315,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     source_word_fallback_free(const shell_dep_cmd_t *cmd, uint32_t token,
                               setting_test_t fallback,
                               operand_storage_t *storage,
-                              const shell_dep_word_value_t *value) {
+                              const shell_dep_word_value_t *value,
+                              bool require_pathname_evidence) {
   if (value && (value->pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED ||
                 value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED))
     return FACT_NO;
@@ -8315,6 +8324,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (!count ||
       (value && value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED))
     return FACT_YES;
+  if (require_pathname_evidence)
+    return admitted_static_source_word(value) ? FACT_NO : FACT_UNKNOWN;
   if (count == 1) {
     sg_effect_operand_bytes_t bytes =
         source_single_field(cmd, token, value, storage);
@@ -8375,8 +8386,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       if (each) {
         fact_truth_t grade =
             check_fallback
-                ? source_word_fallback_free(&node->cmd, (uint32_t)t, fallback,
-                                            storage, value)
+                ? source_word_fallback_free(
+                      &node->cmd, (uint32_t)t, fallback, storage, value,
+                      clause->source_require_pathname_evidence)
                 : source_field_count_grade(
                       clause, source_word_cardinality(
                                   &node->cmd, (uint32_t)t, fallback, storage,
@@ -9992,7 +10004,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
         grade = source_field_count_grade(clause, contribution);
       } else {
         grade =
-            source_word_fallback_free(&node->cmd, t, fallback, storage, value);
+            source_word_fallback_free(&node->cmd, t, fallback, storage, value,
+                                      clause->source_require_pathname_evidence);
       }
       if (grade == FACT_NO)
         return FACT_NO;
@@ -10424,6 +10437,8 @@ static SHELL_NONNULL(1,
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_glob_source_word == b->helper_glob_source_word &&
            a->helper_glob_footer_fields == b->helper_glob_footer_fields &&
+           a->source_require_pathname_evidence ==
+               b->source_require_pathname_evidence &&
            a->helper_require_source_occurrence ==
                b->helper_require_source_occurrence &&
            a->helper_source_positional_tail ==
@@ -10480,6 +10495,8 @@ static SHELL_NONNULL(1,
            a->maximum_fields == b->maximum_fields &&
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
            a->source_require_occurrence == b->source_require_occurrence &&
+           a->source_require_pathname_evidence ==
+               b->source_require_pathname_evidence &&
            a->source_footer_fields == b->source_footer_fields;
   if (a->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
       (a->marked_field_argument != b->marked_field_argument ||
