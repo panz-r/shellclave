@@ -29239,6 +29239,25 @@ static void test_helper_setting_environment_fallback(void) {
         "REGISTRY=internal launcher_fixture -- inspect_fixture "
         "-- --load-config",
         SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config --registry=internal",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--config file --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=internal --config=file",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "-- --config=file",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
@@ -29324,8 +29343,15 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate,
         "launcher_fixture -- inspect_fixture --registry --registry=external",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
-  selector.setting_equals_only = false;
   selector.setting_marker_values = (sg_effect_operand_bytes_t){0};
+  selector.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("10:--registry,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  selector.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  selector.setting_opaque_value_options = (sg_effect_operand_bytes_t){0};
+  selector.setting_equals_only = false;
   selector.setting_allowed_prefixes = true;
   rule.first.setting_value = "16:https://private/,16:https://mirrorx/,";
   rule.first.setting_value_length =

@@ -1688,6 +1688,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if ((model->setting_opaque_value_options.data ||
        model->setting_opaque_value_options.length) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
       ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
@@ -1923,6 +1925,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
               model->helper_data_short_option_clusters,
           .setting_fallback_markers = model->setting_fallback_markers,
           .setting_opaque_markers = model->setting_opaque_markers,
+          .setting_opaque_value_options = model->setting_opaque_value_options,
       };
       sg_effect_clause_t setting = {.kind = helper_setting_projection_kind(c),
                                     .operand_model = &inner};
@@ -1939,6 +1942,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_setting_fallback_markers(&setting) &&
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&
+          valid_setting_opaque_value_options(&setting) &&
           (last_decimal ? c->minimum_decimal <= c->maximum_decimal
                         : valid_setting_set_with_empty(
                               (sg_effect_operand_bytes_t){
@@ -9001,6 +9005,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .window_short_option_clusters = model->helper_data_short_option_clusters,
       .setting_fallback_markers = model->setting_fallback_markers,
       .setting_opaque_markers = model->setting_opaque_markers,
+      .setting_opaque_value_options = model->setting_opaque_value_options,
   };
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);

@@ -1697,7 +1697,7 @@ typedef struct {
    * For a helper setting, only the separately admitted helper's option
    * window participates; wrapper options and helper operands do not. */
   sg_effect_operand_bytes_t setting_opaque_markers;
-  /* Direct commands may select an opaque source with a long option.
+  /* Long options selecting an opaque setting source via a nonempty value.
    * Each framed --name consumes the next exact argv field or the suffix
    * of --name=value. A consumed field cannot introduce another option.
    * A missing or empty value is unproved; a valid selector still gives
