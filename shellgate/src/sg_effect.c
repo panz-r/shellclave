@@ -320,10 +320,18 @@ static bool helper_path_pair_kind(sg_effect_kind_t kind) {
          helper_root_target_kind(kind);
 }
 
-static bool helper_path_kind(sg_effect_kind_t kind) {
+static bool helper_file_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
-         helper_path_pair_kind(kind);
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+}
+
+static bool helper_file_tree_kind(sg_effect_kind_t kind) {
+  return helper_file_tail_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+}
+
+static bool helper_path_kind(sg_effect_kind_t kind) {
+  return helper_file_tree_kind(kind) || helper_path_pair_kind(kind);
 }
 
 static bool helper_glob_kind(sg_effect_kind_t kind) {
@@ -1796,8 +1804,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
          model->helper_window_marker.length)))
     return false;
   if (model->helper_file_relative_to_invocation &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE)
+      !helper_file_tree_kind(c->kind))
     return false;
   if (model->helper_data_stop_at_double_dash &&
       (!model->helper_data_marker.length || helper_last_setting_kind(c->kind)))
@@ -1837,8 +1844,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
          c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
          c->kind != SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX &&
          !helper_typed_value_kind(c->kind) &&
-         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
-         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE) ||
+         !helper_file_tree_kind(c->kind)) ||
         !model->helper_data_marker.length ||
         (target ? (c->helper_second_path_argument <= c->helper_path_argument ||
                    c->helper_second_path_argument >= SHELL_DEP_MAX_TOKENS)
@@ -1868,6 +1874,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? !c->path && !c->path_length && c->helper_value_argument
         : origin ? valid_environment_name(c->protected_parameter,
                                           c->protected_parameter_length)
+        : c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES
+            ? valid_path_root_frames(c->path, c->path_length)
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
@@ -2228,7 +2236,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       !scoped_path_tail_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
-      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST)
+      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+      !helper_file_tail_kind(c->kind))
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
@@ -9205,27 +9214,34 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
 /* A requested absolute helper pathname requires no directory contract.
  * Relative requests borrow the invocation's covered lexical directory only
  * if the admitted wrapper/helper form explicitly supplies that contract. */
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     helper_file_tree_lane(const shell_dep_graph_t *graph,
                           const sg_effect_clause_t *clause, const char *path,
-                          size_t length, uint32_t cwd_offset,
+                          size_t length, const sg_effect_operand_bytes_t *roots,
+                          size_t root_count, uint32_t cwd_offset,
                           bool cwd_absolute) {
-  if (path[0] == '/')
-    return !valid_path_components(path, length, true) ? FACT_UNKNOWN
-           : path_in_lexical_tree(path, length, clause->path,
-                                  clause->path_length)
-               ? FACT_YES
-               : FACT_NO;
-  if (!cwd_absolute ||
-      !clause->operand_model->helper_file_relative_to_invocation)
-    return FACT_UNKNOWN;
   effect_file_key_t key;
-  key.length = FILE_KEY_UNREAD;
-  shell_dep_doc_t doc =
-      operand_file_document_at(path, (uint32_t)length, cwd_offset, true, true);
-  resolve_file_key(graph, &doc, &key);
-  return file_tree_membership(key.bytes, key.length, key.has_parent_component,
-                              clause->path, clause->path_length, false);
+  if (path[0] == '/') {
+    if (!valid_path_components(path, length, true))
+      return FACT_UNKNOWN;
+  } else {
+    if (!cwd_absolute ||
+        !clause->operand_model->helper_file_relative_to_invocation)
+      return FACT_UNKNOWN;
+    key.length = FILE_KEY_UNREAD;
+    shell_dep_doc_t doc = operand_file_document_at(path, (uint32_t)length,
+                                                   cwd_offset, true, true);
+    resolve_file_key(graph, &doc, &key);
+    if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
+      return FACT_UNKNOWN;
+    path = key.bytes;
+    length = key.length;
+  }
+  return path_in_root_union(path, length, roots, root_count,
+                            clause->path_tail_strict,
+                            clause->maximum_path_tail_depth)
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -9387,6 +9403,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       &iter, field.record + field.record_length,
       tail_length -
           (size_t)(field.record + field.record_length - head->record));
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+      {clause->path, clause->path_length}};
+  size_t root_count =
+      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES
+          ? read_framed_path_roots(clause->path, clause->path_length, roots)
+          : 1;
   const sg_effect_operand_model_t *request = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
   sg_effect_operand_bytes_t prefix = request->helper_path_prefix;
@@ -9403,11 +9425,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       if (proof[lane] == FACT_NO)
         continue;
       fact_truth_t grade =
-          valid ? helper_file_tree_lane(subjects->graph, clause,
-                                        path + prefix.length,
-                                        field.payload_length - prefix.length,
-                                        lane ? alternate - 1u : cmd->cwd_offset,
-                                        cmd->cwd_absolute || alternate)
+          valid ? helper_file_tree_lane(
+                      subjects->graph, clause, path + prefix.length,
+                      field.payload_length - prefix.length, roots, root_count,
+                      lane ? alternate - 1u : cmd->cwd_offset,
+                      cmd->cwd_absolute || alternate)
                 : FACT_UNKNOWN;
       if (grade < proof[lane])
         proof[lane] = grade;
@@ -9630,6 +9652,8 @@ static SHELL_NONNULL(1,
            a->helper_path_argument == b->helper_path_argument;
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
+           a->path_tail_strict == b->path_tail_strict &&
+           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->helper_path_argument == b->helper_path_argument &&
            (!helper_path_pair_kind(a->kind) ||
             a->helper_second_path_argument == b->helper_second_path_argument) &&

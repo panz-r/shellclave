@@ -1455,6 +1455,11 @@ typedef enum {
    * Each selected helper word must start in the independently modeled helper
    * data window, including the insertion point of an erased word. */
   SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK,
+  /* Like HELPER_FILE_TAIL_IN_TREE, with a nonempty framed union of
+   * canonical lexical roots. Each requested helper field must match
+   * at least one root. The helper is separately admitted; its relative
+   * requests use the wrapper invocation CWD only under an explicit contract. */
+  SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1832,7 +1837,8 @@ typedef struct {
    * same boundary and use the same distance. */
   bool marked_field_from_end;
   /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE} and
-   * COMMAND_FILE_TAIL_IN_ENV_{TREE,PATH_LIST}, require each request to be
+   * COMMAND_FILE_TAIL_IN_ENV_{TREE,PATH_LIST}, and the helper file tail
+   * tree selectors, require each request to be
    * a strict lexical descendant of at least one applicable root.
    * A root by itself does not satisfy its own tree. */
   bool path_tail_strict;
