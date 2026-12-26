@@ -2839,7 +2839,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          distinct_target_cap(r->action));
     bool bounded_commands = r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
                             (r->first.kind == SG_EFFECT_COMMAND ||
-                             r->first.kind == SG_EFFECT_COMMAND_KEY);
+                             r->first.kind == SG_EFFECT_COMMAND_KEY ||
+                             r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY);
     if ((r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS &&
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
@@ -3236,7 +3237,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return false;
+    return r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
+           unary_effect_rule(r) && !r->invalidator;
   if (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return key_operand_relation(r->action) &&
            r->join == SG_EFFECT_JOIN_OPERANDS &&
@@ -3690,6 +3692,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
       rule->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
+      (rule->first.kind == SG_EFFECT_COMMAND_HELPER_KEY &&
+       rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) ||
       ((rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
         distinct_target_cap(rule->action)) &&
        rule->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) ||

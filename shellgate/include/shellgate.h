@@ -2283,7 +2283,11 @@ typedef enum {
    * the open selector's lexical scope, grouped by that same path. A
    * possible command match with an unknown multi-path key cannot pass.
    * A setup and its later selected invocation are separate attempts;
-   * a failed setup does not count an invocation that it prevented. */
+   * a failed setup does not count an invocation that it prevented.
+   * A unary COMMAND_HELPER_KEY instead bounds wrapper attempts grouped by
+   * the declared helper key. Unknown keys may coincide with any other key,
+   * but an explicitly excluded helper does not spend the budget. A selected
+   * return phase is that of the wrapper, not of the helper. */
   SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS,
 
   /* Same operand roles, joins and optional invalidator as REQUIRE_FRESH_FILE.
