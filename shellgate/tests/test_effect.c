@@ -22875,6 +22875,28 @@ static void test_declared_path_tail_route_budgets(void) {
   CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
   linear[(SHELL_DEP_MAX_NODES / 4u) * (sizeof(group) - 1u)] = 0;
   check(gate, linear, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Three unique operands per invocation, with one repeated spelling.
+   * More keys across the script than the shared arena can hold must not
+   * change either a proved excess or the exact upper bound. */
+  char varied[4096];
+  size_t used = 0;
+  for (unsigned j = 0; j < 45u; ++j) {
+    int width = snprintf(varied + used, sizeof(varied) - used,
+                         "discard_many -- p%ua ./p%ua p%ub p%uc;", j, j, j, j);
+    CHECK(width > 0 && (size_t)width < sizeof(varied) - used);
+    used += (size_t)width;
+  }
+  proved_prefix.distinct_invocation_paths = true;
+  proved_prefix.max_attempts = 130u;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  check(gate, varied, SG_EFFECT_MATCH, SG_VERDICT_DENY, proved_prefix.id);
+  proved_prefix.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  proved_prefix.max_attempts = 135u;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  check(gate, varied, SG_EFFECT_NO_MATCH, 0, 0);
+  proved_prefix.max_attempts = 134u;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  check(gate, varied, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, proved_prefix.id);
   combined[1].max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_OK);
   check(gate,

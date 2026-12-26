@@ -18261,7 +18261,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
        * Keep identity mandatory for any scope, key, or deduplication. */
       bool occurrence_only = aggregate && !binding && !cwd_scope &&
                              !clause->path && !distinct_invocation_paths;
-      uint64_t invocation_keys[ROUTE_KEY_PLANES] = {0};
+      /* The aggregate stream does not use labels across phases. Reuse
+       * the same arena for this invocation's lexical aliases only. */
+      if (distinct_invocation_paths)
+        route_keys_init(&stream->keys);
       for (;;) {
         shell_dep_doc_t field;
         if (multiple) {
@@ -18349,19 +18352,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           }
           if (distinct_invocation_paths && view.length != FILE_KEY_UNKNOWN &&
               !view.parent) {
+            uint8_t before = stream->keys.count;
             uint8_t key = route_key_label(&stream->keys, view.path,
                                           (uint16_t)view.length);
-            if (key) {
-              unsigned plane = (key - 1u) / 64u;
-              uint64_t bit = shell_flow_label_bit(key, 1u + 64u * plane);
-              if (invocation_keys[plane] & bit)
-                continue;
-              invocation_keys[plane] |= bit;
-            } else if (proof_only) {
-              /* Counting an uninterned duplicate could overstate the lower
-               * bound. Keep only the certifiable part of this invocation. */
+            if ((key && key <= before) || (!key && proof_only))
               continue;
-            }
           }
           if (!aggregate && stream->count == SHELL_DEP_MAX_NODES) {
             if (proof_only)
