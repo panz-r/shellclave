@@ -1565,6 +1565,14 @@ typedef enum {
    * value names one exact executable request, not a root or a list.
    * Another executable in the same directory does not qualify. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH,
+  /* REQUIRE or proof-only DENY_IF: selected wrapper and independently
+   * admitted helper argv, plus one final shell launch descriptor of the
+   * wrapper. wrapper_route_descriptor 0 uses stdin classes; 1 or 2 uses
+   * output classes in allowed_wrapper_routes. This limits the wrapper's
+   * capability, not helper forwarding, byte use, or a redirect inside the
+   * helper. Capture launch stdin or output routes, respectively, in retained
+   * graphs. */
+  SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1906,6 +1914,9 @@ typedef struct {
   /* Also permit a bounded exact cover to prove a violation when every
    * possible mask fails but its conflicting bit may differ by route. */
   bool umask_cover_violations;
+  /* COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES only. */
+  uint8_t wrapper_route_descriptor; /* fd 0–2. */
+  uint8_t allowed_wrapper_routes;   /* Nonempty input or output classes. */
   /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
    * Separate from numeric bounds above. Zero is exact. */
   union {

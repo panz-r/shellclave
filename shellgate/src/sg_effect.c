@@ -375,6 +375,7 @@ static bool helper_proof_only_kind(sg_effect_kind_t kind) {
   return helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
          helper_literal_origin_kind(kind) || helper_glob_kind(kind) ||
          helper_typed_value_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
@@ -391,6 +392,7 @@ static bool command_byte_key_kind(sg_effect_kind_t kind) {
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
          helper_glob_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
@@ -1985,6 +1987,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
     bool origin = helper_origin_kind(c->kind);
     bool executable = helper_executable_kind(c->kind);
+    bool wrapper_routes =
+        c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES;
     bool valid_constraint =
         helper_literal_origin_kind(c->kind)
             ? !c->path && !c->path_length && c->helper_value_argument
@@ -1995,6 +1999,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
+    if (wrapper_routes) {
+      unsigned allowed = c->wrapper_route_descriptor
+                             ? SHELL_DEP_LAUNCH_WRITE_EXPLICIT |
+                                   SHELL_DEP_LAUNCH_WRITE_INHERITED
+                             : SHELL_DEP_LAUNCH_STDIN_EXPLICIT |
+                                   SHELL_DEP_LAUNCH_STDIN_INHERITED |
+                                   SHELL_DEP_LAUNCH_STDIN_NO_READ;
+      valid_constraint =
+          !c->path && !c->path_length && c->wrapper_route_descriptor <= 2u &&
+          c->allowed_wrapper_routes && !(c->allowed_wrapper_routes & ~allowed);
+    }
     if (helper_glob_kind(c->kind)) {
       bool cardinality = helper_field_cardinality(c->kind);
       valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
@@ -2125,6 +2140,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                       model->helper_value_prefix.length
          : executable
              ? c->helper_path_argument || model->helper_path_prefix.length
+         : wrapper_routes             ? false
          : last_marker || last_option ? c->helper_path_argument != 0
                                       : !c->helper_path_argument) ||
         !valid_constraint)
@@ -4452,6 +4468,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
     plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
+    if (step->rule.first.kind ==
+        SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES)
+      plan->launch_captures |= step->rule.first.wrapper_route_descriptor
+                                   ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
+                                   : SG_CAPTURE_LAUNCH_STDIN;
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
@@ -10062,6 +10083,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       match_effect_argv(clause->peer_policy, head->record, tail_length, error);
   if (policy != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : policy;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES) {
+    unsigned fd = clause->wrapper_route_descriptor;
+    return fd ? launch_routes_allowed(node->cmd.launch_output_modes[fd - 1u],
+                                      clause->allowed_wrapper_routes,
+                                      SHELL_DEP_LAUNCH_WRITE_UNKNOWN)
+              : launch_stdin_allowed(node->cmd.launch_stdin_routes,
+                                     clause->allowed_wrapper_routes);
+  }
   if (helper_glob_kind(clause->kind))
     return helper_glob_window_test(clause, head, tail_length, node, subjects,
                                    storage, head_index, proved_helper_only,
@@ -10397,6 +10426,10 @@ static SHELL_NONNULL(1,
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES)
+    return a->peer_policy == b->peer_policy &&
+           a->wrapper_route_descriptor == b->wrapper_route_descriptor &&
+           a->allowed_wrapper_routes == b->allowed_wrapper_routes;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
     return a->peer_policy == b->peer_policy &&
            a->helper_value_argument == b->helper_value_argument &&
