@@ -17895,8 +17895,6 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     prepare_open_scope(opens, clause);
   route_keys_init(&stream->keys);
   bool exact = exact_open_scope(clause);
-  bool total_tree_scope = aggregate && (clause->path || cwd_scope) && !exact;
-  bool need_open_key = !aggregate || (proof_only && !total_tree_scope);
   uint8_t fixed_label = 0;
   uint8_t seen[SHELL_DEP_MAX_NODES] = {0}, counts[SHELL_DEP_MAX_NODES] = {0};
   uint16_t source_edges[SHELL_DEP_MAX_NODES], cursor[SHELL_DEP_MAX_NODES];
@@ -17947,7 +17945,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
 
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
-    effect_file_key_t *selected_key = need_open_key ? &key : NULL;
+    effect_file_key_t *selected_key = aggregate ? NULL : &key;
     fact_truth_t path =
         read
             ? cached_open_document(graph, opens, clause, document, selected_key)
@@ -17964,12 +17962,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (owner != FACT_YES || phase != FACT_YES || path != FACT_YES ||
           open_mode != FACT_YES)
         continue;
-      /* A proved tree match already establishes a parent-free path on
-       * every covered open lane. Totals need one occurrence, not a single
-       * identity shared by those lanes. Per-key and unscoped queries
-       * still need the ordinary key proof. */
-      if (need_open_key) {
-        resolve_file_key(graph, &graph->nodes[document].doc, &key);
+      /* A total counts completed occurrences. Scope membership, if
+       * requested, was already proved above; only per-key queries need
+       * to establish a shared identity. */
+      if (!aggregate) {
+        if (key.length == FILE_KEY_UNREAD)
+          resolve_file_key(graph, &graph->nodes[document].doc, &key);
         if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
           continue;
       }
@@ -17990,7 +17988,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                       (uint16_t)clause->path_length);
       label = fixed_label;
     } else {
-      resolve_file_key(graph, &graph->nodes[document].doc, &key);
+      if (key.length == FILE_KEY_UNREAD)
+        resolve_file_key(graph, &graph->nodes[document].doc, &key);
       label =
           key.length == FILE_KEY_UNKNOWN
               ? 0

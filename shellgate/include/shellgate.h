@@ -2856,8 +2856,9 @@ typedef enum {
    * that the child opened or used the file. Also accepts a unary captured
    * open selector; count original opens on a modeled completed setup
    * route, including setup-only owners, not merely when setup begins.
-   * A path-free declared operand or suffix can share the captured
-   * selector's scope and budget with its openings. */
+   * An unscoped total needs no shared pathname identity. If a scope is
+   * supplied, each counted open must still prove membership. A path-free
+   * declared operand or suffix can share the captured scope and budget. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
   /* Act on a modeled walk exceeding the cap for one proved lexical key.

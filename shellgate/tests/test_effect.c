@@ -22238,8 +22238,20 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                     SG_VERDICT_DENY, 60189);
   check_with_limits(gate, ": >a; : >b; false", &capture, SG_EFFECT_NO_MATCH, 0,
                     0);
-  check_with_limits(gate, ": >a >logs/../b; true", &capture, SG_EFFECT_NO_MATCH,
+  check_with_limits(gate, ": >a >logs/../b; true", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ": >a >logs/../a; true", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  limits[0].first.path = "/project/a";
+  limits[0].first.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check_with_limits(gate, ": >a >logs/../a; true", &capture, SG_EFFECT_NO_MATCH,
                     0, 0);
+  check_with_limits(gate, ": >a >./a; true", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  limits[0].first.path = NULL;
+  limits[0].first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
   check_with_limits(gate, ">a >b; true", &capture, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60189);
   check_with_limits(gate, ">a >b || true", &capture, SG_EFFECT_MATCH,
