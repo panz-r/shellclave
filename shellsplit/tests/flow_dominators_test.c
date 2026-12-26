@@ -6762,6 +6762,16 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 2, 1, true, true);
   literal_builtin_route("set", "! builtin set +of pipefail -Bo missing-option",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("set", "command -- set '+oo' noglob pipefail || next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("set", "builtin set +oo noglob >report || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
+  literal_builtin_route("set", "set +oo -BB +o noglob || next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("set", "set -Boo braceexpand interactive-comments",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("set", "set +oo noglob missing-option && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("set", "set +o pipefail && next",
                         SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
   literal_builtin_route("set", "command -- set '+f' <config || next",

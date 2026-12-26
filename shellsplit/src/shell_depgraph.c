@@ -13870,14 +13870,14 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
 }
 
 /* Literal short clusters and named requests share the source semantics'
- * clean-state classification. A final unsatisfied selector is a report,
- * not a silent success. An option where an earlier selector expects a
- * name is outside this exact grammar. A terminal invalid name proves
- * failure only after all earlier requests have preserved the state. */
+ * clean-state classification. Each o consumes a name; unsatisfied selectors
+ * report the state, including before a following cluster. A report can fail
+ * on output even if subsequent options preserve the state. */
 static SHELL_NONNULL(1) uint8_t
     dep_set_literal_return(const dep_token_list_t *tokens, uint32_t command) {
-  unsigned char pending = 0;
-  bool seen = false, bad_name = false;
+  size_t pending = 0;
+  unsigned char sign = 0;
+  bool seen = false, report = false, bad_name = false;
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -13888,28 +13888,28 @@ static SHELL_NONNULL(1) uint8_t
     if (!shell_source_visit_static_argument(arg->start, arg->len,
                                             shell_set_word_byte, &word))
       return SHELL_DEP_RETURN_UNPROVED;
-    if (pending) {
+    if (pending && !word.sign) {
       /* An empty word can both trigger a report and become positional. */
-      if (word.sign || !word.position)
+      if (!word.position)
         return SHELL_DEP_RETURN_UNPROVED;
       shell_bash_option_state_t name = shell_set_word_named_state(&word);
       bad_name = name == SHELL_BASH_OPTION_INVALID;
-      if (!bad_name && !shell_set_preserves_clean(pending, name))
+      if (!bad_name && !shell_set_preserves_clean(sign, name))
         return SHELL_DEP_RETURN_UNPROVED;
-      pending = 0;
+      --pending;
     } else {
-      if (!word.sign || word.position <= 1u || !word.valid || word.changes ||
-          word.selectors > 1u)
+      if (!word.sign || word.position <= 1u || !word.valid || word.changes)
         return SHELL_DEP_RETURN_UNPROVED;
-      if (word.selectors)
-        pending = word.sign;
+      report |= pending != 0;
+      pending = word.selectors;
+      sign = word.sign;
     }
     seen = true;
   }
-  return !seen      ? SHELL_DEP_RETURN_UNPROVED
-         : bad_name ? SHELL_DEP_RETURN_FAILURE
-         : pending  ? SHELL_DEP_RETURN_EITHER
-                    : SHELL_DEP_RETURN_SUCCESS;
+  return !seen               ? SHELL_DEP_RETURN_UNPROVED
+         : bad_name          ? SHELL_DEP_RETURN_FAILURE
+         : report || pending ? SHELL_DEP_RETURN_EITHER
+                             : SHELL_DEP_RETURN_SUCCESS;
 }
 
 /* These reports ignore static surplus operands once option scanning
