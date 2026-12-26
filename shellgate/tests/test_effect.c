@@ -16476,6 +16476,8 @@ static void test_launch_stdin_output_files_distinct(void) {
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
   limits.capture_launch_stdin = true;
   limits.capture_launch_output_files = true;
   check_with_limits(gate, "filter_fixture <data >>./data", &limits,
@@ -16515,6 +16517,18 @@ static void test_launch_stdin_output_files_distinct(void) {
                     "if probe; then exec <in/a || exit 1; "
                     "else exec <in/b || exit 1; fi; filter_fixture >in/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* A relative pair expands in one launch's setup. Separate original
+   * owners with equal-looking directory covers are not correlated. */
+  check_with_limits(gate, "cd ./tenant; filter_fixture <data >./data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[result.effect.first_owner].cmd.cwd_alternate != 0);
+  check_with_limits(gate, "cd ./tenant; filter_fixture <data >archive", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd ./tenant; exec 3<data || exit 1; "
+      "cd /project || exit 1; cd ./tenant; filter_fixture <&3 >data",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = ".";
   rule.first.path_length = 1u;
   rule.first.scope_path_at_command_cwd = true;

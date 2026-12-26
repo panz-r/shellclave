@@ -759,9 +759,11 @@ typedef enum {
    * including append and read-write output. An optional path limits
    * same-file conflicts to that lexical tree, absolute by default or
    * relative to the invocation with scope_path_at_command_cwd. Request both
-   * launch stdin and launch output files on retained graphs. A known
-   * absence of a script-established file on either side suffices; finite
-   * alternatives must be disjoint across both sets. Unresolved pairs do
+   * launch stdin and launch output files on retained graphs. Captured
+   * input/output opens enable a shared directory-lane proof when both
+   * bindings came from this launch's setup. A known absence of a file
+   * on either side suffices; independent alternatives must be disjoint
+   * across both sets. Unresolved pairs do
    * not prove disjointness. This is separate
    * from checking pathname opens and does not resolve runtime aliases.
    * DENY_IF requires a proved lexical match; REQUIRE needs proof of

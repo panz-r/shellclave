@@ -4325,6 +4325,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                : fd ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
+    if (stdio_file_disjoint_kind(step->rule.first.kind))
+      plan->launch_captures |=
+          SG_CAPTURE_OUTPUT_OPENS |
+          (step->rule.first.kind ==
+                   SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT
+               ? SG_CAPTURE_INPUT_OPENS
+               : 0u);
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
@@ -4600,6 +4607,7 @@ typedef struct {
 
 typedef struct {
   document_key_arena_t *arena;
+  const uint8_t *setup_owners; /* Optional reached-open census. */
   bool attempted;
 } document_key_context_t;
 
@@ -5620,7 +5628,8 @@ static uint16_t launch_binding_documents(uint16_t common, uint16_t pair) {
 
 typedef struct {
   const shell_dep_cmd_t *command;
-  const sg_effect_clause_t *selector;
+  const sg_effect_clause_t *selector; /* NULL for an unscoped pair. */
+  uint32_t owner;
 } launch_pair_scope_t;
 
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -5663,6 +5672,19 @@ static SHELL_NONNULL(1, 3, 4) original_file_cover_t
   return cover;
 }
 
+/* Equal cover sets do not establish covariance. The reached setup
+ * census must independently bind the original open to this invocation. */
+static SHELL_NONNULL(1, 2, 3) bool original_cover_matches_launch(
+    const original_file_cover_t *cover, const shell_dep_cmd_t *cmd,
+    const uint8_t *setup_owners, uint32_t document, uint32_t owner) {
+  return cover->count == 2 && cmd->cwd_alternate &&
+         setup_owners[document] == owner + 1u &&
+         ((cover->cwd[0] == cmd->cwd_offset &&
+           cover->cwd[1] + 1u == cmd->cwd_alternate) ||
+          (cover->cwd[0] + 1u == cmd->cwd_alternate &&
+           cover->cwd[1] == cmd->cwd_offset));
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     retained_launch_path_scope(const shell_dep_graph_t *graph,
                                const shell_dep_cmd_t *cmd,
@@ -5675,7 +5697,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                                  const launch_pair_scope_t *scope) {
   /* Two aliases to one original open do not require a Cartesian test. */
   if (input == output) {
-    if (!scope)
+    if (!scope || !scope->selector)
       return FACT_NO;
     fact_truth_t match = retained_launch_path_scope(
         graph, scope->command, scope->selector, input - 1u, keys);
@@ -5688,10 +5710,18 @@ static SHELL_NONNULL(1, 4) fact_truth_t
       original_file_cover(graph, input - 1u, keys, a_keys);
   original_file_cover_t b =
       original_file_cover(graph, output - 1u, keys, b_keys);
+  bool same_phase =
+      scope && keys->setup_owners &&
+      original_cover_matches_launch(&a, scope->command, keys->setup_owners,
+                                    input - 1u, scope->owner) &&
+      original_cover_matches_launch(&b, scope->command, keys->setup_owners,
+                                    output - 1u, scope->owner);
   unsigned grades = 0;
   for (unsigned i = 0; i < a.count; i++) {
     document_key_view_t left = a.file[i];
     for (unsigned j = 0; j < b.count; j++) {
+      if (same_phase && a.cwd[i] != b.cwd[j])
+        continue;
       document_key_view_t right = b.file[j];
       if (left.length == FILE_KEY_UNKNOWN || right.length == FILE_KEY_UNKNOWN ||
           left.parent || right.parent)
@@ -5699,7 +5729,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
       fact_truth_t grade = FACT_YES;
       if (left.length == right.length &&
           !memcmp(left.path, right.path, left.length)) {
-        if (!scope)
+        if (!scope || !scope->selector)
           grade = FACT_NO;
         else {
           fact_truth_t match = launch_path_selector_test(graph, scope->command,
@@ -5801,11 +5831,12 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   return lexical_binding_sets_distinct_scoped(graph, input, output, keys, NULL);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
     lexical_launch_files_distinct(const shell_dep_graph_t *graph,
-                                  const shell_dep_cmd_t *cmd,
+                                  uint32_t owner,
                                   const sg_effect_clause_t *clause,
                                   document_key_context_t *keys) {
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   bool output_pair =
       clause->kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT;
   unsigned right_fd = output_pair ? 1u : clause->output_descriptor - 1u;
@@ -5817,9 +5848,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   uint16_t output =
       launch_binding_documents(cmd->launch_output_files[right_fd],
                                cmd->launch_output_alternatives[right_fd]);
-  launch_pair_scope_t scope = {cmd, clause};
+  launch_pair_scope_t scope = {cmd, clause->path ? clause : NULL, owner};
   return lexical_binding_sets_distinct_scoped(graph, input, output, keys,
-                                              clause->path ? &scope : NULL);
+                                              &scope);
 }
 
 /* Both sides use the same selected mode and lexical document cache.
@@ -6276,7 +6307,7 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
   if (executable_path_kind(c->kind))
     return executable_request_test(g, cmd, c);
   if (stdio_file_disjoint_kind(c->kind))
-    return lexical_launch_files_distinct(g, cmd, c, keys);
+    return lexical_launch_files_distinct(g, owner, c, keys);
   if (c->kind == SG_EFFECT_AUX_FD_FILES_PAIRWISE_DISTINCT)
     return auxiliary_pairwise_distinct(g, cmd, c, keys);
   if (auxiliary_disjoint_kind(c->kind))
@@ -11748,12 +11779,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9) fact_truth_t
         original_file_cover(graph, id, keys, &scratch[paths.file_count]);
     /* Match lane identities, not array positions. A binding from another
      * owner keeps the product even if its widened directory set is equal. */
-    bool same_phase = cover.count == 2 && paths.cwd_count == 2 &&
-                      opens->original_owner[id] == owner + 1u &&
-                      ((cover.cwd[0] == cmd->cwd_offset &&
-                        cover.cwd[1] + 1u == cmd->cwd_alternate) ||
-                       (cover.cwd[0] + 1u == cmd->cwd_alternate &&
-                        cover.cwd[1] == cmd->cwd_offset));
+    bool same_phase = paths.cwd_count == 2 &&
+                      original_cover_matches_launch(
+                          &cover, cmd, opens->original_owner, id, owner);
     for (unsigned j = 0; j < cover.count; j++) {
       unsigned at = paths.file_count++;
       paths.file[at] = cover.file[j];
@@ -20760,6 +20788,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
+  bool stdio_cover_checked = false, stdio_has_cover = false;
   setup_open_index_t setup_opens;
   pipeline_open_scope_memo_t pipeline_open_scopes = {0};
   setup_opens.ready = setup_opens.input_ready = false;
@@ -21327,6 +21356,37 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       const shell_flow_soft_limit_index_t *limit_index = NULL;
+      if (modeled && graph->output_opens_captured &&
+          stdio_file_disjoint_kind(step->rule.first.kind)) {
+        bool input = step->rule.first.kind ==
+                     SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT;
+        if (!stdio_cover_checked) {
+          stdio_cover_checked = true;
+          if (commands.invocation_count > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += commands.invocation_count;
+          for (uint16_t j = 0; j < commands.invocation_count; j++) {
+            uint8_t owner = flow.points[commands.invocation[j]].owner;
+            if (graph->nodes[owner].cmd.cwd_alternate) {
+              stdio_has_cover = true;
+              break;
+            }
+          }
+        }
+        if (stdio_has_cover && (!input || graph->input_opens_captured)) {
+          unsigned scans = input
+                               ? (!setup_opens.ready + !setup_opens.input_ready)
+                               : !setup_opens.ready;
+          if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += scans * graph->edge_count;
+          if (input)
+            index_input_opens(graph, &commands, &setup_opens);
+          else
+            index_setup_opens(graph, &commands, &setup_opens);
+          document_keys->setup_owners = setup_opens.original_owner;
+        }
+      }
       bool setup_limit = queries & SG_FLOW_SETUP_LIMIT;
       shell_flow_soft_limit_resource_t resource =
           setup_limit ? setup_limit_resource(step->rule.first.kind)
