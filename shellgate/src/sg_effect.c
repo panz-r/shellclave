@@ -511,7 +511,8 @@ static bool setup_limit_kind(sg_effect_kind_t kind) {
 static bool executable_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE ||
          kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS;
+         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+         kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES;
 }
 
 static bool launch_cwd_file_kind(sg_effect_kind_t kind) {
@@ -2241,6 +2242,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
+    return c->owner_policy && c->path &&
+           valid_path_root_frames(c->path, c->path_length);
   if (executable_path_kind(c->kind))
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
@@ -3184,7 +3188,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (soft_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
-  if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
+  if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+      r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if ((creator_cleanup_action(r->action) &&
@@ -3528,6 +3533,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       marked_data_kind(rule->first.kind) ||
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+      rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
       numeric_argv_bounds(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
@@ -5307,6 +5313,11 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
     return path_length == clause->path_length &&
                    !memcmp(path, clause->path, path_length)
+               ? FACT_YES
+               : FACT_NO;
+  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
+    return path_in_framed_trees(path, path_length, clause->path,
+                                clause->path_length, true)
                ? FACT_YES
                : FACT_NO;
   if (path_length <= clause->path_length)

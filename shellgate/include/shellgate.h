@@ -1419,6 +1419,12 @@ typedef enum {
    * outside every tree. Unknown CWD is not evidence for either form. */
   SG_EFFECT_CWD_IN_TREES,
   SG_EFFECT_CWD_OUTSIDE_TREES,
+  /* REQUIRE or proof-only DENY_IF: a selected explicit executable
+   * request must be strictly inside at least one of the canonical
+   * absolute trees framed in path/path_length as for CWD_IN_TREES.
+   * Relative slash-bearing requests need a proved absolute invocation
+   * CWD. A tree root itself is not a request within that tree. */
+  SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES,
 } sg_effect_kind_t;
 
 typedef struct {
