@@ -3272,8 +3272,13 @@ static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
 
 static SHELL_NONNULL(1) bool prior_pipeline_rule(const sg_effect_rule_t *r) {
   return prior_pipeline_role_kind(r->second.kind) ||
-         (prior_return_action(r->action) &&
+         (prior_return_action(r->action) && !r->join &&
           helper_wrapper_file_operand_kind(r->second.kind));
+}
+
+static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
+  return prior_return_action(r->action) && r->join == SG_EFFECT_JOIN_FILE &&
+         helper_wrapper_file_operand_kind(r->second.kind);
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -3487,6 +3492,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     bool file =
         c->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
         (fresh_file_action(r->action) || batch_invocation_verification(r) ||
+         prior_helper_file_rule(r) ||
          (prior_return_action(r->action) &&
           (file_observation_kind(r->second.kind) ||
            (setup_path_selector_kind(r->first.kind) &&
@@ -3964,6 +3970,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            setting_env_fallback_kind(r->second.kind) &&
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
+  if (prior_helper_file_rule(r))
+    return !r->pipeline_completion_phase && lexical_route_role(&r->first) &&
+           valid_clause(&r->second);
   if (prior_return_action(r->action) &&
       (route_binding_kind(r->first.kind) || route_binding_kind(r->second.kind)))
     return lexical_route_role(&r->first) && lexical_route_role(&r->second) &&
@@ -4400,6 +4409,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       (helper_wrapper_file_operand_kind(rule->first.kind) ||
        helper_wrapper_file_operand_kind(rule->second.kind)))
     return SG_FLOW_CLEANUP;
+  if (prior_helper_file_rule(rule))
+    return SG_FLOW_KEYED_PAIR;
   if (command_route_exclusion(rule->action))
     return SG_FLOW_KEYED_PAIR;
   if (passive_pipeline_open_rule(rule))

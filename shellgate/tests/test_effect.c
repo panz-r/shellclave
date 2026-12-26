@@ -21271,7 +21271,57 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "rewrite_fixture declared 2>private/a; verify_fixture "
                     "2>private/a && inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *helper = command_policy("check_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+  };
+  rule.invalidator = &invalidator;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a <private/b && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && rewrite_fixture private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && rewrite_fixture private/b && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a || inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec <private/a || exit 1; "
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "|| inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
   st_policy_free(setup_commands);
   st_policy_free(commands);
   st_policy_free(verify);

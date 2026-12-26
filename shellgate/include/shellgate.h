@@ -1667,7 +1667,9 @@ typedef enum {
    * creator's resource, or a separately admitted cleanup helper binding
    * as the resource of its attempt. Earlier overwritten bindings are not
    * witnesses. The creator's setup failure does not count as its ordinary
-   * return; a cleanup attempt does not prove removal. */
+   * return; a cleanup attempt does not prove removal. A prior-return
+   * requirement with JOIN_FILE can select the verifier's exact binding
+   * and raw return independently of the consumer. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
   /* As for the helper's standard binding, compare the selected lexical
    * pathname request to the wrapper's retained auxiliary FILE capability.
