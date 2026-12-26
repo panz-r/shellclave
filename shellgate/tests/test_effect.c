@@ -6664,6 +6664,29 @@ static void test_fresh_output_from_declared_helper_key(void) {
         "submit -- build artifact=./A && { submit -- erase "
         "artifact=/project/./A; publish ./A; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  /* Split CWD is not one key, but it does bound a possible reset. */
+  check(gate,
+        "submit -- build artifact=/out/A && { "
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- erase artifact=./A; publish /out/A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- build artifact=/project/right/A && { "
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- erase artifact=./A; publish /project/right/A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=/out/A && { "
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- erase artifact=../A; publish /out/A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=/project/left/A && "
+        "submit -- build artifact=/out/B && { "
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- erase artifact=./A; publish /out/B; publish "
+        "/project/left/A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   wrapped.route_key_relative_to_invocation = false;
   wrapped.helper_file_relative_to_invocation = false;
   wrapped.lexical_absolute_route_key = false;

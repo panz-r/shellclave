@@ -17808,8 +17808,36 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   return FACT_YES;
 }
 
-/* Keep one projection for occurrence and label queries. The caller owns
- * the argv frame and optional lexical-key scratch through its use of key. */
+/* Select once from the independently admitted frame. The raw bytes borrow
+ * either the caller's operand storage or its helper argv frame. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    selected_declared_route_bytes(const shell_dep_node_t *node,
+                                  const sg_effect_clause_t *selector,
+                                  operand_storage_t *storage, sg_error_t *error,
+                                  command_subject_index_t *subjects,
+                                  unsigned char argv[EFFECT_ARGV_CAPACITY],
+                                  sg_effect_operand_bytes_t *key) {
+  return selector->kind == SG_EFFECT_COMMAND_HELPER_KEY
+             ? selected_helper_key(node, selector, storage, error, subjects,
+                                   argv, key)
+             : selected_command_key(node, selector, storage, key, error,
+                                    subjects, NULL);
+}
+
+/* Exact projection still requires one identity. For a finite may-reset
+ * set, the same admitted bytes can instead be projected onto each known CWD. */
+static SHELL_NONNULL(1, 2, 3, 6) bool route_command_lexical_key(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_operand_model_t *model, sg_effect_operand_bytes_t key,
+    uint16_t cwd_alternate, effect_file_key_t *path) {
+  if (key.data[0] == '/' || !model->route_key_relative_to_invocation)
+    return absolute_lexical_operand_key(graph, key, path);
+  if (!cwd_alternate && (!cmd->cwd_known || !cmd->cwd_absolute))
+    return false;
+  return lexical_operand_key_at(
+      graph, key, cwd_alternate ? cwd_alternate - 1u : cmd->cwd_offset, path);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
     selected_route_command_key(const shell_dep_graph_t *graph,
                                const shell_dep_node_t *node,
@@ -17819,26 +17847,61 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
                                unsigned char argv[EFFECT_ARGV_CAPACITY],
                                effect_file_key_t *path,
                                sg_effect_operand_bytes_t *key) {
-  fact_truth_t selected =
-      selector->kind == SG_EFFECT_COMMAND_HELPER_KEY
-          ? selected_helper_key(node, selector, storage, error, subjects, argv,
-                                key)
-          : selected_command_key(node, selector, storage, key, error, subjects,
-                                 NULL);
+  fact_truth_t selected = selected_declared_route_bytes(
+      node, selector, storage, error, subjects, argv, key);
   if (selected == FACT_YES &&
       selector->operand_model->lexical_absolute_route_key) {
     const shell_dep_cmd_t *cmd = &node->cmd;
-    if (key->data[0] == '/' ||
-        !selector->operand_model->route_key_relative_to_invocation) {
-      if (!absolute_lexical_operand_key(graph, *key, path))
-        return FACT_UNKNOWN;
-    } else if (!cmd->cwd_known || !cmd->cwd_absolute || cmd->cwd_alternate ||
-               !lexical_operand_key_at(graph, *key, cmd->cwd_offset, path)) {
+    const sg_effect_operand_model_t *model = selector->operand_model;
+    if ((key->data[0] != '/' && model->route_key_relative_to_invocation &&
+         cmd->cwd_alternate) ||
+        !route_command_lexical_key(graph, cmd, model, *key, 0, path))
       return FACT_UNKNOWN;
-    }
     *key = (sg_effect_operand_bytes_t){path->bytes, path->length};
   }
   return selected;
+}
+
+/* Return at most two tracked labels, or UINT16_MAX if even the cover is
+ * incomplete. Never intern unrelated targets while resetting a proof.
+ * Cover membership alone cannot establish a producer or consumer key. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
+    possible_command_reset_keys(const shell_dep_graph_t *graph,
+                                const shell_dep_node_t *node,
+                                const sg_effect_clause_t *selector,
+                                route_keys_t *keys, operand_storage_t *storage,
+                                sg_error_t *error,
+                                command_subject_index_t *subjects) {
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  sg_effect_operand_bytes_t raw;
+  fact_truth_t selected = selected_declared_route_bytes(
+      node, selector, storage, error, subjects, argv, &raw);
+  if (selected != FACT_YES)
+    return selected == FACT_NO ? 0 : UINT16_MAX;
+  const sg_effect_operand_model_t *model = selector->operand_model;
+  if (!model->lexical_absolute_route_key)
+    return route_key_lookup(keys, raw.data, (uint16_t)raw.length);
+
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint16_t alt = raw.data[0] != '/' && model->route_key_relative_to_invocation
+                     ? cmd->cwd_alternate
+                     : 0;
+  effect_file_key_t path;
+  uint16_t labels = 0;
+  for (unsigned lane = 0; lane < 1u + !!alt; ++lane) {
+    /* Both lanes of an alternate cover already designate absolute dirs. */
+    bool projected =
+        alt && !lane
+            ? lexical_operand_key_at(graph, raw, cmd->cwd_offset, &path)
+            : route_command_lexical_key(graph, cmd, model, raw, lane ? alt : 0,
+                                        &path);
+    if (!projected)
+      return UINT16_MAX;
+    uint8_t label = route_key_lookup(keys, path.bytes, (uint16_t)path.length);
+    if (label && label != (uint8_t)labels)
+      labels = labels ? labels | ((uint16_t)label << 8) : label;
+  }
+  return labels;
 }
 
 /* A lookup-only projection does not add unrelated identities. Callers give
@@ -19653,6 +19716,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         if (route_binding_kind(invalidator->kind)) {
           changed[j] = possible_binding_keys(graph, owner, invalidator, &keys,
                                              subjects, &error, false);
+        } else if (command_byte_key_kind(invalidator->kind)) {
+          changed[j] = possible_command_reset_keys(graph, &graph->nodes[owner],
+                                                   invalidator, &keys, &storage,
+                                                   &error, subjects);
         } else {
           uint8_t label =
               classified_route_key(graph, owner, invalidator, &keys, &storage,
