@@ -13557,6 +13557,7 @@ typedef struct {
   dep_ulimit_numeric_t decimal;
   char word[sizeof("unlimited") - 1u];
   size_t length;
+  bool separate;
 } dep_ulimit_amount_t;
 
 static SHELL_NONNULL(2) bool dep_ulimit_amount_byte(unsigned char byte,
@@ -13595,14 +13596,16 @@ static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
   return state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT;
 }
 
-/* Standalone mode flags can precede or follow a resource argument.
- * Inside a single word, bytes after the resource letter belong instead
- * to its attached amount. A second resource remains outside this model. */
+/* Bash queues resource operations before applying any of them. A resource
+ * owns its attached suffix or one following nonoption (including an empty
+ * quoted field and a lone dash); global modes after that amount still apply.
+ * Stop on the first unconsumed operand or marker. Multiple resource options
+ * remain outside this single-transfer classifier. */
 static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
     const dep_token_t *const *words, unsigned count,
     dep_ulimit_selector_t *selector) {
   unsigned i = 0;
-  while (i < count && !selector->attached.length) {
+  while (i < count) {
     if (dep_token_static_equals(words[i], "--"))
       return i + 1u;
     dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
@@ -13615,6 +13618,18 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
         break;
       selector->resource = word.resource;
       selector->attached = word.attached;
+      if (!word.attached.length && i + 1u < count) {
+        const dep_token_t *candidate = words[i + 1u];
+        dep_ulimit_amount_t amount = {0};
+        if (shell_source_visit_static_argument(candidate->start, candidate->len,
+                                               dep_ulimit_amount_byte,
+                                               &amount) &&
+            (amount.length < 2u || amount.word[0] != '-')) {
+          amount.separate = true;
+          selector->attached = amount;
+          ++i;
+        }
+      }
     } else if (!word.modes) {
       break;
     }
@@ -13714,11 +13729,11 @@ static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
   if (count > DEP_ULIMIT_SET_WORDS)
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
   unsigned next = dep_ulimit_selector(words, count, selector);
-  bool attached = selector->attached.length != 0;
-  if (count != next + (attached ? 0u : 1u))
+  bool owned = selector->attached.length || selector->attached.separate;
+  if (count != next + (owned ? 0u : 1u))
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
   *amount = selector->attached;
-  if (!attached &&
+  if (!owned &&
       !shell_source_visit_static_argument(words[next]->start, words[next]->len,
                                           dep_ulimit_amount_byte, amount))
     return DEP_ULIMIT_WRITABLE_UNKNOWN;

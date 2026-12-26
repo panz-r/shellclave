@@ -9967,8 +9967,7 @@ static void test_inherited_memlock_soft_limit(void) {
         60167);
   check(gate, "ulimit -l -s -S 64 && worker", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60167);
-  check(gate, "ulimit -S -l64 -H && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
-        60167);
+  check(gate, "ulimit -S -l64 -H && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -S -l 65 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         60167);
   check(gate, "ulimit -S -l 15 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
@@ -10337,6 +10336,45 @@ static void check_inherited_size_limit(sg_effect_kind_t kind, uint32_t bound,
     check(gate, "ulimit -S -f 4 && { ulimit 4 -t 7; worker; }",
           SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, id);
   }
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
+/* Bash parses the complete option window before changing any limit.
+ * Verify ownership and mode order through the selected child policy. */
+static void test_resource_limit_modes_after_amount(void) {
+  sg_effect_rule_t rule = {
+      .id = 60615,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 7},
+  };
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "ulimit * * * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  rule.first.owner_policy = worker;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -t 7 -S && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t7 -S -- && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t -S -- 7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t 8 -S && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        60615);
+  check(gate, "ulimit -t 7 -S -a && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60615);
+  check(gate, "ulimit -t 7 -S || worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60615);
+  check(gate, "ulimit -St 7 && { ulimit -t '' -S || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 6 && { ulimit -t 9 -H && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
@@ -34916,6 +34954,7 @@ int main(void) {
   test_inherited_core_soft_limit();
   test_inherited_data_soft_limit();
   test_inherited_stack_soft_limit();
+  test_resource_limit_modes_after_amount();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
