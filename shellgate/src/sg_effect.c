@@ -1690,7 +1690,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             : (helper_origin_kind(c->kind) ||
                c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
                c->kind == SG_EFFECT_COMMAND_HELPER_KEY ||
-               helper_typed_value_kind(c->kind)) &&
+               helper_glob_kind(c->kind) || helper_typed_value_kind(c->kind)) &&
                   model->helper_data_marker.length != 0;
     if (!marker || model->data_window_offset >= SHELL_DEP_MAX_TOKENS)
       return false;
@@ -1911,7 +1911,6 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
                                       : !c->path && !c->path_length) &&
                          model->helper_data_marker.length &&
-                         !model->helper_data_window_offset &&
                          model->source_spelling.length &&
                          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
                          model->literal_fallback.length &&
@@ -9144,18 +9143,26 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
 /* A selected delimiter result already points to the first data field.
  * Advance from that field, not by scanning the option prefix a second time.
  * An exhausted data window never moves the caller to another delimiter. */
-static SHELL_NONNULL(1, 3) bool advance_data_window_field(
-    const unsigned char *end, size_t offset, shell_netstring_view_t *field) {
-  return !offset || framed_operand_view((const char *)field->record,
-                                        (size_t)(end - field->record), offset,
-                                        field, NULL);
+static SHELL_NONNULL(1, 3) fact_truth_t
+    advance_data_window_field(const unsigned char *end, size_t offset,
+                              shell_netstring_view_t *field) {
+  shell_netstring_view_t previous = {0};
+  if (!offset || framed_operand_view((const char *)field->record,
+                                     (size_t)(end - field->record), offset,
+                                     field, &previous))
+    return FACT_YES;
+  return previous.record && previous.record + previous.record_length == end
+             ? FACT_NO
+             : FACT_UNKNOWN;
 }
 
+/* An empty boundary is useful only to source-span consumers; they supply
+ * a zero-initialized field_index. Scalar consumers still need a field. */
 static SHELL_NONNULL(1, 2, 5) fact_truth_t
     locate_helper_field(const sg_effect_operand_model_t *model,
                         const shell_netstring_view_t *head, size_t length,
                         size_t position, shell_netstring_view_t *out,
-                        size_t *field_index) {
+                        size_t *field_index, bool empty_boundary) {
   if (!framed_operand_view((const char *)head->record, length, position, out,
                            NULL))
     return FACT_UNKNOWN;
@@ -9177,14 +9184,15 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   fact_truth_t found =
       scan_option_window(&inner, out->record, (size_t)(end - out->record),
                          position, out, model->helper_data_marker, field_index);
-  if (found != FACT_YES)
-    return found;
   size_t offset = model->helper_data_window_offset;
-  if (!advance_data_window_field(end, offset, out))
+  if (found != FACT_YES)
+    return empty_boundary && offset && *field_index ? FACT_UNKNOWN : found;
+  fact_truth_t advanced = advance_data_window_field(end, offset, out);
+  if (advanced != FACT_YES && (advanced != FACT_NO || !empty_boundary))
     return FACT_UNKNOWN;
   if (field_index)
     *field_index += offset;
-  return FACT_YES;
+  return advanced;
 }
 
 /* The caller already proved the exact helper suffix. Preserve ABSENT
@@ -9254,8 +9262,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   const sg_effect_operand_model_t *model = clause->operand_model;
   shell_netstring_view_t first;
   size_t data_start = 0;
-  fact_truth_t window = locate_helper_field(
-      model, head, length, clause->helper_path_argument, &first, &data_start);
+  fact_truth_t window =
+      locate_helper_field(model, head, length, clause->helper_path_argument,
+                          &first, &data_start, true);
   if (window != FACT_YES && (window != FACT_NO || !data_start))
     return proved_helper_only ? FACT_UNKNOWN : window;
   data_start += head_index;
@@ -9366,9 +9375,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       clause->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX) {
     shell_netstring_view_t field;
     size_t index;
-    fact_truth_t located =
-        locate_helper_field(clause->operand_model, head, tail_length,
-                            clause->helper_value_argument, &field, &index);
+    fact_truth_t located = locate_helper_field(
+        clause->operand_model, head, tail_length, clause->helper_value_argument,
+        &field, &index, false);
     if (located != FACT_YES)
       return proved_helper_only ? FACT_UNKNOWN : located;
     if (marked_field) {
@@ -9393,8 +9402,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     size_t position = clause->helper_value_argument;
     if (model->helper_data_marker.length) {
       shell_netstring_view_t field;
-      fact_truth_t located = locate_helper_field(model, head, tail_length,
-                                                 position, &field, &position);
+      fact_truth_t located = locate_helper_field(
+          model, head, tail_length, position, &field, &position, false);
       if (located != FACT_YES)
         return proved_helper_only ? FACT_UNKNOWN : located;
     }
@@ -9440,7 +9449,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   fact_truth_t located = locate_helper_field(
       model, head, tail_length,
       pair ? clause->helper_second_path_argument : clause->helper_path_argument,
-      pair ? &other : &field, NULL);
+      pair ? &other : &field, NULL, false);
   if (located != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : located;
   if (pair) {
@@ -9582,7 +9591,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       if (proof == FACT_YES) {
         const unsigned char *end = argv + cursor.used;
         proof =
-            advance_data_window_field(end, model->data_window_offset, &first)
+            advance_data_window_field(end, model->data_window_offset, &first) ==
+                    FACT_YES
                 ? framed_prefix_test(first.record, (size_t)(end - first.record),
                                      model->operand_prefix)
                 : FACT_UNKNOWN;
@@ -12605,8 +12615,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   if (option_window_tail(&layout, argv, &cursor, &field,
                          model->data_window_marker, &index) != FACT_YES)
     return true;
-  if (!advance_data_window_field(argv + cursor.used, model->data_window_offset,
-                                 &field))
+  if (advance_data_window_field(argv + cursor.used, model->data_window_offset,
+                                &field) != FACT_YES)
     return true;
   index += model->data_window_offset;
   if (source_only) {
@@ -12712,7 +12722,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t framed_helper_key_field(
     return allowed;
 
   return locate_helper_field(helper_model, head, tail,
-                             helper->helper_key_argument, requested, NULL);
+                             helper->helper_key_argument, requested, NULL,
+                             false);
 }
 
 static SHELL_NONNULL(1, 2, 3) bool project_helper_key_bytes(

@@ -1609,9 +1609,10 @@ typedef struct {
     /* Scalar data-window selectors only; zero selects the first field.
      * Delimiter-looking fields inside the data window do not restart it. */
     uint8_t data_window_offset;
-    /* Helper origin, typed value, key and data-tail prefix selectors:
+    /* Helper origin, typed value, key, provenance and data-tail selectors:
      * zero-based logical field offset inside the helper data window,
-     * independent of the wrapper's helper delimiter. */
+     * independent of the wrapper's helper delimiter. Whole-tail provenance
+     * rules can observe the zero-width boundary after the final field. */
     uint8_t helper_data_window_offset;
   };
   union {

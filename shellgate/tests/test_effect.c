@@ -35913,6 +35913,29 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
   rule.first.minimum_fields = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1;
+  model.helper_data_window_offset = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char shifted[] =
+      "delegate_fixture -- archive_fixture --data leading ./*.fixture";
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, shifted, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, counted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = NULL;
+  fields.pathname_evidence = 0;
+  check_source_fields(gate, shifted, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.minimum_fields = rule.first.maximum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, shifted, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  model.helper_data_window_offset = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, shifted, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  model.helper_data_window_offset = SHELL_DEP_MAX_TOKENS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
