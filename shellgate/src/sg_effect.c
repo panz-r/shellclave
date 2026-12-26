@@ -651,6 +651,27 @@ static bool stdio_file_disjoint_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT;
 }
 
+/* Captured opens tie lexical paths to the invocation's own setup.
+ * Scoped bindings can exploit that tie, while inherited opens remain
+ * independently anchored. The rule's primary binding capture is separate. */
+static SHELL_NONNULL(1) uint8_t
+    launch_scope_open_captures(const sg_effect_clause_t *clause) {
+  sg_effect_kind_t kind = clause->kind;
+  if (kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
+    return SG_CAPTURE_OUTPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE)
+    return SG_CAPTURE_INPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE ||
+      (launch_output_mode_tree_kind(kind) && !clause->path))
+    return SG_CAPTURE_OUTPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE &&
+      clause->scope_path_at_command_cwd)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
+  return 0;
+}
+
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
          stdio_file_disjoint_kind(kind) || auxiliary_disjoint_kind(kind);
@@ -4325,13 +4346,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                : fd ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
-    if (stdio_file_disjoint_kind(step->rule.first.kind))
-      plan->launch_captures |=
-          SG_CAPTURE_OUTPUT_OPENS |
-          (step->rule.first.kind ==
-                   SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT
-               ? SG_CAPTURE_INPUT_OPENS
-               : 0u);
+    plan->launch_captures |= launch_scope_open_captures(&step->rule.first) |
+                             launch_scope_open_captures(&step->rule.second);
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
@@ -6117,18 +6133,45 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   if (view.length != FILE_KEY_UNKNOWN ||
       !graph->nodes[document].doc.cwd_alternate)
     return launch_path_selector_test(graph, cmd, selector, view);
+  const shell_dep_doc_t *doc = &graph->nodes[document].doc;
+  uint8_t opener = keys->setup_owners ? keys->setup_owners[document] : 0u;
+  if (cmd->cwd_alternate && opener && opener != UINT8_MAX &&
+      &graph->nodes[opener - 1u].cmd == cmd) {
+    effect_file_key_t candidates[2];
+    original_file_cover_t cover =
+        original_file_cover(graph, document, keys, candidates);
+    if (original_cover_matches_launch(&cover, cmd, keys->setup_owners, document,
+                                      opener - 1u)) {
+      unsigned grades = 0;
+      for (unsigned j = 0; j < 2; j++) {
+        unsigned lane = cover.cwd[j] != cmd->cwd_offset;
+        sg_effect_clause_t lexical;
+        char root[SG_EFFECT_MAX_PATH + 1u];
+        if (!launch_relative_scope_lane(graph, cmd, selector, lane, &lexical,
+                                        root))
+          return FACT_UNKNOWN;
+        document_key_view_t file = cover.file[j];
+        fact_truth_t grade =
+            test_file_identity(file.path, file.length, file.parent, &lexical);
+        if (grade == FACT_UNKNOWN)
+          return FACT_UNKNOWN;
+        grades |= 1u << grade;
+      }
+      return grades == (1u << FACT_YES)  ? FACT_YES
+             : grades == (1u << FACT_NO) ? FACT_NO
+                                         : FACT_UNKNOWN;
+    }
+  }
   sg_effect_clause_t lexical;
   char root[SG_EFFECT_MAX_PATH + 1u];
   if (!launch_relative_scope_lane(graph, cmd, selector, 0, &lexical, root))
     return FACT_UNKNOWN;
-  fact_truth_t first =
-      test_file_cwd_cover(graph, &graph->nodes[document].doc, &lexical, false);
+  fact_truth_t first = test_file_cwd_cover(graph, doc, &lexical, false);
   if (!cmd->cwd_alternate || first == FACT_UNKNOWN)
     return first;
   if (!launch_relative_scope_lane(graph, cmd, selector, 1, &lexical, root))
     return FACT_UNKNOWN;
-  return first == test_file_cwd_cover(graph, &graph->nodes[document].doc,
-                                      &lexical, false)
+  return first == test_file_cwd_cover(graph, doc, &lexical, false)
              ? first
              : FACT_UNKNOWN;
 }
@@ -20788,7 +20831,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
-  bool stdio_cover_checked = false, stdio_has_cover = false;
+  bool launch_cover_checked = false, launch_has_cover = false;
   setup_open_index_t setup_opens;
   pipeline_open_scope_memo_t pipeline_open_scopes = {0};
   setup_opens.ready = setup_opens.input_ready = false;
@@ -21356,24 +21399,27 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       const shell_flow_soft_limit_index_t *limit_index = NULL;
-      if (modeled && graph->output_opens_captured &&
-          stdio_file_disjoint_kind(step->rule.first.kind)) {
-        bool input = step->rule.first.kind ==
-                     SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT;
-        if (!stdio_cover_checked) {
-          stdio_cover_checked = true;
+      uint8_t scope_opens = launch_scope_open_captures(&step->rule.first) |
+                            launch_scope_open_captures(&step->rule.second);
+      bool output = graph->output_opens_captured &&
+                    (scope_opens & SG_CAPTURE_OUTPUT_OPENS);
+      bool input =
+          graph->input_opens_captured && (scope_opens & SG_CAPTURE_INPUT_OPENS);
+      if (modeled && (input || output)) {
+        if (!launch_cover_checked) {
+          launch_cover_checked = true;
           if (commands.invocation_count > SG_EFFECT_MAX_VISITS - visits)
             return SG_ERR_TRUNC;
           visits += commands.invocation_count;
           for (uint16_t j = 0; j < commands.invocation_count; j++) {
             uint8_t owner = flow.points[commands.invocation[j]].owner;
             if (graph->nodes[owner].cmd.cwd_alternate) {
-              stdio_has_cover = true;
+              launch_has_cover = true;
               break;
             }
           }
         }
-        if (stdio_has_cover && (!input || graph->input_opens_captured)) {
+        if (launch_has_cover) {
           unsigned scans = input
                                ? (!setup_opens.ready + !setup_opens.input_ready)
                                : !setup_opens.ready;

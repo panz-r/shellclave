@@ -1192,8 +1192,9 @@ typedef enum {
    * capability on the selected launch. scope_path_at_command_cwd can
    * anchor a canonical relative tree, including ".", at the invocation's
    * proved CWD. The binding itself retains the original open's CWD.
-   * Request capture_launch_fds for a
-   * retained graph. This does not claim that the program uses the fd. */
+   * Retained graphs need launch-fd capture; input and output open capture
+   * also lets the relative scope correlate a local open with its launch.
+   * This does not claim that the program uses the fd. */
   /* With a source-provenance first clause and JOIN_OWNER, the same
    * selected owner can additionally be scoped by this slot, lexical path,
    * and original mode. Overwritten or closed bindings do not select it. */

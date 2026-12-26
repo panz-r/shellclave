@@ -17522,6 +17522,7 @@ static void test_invocation_relative_auxiliary_binding(void) {
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "touch_fixture *");
+  add_command_pattern(commands, "exit 1");
   st_policy_t *owner = command_policy("worker_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -17536,6 +17537,8 @@ static void test_invocation_relative_auxiliary_binding(void) {
                 .scope_path_at_command_cwd = true},
   };
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
   limits.capture_launch_fds = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -17548,6 +17551,15 @@ static void test_invocation_relative_auxiliary_binding(void) {
   check_with_limits(gate,
                     "exec 4</elsewhere/a && { cd ./tenant; worker_fixture; }",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
+  check_with_limits(gate, "cd ./tenant; worker_fixture 4<data/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tenant; worker_fixture 4>scratch/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[result.effect.first_owner].cmd.cwd_alternate != 0);
+  check_with_limits(gate,
+                    "cd ./tenant; exec 4<data/a || exit 1; "
+                    "cd /project || exit 1; cd ./tenant; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.scope_path_at_command_cwd = false;
   rule.first.path = "/project";
   rule.first.path_length = sizeof("/project") - 1u;
@@ -20236,9 +20248,17 @@ static void test_workspace_uses_invocation_cwd_for_file_bindings(void) {
                     "exec 3<input && cd ./work && worker_fixture <&3 2>audit",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60161);
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
-  check_with_limits(gate,
-                    "if probe; then cd ./work; fi; worker_fixture 2>audit",
-                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60162);
+  const char local_output[] =
+      "if probe; then cd ./work; fi; worker_fixture 2>audit";
+  CHECK(shell_dep_graph_parse(local_output, sizeof local_output - 1u,
+                              "/project", &limits, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t uncaptured;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &uncaptured) ==
+        SG_OK);
+  CHECK(uncaptured.status == SG_EFFECT_UNKNOWN && uncaptured.rule_id == 60162);
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, local_output, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./work; worker_fixture 2>/project/work/audit",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./work; worker_fixture 2>/elsewhere/audit",
@@ -20246,6 +20266,8 @@ static void test_workspace_uses_invocation_cwd_for_file_bindings(void) {
   check_with_limits(gate, "cd ./work; worker_fixture 2>/project/audit", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60162);
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "cd ./work; worker_fixture <input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./work; worker_fixture </project/work/input",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
