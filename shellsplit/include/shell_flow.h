@@ -794,6 +794,8 @@ void shell_flow_pipeline_status_index_build(
 
 typedef struct {
   uint8_t raw_success, raw_failure, setup_failure;
+  /* A commandless redirect stage completed its setup successfully. */
+  uint8_t redirect_success;
 } shell_flow_pipeline_member_status_t;
 
 typedef struct {

@@ -1093,7 +1093,10 @@ void shell_flow_pipeline_member_index_build(
       uint8_t setup_success = flow_pipeline_phase_result(
           dep, graph, point, SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS,
           PIPE_MEMBER_PASSIVE);
-      flow_pipeline_member_bodies(cmd, setup_success, member);
+      if (cmd->status_redirect_only)
+        member->redirect_success = setup_success;
+      else
+        flow_pipeline_member_bodies(cmd, setup_success, member);
     }
   }
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {

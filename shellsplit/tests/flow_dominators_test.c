@@ -13064,16 +13064,17 @@ static void pipeline_member_terminal_status(void) {
     shell_flow_pipeline_member_status_t phase[2];
   } cases[] = {
       {"(( 0 )) | true <input",
-       {{0, SHELL_STATUS_EITHER, 0},
-        {SHELL_STATUS_SUCCESS, 0, SHELL_STATUS_FAILURE}}},
+       {{0, SHELL_STATUS_EITHER, 0, 0},
+        {SHELL_STATUS_SUCCESS, 0, SHELL_STATUS_FAILURE, 0}}},
       {"! (( 0 )) | [[ a == a ]] <input",
-       {{0, SHELL_STATUS_EITHER, 0},
-        {SHELL_STATUS_FAILURE, 0, SHELL_STATUS_SUCCESS}}},
+       {{0, SHELL_STATUS_EITHER, 0, 0},
+        {SHELL_STATUS_FAILURE, 0, SHELL_STATUS_SUCCESS, 0}}},
       {"false | [[ -e probe ]]",
-       {{0, SHELL_STATUS_EITHER, 0},
-        {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE, 0}}},
+       {{0, SHELL_STATUS_EITHER, 0, 0},
+        {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE, 0, 0}}},
       {"! [[ a == a ]] | >receipt",
-       {{SHELL_STATUS_EITHER, 0, 0}, {0, 0, SHELL_STATUS_SUCCESS}}},
+       {{SHELL_STATUS_EITHER, 0, 0, 0},
+        {0, 0, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE}}},
       {"false && (( 0 )) | (( 1 )); true", {{0}, {0}}},
   };
   static shell_dep_graph_t dep;
@@ -13097,7 +13098,8 @@ static void pipeline_member_terminal_status(void) {
     for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
       shell_flow_pipeline_member_status_t got = phases.member[owner];
       if (status.head[owner] == SHELL_FLOW_NO_OWNER) {
-        CHECK(!got.raw_success && !got.raw_failure && !got.setup_failure);
+        CHECK(!got.raw_success && !got.raw_failure && !got.setup_failure &&
+              !got.redirect_success);
         continue;
       }
       CHECK(seen < 2);
@@ -13105,6 +13107,7 @@ static void pipeline_member_terminal_status(void) {
       CHECK(got.raw_success == expected.raw_success);
       CHECK(got.raw_failure == expected.raw_failure);
       CHECK(got.setup_failure == expected.setup_failure);
+      CHECK(got.redirect_success == expected.redirect_success);
     }
     CHECK(seen == 2);
   }
