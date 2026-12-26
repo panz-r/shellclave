@@ -2821,10 +2821,11 @@ typedef struct {
      * or TOTAL_COMMAND_ATTEMPTS, using sg_effect_cleanup_exit_t bits. Zero
      * still bounds every prefix, including paths that cannot complete. */
     uint8_t attempt_exits;
-    /* Optional completion classes for command-byte-key route exclusion.
-     * Count only pairs that can extend to one of these modeled exits.
-     * Zero includes every prefix, not just paths with a normal completion. */
-    uint8_t key_route_exits;
+    /* Optional completion classes for same-route exclusion of byte
+     * keys or lexical paths. Count only pairs that can
+     * extend to one of these modeled exits. Zero includes every prefix. */
+    uint8_t route_conflict_exits;
+    uint8_t key_route_exits; /* Alias for byte-key callers. */
     /* Same completion scope for distinct-target caps. Different branches
      * only spend the same budget when one modeled route contains both. */
     uint8_t budget_exits;

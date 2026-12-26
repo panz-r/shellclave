@@ -2764,11 +2764,9 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
           r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND);
 }
 
-static SHELL_NONNULL(1) bool byte_key_exclusion(const sg_effect_rule_t *rule) {
-  return (rule->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
-          rule->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) &&
-         command_byte_key_kind(rule->first.kind) &&
-         command_byte_key_kind(rule->second.kind);
+static bool route_exclusion_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+         action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -2840,7 +2838,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->cleanup_exits &&
       ((!creator_cleanup_action(r->action) && !open_budget_action(r->action) &&
-        !byte_key_exclusion(r)) ||
+        !route_exclusion_action(r->action)) ||
        (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
@@ -16128,7 +16126,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (!completion_live || shell_flow_point_contains(completion_live, at))
         shell_flow_owner_insert(&live_setup, flow->points[at].owner);
     }
-  } else if (completion_live) {
+  } else if (flow && completion_live) {
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
       if (shell_flow_point_contains(completion_live, at))
@@ -16219,11 +16217,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     operand_storage_t storage;
     uint16_t fields = 0;
     for (uint16_t j = 0; j < invocation_points.count; ++j) {
-      if (completion_live && !shell_flow_point_contains(
-                                 completion_live, invocation_points.points[j]))
-        continue;
-      uint8_t owner =
-          flow ? flow->points[invocation_points.points[j]].owner : (uint8_t)j;
+      uint8_t owner = (uint8_t)j;
+      if (flow) {
+        uint16_t at = invocation_points.points[j];
+        if (completion_live && !shell_flow_point_contains(completion_live, at))
+          continue;
+        owner = flow->points[at].owner;
+      }
       const shell_dep_node_t *node = &graph->nodes[owner];
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
@@ -18864,7 +18864,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const sg_effect_clause_t *selector, command_subject_index_t *subjects,
-    route_keys_t *keys, batch_role_stream_t *stream, bool proof_only) {
+    route_keys_t *keys, batch_role_stream_t *stream, bool proof_only,
+    const shell_flow_point_set_t *completion_live) {
   stream->used = 0;
   stream->opaque = false;
   stream->first_owner = SHELL_FLOW_NO_OWNER;
@@ -18881,6 +18882,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
                  commands->invocation[cursor] != at))
       continue;
     ++cursor;
+    if (completion_live && !shell_flow_point_contains(completion_live, at))
+      continue;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)at;
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (selector->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
@@ -19039,7 +19042,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t batch_exclusion_witness(
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
     const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
     forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
-    command_subject_index_t *subjects) {
+    command_subject_index_t *subjects,
+    const shell_flow_point_set_t *completion_live) {
   unsigned charge = 2u * (flow ? flow->point_count : graph->node_count) +
                     4u * SHELL_DEP_MAX_NODES;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -19050,14 +19054,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t batch_exclusion_witness(
   route_keys_init(&keys);
   batch_role_stream_t roles[2];
   bool proof_only = route_exclusion_proof_only(step->rule.action);
-  sg_error_t error =
-      project_batch_exclusion_role(graph, flow, commands, &step->rule.first,
-                                   subjects, &keys, &roles[0], proof_only);
+  sg_error_t error = project_batch_exclusion_role(
+      graph, flow, commands, &step->rule.first, subjects, &keys, &roles[0],
+      proof_only, completion_live);
   if (error != SG_OK || !roles[0].used)
     return error;
-  error =
-      project_batch_exclusion_role(graph, flow, commands, &step->rule.second,
-                                   subjects, &keys, &roles[1], proof_only);
+  error = project_batch_exclusion_role(graph, flow, commands,
+                                       &step->rule.second, subjects, &keys,
+                                       &roles[1], proof_only, completion_live);
   if (error != SG_OK || !roles[1].used)
     return error;
   if (!flow) {
@@ -19103,8 +19107,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
     return batch_exclusion_witness(step, graph, flow, commands, reached,
-                                   schedule, cache, visits, owner_out,
-                                   subjects);
+                                   schedule, cache, visits, owner_out, subjects,
+                                   completion_live);
   unsigned scan = flow ? flow->point_count : graph->node_count;
   if (2u * scan > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -19141,8 +19145,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   }
   if (summary.multiple)
     return batch_exclusion_witness(step, graph, flow, commands, reached,
-                                   schedule, cache, visits, owner_out,
-                                   subjects);
+                                   schedule, cache, visits, owner_out, subjects,
+                                   completion_live);
   for (unsigned r = 0; r < 2; ++r) {
     unsigned other = 1u - r;
     uint16_t witness = SHELL_FLOW_NO_POINT;
@@ -19177,7 +19181,8 @@ typedef struct {
 static SHELL_NONNULL(1,
                      2) bool same_keyed_route_rule(const sg_effect_rule_t *a,
                                                    const sg_effect_rule_t *b) {
-  return a->action == b->action && a->key_route_exits == b->key_route_exits &&
+  return a->action == b->action &&
+         a->route_conflict_exits == b->route_conflict_exits &&
          equal_route_selector(&a->first, &b->first) &&
          equal_route_selector(&a->second, &b->second) &&
          equal_optional_route_selector(a->invalidator, b->invalidator);
@@ -20038,7 +20043,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     const shell_flow_point_set_t *completion_live = NULL;
     if (((queries & (SG_FLOW_OPEN_BUDGET | SG_FLOW_ROUTE)) ||
-         byte_key_exclusion(&step->rule)) &&
+         route_exclusion_action(step->rule.action)) &&
         modeled && step->rule.budget_exits) {
       if (select_cleanup_exits(&cleanup_index, step->rule.budget_exits)) {
         cleanup_memo.create = NULL;

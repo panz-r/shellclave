@@ -18989,6 +18989,55 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   st_policy_free(use);
 }
 
+static void test_batch_conflict_excludes_irrelevant_failure_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *read = command_policy("collect * *");
+  st_policy_t *write = command_policy("replace * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, read, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, write, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t read_tail = {
+      .shape_policy = read,
+      .command = OPERAND_TEXT("collect"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t write_tail = {
+      .shape_policy = write,
+      .command = OPERAND_TEXT("replace"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61210,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
+      .join = SG_EFFECT_JOIN_FILE,
+      .route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = read,
+                .operand_model = &read_tail},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                 .owner_policy = write,
+                 .operand_model = &write_tail},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect a b; replace b c; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "collect a b; replace b c; false", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "collect a b; if probe; then replace b c; false; "
+        "else replace c d; true; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "collect a b; if probe; then replace b c; true; "
+        "else replace c d; false; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(write);
+  st_policy_free(read);
+}
+
 static void test_batch_route_exclusion(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -38421,6 +38470,7 @@ int main(void) {
   test_cleanup_of_selected_launch_binding();
   test_lexical_route_exclusion_uses_final_file_bindings();
   test_batch_route_exclusion();
+  test_batch_conflict_excludes_irrelevant_failure_routes();
   test_live_file_binding_route_budgets();
   test_prior_success_uses_verifiers_final_binding();
   test_workspace_relative_route_keys();
