@@ -9323,6 +9323,7 @@ static void predicate_success_edge_cuts(void) {
                                           NULL, &dep) == SHELL_DEP_OK);
     shell_flow_graph_t flow;
     CHECK(shell_flow_graph_build(&dep, &flow));
+    CHECK(flow.point_count <= SHELL_FLOW_MAX_POINTS);
     shell_flow_point_set_t reached, roots = {0};
     shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
@@ -9346,11 +9347,15 @@ static void predicate_success_edge_cuts(void) {
       CHECK(dep.edges[predicate.edge[point->owner]].type ==
             SHELL_EDGE_FILE_TEST);
       test = at;
-      for (uint8_t e = 0; e < point->successor_count; ++e)
-        if (shell_flow_file_test_edge_status(&dep.nodes[point->owner].cmd,
-                                             &flow, at,
-                                             e) == SHELL_STATUS_SUCCESS)
-          shell_flow_point_insert(&cuts.edge[e], at);
+      CHECK(point->successor_count <= 2u);
+      if (point->successor_count &&
+          shell_flow_file_test_edge_status(&dep.nodes[point->owner].cmd, &flow,
+                                           at, 0) == SHELL_STATUS_SUCCESS)
+        shell_flow_point_insert(&cuts.edge[0], at);
+      if (point->successor_count == 2u &&
+          shell_flow_file_test_edge_status(&dep.nodes[point->owner].cmd, &flow,
+                                           at, 1) == SHELL_STATUS_SUCCESS)
+        shell_flow_point_insert(&cuts.edge[1], at);
     }
     CHECK(test != SHELL_FLOW_NO_POINT && launch != SHELL_FLOW_NO_POINT);
     shell_flow_point_set_t unproved;
