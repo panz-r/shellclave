@@ -1112,7 +1112,7 @@ typedef struct {
  * storage, and at least one span is supplied. Owners unreached in this
  * resource projection receive zero; the shared graph is unchanged.
  * Hard bounds describe the same resource in the same units as soft bounds.
- * Legacy Bash backends (FSIZE and NOFILE) do not certify hard endpoints.
+ * FSIZE does not certify hard endpoints.
  * Setup still precedes the call's own resource mutation. Graph, phases,
  * seeds and schedule meet the same contract as the soft-only index. */
 void shell_flow_resource_limit_index_build(
@@ -1133,7 +1133,7 @@ enum {
 /* Optional relationship projection for modern resources. Each byte is
  * a set of possible comparisons between soft and hard at launch. Zero
  * means unreachable; EITHER includes lack of exact evidence. Requests
- * for legacy resources get no relationship proof. The non-NULL relation
+ * for FSIZE get no relationship proof. The non-NULL relation
  * span and optional numeric spans have the same size and aliasing contract
  * as shell_flow_resource_limit_index_build. All use one flow pass. */
 void shell_flow_resource_limit_index_build_relational(

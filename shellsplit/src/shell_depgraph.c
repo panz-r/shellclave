@@ -13905,7 +13905,7 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   /* Copying the current soft amount leaves it unchanged. For recognized
    * setrlimit resources, -H writes only the hard amount; a successful
    * finite cap proves the old soft amount did not exceed the new hard one.
-   * Keep Bash's legacy file-size and descriptor backends conservative. */
+   * Keep the file-size projection conservative. */
   if (from_soft) {
     if (modern && !soft) {
       result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;

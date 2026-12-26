@@ -106,13 +106,22 @@ typedef enum {
   SHELL_FLOW_SOFT_LIMIT_COUNT,
 } shell_flow_soft_limit_resource_t;
 
+/* Whether this resource has paired soft/hard transfers in the pinned
+ * Bash model. NOFILE uses an unscaled descriptor count: successful hard
+ * changes preserve the soft count and require soft <= hard, and copying
+ * either endpoint is defined. FSIZE remains on the soft-only model.
+ * The resource must be a queryable tag, not COUNT. */
+static inline bool
+shell_dep_resource_tracks_hard(shell_flow_soft_limit_resource_t resource) {
+  return resource != SHELL_FLOW_SOFT_LIMIT_FSIZE;
+}
+
 /* Trusted bounds on the caller shell at entry, indexed by resource. A
  * positive element is a bound in the same units plus one as a transfer.
  * Zero supplies no evidence for that endpoint; UINT32_MAX means infinity.
  * The caller must enforce every supplied bound before running the script
  * and supply jointly consistent lower and upper endpoints, including
- * soft <= hard. FSIZE and NOFILE do not use the hard rows; their Bash
- * backends lack the hard-limit transfer contract. The graph does not read
+ * soft <= hard. FSIZE does not use the hard rows. The graph does not read
  * kernel limits or infer them from policy. */
 typedef struct {
   uint32_t soft_upper[SHELL_FLOW_SOFT_LIMIT_COUNT];

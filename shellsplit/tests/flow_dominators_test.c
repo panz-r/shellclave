@@ -10960,7 +10960,18 @@ static void hard_resource_limits_share_soft_flow(void) {
       "if probe; then ulimit -t7; else ulimit -t9; fi && worker",
       SHELL_FLOW_SOFT_LIMIT_CPU, 8, 10, 8, 10);
   expect_resource_limits("ulimit -Sn32 && worker", SHELL_FLOW_SOFT_LIMIT_NOFILE,
-                         33, 33, 1, UINT32_MAX);
+                         33, 33, 33, UINT32_MAX);
+  expect_resource_limits("ulimit -Sn24 && ulimit -Hn32 && worker",
+                         SHELL_FLOW_SOFT_LIMIT_NOFILE, 25, 25, 33, 33);
+  expect_resource_limits(
+      "ulimit -n32 && ulimit -Sn24 && { ulimit -Hn16 || worker; }",
+      SHELL_FLOW_SOFT_LIMIT_NOFILE, 25, 25, 33, 33);
+  expect_resource_limits("ulimit -n32 && (ulimit -Sn24 && ulimit -Hn soft "
+                         "&& worker)",
+                         SHELL_FLOW_SOFT_LIMIT_NOFILE, 25, 25, 25, 25);
+  expect_resource_limits(
+      "ulimit -n32 && { (ulimit -Sn24 && ulimit -Hn soft); worker; }",
+      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, 33, 33, 33);
   expect_resource_limits("worker", SHELL_FLOW_SOFT_LIMIT_CPU, 1, UINT32_MAX, 1,
                          UINT32_MAX);
 }
@@ -11026,7 +11037,7 @@ static void soft_infinity_preserves_inherited_minimum(void) {
   expect_scoped_limit("ulimit -St3 && { ( ulimit -St unlimited ); worker; }",
                       SHELL_FLOW_SOFT_LIMIT_CPU, 4, 4);
   expect_scoped_limit("ulimit -Sn32 && ulimit -Sn unlimited && worker",
-                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 1, UINT32_MAX);
+                      SHELL_FLOW_SOFT_LIMIT_NOFILE, 33, UINT32_MAX);
 }
 
 static void hard_bounds_follow_soft_copy_and_child_restore(void) {
@@ -11510,8 +11521,8 @@ static void umask_preserves_scope(void) {
       "( umask 077 | create )",
       "( builtin ulimit -S -t 7 <\"$config\"; create )",
       "( command -- ulimit -S -t 7 | create )",
-      "( ulimit -H -n 64; create )",
-      "( ulimit -n 64; create )",
+      "( ulimit -H -f 64; create )",
+      "( ulimit -f 64; create )",
       "( ulimit -S -t \"$value\"; create )",
       "umask 077 | create",
       "umask 077 & create",

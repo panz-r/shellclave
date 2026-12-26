@@ -26,6 +26,34 @@ if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
   message(FATAL_ERROR "Pinned Bash resource transfer control failed (${status}): ${diagnostic}")
 endif()
 
+# The pinned NOFILE backend uses paired, unscaled counts. Keep the lowered
+# bounds in a child; all values leave enough descriptors for the oracle.
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
+          --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
+          --unset=BASH_COMPAT --unset=BASH_XTRACEFD "LC_ALL=C" "PATH="
+          "${SHELLCLAVE_BASH}" --noprofile --norc -p -c
+          [=[
+readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
+set -eu
+ulimit -Sn24
+ulimit -Hn32
+[[ $(ulimit -Sn) == 24 && $(ulimit -Hn) == 32 ]] || exit 121
+if ulimit -Hn16 2>/dev/null; then exit 122; fi
+[[ $(ulimit -Sn) == 24 && $(ulimit -Hn) == 32 ]] || exit 123
+(
+  builtin ulimit -Hn soft
+  [[ $(ulimit -Sn) == 24 && $(ulimit -Hn) == 24 ]] || exit 124
+)
+[[ $(ulimit -Hn) == 32 ]] || exit 125
+ulimit -Sn hard
+[[ $(ulimit -Sn) == 32 && $(ulimit -Hn) == 32 ]] || exit 126
+]=]
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
+if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
+  message(FATAL_ERROR "Pinned Bash descriptor bounds control failed (${status}): ${diagnostic}")
+endif()
+
 # A query is read-only, but its redirections are not. Use a fresh directory
 # so the certain failure here is an oracle fact, not a static pathname claim.
 set(setup_dir "${CMAKE_CURRENT_BINARY_DIR}/bash-resource-ordered-open-fixture")

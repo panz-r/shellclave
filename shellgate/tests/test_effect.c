@@ -12697,7 +12697,7 @@ static void test_caller_entry_hard_limit(void) {
   CHECK(shell_dep_graph_parse(before, strlen(before), "/project", &limits,
                               &graph) == SHELL_DEP_OK);
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
-  CHECK(effect.status == SG_EFFECT_UNKNOWN && effect.rule_id == 60625);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
   sg_gate_free(gate);
   st_policy_free(worker);
 }
