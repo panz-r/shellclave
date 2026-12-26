@@ -9735,6 +9735,42 @@ static void test_prior_success(void) {
         129);
   check(gate, "verify a; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 129);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Ask the native entry point for the same optional bindings as the
+   * retained graph. These independent selectors have no subject here. */
+  st_policy_t *other_owner = command_policy("other_owner");
+  sg_effect_rule_t captured[] = {
+      rule,
+      {.id = 62720,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+                 .owner_policy = other_owner,
+                 .path = "/project",
+                 .path_length = sizeof("/project") - 1u}},
+      {.id = 62721,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                 .owner_policy = other_owner,
+                 .path = "/project",
+                 .path_length = sizeof("/project") - 1u,
+                 .output_descriptor = 1}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, captured, 3) == SG_OK);
+  shell_dep_limits_t optional_bindings = SHELL_DEP_LIMITS_DEFAULT;
+  optional_bindings.capture_launch_stdin = true;
+  optional_bindings.capture_launch_output_files = true;
+  check_with_limits(gate,
+                    "if probe; then exec <in >>audit || exit 1; fi; "
+                    "verify a && deploy",
+                    &optional_bindings, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in >>audit || exit 1; fi; "
+                    "verify a; deploy",
+                    &optional_bindings, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(other_owner);
   /* A local predicate can route a verifier, not replace its successful
    * return. Runtime option or scalar queries retain the other branch. */
   check(gate, "if [[ -n ready ]]; then verify a; else inspect; fi && deploy",
@@ -18362,6 +18398,14 @@ static void test_scoped_append_or_local_output_routes(void) {
                     SG_VERDICT_DENY, 60740);
   check_with_limits(gate, "emit_fixture >>\"$TARGET\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60740);
+  check_with_limits(gate,
+                    "if probe; then exec >>log/a || exit 1; "
+                    "else exec >&- || exit 1; fi; emit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec >>outside || exit 1; "
+                    "else exec >&- || exit 1; fi; emit_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "emit_fixture >>\"$TARGET\"", &limits,
@@ -18407,6 +18451,22 @@ static void test_scoped_file_or_explicit_stdin_routes(void) {
                     SG_VERDICT_DENY, 60645);
   check_with_limits(gate, "worker_fixture <\"$INPUT\"", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60645);
+  check_with_limits(gate,
+                    "if probe; then exec <in/file || exit 1; "
+                    "else exec 0<&- || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <outside || exit 1; "
+                    "else exec 0<&- || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t pure = rule;
+  pure.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  pure.first.allowed_stdin_routes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &pure, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec <in/file || exit 1; "
+                    "else exec 0<&- || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker_fixture <\"$INPUT\"", &limits,

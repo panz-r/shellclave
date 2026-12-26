@@ -1074,9 +1074,9 @@ typedef struct {
    * includes explicitly redirected direct standalone async children, without
    * a lifetime claim. */
   uint16_t launch_stdin_file;
-  /* Up to two read-binding FILE indices, packed like
-   * launch_output_alternatives. Neither a pipe nor an inherited input
-   * can be represented as a candidate pathname. */
+  /* Up to two FILE indices among read bindings, packed like output
+   * alternatives. Other known binding classes remain in launch_stdin_routes.
+   * For all-FILE proof check that mask, not the presence of a candidate. */
   uint16_t launch_stdin_alternatives;
   /* Two slots for fd 1 and fd 2, respectively. Values use the same
    * one-based document, NONE, and UNKNOWN encoding as launch_files.
@@ -1089,9 +1089,10 @@ typedef struct {
   uint16_t launch_output_files[2];
   /* Optional bounded lexical coverage when write routes name different
    * documents. Each word packs up to two one-based FILE indices in bytes.
-   * Zero is uncollected; UINT16_MAX means mixed non-file, opaque, or too
-   * many lexical targets. This is a union, not simultaneous writes.
-   * A common lexical representative above remains valid independently. */
+   * Zero has no recorded FILE candidate; UINT16_MAX leaves the FILE subset
+   * unproved (opaque or beyond capacity). Known nonfile routes have no
+   * candidate and remain in launch_output_modes. This is a union, not
+   * simultaneous writes; a common representative still requires all FILE. */
   uint16_t launch_output_alternatives[2];
   /* Per-descriptor union of write-open requests and non-file route classes.
    * Zero means unavailable capture. These grades are independent of

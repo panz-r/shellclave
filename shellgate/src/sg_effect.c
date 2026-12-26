@@ -5894,6 +5894,23 @@ static SHELL_NONNULL(1) uint16_t
              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
 }
 
+/* A value-level FILE subset is not evidence that every route is a file.
+ * Preserve all-route requirements and key joins, which need a complete
+ * binding rather than the conditional file projection. */
+static SHELL_NONNULL(1) uint16_t
+    whole_launch_stdin_pair(const shell_dep_cmd_t *cmd) {
+  return cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE
+             ? cmd->launch_stdin_alternatives
+             : UINT16_MAX;
+}
+
+static SHELL_NONNULL(1) uint16_t
+    whole_launch_output_pair(const shell_dep_cmd_t *cmd, unsigned lane) {
+  return cmd->launch_output_modes[lane] & ~SHELL_DEP_LAUNCH_WRITE_FILE
+             ? UINT16_MAX
+             : cmd->launch_output_alternatives[lane];
+}
+
 /* Normalize a launch summary into a bounded document set. Zero excludes
  * file bindings; UINT16_MAX means no complete set is available. */
 static uint16_t launch_binding_documents(uint16_t common, uint16_t pair) {
@@ -6118,12 +6135,12 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   unsigned right_fd = output_pair ? 1u : clause->output_descriptor - 1u;
   uint16_t input =
       output_pair ? launch_binding_documents(cmd->launch_output_files[0],
-                                             cmd->launch_output_alternatives[0])
+                                             whole_launch_output_pair(cmd, 0))
                   : launch_binding_documents(common_launch_input_document(cmd),
-                                             cmd->launch_stdin_alternatives);
+                                             whole_launch_stdin_pair(cmd));
   uint16_t output =
       launch_binding_documents(cmd->launch_output_files[right_fd],
-                               cmd->launch_output_alternatives[right_fd]);
+                               whole_launch_output_pair(cmd, right_fd));
   launch_pair_scope_t scope = {cmd, clause->path ? clause : NULL, owner};
   return lexical_binding_sets_distinct_scoped(graph, input, output, keys,
                                               &scope);
@@ -6174,9 +6191,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   uint16_t peer =
       auxiliary ? launch_binding_documents(cmd->launch_files[peer_slot], 0)
       : fd      ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
-                                           cmd->launch_output_alternatives[fd - 1u])
+                                           whole_launch_output_pair(cmd, fd - 1u))
                 : launch_binding_documents(common_launch_input_document(cmd),
-                                           cmd->launch_stdin_alternatives);
+                                           whole_launch_stdin_pair(cmd));
   if (!peer)
     return FACT_YES;
   fact_truth_t grade = FACT_YES;
@@ -6587,10 +6604,14 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   if (cwd_root)
     clause = &lexical;
   uint16_t docs =
-      input ? launch_binding_documents(common_launch_input_document(cmd),
-                                       cmd->launch_stdin_alternatives)
-            : launch_binding_documents(cmd->launch_output_files[fd],
-                                       cmd->launch_output_alternatives[fd]);
+      clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES
+          ? launch_binding_documents(0, cmd->launch_stdin_alternatives)
+      : clause->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES
+          ? launch_binding_documents(0, cmd->launch_output_alternatives[fd])
+      : input ? launch_binding_documents(common_launch_input_document(cmd),
+                                         whole_launch_stdin_pair(cmd))
+              : launch_binding_documents(cmd->launch_output_files[fd],
+                                         whole_launch_output_pair(cmd, fd));
   if (!docs)
     return allow_nonfile ? FACT_YES : FACT_NO;
   return retained_launch_path_alternatives(graph, cmd, clause, docs, keys);
@@ -7240,7 +7261,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   uint16_t docs;
   if (!fd) {
     docs = launch_binding_documents(common_launch_input_document(cmd),
-                                    cmd->launch_stdin_alternatives);
+                                    whole_launch_stdin_pair(cmd));
   } else if (fd >= SHELL_DEP_LAUNCH_FD_FIRST) {
     const unsigned slot = fd - SHELL_DEP_LAUNCH_FD_FIRST;
     uint16_t file = cmd->launch_files[slot];
@@ -7255,7 +7276,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     docs = launch_binding_documents(file, 0);
   } else {
     docs = launch_binding_documents(cmd->launch_output_files[fd - 1u],
-                                    cmd->launch_output_alternatives[fd - 1u]);
+                                    whole_launch_output_pair(cmd, fd - 1u));
   }
   fact_truth_t path = launch_file_matches_operand(g, cmd, docs, projected, keys,
                                                   NULL, NULL, tree);
@@ -12989,11 +13010,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         path = retained_document_key(graph, file - 1u, subjects->document_keys,
                                      &scratch);
       else if (!path_disproved)
-        path_alternatives =
-            input_workspace
-                ? node->cmd.launch_stdin_alternatives
-                : node->cmd
-                      .launch_output_alternatives[c->output_descriptor - 1u];
+        path_alternatives = input_workspace
+                                ? whole_launch_stdin_pair(&node->cmd)
+                                : whole_launch_output_pair(
+                                      &node->cmd, c->output_descriptor - 1u);
       descriptor_documents = launch_binding_documents(file, path_alternatives);
     }
     if (c->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
@@ -14049,11 +14069,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   uint16_t docs;
   if (launch_input_binding_kind(rule->second.kind))
     docs = launch_binding_documents(common_launch_input_document(cmd),
-                                    cmd->launch_stdin_alternatives);
+                                    whole_launch_stdin_pair(cmd));
   else {
     unsigned lane = rule->second.output_descriptor - 1u;
     docs = launch_binding_documents(cmd->launch_output_files[lane],
-                                    cmd->launch_output_alternatives[lane]);
+                                    whole_launch_output_pair(cmd, lane));
   }
   fact_truth_t proof = launch_file_matches_operand(
       graph, cmd, docs, &projected, subjects->document_keys, &rule->first,
@@ -14699,10 +14719,10 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   if (launch_output_binding_kind(selector->kind)) {
     unsigned lane = selector->output_descriptor - 1u;
     return launch_binding_documents(cmd->launch_output_files[lane],
-                                    cmd->launch_output_alternatives[lane]);
+                                    whole_launch_output_pair(cmd, lane));
   }
   return launch_binding_documents(common_launch_input_document(cmd),
-                                  cmd->launch_stdin_alternatives);
+                                  whole_launch_stdin_pair(cmd));
 }
 
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
@@ -15725,7 +15745,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       files = launch_binding_documents(file, 0);
     } else {
       files = launch_binding_documents(common_launch_input_document(&node->cmd),
-                                       node->cmd.launch_stdin_alternatives);
+                                       whole_launch_stdin_pair(&node->cmd));
     }
     if (!files)
       return FACT_NO;
@@ -17079,13 +17099,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return background_helper_key(graph, selector, owner, subjects, visits, read,
                                  paths, memo, unresolved, error);
-  uint16_t choices =
-      read && launch_input_binding_kind(selector->kind)
-          ? node->cmd.launch_stdin_alternatives
-      : !read && launch_output_binding_kind(selector->kind)
-          ? node->cmd
-                .launch_output_alternatives[selector->output_descriptor - 1u]
-          : 0;
+  uint16_t choices = read && launch_input_binding_kind(selector->kind)
+                         ? whole_launch_stdin_pair(&node->cmd)
+                     : !read && launch_output_binding_kind(selector->kind)
+                         ? whole_launch_output_pair(
+                               &node->cmd, selector->output_descriptor - 1u)
+                         : 0;
   if (choices != UINT16_MAX && choices >> 8)
     return background_binding_choices(graph, selector, owner, subjects, visits,
                                       paths, memo, choices, read, unresolved,
@@ -19150,9 +19169,8 @@ static SHELL_NONNULL(1, 2) uint16_t
   if (auxiliary_route_binding_kind(selector->kind))
     return 0; /* The current auxiliary capture has no finite union. */
   return launch_input_binding_kind(selector->kind)
-             ? cmd->launch_stdin_alternatives
-             : cmd->launch_output_alternatives[selector->output_descriptor -
-                                               1u];
+             ? whole_launch_stdin_pair(cmd)
+             : whole_launch_output_pair(cmd, selector->output_descriptor - 1u);
 }
 
 /* Keep single-key proofs on their usual fast path. Switch to the

@@ -3378,6 +3378,76 @@ static void launch_stdin_alternatives(void) {
         SHELL_DEP_LAUNCH_STDIN_NO_READ);
 }
 
+static void launch_mixed_file_subsets(void) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  const char source[] = "if probe; then exec <in >>out || exit 1; "
+                        "else exec 0<&- 1>&- || exit 1; fi; worker";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof(source) - 1u, "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  const shell_dep_cmd_t *worker = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type == SHELL_NODE_CMD && node->cmd.token_count &&
+        node->cmd.token_lens[0] == 6u &&
+        !memcmp(node->cmd.tokens[0], "worker", 6u))
+      worker = &node->cmd;
+  }
+  CHECK(worker);
+  CHECK(worker->launch_stdin_routes ==
+        (SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_NO_READ));
+  CHECK(worker->launch_output_modes[0] ==
+        (SHELL_DEP_LAUNCH_WRITE_APPEND | SHELL_DEP_LAUNCH_WRITE_CLOSED));
+  CHECK(worker->launch_stdin_file == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  CHECK(worker->launch_output_files[0] == SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  uint16_t input = worker->launch_stdin_alternatives;
+  uint16_t output = worker->launch_output_alternatives[0];
+  CHECK(input && input <= graph.node_count);
+  CHECK(output && output <= graph.node_count);
+  CHECK(graph.nodes[input - 1u].doc.path_open_mode == SHELL_DEP_PATH_OPEN_READ);
+  CHECK(graph.nodes[output - 1u].doc.path_open_mode ==
+        SHELL_DEP_PATH_OPEN_APPEND);
+}
+
+static void mixed_retained_bindings_are_not_control_points(void) {
+  static shell_dep_graph_t graph;
+  static shell_flow_graph_t flow;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  const char *const scripts[] = {
+      "if probe; then exec <in || exit 1; fi; worker",
+      "if probe; then exec >>out || exit 1; fi; worker",
+      "if probe; then exec 2>>out || exit 1; fi; worker",
+      "if probe; then exec <in >>out || exit 1; fi; worker",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
+                                          "/project", &limits,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    unsigned setup_count = 0, worker_count = 0;
+    for (uint16_t pos = 0; pos < flow.point_count; ++pos) {
+      const shell_flow_point_t *point = &flow.points[pos];
+      if (point->kind == SHELL_FLOW_FILE_SETUP) {
+        const shell_dep_cmd_t *owner = &graph.nodes[point->owner].cmd;
+        CHECK(owner->token_lens[0] == 4 &&
+              !memcmp(owner->tokens[0], "exec", 4));
+        ++setup_count;
+      } else if (point->kind == SHELL_FLOW_INVOKE) {
+        const shell_dep_cmd_t *owner = &graph.nodes[point->owner].cmd;
+        worker_count +=
+            owner->token_lens[0] == 6 && !memcmp(owner->tokens[0], "worker", 6);
+      }
+    }
+    CHECK(setup_count == 1 && worker_count == 1);
+  }
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -14691,6 +14761,8 @@ int main(void) {
   launch_stdin_basic();
   launch_stdin_pipes();
   launch_stdin_alternatives();
+  launch_mixed_file_subsets();
+  mixed_retained_bindings_are_not_control_points();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();

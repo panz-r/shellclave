@@ -21113,10 +21113,10 @@ static SHELL_NONNULL(1) uint16_t
                                uint16_t rhs) {
   if (rhs == UINT16_MAX)
     return UINT16_MAX;
-  if (rhs == DEP_LAUNCH_PACK_NONFILE)
-    return dep_add_launch_document(graph, lhs, SHELL_DEP_LAUNCH_FILE_NONE);
-  if (!rhs)
-    return lhs;
+  if (!rhs || rhs == DEP_LAUNCH_PACK_NONFILE)
+    return lhs ? lhs : rhs;
+  if (lhs == DEP_LAUNCH_PACK_NONFILE)
+    lhs = 0;
   lhs = dep_add_launch_document(graph, lhs, (uint8_t)rhs);
   return rhs >> 8 ? dep_add_launch_document(graph, lhs, rhs >> 8) : lhs;
 }
@@ -21140,11 +21140,13 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
   uint16_t pair = 0;
   for (uint32_t i = 0; i < input.count; ++i) {
     uint16_t candidate = 0;
-    mask |= dep_launch_stdin_for_route(graph, edges, edge_count,
-                                       input.routes[i], documents, &candidate);
-    pair = dep_add_launch_document(graph, pair, candidate);
+    uint8_t mode = dep_launch_stdin_for_route(
+        graph, edges, edge_count, input.routes[i], documents, &candidate);
+    mask |= mode;
+    if (mode == SHELL_DEP_LAUNCH_STDIN_FILE)
+      pair = dep_add_launch_document(graph, pair, candidate);
   }
-  *alternatives = mask == SHELL_DEP_LAUNCH_STDIN_FILE ? pair : UINT16_MAX;
+  *alternatives = mask & SHELL_DEP_LAUNCH_STDIN_UNKNOWN ? UINT16_MAX : pair;
   return mask;
 }
 
@@ -21194,10 +21196,16 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
   for (uint32_t j = 0; j < routes->count; ++j) {
     uint16_t file =
         dep_launch_file_for_route(graph, edges, count, routes->routes[j]);
-    result.alternatives =
-        dep_add_launch_document(graph, result.alternatives, file);
-    result.modes |= dep_launch_write_mode(graph, file, routes->routes[j]);
+    uint8_t mode = dep_launch_write_mode(graph, file, routes->routes[j]);
+    result.modes |= mode;
+    if (mode & SHELL_DEP_LAUNCH_WRITE_FILE)
+      result.alternatives =
+          dep_add_launch_document(graph, result.alternatives, file);
   }
+  if (result.modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN)
+    result.alternatives = UINT16_MAX;
+  else if (!(result.modes & SHELL_DEP_LAUNCH_WRITE_FILE))
+    result.alternatives = DEP_LAUNCH_PACK_NONFILE;
   return result;
 }
 
@@ -21318,7 +21326,9 @@ static void dep_publish_launch_bindings(
       cmd->launch_stdin_alternatives = dep_merge_launch_documents(
           graph, cmd->launch_stdin_alternatives, alternatives);
       cmd->launch_stdin_file =
-          dep_common_launch_document(cmd->launch_stdin_alternatives);
+          cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE
+              ? dep_common_launch_document(cmd->launch_stdin_alternatives)
+              : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
       stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
     }
     if (output_relation || output_files) {
@@ -21333,9 +21343,14 @@ static void dep_publish_launch_bindings(
           cmd->launch_output_alternatives[i] = dep_merge_launch_documents(
               graph, cmd->launch_output_alternatives[i],
               current[i].alternatives);
-          cmd->launch_output_files[i] =
-              dep_common_launch_document(cmd->launch_output_alternatives[i]);
           cmd->launch_output_modes[i] |= current[i].modes;
+          unsigned mode = cmd->launch_output_modes[i];
+          cmd->launch_output_files[i] =
+              (mode & SHELL_DEP_LAUNCH_WRITE_FILE) &&
+                      (mode & ~SHELL_DEP_LAUNCH_WRITE_FILE)
+                  ? SHELL_DEP_LAUNCH_FILE_UNKNOWN
+                  : dep_common_launch_document(
+                        cmd->launch_output_alternatives[i]);
         }
         output_files =
             cmd->launch_output_files[0] || cmd->launch_output_files[1] ||
@@ -55117,7 +55132,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: inconsistent stdin file", i);
       uint16_t read_pair = n->cmd.launch_stdin_alternatives;
       if (read_pair && read_pair != UINT16_MAX &&
-          (n->cmd.launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_FILE ||
+          (!(n->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_FILE) ||
+           (n->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_UNKNOWN) ||
            !dep_valid_launch_pair(g, read_pair)))
         dep_validation_error(&r, "CMD node %u: inconsistent stdin alternatives",
                              i);
@@ -55126,7 +55142,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         uint8_t modes = n->cmd.launch_output_modes[slot];
         uint16_t pair = n->cmd.launch_output_alternatives[slot];
         if (pair && pair != UINT16_MAX &&
-            (!modes || !dep_valid_launch_pair(g, pair)))
+            (!(modes & SHELL_DEP_LAUNCH_WRITE_FILE) ||
+             (modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN) ||
+             !dep_valid_launch_pair(g, pair)))
           dep_validation_error(
               &r, "CMD node %u: inconsistent output alternatives", i);
         if ((file && !modes) || (file == SHELL_DEP_LAUNCH_FILE_NONE &&

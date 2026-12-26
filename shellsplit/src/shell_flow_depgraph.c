@@ -38,6 +38,23 @@ static SHELL_NONNULL(1, 2,
                      3) bool control_inherited_io(const shell_dep_edge_t *edge,
                                                   const shell_dep_node_t *from,
                                                   const shell_dep_node_t *to) {
+  /* Alternative inherited standard streams can produce sparse boundary
+   * observations in either direction. A same-slot boundary has no
+   * executable producer, and isn't a new setup on this command. */
+  if (edge->dir == SHELL_DIR_FORWARD && !edge->flags) {
+    if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_FD &&
+        to->type == SHELL_NODE_CMD && from->fd.number >= 1u &&
+        from->fd.number <= 2u && from->fd.number == edge->target_fd &&
+        edge->source_fd == SHELL_DEP_FD_NONE &&
+        (to->cmd.launch_output_modes[from->fd.number - 1u] &
+         SHELL_DEP_LAUNCH_WRITE_INHERITED))
+      return true;
+    if (edge->type == SHELL_EDGE_WRITE && from->type == SHELL_NODE_CMD &&
+        to->type == SHELL_NODE_FD && !to->fd.number && !edge->source_fd &&
+        edge->target_fd == SHELL_DEP_FD_NONE &&
+        (from->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_INHERITED))
+      return true;
+  }
   return (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_FD &&
           (to->type == SHELL_NODE_CMD || to->type == SHELL_NODE_GROUP) &&
           from->fd.number == 0 && edge->target_fd == 0) ||
@@ -109,8 +126,10 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
 }
 
 /* A certified surviving FILE is an invocation dependency, not new setup.
- * A persistent redirection may supply it without a local redirect. Keep
- * other reads and writes opaque, including replaced opens on diagnostics. */
+ * A persistent redirection may supply it without a local redirect.
+ * Membership in a complete FILE subset suffices for edge classification,
+ * not for claiming a FILE binding on every route. Other reads and writes
+ * remain opaque, including replaced opens on diagnostics. */
 static SHELL_NONNULL(1, 2, 3, 4) bool control_retained_binding(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
     const shell_dep_node_t *from, const shell_dep_node_t *to) {
@@ -121,7 +140,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool control_retained_binding(
   if (edge->type == SHELL_EDGE_READ && edge->target_fd == 0 &&
       from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
       to->type == SHELL_NODE_CMD &&
-      to->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE) {
+      (to->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_FILE)) {
     index = edge->from + 1u;
     common = to->cmd.launch_stdin_file;
     pair = to->cmd.launch_stdin_alternatives;

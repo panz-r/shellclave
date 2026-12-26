@@ -123,6 +123,9 @@ typedef struct {
  * requires literal argv and supported local setup. It can return either
  * status after invocation; a setup failure takes the separate failure route.
  * The search does not certify tool identity or external command semantics.
+ * Optional surviving pathname dependencies and same-slot inherited
+ * standard boundaries add no control points. The original certified
+ * redirection, if represented, still owns its separate setup phase.
  * A certified redirect-only simple command consists solely of its setup
  * point, with ordinary simple-command inversion and no invocation.
  * Under the fixed executor’s default pipefail setting, a certified
