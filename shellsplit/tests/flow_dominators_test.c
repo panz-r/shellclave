@@ -7801,6 +7801,14 @@ static void parent_async_launch_continuation(void) {
     }
   }
   CHECK(launches == 1 && invocations == 1 && returns == 2);
+  CHECK(!shell_flow_parent_may_launch_pair(&graph, &reached));
+  const char ordered[] = "worker & another &";
+  CHECK(shellsplit_test_dep_graph_parse(ordered, sizeof ordered - 1u,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  CHECK(shell_flow_parent_may_launch_pair(&graph, &reached));
   const char final[] = "false &";
   CHECK(shellsplit_test_dep_graph_parse(final, sizeof final - 1u, "/project",
                                         NULL, &dep) == SHELL_DEP_OK);
@@ -7825,6 +7833,7 @@ static void parent_async_launch_continuation(void) {
     }
   }
   CHECK(found == 2);
+  CHECK(!shell_flow_parent_may_launch_pair(&graph, &reached));
   shell_flow_forward_index(&graph, launches_by_arm[0], &reached);
   CHECK(!shell_flow_point_contains(&reached, launches_by_arm[1]));
   shell_flow_forward_index(&graph, launches_by_arm[1], &reached);

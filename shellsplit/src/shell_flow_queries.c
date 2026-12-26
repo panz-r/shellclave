@@ -1388,6 +1388,24 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
   flow_forward_filtered_index(graph, roots, cuts, NULL, out);
 }
 
+bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
+                                       const shell_flow_point_set_t *reached) {
+  shell_flow_point_set_t launches = {0}, after = {0};
+  for (uint16_t i = 0; i < graph->point_count; ++i) {
+    const shell_flow_point_t *point = &graph->points[i];
+    if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
+        !shell_flow_point_contains(reached, i))
+      continue;
+    shell_flow_point_insert(&launches, i);
+    for (uint8_t edge = 0; edge < point->successor_count; ++edge)
+      shell_flow_point_insert(&after, point->successor[edge]);
+  }
+  shell_flow_point_set_t cuts = {0}, reachable_after;
+  shell_flow_forward_cut_index(graph, &after, &cuts, &reachable_after);
+  return shell_flow_first_intersection(graph, &launches, &reachable_after) !=
+         SHELL_FLOW_NO_POINT;
+}
+
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *roots,
                                        const shell_flow_edge_cuts_t *cuts,

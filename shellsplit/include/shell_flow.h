@@ -497,6 +497,14 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *b)
     SHELL_NONNULL(1, 2, 3);
 
+/* True if a parent route may visit at least two async launch points,
+ * counting a repeat conservatively. reached is the full entry closure of
+ * the parent graph. Does not infer overlap, lifetime, or child execution.
+ * Runs one bounded forward traversal with no pairwise reachability matrix. */
+bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
+                                       const shell_flow_point_set_t *reached)
+    SHELL_NONNULL(1, 2);
+
 /* Topological order of a rooted reachable subgraph. On a cycle, no
  * partial order is published. Unreachable cycles do not affect the result. */
 typedef struct {
