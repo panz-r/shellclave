@@ -40216,6 +40216,65 @@ static void test_pipeline_member_requires_peer_witness(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_outcomes_scoped_to_admitted_helpers(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *wrapper = command_policy("relay_fixture * *");
+  add_command_pattern(wrapper, "relay_fixture * * * *");
+  st_policy_t *worker = command_policy("worker_fixture");
+  st_policy_t *reporter = command_policy("report_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61282,
+      .action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = wrapper,
+                .peer_policy = worker,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture | [[ x == x ]]",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- worker_fixture | [[ x != x ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture -- report_fixture | [[ x != x ]]",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- '$helper' | [[ x != x ]]", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "relay_fixture -- \"$helper\" | [[ x != x ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture --label -- -- worker_fixture | [[ x != x ]]",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture | [[ x == x ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture -- report_fixture | [[ x == x ]]",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- worker_fixture | [[ x != x ]]",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t raw[] = {rule, rule};
+  raw[0].first.peer_policy = reporter;
+  raw[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, raw, 2) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture | [[ x == x ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, raw[1].id);
+  sg_gate_free(gate);
+  st_policy_free(reporter);
+  st_policy_free(worker);
+  st_policy_free(wrapper);
+  st_policy_free(commands);
+}
+
 static void test_redirect_stage_conditions_pipeline_normal_result(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -42386,6 +42445,7 @@ int main(void) {
   test_pipeline_pair_redirect_path_uses_original_open();
   test_pipeline_pair_resolves_scope_at_redirect_setup();
   test_pipeline_member_requires_peer_witness();
+  test_pipeline_outcomes_scoped_to_admitted_helpers();
   test_redirect_stage_conditions_pipeline_normal_result();
   test_pipeline_policy_admits_owner_and_captured_open_together();
   test_pipeline_stage_scope_uses_original_open_descriptor();

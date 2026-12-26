@@ -2456,8 +2456,9 @@ typedef enum {
    * This compares declared explicit prefix values, not the inherited
    * environment or actual utility settings. It does not require a pipe. */
   SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
-  /* Unary COMMAND selector with a command policy; no join or invalidator.
-   * For direct synchronous pipeline invocations, require that a reached
+  /* Unary COMMAND with a command policy, or COMMAND_ARGV_TAIL selecting
+   * an independently admitted wrapper/helper form; no join or invalidator.
+   * For modeled synchronous pipeline invocations, require that a reached
    * raw failure cannot be followed by successful completion of the same
    * pipeline. Include modeled negation; ignore subsequent list recovery.
    * A possible masked failure or an uncertified possible direct member
@@ -2860,12 +2861,14 @@ typedef enum {
    * before invocation has no obligation from that creator. */
   SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE,
 
-  /* Unary COMMAND with owner policy, or a passive conditional/arithmetic
-   * stage: require every modeled normal completion of its pipeline to
+  /* Unary COMMAND, COMMAND_ARGV_TAIL with a separately admitted helper,
+   * or a passive conditional/arithmetic stage: require every modeled
+   * normal completion of its pipeline to
    * report success.
    * Includes the pipeline's own inversion and setup failure. Later list
    * recovery is irrelevant. Unmodeled completion remains unknown, and a
-   * represented but unreachable run contributes nothing. */
+   * represented but unreachable run contributes nothing. A helper selector
+   * limits which wrapper is observed; the return is still the wrapper's. */
   SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS,
   /* The same clause, but restrict only an admitted stage with a proved
    * failure-only aggregate result. No runtime outcome is predicted. */

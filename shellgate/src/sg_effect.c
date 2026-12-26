@@ -3834,6 +3834,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (helper_last_setting_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+      (pipeline_completion_action(r->action) ||
+       r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
+       r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
+       r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
+       r->action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED))
+    return unary_effect_rule(r);
   if (stdin_requirement_kind(r->first.kind) ||
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
@@ -4319,10 +4326,15 @@ static SHELL_NONNULL(1, 2) bool same_pipeline_open_scope(
          (!a->path_length || !memcmp(a->path, b->path, a->path_length));
 }
 
+static SHELL_NONNULL(1, 2) bool same_argv_property(const sg_effect_clause_t *a,
+                                                   const sg_effect_clause_t *b);
+
 static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (!pipeline_open_stage_kind(a->kind) || same_pipeline_open_scope(a, b));
+         (!pipeline_open_stage_kind(a->kind) ||
+          same_pipeline_open_scope(a, b)) &&
+         (a->kind != SG_EFFECT_COMMAND_ARGV_TAIL || same_argv_property(a, b));
 }
 
 static SHELL_NONNULL(1,
@@ -4335,7 +4347,8 @@ static SHELL_NONNULL(1,
       !same_pipeline_selector(&next->rule.first, &head->rule.first))
     return false;
   if (!(head->pipeline_query & SG_PIPE_MEMBER_PAIR))
-    return head->rule.first.kind == SG_EFFECT_COMMAND;
+    return head->rule.first.kind == SG_EFFECT_COMMAND ||
+           head->rule.first.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
   return same_pipeline_selector(&next->rule.second, &head->rule.second) &&
          next->rule.pipeline_peer_order == head->rule.pipeline_peer_order &&
          pipeline_trigger_phases(&next->rule) ==
@@ -4645,7 +4658,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       if ((step->pipeline_query & SG_PIPE_PROVED) &&
           !(step->pipeline_query &
             (SG_PIPE_COMPLETION | SG_PIPE_MEMBER_PAIR)) &&
-          step->rule.first.kind == SG_EFFECT_COMMAND)
+          (step->rule.first.kind == SG_EFFECT_COMMAND ||
+           step->rule.first.kind == SG_EFFECT_COMMAND_ARGV_TAIL))
         plan->pipeline_proof_phases |=
             1u << (step->pipeline_query & SG_PIPE_SETUP);
     } else {
@@ -21201,6 +21215,33 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return subject < scope ? subject : scope;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    pipeline_member_subject(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause,
+                            command_subject_index_t *subjects,
+                            sg_error_t *error, fact_truth_t redirect_scope) {
+  if (clause->kind == SG_EFFECT_PIPE_CONDITIONAL_BODY)
+    return node->cmd.kind == SHELL_COMMAND_CONDITIONAL ? FACT_YES : FACT_NO;
+  if (clause->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY)
+    return node->cmd.kind == SHELL_COMMAND_ARITHMETIC ? FACT_YES : FACT_NO;
+  if (pipeline_open_stage_kind(clause->kind))
+    return pipeline_open_subject(node, clause, redirect_scope, subjects, error);
+  if (node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+      node->cmd.status_redirect_only)
+    return FACT_NO;
+  fact_truth_t owner =
+      memoized_command_test(subjects, node, clause->owner_policy, error);
+  if (owner == FACT_NO || *error != SG_OK ||
+      clause->kind != SG_EFFECT_COMMAND_ARGV_TAIL)
+    return owner;
+  /* Admit the wrapper's helper shape without attributing the modeled
+   * wrapper return or setup to the helper process itself. */
+  operand_storage_t scratch;
+  fact_truth_t helper =
+      declared_helper_scope(node, clause, &scratch, error, subjects);
+  return owner < helper ? owner : helper;
+}
+
 /* Observe aggregate normal completion of the selected stage's pipeline.
  * Neither the stage's own status nor subsequent list recovery decides this.
  * A missing status index or unrepresented pipeline cannot prove failure. */
@@ -21252,12 +21293,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 11) sg_error_t
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t subject =
-        open_stage ? pipeline_open_subject(node, &step->rule.first,
-                                           scoped ? scope[i] : FACT_YES,
-                                           subjects, &error)
-        : passive  ? FACT_YES
-                   : memoized_command_test(
-                        subjects, node, step->rule.first.owner_policy, &error);
+        pipeline_member_subject(node, &step->rule.first, subjects, &error,
+                                scoped ? scope[i] : FACT_YES);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO || (proof_only && subject != FACT_YES))
@@ -21271,24 +21308,6 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 11) sg_error_t
       break;
   }
   return SG_OK;
-}
-
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    pipeline_member_subject(const shell_dep_node_t *node,
-                            const sg_effect_clause_t *clause,
-                            command_subject_index_t *subjects,
-                            sg_error_t *error, fact_truth_t redirect_scope) {
-  if (clause->kind == SG_EFFECT_PIPE_CONDITIONAL_BODY)
-    return node->cmd.kind == SHELL_COMMAND_CONDITIONAL ? FACT_YES : FACT_NO;
-  if (clause->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY)
-    return node->cmd.kind == SHELL_COMMAND_ARITHMETIC ? FACT_YES : FACT_NO;
-  if (pipeline_open_stage_kind(clause->kind))
-    return pipeline_open_subject(node, clause, redirect_scope, subjects, error);
-  return node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
-                 !node->cmd.status_redirect_only
-             ? memoized_command_test(subjects, node, clause->owner_policy,
-                                     error)
-             : FACT_NO;
 }
 
 typedef struct {
@@ -21472,7 +21491,7 @@ static SHELL_NONNULL(1, 2) void pipeline_unproved_owners(
 }
 
 typedef struct {
-  const st_policy_t *selector;
+  const sg_effect_clause_t *selector;
   uint16_t spent;
   uint8_t owner;
 } pipeline_failure_memo_t;
@@ -21496,12 +21515,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
     const shell_flow_owner_set_t *owners, command_subject_index_t *subjects,
     uint32_t *visits, sg_effect_result_t *best, int *rank,
     pipeline_failure_cache_t *cache, bool proved, uint8_t first) {
-  const st_policy_t *selector = step->rule.first.owner_policy;
+  const sg_effect_clause_t *selector = &step->rule.first;
   pipeline_failure_memo_t *memo = NULL;
-  if (cache->entry[0].selector == selector)
-    memo = &cache->entry[0];
-  else if (cache->entry[1].selector == selector)
-    memo = &cache->entry[1];
+  for (unsigned i = 0; i < 2; ++i)
+    if (cache->entry[i].selector &&
+        same_pipeline_selector(cache->entry[i].selector, selector)) {
+      memo = &cache->entry[i];
+      break;
+    }
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   if (memo) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
@@ -21515,8 +21536,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
       sg_error_t error = SG_OK;
-      fact_truth_t subject = memoized_command_test(
-          subjects, &graph->nodes[owner], selector, &error);
+      fact_truth_t subject = pipeline_member_subject(
+          &graph->nodes[owner], selector, subjects, &error, FACT_YES);
       if (error != SG_OK)
         return error;
       if (subject == FACT_YES || (!proved && subject == FACT_UNKNOWN)) {
