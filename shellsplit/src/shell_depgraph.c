@@ -13641,7 +13641,7 @@ static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
   return i;
 }
 
-enum { DEP_ULIMIT_SET_WORDS = 4, DEP_ULIMIT_REPORT_WORDS = 8 };
+enum { DEP_ULIMIT_WORDS = 8 };
 
 /* Bash parses the complete option list before -a selects reporting over
  * every queued resource command. Preserve that precedence, including
@@ -13705,11 +13705,10 @@ static SHELL_NONNULL(1, 3) unsigned dep_bounded_argument_words(
 
 static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
                                               uint32_t command) {
-  const dep_token_t *words[DEP_ULIMIT_REPORT_WORDS];
-  unsigned count = dep_bounded_argument_words(tokens, command, words,
-                                              DEP_ULIMIT_REPORT_WORDS);
-  return count <= DEP_ULIMIT_REPORT_WORDS &&
-         dep_ulimit_query_words(words, count);
+  const dep_token_t *words[DEP_ULIMIT_WORDS];
+  unsigned count =
+      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
+  return count <= DEP_ULIMIT_WORDS && dep_ulimit_query_words(words, count);
 }
 
 typedef enum {
@@ -13729,12 +13728,24 @@ static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
     dep_ulimit_setting(const dep_token_t *const *words, unsigned count,
                        dep_ulimit_selector_t *selector,
                        dep_ulimit_amount_t *amount) {
-  if (count > DEP_ULIMIT_SET_WORDS)
+  if (count > DEP_ULIMIT_WORDS)
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
   unsigned next = dep_ulimit_selector(words, count, selector);
   bool owned = selector->attached.length || selector->attached.separate;
-  if (count != next + (owned ? 0u : 1u))
+  unsigned end = next + (owned ? 0u : 1u);
+  if (selector->terminated) {
+    if (end > count)
+      return DEP_ULIMIT_WRITABLE_UNKNOWN;
+    /* After an exact marker Bash consumes at most one fallback amount
+     * for the last resource (including the implicit file-size resource).
+     * Remaining literal fields cannot select flags or operations. */
+    for (unsigned i = end; i < count; ++i)
+      if (shell_source_argument_has_dynamic_syntax(words[i]->start,
+                                                   words[i]->len))
+        return DEP_ULIMIT_WRITABLE_UNKNOWN;
+  } else if (count != end) {
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
+  }
   *amount = selector->attached;
   if (!owned &&
       !shell_source_visit_static_argument(words[next]->start, words[next]->len,
@@ -13759,9 +13770,9 @@ static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
 
 static SHELL_NONNULL(1) bool dep_ulimit_bad_amount(
     const dep_token_list_t *tokens, uint32_t command) {
-  const dep_token_t *words[DEP_ULIMIT_SET_WORDS];
+  const dep_token_t *words[DEP_ULIMIT_WORDS];
   unsigned count =
-      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_SET_WORDS);
+      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
   dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
   dep_ulimit_amount_t amount;
   return dep_ulimit_setting(words, count, &selector, &amount) ==
@@ -13776,10 +13787,10 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   const shell_dep_soft_limit_transfer_t opaque = {
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  const dep_token_t *words[DEP_ULIMIT_REPORT_WORDS];
-  unsigned count = dep_bounded_argument_words(tokens, command, words,
-                                              DEP_ULIMIT_REPORT_WORDS);
-  if (count > DEP_ULIMIT_REPORT_WORDS)
+  const dep_token_t *words[DEP_ULIMIT_WORDS];
+  unsigned count =
+      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
+  if (count > DEP_ULIMIT_WORDS)
     return opaque;
   if (dep_ulimit_query_words(words, count))
     return (shell_dep_soft_limit_transfer_t){0};
