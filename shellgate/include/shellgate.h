@@ -1660,6 +1660,11 @@ typedef struct {
   uint32_t argument;
   bool from_end;
   bool strip_key_suffix; /* COMMAND_KEY only; requires nonempty key_suffix. */
+  /* Route-based COMMAND_KEY or COMMAND_HELPER_KEY only. After removing
+   * declared affixes, use a lexical absolute pathname key. Relative,
+   * parent-bearing or unresolved keys are unknown. This does not compare
+   * filesystem objects. All command-key roles in a rule must agree. */
+  bool lexical_absolute_route_key;
   /* For byte-valued LAST_SETTING and LAST_OPTION clauses only. Grade an
    * explicitly present empty value without treating it as missing or
    * consulting fallback. A zero-length required literal or a 0:, set

@@ -1972,6 +1972,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
     return false;
+  if (model->lexical_absolute_route_key && !command_byte_key_kind(c->kind))
+    return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
   if (helper_argument_kind(c->kind)) {
@@ -2921,7 +2923,27 @@ static SHELL_NONNULL(1) bool relative_helper_key(
          clause->operand_model->helper_file_relative_to_invocation;
 }
 
+static SHELL_NONNULL(1) bool lexical_absolute_route_key(
+    const sg_effect_clause_t *clause) {
+  return command_byte_key_kind(clause->kind) && clause->operand_model &&
+         clause->operand_model->lexical_absolute_route_key;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
+  bool lexical_key = lexical_absolute_route_key(&r->first);
+  if ((command_byte_key_kind(r->first.kind) &&
+       command_byte_key_kind(r->second.kind) &&
+       lexical_key != lexical_absolute_route_key(&r->second)) ||
+      (r->invalidator && command_byte_key_kind(r->invalidator->kind) &&
+       lexical_key != lexical_absolute_route_key(r->invalidator)))
+    return false;
+  if ((lexical_key || lexical_absolute_route_key(&r->second)) &&
+      (key_operand_relation(r->action) ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES))
+    return false;
+
   bool relative_writer = relative_helper_key(&r->first);
   bool relative_reader = relative_helper_key(&r->second);
   bool relative_pair =
@@ -3852,6 +3874,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->from_end == b->from_end &&
           a->data_window_offset == b->data_window_offset &&
           a->strip_key_suffix == b->strip_key_suffix &&
+          a->lexical_absolute_route_key == b->lexical_absolute_route_key &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_explicit_over_opaque == b->setting_explicit_over_opaque &&
@@ -17051,8 +17074,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
                         route_keys_t *keys, command_subject_index_t *subjects,
                         sg_error_t *error, bool create, bool prove_all);
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
-    classified_command_key(const shell_dep_node_t *node,
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
+    classified_command_key(const shell_dep_graph_t *graph,
+                           const shell_dep_node_t *node,
                            const sg_effect_clause_t *selector,
                            route_keys_t *keys, operand_storage_t *storage,
                            sg_error_t *error, command_subject_index_t *subjects,
@@ -17221,8 +17245,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (command || aux_slots || key_subject) {
         uint8_t label = 1, slots = 1;
         if (key_subject) {
-          label = classified_command_key(node, operand, &stream->keys, &storage,
-                                         &error, subjects, true);
+          label = classified_command_key(graph, node, operand, &stream->keys,
+                                         &storage, &error, subjects, true);
           if (error != SG_OK)
             return error;
           if (!label)
@@ -17745,47 +17769,52 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   return FACT_YES;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
-    classified_helper_key(const shell_dep_node_t *node,
-                          const sg_effect_clause_t *selector,
-                          route_keys_t *keys, operand_storage_t *storage,
-                          sg_error_t *error, command_subject_index_t *subjects,
-                          bool create) {
-  unsigned char argv[EFFECT_ARGV_CAPACITY];
-  sg_effect_operand_bytes_t key;
+/* Keep one projection for occurrence and label queries. The caller owns
+ * the argv frame and optional lexical-key scratch through its use of key. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
+    selected_route_command_key(const shell_dep_graph_t *graph,
+                               const shell_dep_node_t *node,
+                               const sg_effect_clause_t *selector,
+                               operand_storage_t *storage, sg_error_t *error,
+                               command_subject_index_t *subjects,
+                               unsigned char argv[EFFECT_ARGV_CAPACITY],
+                               effect_file_key_t *path,
+                               sg_effect_operand_bytes_t *key) {
   fact_truth_t selected =
-      selected_helper_key(node, selector, storage, error, subjects, argv, &key);
+      selector->kind == SG_EFFECT_COMMAND_HELPER_KEY
+          ? selected_helper_key(node, selector, storage, error, subjects, argv,
+                                key)
+          : selected_command_key(node, selector, storage, key, error, subjects,
+                                 NULL);
+  if (selected == FACT_YES &&
+      selector->operand_model->lexical_absolute_route_key) {
+    if (!absolute_lexical_operand_key(graph, &node->cmd, *key, path))
+      return FACT_UNKNOWN;
+    *key = (sg_effect_operand_bytes_t){path->bytes, path->length};
+  }
+  return selected;
+}
+
+/* A lookup-only projection does not add unrelated identities. Callers give
+ * unresolved operands or an exhausted arena their query-specific meaning. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
+    classified_command_key(const shell_dep_graph_t *graph,
+                           const shell_dep_node_t *node,
+                           const sg_effect_clause_t *selector,
+                           route_keys_t *keys, operand_storage_t *storage,
+                           sg_error_t *error, command_subject_index_t *subjects,
+                           bool create) {
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_file_key_t path;
+  sg_effect_operand_bytes_t key;
+  fact_truth_t selected = selected_route_command_key(
+      graph, node, selector, storage, error, subjects, argv, &path, &key);
   if (selected != FACT_YES)
     return selected == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
   if (!create)
     return route_key_lookup(keys, key.data, (uint16_t)key.length);
   uint8_t label = route_key_label(keys, key.data, (uint16_t)key.length);
   return label ? label : ROUTE_KEY_UNRESOLVED;
-}
-
-/* Project one declared command key into the shared table. A lookup-only
- * projection does not add unrelated identities. Callers give unresolved
- * operands or an exhausted insertion arena their query-specific meaning. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
-    classified_command_key(const shell_dep_node_t *node,
-                           const sg_effect_clause_t *selector,
-                           route_keys_t *keys, operand_storage_t *storage,
-                           sg_error_t *error, command_subject_index_t *subjects,
-                           bool create) {
-  if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return classified_helper_key(node, selector, keys, storage, error, subjects,
-                                 create);
-  sg_effect_operand_bytes_t key;
-  fact_truth_t match = selected_command_key(node, selector, storage, &key,
-                                            error, subjects, NULL);
-  if (match == FACT_YES) {
-    uint16_t len = (uint16_t)key.length;
-    if (!create)
-      return route_key_lookup(keys, key.data, len);
-    uint8_t label = route_key_label(keys, key.data, len);
-    return label ? label : ROUTE_KEY_UNRESOLVED;
-  }
-  return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
 }
 
 /* A selected invocation observes its post-setup lexical binding. This is
@@ -17833,8 +17862,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
                          operand_storage_t *storage, sg_error_t *error,
                          command_subject_index_t *subjects, bool create) {
   if (command_byte_key_kind(selector->kind))
-    return classified_command_key(&graph->nodes[owner], selector, keys, storage,
-                                  error, subjects, create);
+    return classified_command_key(graph, &graph->nodes[owner], selector, keys,
+                                  storage, error, subjects, create);
   if (route_binding_kind(selector->kind))
     return bound_route_key(graph, owner, selector, keys, subjects, error,
                            create);
@@ -18491,16 +18520,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND)
     return retry_command_subject(subjects, &graph->nodes[owner],
                                  selector->owner_policy, error);
-  if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
+  if (command_byte_key_kind(selector->kind)) {
     unsigned char argv[EFFECT_ARGV_CAPACITY];
-    sg_effect_operand_bytes_t bytes;
-    return selected_helper_key(&graph->nodes[owner], selector, storage, error,
-                               subjects, argv, &bytes);
-  }
-  if (selector->kind == SG_EFFECT_COMMAND_KEY) {
-    sg_effect_operand_bytes_t bytes;
-    return selected_command_key(&graph->nodes[owner], selector, storage, &bytes,
-                                error, subjects, NULL);
+    effect_file_key_t path;
+    sg_effect_operand_bytes_t key;
+    return selected_route_command_key(graph, &graph->nodes[owner], selector,
+                                      storage, error, subjects, argv, &path,
+                                      &key);
   }
   if (route_binding_kind(selector->kind))
     return bound_route_key(graph, owner, selector, NULL, subjects, error, false)

@@ -6531,12 +6531,12 @@ static void test_fresh_output_from_declared_helper_key(void) {
   st_policy_t *erase = command_policy("erase *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t direct = {
+  sg_effect_operand_model_t direct = {
       .shape_policy = consume,
       .command = OPERAND_TEXT("publish"),
       .argument = 1,
   };
-  const sg_effect_operand_model_t wrapped = {
+  sg_effect_operand_model_t wrapped = {
       .shape_policy = wrapper,
       .command = OPERAND_TEXT("submit"),
       .argument = 2,
@@ -6589,6 +6589,25 @@ static void test_fresh_output_from_declared_helper_key(void) {
         "submit -- build artifact=A && { submit -- erase artifact=A; "
         "submit -- build artifact=A && publish A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  direct.lexical_absolute_route_key = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  wrapped.lexical_absolute_route_key = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- build artifact=/out//./A && publish /out/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- build artifact=/out//./B && publish /out/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- build artifact=/out/../out/A && publish /out/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=/out/A && { submit -- erase "
+        "artifact=/out/./A; publish /out/A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=/out/A && { submit -- erase "
+        "artifact=/out/./B; publish /out/A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  wrapped.lexical_absolute_route_key = false;
   rule.first = rule.second;
   rule.first.peer_policy = consume;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -8717,7 +8736,7 @@ static void test_proved_helper_key_attempt_budget(void) {
   st_policy_t *worker = command_policy("worker *");
   st_policy_t *other = command_policy("alternate *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t model = {
+  sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("submit"),
       .argument = 1,
@@ -8777,6 +8796,26 @@ static void test_proved_helper_key_attempt_budget(void) {
       gate,
       "submit -- worker job=A.request && submit -- worker job=A.request; true",
       SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1].command_budget_phase = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check(gate,
+        "submit -- worker job=/jobs/A.request; "
+        "submit -- worker job=/jobs//./A.request; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.lexical_absolute_route_key = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check(gate,
+        "submit -- worker job=/jobs/A.request; "
+        "submit -- worker job=/jobs//./A.request; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "submit -- worker job=/jobs/A.request; "
+        "submit -- worker job=/jobs/B/../A.request; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- worker job=/project/A.request; "
+        "submit -- worker job=A.request; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(other);
   st_policy_free(worker);
