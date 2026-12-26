@@ -311,6 +311,7 @@ static bool shellsplit_test_depgraph_invariants(
                            SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND |
                            SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
                            SHELL_DEP_EDGE_FLAG_ENV_READ |
+                           SHELL_DEP_EDGE_FLAG_ENV_PREFIX |
                            SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
                 ((flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0 &&
                  ((edge->type != SHELL_EDGE_READ &&

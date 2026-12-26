@@ -16311,8 +16311,11 @@ TEST(validation_rejects_foreign_terminal_parameter_read) {
 
 TEST(validation_rejects_assignment_after_unrelated_argv) {
   shell_dep_graph_t graph;
-  ASSERT(parse("b; x=1 a", &graph) == SHELL_DEP_OK);
-  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char source[] = "b; x=1 a";
+  const shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shellsplit_test_depgraph_invariants(source, sizeof(source) - 1,
+                                             SHELL_DEP_OK, &graph, &limits));
   uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
   ASSERT(edge != UINT32_MAX &&
          graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX);
