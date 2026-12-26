@@ -35980,6 +35980,26 @@ static void test_opaque_config_short_clusters(void) {
   check(gate, "transport -vCvault -pstrict", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "transport -vCpold --profile=old", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config --strict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_opaque_long_attached_optional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=vault --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport --config -- --strict",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --strict --config", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config= --strict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -C --strict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,8:--config,");
+  model.setting_opaque_long_attached_optional = false;
   model.setting_stop_marker =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--payload");
   model.window_stop_at_double_dash = true;
@@ -36228,6 +36248,19 @@ static void test_helper_setting_environment_fallback(void) {
         "REGISTRY=internal launcher_fixture -- inspect_fixture "
         "-- --config=file",
         SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_opaque_long_attached_optional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--config --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config -- --registry=internal",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate, "REGISTRY=internal launcher_fixture --config -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_opaque_long_attached_optional = false;
   config.setting_explicit_over_opaque = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

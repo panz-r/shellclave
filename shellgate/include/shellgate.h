@@ -1957,6 +1957,11 @@ typedef struct {
    * no claim about the selected source's contents. Uses the same admitted
    * option window and last-wins order as setting_opaque_markers. */
   sg_effect_operand_bytes_t setting_opaque_value_options;
+  /* The declared long opaque value options take optional attached values:
+   * --name selects an opaque default and never consumes the next field;
+   * --name=VALUE selects an opaque named source. An explicitly empty value
+   * stays unproved. Short cluster members retain their declared grammar. */
+  bool setting_opaque_long_attached_optional;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment
