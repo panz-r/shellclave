@@ -15189,10 +15189,11 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
 static SHELL_NONNULL(1) bool dep_descriptor_exec_return_shape(
     const shell_dep_cmd_t *cmd) {
   unsigned i = cmd->effective_command_token;
-  return dep_foreground_observation(cmd) && !cmd->status_pipeline &&
+  return dep_foreground_observation(cmd) &&
          dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
-         i < cmd->token_count && cmd->status_file_redirections &&
-         cmd->has_redirections &&
+         i < cmd->token_count &&
+         (!cmd->has_redirections ||
+          (!cmd->status_pipeline && cmd->status_file_redirections)) &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[i] &&
          dep_token_static_equals(
              &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "exec");
@@ -38720,12 +38721,18 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             isolated_list || command_resume->search_external;
       }
       if (effective_builtin) {
-        uint8_t certificate = command_resume->builtin_return;
+        /* Without setup, a literal descriptor-only exec has no descriptor
+         * transfer to apply. Its raw success can use the normal pipeline or
+         * standalone builtin publication, including isolated children. */
+        bool pure_exec = !node->cmd.has_redirections &&
+                         dep_literal_descriptor_exec(exec_analysis);
+        uint8_t certificate = pure_exec ? SHELL_DEP_RETURN_SUCCESS
+                                        : command_resume->builtin_return;
         outcomes = dep_builtin_outcomes(certificate);
         if (certificate && !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_observation(&node->cmd) &&
-            exec_analysis.kind == DEP_EXEC_NONE) {
+            (exec_analysis.kind == DEP_EXEC_NONE || pure_exec)) {
           bool bounded_return =
               in_pipeline || isolated_list
                   ? command == 0 &&
@@ -38752,7 +38759,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           }
         }
       }
-      if (!command && !depth && !expansion_outcomes &&
+      if (!command && !depth && !expansion_outcomes && !in_pipeline &&
+          node->cmd.has_redirections &&
           dep_literal_descriptor_exec(exec_analysis) &&
           dep_descriptor_exec_return_shape(&node->cmd) &&
           (!cwd_isolated ||

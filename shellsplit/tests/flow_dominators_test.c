@@ -6573,6 +6573,11 @@ static void literal_builtin_route(const char *builtin, const char *source,
   CHECK(modeled);
   shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_build(&flow, &reached, &phases);
+  if (shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) !=
+          success ||
+      shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) !=
+          failure)
+    fprintf(stderr, "Unexpected literal builtin exit coverage: %s\n", source);
   CHECK(phases.invocation_count == invoked);
   CHECK(phases.setup_count == setups);
   CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
@@ -9815,6 +9820,14 @@ static void read_only_registry_routes(void) {
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("fc", "command -- fc -l -- prefix || fallback",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("exec", "exec -- || fallback", SHELL_DEP_RETURN_SUCCESS,
+                        1, 0, true, false);
+  literal_builtin_route("exec", "( command exec -a chosen )",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("exec", "builtin exec -c | [[ x == x ]]",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("exec", "[[ x == x ]] | exec -l",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("exec", "exec <input", SHELL_DEP_RETURN_SUCCESS, 1, 1,
                         true, true);
   literal_builtin_route("exec", "exec <input || fallback",
