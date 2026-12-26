@@ -1543,6 +1543,10 @@ static bool long_window_marker(sg_effect_operand_bytes_t marker) {
   return marker.data && marker.length >= 2u && !memcmp(marker.data, "--", 2);
 }
 
+static bool valid_cluster_flag(sg_effect_operand_bytes_t flag) {
+  return long_window_marker(flag) || valid_short_setting_option(flag);
+}
+
 static SHELL_NONNULL(1) bool valid_cluster_setting_window(
     const sg_effect_operand_model_t *model) {
   return !model->window_short_option_clusters ||
@@ -1898,11 +1902,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if (!valid_cluster_setting_window(model))
       return false;
     if (direct_marker_window && model->window_short_option_clusters &&
-        !((c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT)
-              ? long_window_marker(model->operand_prefix)
-              : long_window_marker(model->accepting_marker) &&
-                    (!model->rejecting_marker.length ||
-                     long_window_marker(model->rejecting_marker))))
+        (!valid_cluster_flag(model->accepting_marker) ||
+         (model->rejecting_marker.length &&
+          !valid_cluster_flag(model->rejecting_marker))))
       return false;
     if (!valid_window_value_options(values, model->setting_option) ||
         !valid_window_value_options(values, model->setting_short_alias) ||
@@ -2096,7 +2098,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint =
           accept.length && reject.length &&
           (!model->helper_data_short_option_clusters ||
-           (long_window_marker(accept) && long_window_marker(reject) &&
+           (valid_cluster_flag(accept) && valid_cluster_flag(reject) &&
             (!stop.length || long_window_marker(stop)))) &&
           (!model->setting_stop_at_operand ||
            (setting_option_shaped(accept.data, accept.length) &&
@@ -9091,6 +9093,8 @@ static SHELL_NONNULL(1, 2) void window_short_value_options(
 enum {
   SETTING_SHORT_RESET = 1,
   SETTING_SHORT_OPAQUE,
+  SETTING_SHORT_ACCEPT,
+  SETTING_SHORT_REJECT,
   SETTING_SHORT_EXPLICIT,
 };
 
@@ -9122,6 +9126,9 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
       selection->value = NULL;
       selection->last = SETTING_UNPROVED;
     }
+  } else if (action == SETTING_SHORT_ACCEPT || action == SETTING_SHORT_REJECT) {
+    selection->last =
+        action == SETTING_SHORT_ACCEPT ? SETTING_MATCH : SETTING_MISMATCH;
   } else {
     sg_effect_operand_bytes_t value =
         values[action - SETTING_SHORT_EXPLICIT].value;
@@ -9190,6 +9197,15 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       add_window_short_option(short_opaque, opaque_options.options[i]);
     for (size_t i = 0; i < 4; ++i)
       short_values[i] |= short_opaque[i];
+    if (whole_marker) {
+      has_short_markers |=
+          add_short_setting_marker(short_markers, prefix, SETTING_SHORT_ACCEPT);
+      has_short_markers |= add_short_setting_marker(short_markers, rejecting,
+                                                    SETTING_SHORT_REJECT);
+    } else if (absent_marker) {
+      has_short_markers |=
+          add_short_setting_marker(short_markers, prefix, SETTING_SHORT_REJECT);
+    }
     for (size_t i = 0; i < reset.count; ++i)
       has_short_markers |= add_short_setting_marker(
           short_markers, reset.options[i], SETTING_SHORT_RESET);
@@ -9250,9 +9266,12 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         size_t end = offset ? offset - 1u : field.payload_length;
         for (size_t i = 1; i < end; ++i) {
           unsigned code = field.payload[i];
-          if (code < sizeof short_markers && short_markers[code])
-            apply_setting_marker(&selection, short_markers[code], marker_values,
-                                 explicit_over_opaque);
+          if (code >= sizeof short_markers || !short_markers[code])
+            continue;
+          if (absent_marker)
+            return SETTING_MISMATCH;
+          apply_setting_marker(&selection, short_markers[code], marker_values,
+                               explicit_over_opaque);
         }
       }
       if (offset) {

@@ -599,11 +599,13 @@ typedef enum {
    * inheritance. The policy author owns the meaning of the named variable. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
   /* Unary REQUIRE or DENY_IF, or the explicit half of a
-   * setting-with-environment fallback. In the admitted shape, the last exact
-   * whole argv marker wins. The operand model supplies distinct
+   * setting-with-environment fallback. In the admitted shape, the last
+   * selected marker wins. The operand model supplies distinct
    * accepting_marker and rejecting_marker fields. Only their proved absence
    * permits an environment fallback; setting_value then names the required
-   * logical fallback bytes. The shape owns option positions and delimiters. */
+   * logical fallback bytes. Declared short clusters admit single-letter
+   * markers before a value-taking member; otherwise match whole argv fields.
+   * The shape owns option positions and delimiters. */
   SG_EFFECT_COMMAND_LAST_MARKER_IS,
   /* Unary REQUIRE or DENY_IF, or explicit half of a setting-with-environment
    * fallback. In the admitted shape, an exact setting_option argv word
@@ -618,8 +620,10 @@ typedef enum {
   SG_EFFECT_COMMAND_LAST_SETTING_IN_SET,
   /* Unary REQUIRE or DENY_IF. In the admitted direct argv shape, no exact field
    * from operand_model->argument through the end may equal the declared
-   * operand_prefix marker. The shape owns option-versus-data roles.
-   * A proved empty suffix passes; an inexact frame or shape miss does not. */
+   * operand_prefix marker. With declared short clusters a single-letter
+   * marker is also forbidden before a value-taking member. The shape owns
+   * option-versus-data roles. A proved empty suffix passes; an inexact
+   * frame or shape miss does not. */
   SG_EFFECT_COMMAND_MARKER_ABSENT,
   /* A represented fd-2 byte route to a lexical file, not a setup open.
    * May scope the file exactly or by a lexical tree. As the second clause
@@ -1241,9 +1245,10 @@ typedef enum {
   /* Unary REQUIRE: the last selected marker in the admitted helper argv
    * must be helper_accepting_marker rather than helper_rejecting_marker.
    * helper_data_marker optionally ends the scan; helper_data_value_options
-   * declares unrelated options whose values are not settings. With a
-   * setting-with-environment fallback, setting_value names the required
-   * logical environment bytes when neither marker was selected.
+   * declares unrelated options whose values are not settings. Declared
+   * helper short clusters admit single-letter markers before a value-taking
+   * member. With a setting-with-environment fallback, setting_value names the
+   * required logical environment bytes when neither marker was selected.
    * Otherwise omission does not prove a default. */
   SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS,
   /* Unary REQUIRE: the last explicit named option in the admitted helper
@@ -1736,15 +1741,16 @@ typedef struct {
    * responsibility. A consumed field never establishes the delimiter. */
   sg_effect_operand_bytes_t window_value_options;
   /* Optional short-option clusters in direct marked windows or named
-   * settings or exact long-flag policies, and in a marked wrapper window.
+   * settings or exact flag policies, and in a marked wrapper window.
    * In -abc, the first declared value-taking short option owns the rest of
    * the field, or consumes the next field when last. Declare those short
    * options in window_value_options or the existing short alias. The shape
    * policy still admits the whole argv; no external grammar is inferred.
    * The independent marker must begin with "--". Named settings select
    * their short option or alias inside the cluster. Declared single-letter
-   * mapped, fallback and opaque flags apply in byte order before the first
-   * value-taking short option. Long markers still match whole fields. */
+   * selected, mapped, fallback and opaque flags apply in byte order before
+   * the first value-taking short option. Long markers still match whole fields.
+   */
   bool window_short_option_clusters;
   /* Separate delimiter and value-taking option list inside the admitted
    * helper argv for HELPER_FILE_IN_TREE and HELPER_FILE_TAIL_IN_TREE.

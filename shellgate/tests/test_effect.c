@@ -28357,6 +28357,21 @@ static void test_helper_declared_last_marker(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
   check(gate, "guard_fixture -- fetch_fixture --verify -xL", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60270);
+  model.helper_accepting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-v");
+  model.helper_rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-n");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- fetch_fixture -nv", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- fetch_fixture -vn", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- fetch_fixture -vLn", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- fetch_fixture -vL -n", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "guard_fixture -- fetch_fixture -vL", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- fetch_fixture -v -- -n", SG_EFFECT_NO_MATCH, 0,
+        0);
+  model.helper_rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-L");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -32575,6 +32590,8 @@ static void test_declared_marker_absence(void) {
   add_command_pattern(shape, "marker_fixture peer --verify");
   add_command_pattern(shape, "marker_fixture peer --no-verify");
   add_command_pattern(shape, "marker_fixture peer --no-verify --verify");
+  st_policy_t *cluster_shape = command_policy("marker_fixture peer *");
+  add_command_pattern(cluster_shape, "marker_fixture peer * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
@@ -32608,7 +32625,30 @@ static void test_declared_marker_absence(void) {
   check(gate, "marker_fixture peer --no-verify", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4919);
   check(gate, "marker_fixture peer -- --no-verify", SG_EFFECT_NO_MATCH, 0, 0);
+  model.shape_policy = cluster_shape;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("-n");
+  model.setting_stop_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_value_options = (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,");
+  model.window_short_option_clusters = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "marker_fixture peer -xn", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "marker_fixture peer -xLn", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer -xL -n", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer -- -xn", SG_EFFECT_NO_MATCH, 0, 0);
+  model.accepting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-v");
+  model.rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-n");
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "marker_fixture peer -nv", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer -vn", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "marker_fixture peer -vLn", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "marker_fixture peer -vL", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   sg_gate_free(gate);
+  st_policy_free(cluster_shape);
   st_policy_free(shape);
   st_policy_free(owner);
 }
