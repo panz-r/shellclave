@@ -21704,8 +21704,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   if (!proof_only)
     return possible_binding_keys(graph, owner, selector, keys, subjects, error,
                                  true);
-  uint8_t key =
-      bound_route_key(graph, owner, selector, keys, subjects, error, true);
+  uint8_t key;
+  if (helper_wrapper_file_operand_kind(selector->kind)) {
+    operand_storage_t operands;
+    key = classified_route_key(graph, owner, selector, keys, &operands, error,
+                               subjects, true);
+  } else {
+    key = bound_route_key(graph, owner, selector, keys, subjects, error, true);
+  }
   return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
 }
 
@@ -21735,7 +21741,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
     for (unsigned r = 0; r < 2; ++r) {
       uint16_t possible;
-      if (route_binding_kind(role[r]->kind)) {
+      if (!by_command && (route_binding_kind(role[r]->kind) ||
+                          helper_wrapper_file_operand_kind(role[r]->kind))) {
         possible = exclusion_binding_keys(graph, owner, role[r], keys, subjects,
                                           &error, proof_only);
       } else if (!proof_only && command_byte_key_kind(role[r]->kind) &&
@@ -21957,7 +21964,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
       }
     } else {
       uint16_t labels;
-      if (route_binding_kind(selector->kind))
+      if (route_binding_kind(selector->kind) ||
+          helper_wrapper_file_operand_kind(selector->kind))
         labels = exclusion_binding_keys(graph, owner, selector, keys, subjects,
                                         &error, proof_only);
       else if (!proof_only && command_byte_key_kind(selector->kind))

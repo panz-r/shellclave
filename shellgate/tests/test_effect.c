@@ -20725,6 +20725,7 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   st_policy_t *commands = command_policy("inspect_fixture");
   add_command_pattern(commands, "use_fixture_path *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "exit 1");
   st_policy_t *inspect = command_policy("inspect_fixture");
@@ -20906,6 +20907,28 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
   check_with_limits(gate,
                     "relay_fixture -- read_fixture /project/private/a "
                     "<private/a <private/b; use_fixture_path private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_operand_model_t relative = file_model;
+  relative.helper_file_relative_to_invocation = true;
+  rule.first.operand_model = &relative;
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- read_fixture input <input; "
+                    "use_fixture_path /project/elsewhere/input",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- read_fixture input <input; "
+                    "use_fixture_path /project/right/input",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- read_fixture input <input; "
+                    "use_fixture_path /project/right/input",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(wrapper);
