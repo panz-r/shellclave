@@ -21319,7 +21319,34 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "relay_fixture -- check_fixture /project/private/a "
                     "|| inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *use = command_policy("use_fixture *");
+  rule.first = rule.second;
+  rule.first.peer_policy = use;
+  rule.first.helper_binding_descriptor = 2;
+  rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && relay_fixture -- use_fixture "
+                    "/project/private/a 2>>private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/b "
+                    "<private/b && relay_fixture -- use_fixture "
+                    "/project/private/a 2>>private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- use_fixture "
+                    "/project/private/a 2>>private/a 2>outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- use_fixture "
+                    "/project/private/a 2>>private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(use);
   st_policy_free(wrapper);
   st_policy_free(helper);
   st_policy_free(setup_commands);

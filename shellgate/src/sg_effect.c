@@ -3278,7 +3278,8 @@ static SHELL_NONNULL(1) bool prior_pipeline_rule(const sg_effect_rule_t *r) {
 
 static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
   return prior_return_action(r->action) && r->join == SG_EFFECT_JOIN_FILE &&
-         helper_wrapper_file_operand_kind(r->second.kind);
+         (helper_wrapper_file_operand_kind(r->first.kind) ||
+          helper_wrapper_file_operand_kind(r->second.kind));
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -3971,7 +3972,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.owner_policy == r->first.owner_policy && !r->join &&
            valid_clause(&r->second);
   if (prior_helper_file_rule(r))
-    return !r->pipeline_completion_phase && lexical_route_role(&r->first) &&
+    return !r->pipeline_completion_phase &&
+           (lexical_route_role(&r->first) ||
+            helper_wrapper_file_operand_kind(r->first.kind)) &&
+           (lexical_route_role(&r->second) ||
+            helper_wrapper_file_operand_kind(r->second.kind)) &&
            valid_clause(&r->second);
   if (prior_return_action(r->action) &&
       (route_binding_kind(r->first.kind) || route_binding_kind(r->second.kind)))
