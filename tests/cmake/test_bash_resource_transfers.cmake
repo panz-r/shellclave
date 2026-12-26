@@ -48,6 +48,11 @@ if ulimit -Hn16 2>/dev/null; then exit 122; fi
 [[ $(ulimit -Hn) == 32 ]] || exit 125
 ulimit -Sn hard
 [[ $(ulimit -Sn) == 32 && $(ulimit -Hn) == 32 ]] || exit 126
+if ulimit -Sn40 -n24 2>/dev/null; then exit 127; fi
+[[ $(ulimit -Sn) == 32 ]] || exit 128
+ulimit -Sn24
+if ulimit -Hn28 -n16 2>/dev/null; then exit 129; fi
+[[ $(ulimit -Sn) == 24 && $(ulimit -Hn) == 28 ]] || exit 130
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")

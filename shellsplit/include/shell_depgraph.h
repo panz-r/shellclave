@@ -116,6 +116,15 @@ shell_dep_resource_tracks_hard(shell_flow_soft_limit_resource_t resource) {
   return resource != SHELL_FLOW_SOFT_LIMIT_FSIZE;
 }
 
+/* These finite requests have unit granularity and cannot cross the
+ * untouched endpoint of a one-sided setting. The same relation holds
+ * for each write in a complete homogeneous numeric queue. */
+static inline bool
+shell_dep_resource_ordered_counts(shell_flow_soft_limit_resource_t resource) {
+  return resource == SHELL_FLOW_SOFT_LIMIT_CPU ||
+         resource == SHELL_FLOW_SOFT_LIMIT_NOFILE;
+}
+
 /* Trusted bounds on the caller shell at entry, indexed by resource. A
  * positive element is a bound in the same units plus one as a transfer.
  * Zero supplies no evidence for that endpoint; UINT32_MAX means infinity.
@@ -158,10 +167,11 @@ typedef struct {
    * queue may have applied. The final amount is certified only on raw
    * success; a soft-only prefix still preserves the hard limit. */
   bool opaque_prefix_on_failure : 1;
-  /* For a complete finite CPU queue: largest soft or joint request,
+  /* For a complete finite ordered-count queue (CPU or NOFILE): largest
+   * soft or joint request,
    * or smallest hard-only request, plus one. Zero when no representable
    * extremum is retained. The final amount remains in value. */
-  uint16_t cpu_queue_extreme;
+  uint16_t cpu_queue_extreme; /* Historical member name. */
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE

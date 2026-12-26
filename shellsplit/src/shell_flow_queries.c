@@ -2355,11 +2355,11 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
     return before;
-  /* A finite one-sided CPU request cannot cross its untouched
+  /* A finite one-sided ordered count cannot cross its untouched
    * counterpart. Complete queues can prove an impossible success from
    * an interior request even if their final amount would be admissible. */
   if (phase == SHELL_FLOW_RETURN_SUCCESS &&
-      resource == SHELL_FLOW_SOFT_LIMIT_CPU && !effect.unlimited &&
+      shell_dep_resource_ordered_counts(resource) && !effect.unlimited &&
       effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN) {
     uint32_t extreme =
         effect.cpu_queue_extreme ? effect.cpu_queue_extreme : effect.value;
@@ -2382,7 +2382,7 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
     }
     const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
     if (effect.writes_hard) {
-      if (resource != SHELL_FLOW_SOFT_LIMIT_CPU)
+      if (!shell_dep_resource_ordered_counts(resource))
         return flow_resource_ranges(unknown, unknown);
       /* Each committed joint request writes the same amount to both
        * endpoints. Failure may leave the incoming (possibly unequal)

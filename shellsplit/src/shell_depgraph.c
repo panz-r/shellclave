@@ -13769,7 +13769,7 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
            (plan.numeric_queue && plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
             shell_dep_resource_tracks_hard(plan.resource) &&
             (plan.repeated_exact || plan.modes != DEP_ULIMIT_HARD ||
-             plan.resource == SHELL_FLOW_SOFT_LIMIT_CPU))) {
+             shell_dep_resource_ordered_counts(plan.resource)))) {
     plan.typed_write = true;
     /* Another operation can fail or emit output whose write then fails.
      * Raw success proves the setter ran; failure alone does not. */
@@ -13847,8 +13847,8 @@ static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
 
 /* Typed transfers require one representable successful write outcome.
  * Same-resource finite queues on modern backends may have an opaque
- * prefix on failure. Unequal hard-only ordered CPU changes cannot touch
- * the inherited soft amount; other unequal hard-only queues stay opaque. */
+ * prefix on failure. Unequal hard-only ordered counts cannot touch the
+ * inherited soft amount; other unequal hard-only queues stay opaque. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     dep_ulimit_soft_limits(const dep_token_list_t *tokens, uint32_t command,
                            bool child) {
@@ -13888,7 +13888,7 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       .may_write_on_failure = plan.may_write_on_failure,
       .opaque_prefix_on_failure = plan.settings > 1u && !plan.repeated_exact,
   };
-  if (resource == SHELL_FLOW_SOFT_LIMIT_CPU && plan.settings > 1u) {
+  if (shell_dep_resource_ordered_counts(resource) && plan.settings > 1u) {
     uint32_t extreme = hard ? plan.minimum_amount : plan.maximum_amount;
     if (extreme < UINT16_MAX)
       result.cpu_queue_extreme = extreme + 1u;
