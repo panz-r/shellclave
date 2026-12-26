@@ -27460,6 +27460,65 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(wrapper);
 }
 
+static void test_helper_budget_retains_incomplete_alternate_lane(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper =
+      command_policy("relay_fixture -- build_fixture * * * *");
+  st_policy_t *helper = command_policy("build_fixture * * * *");
+  add_command_pattern(wrapper, "relay_fixture -- build_fixture * *");
+  add_command_pattern(wrapper, "relay_fixture -- build_fixture * * *");
+  add_command_pattern(helper, "build_fixture * *");
+  add_command_pattern(helper, "build_fixture * * *");
+  add_command_pattern(wrapper, "cd *");
+  add_command_pattern(wrapper, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62788,
+      .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 2,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT,
+                .owner_policy = wrapper,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .path = "/project",
+                .path_length = sizeof("/project") - 1u,
+                .helper_path_argument = 1,
+                .helper_second_path_argument = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  static const char *const scripts[] = {
+      "cd /outside || cd /project || exit 1; "
+      "relay_fixture -- build_fixture . /other /a /b",
+      "cd /project || cd /outside || exit 1; "
+      "relay_fixture -- build_fixture . /other /a /b",
+  };
+  sg_test_set_aggregate_path_field_limit(1);
+  for (size_t j = 0; j < sizeof scripts / sizeof scripts[0]; ++j)
+    check(gate, scripts[j], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_test_set_aggregate_path_field_limit(2);
+  check(gate,
+        "cd /outside || cd /project || exit 1; "
+        "relay_fixture -- build_fixture . /other; "
+        "relay_fixture -- build_fixture . /a /b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_test_set_aggregate_path_field_limit(0);
+  for (size_t j = 0; j < sizeof scripts / sizeof scripts[0]; ++j)
+    check(gate, scripts[j], SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(wrapper);
+}
+
 static void test_background_helper_path_batches(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -31766,6 +31825,8 @@ static void test_helper_declared_staged_replacement(void) {
   add_command_pattern(owner, "delegate_fixture * * * * * * * *");
   add_command_pattern(helper, "publish_fixture * --label * * *");
   add_command_pattern(helper, "publish_fixture * --label * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * * * * * * *");
+  add_command_pattern(helper, "publish_fixture * --label * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -31947,6 +32008,35 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture --root=/project/stage --label "
         "--emit --emit --target=/outside",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t budget = rule;
+  budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  budget.max_attempts = 1;
+  budget.first.maximum_path_tail_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &budget, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/project/stage/b "
+        "--target=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, budget.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/project/stage/sub/b "
+        "--target=/outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t budgets[] = {budget, budget};
+  budgets[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  budgets[1].id++;
+  budgets[1].first.maximum_path_tail_depth = 2;
+  CHECK(sg_gate_set_effect_rules(gate, budgets, 2) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/project/stage/sub/b "
+        "--target=/outside",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, budgets[1].id);
   rule.first.path_footer_fields = 0;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -44632,6 +44722,7 @@ int main(void) {
   test_protected_export_report_name();
   test_background_declared_reader_and_writer_roles();
   test_background_declared_helper_paths();
+  test_helper_budget_retains_incomplete_alternate_lane();
   test_background_helper_path_batches();
   test_background_relative_declared_role();
   test_background_declared_writes_against_setup_reads();

@@ -353,7 +353,7 @@ static bool helper_file_tail_kind(sg_effect_kind_t kind) {
 
 static bool helper_attempt_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
-         helper_file_tail_kind(kind);
+         helper_file_tail_kind(kind) || helper_root_target_kind(kind);
 }
 
 static bool helper_file_tree_kind(sg_effect_kind_t kind) {
@@ -9746,7 +9746,7 @@ typedef struct {
   shell_netstring_view_t field;
   shell_netstring_iter_t remainder;
   size_t remaining;
-  sg_effect_operand_bytes_t prefix;
+  sg_effect_operand_bytes_t prefix, declared_root;
   bool absolute_only;
 } path_tail_t;
 
@@ -10345,6 +10345,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   return file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
 }
 
+static SHELL_NONNULL(1) fact_truth_t
+    helper_declared_root_grade(const sg_effect_clause_t *clause,
+                               sg_effect_operand_bytes_t root) {
+  if (!root.data)
+    return FACT_UNKNOWN;
+  if (!clause->path)
+    return FACT_YES;
+  if (clause->launch_root_union)
+    return path_in_framed_trees(root.data, root.length, clause->path,
+                                clause->path_length, false)
+               ? FACT_YES
+               : FACT_NO;
+  sg_effect_operand_bytes_t allowed = {clause->path, clause->path_length};
+  return path_in_root_union(root.data, root.length, &allowed, 1, false, 0)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 /* An admitted path pair and target suffix use one lexical relation. A
  * definite out-of-root target is still a violation when a different target
  * is unproved; the latter cannot make the suffix safe. */
@@ -10353,20 +10371,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
     const unsigned char *end, size_t remaining,
     sg_effect_operand_bytes_t prefix, helper_path_lane_t lane) {
-  if (!root.data)
-    return FACT_UNKNOWN;
-  if (clause->path) {
-    bool admitted =
-        clause->launch_root_union
-            ? path_in_framed_trees(root.data, root.length, clause->path,
-                                   clause->path_length, false)
-            : (root.length == clause->path_length &&
-               !memcmp(root.data, clause->path, root.length)) ||
-                  path_in_lexical_tree(root.data, root.length, clause->path,
-                                       clause->path_length);
-    if (!admitted)
-      return FACT_NO;
-  }
+  fact_truth_t root_grade = helper_declared_root_grade(clause, root);
+  if (root_grade != FACT_YES)
+    return root_grade;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, first->record,
                             (size_t)(end - first->record));
@@ -17069,7 +17076,8 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
 static SHELL_NONNULL(1,
                      2) bool equal_route_selector(const sg_effect_clause_t *a,
                                                   const sg_effect_clause_t *b) {
-  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL || helper_file_tail_kind(a->kind))
+  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+      helper_attempt_path_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (a->kind != SG_EFFECT_COMMAND_FILE_TAIL ||
@@ -17214,7 +17222,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
   bool helper_paths = helper_attempt_path_kind(selector->kind);
-  bool single = selector->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  bool paired = helper_root_target_kind(selector->kind);
+  bool single = selector->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
+                selector->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
   if (helper_workspace_selector_kind(selector->kind) || helper_paths) {
     shell_netstring_view_t head;
     size_t index = operand_slot_for_width(model, cursor.fields);
@@ -17236,9 +17246,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       path_tail_init(tail, &head, head.record_length);
       return FACT_YES;
     }
+    sg_effect_operand_bytes_t root = {0};
+    if (paired) {
+      shell_netstring_view_t declaration;
+      if (!framed_operand_view((const char *)head.record, length,
+                               selector->helper_path_argument, &declaration,
+                               NULL))
+        return FACT_UNKNOWN;
+      root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
+                                         declaration.payload_length};
+    }
     size_t position = 0;
-    if (locate_helper_field(model, &head, length,
-                            selector->helper_path_argument, &field, &position,
+    size_t target = paired ? selector->helper_second_path_argument
+                           : selector->helper_path_argument;
+    if (locate_helper_field(model, &head, length, target, &field, &position,
                             false) != FACT_YES)
       return FACT_UNKNOWN;
     size_t fields =
@@ -17249,7 +17270,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       return FACT_UNKNOWN;
     path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
     tail->remaining = fields;
-    tail->prefix = model->helper_path_prefix;
+    tail->declared_root = root;
+    tail->prefix = paired && model->helper_second_path_prefix.length
+                       ? model->helper_second_path_prefix
+                       : model->helper_path_prefix;
     tail->absolute_only = !model->helper_file_relative_to_invocation;
     return FACT_YES;
   }
@@ -18312,22 +18336,40 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                             bool distinct, distinct_lane_tally_t *summary) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
-  if (helper) {
+  bool paired = helper && helper_root_target_kind(helper->kind);
+  if (helper && !paired) {
     roots[0] = (sg_effect_operand_bytes_t){helper->path, helper->path_length};
     root_count =
         lexical_tree_union_mode(scope_path_match(helper))
             ? read_framed_path_roots(helper->path, helper->path_length, roots)
             : 1u;
   }
+  distinct_lane_tally_t combined = {.count = proof_only ? UINT16_MAX : 0u,
+                                    .complete = true};
   unsigned lanes = 1u + !!cmd->cwd_alternate;
   for (unsigned lane = 0; lane < lanes; ++lane) {
     path_tail_t remaining = tail;
     if (distinct)
       route_keys_init(keys);
     distinct_lane_tally_t tally = {.complete = true};
+    effect_file_key_t root_key;
+    sg_effect_operand_bytes_t declared = {0};
+    fact_truth_t root_grade = FACT_YES;
+    if (paired) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      helper_path_lane_t cwd = {
+          lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
+          cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute)};
+      declared = helper_file_lane_path(
+          graph, helper, tail.declared_root,
+          helper->operand_model->helper_path_prefix, cwd, &root_key);
+      root_grade = helper_declared_root_grade(helper, declared);
+    }
     shell_dep_doc_t doc;
     fact_truth_t field;
-    while ((field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
+    while (root_grade != FACT_NO &&
+           (field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
       if (tally.examined == field_limit) {
         tally.complete = false;
         break;
@@ -18354,11 +18396,17 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                                                     view.parent, scope)
                                : FACT_YES;
         if (helper && member != FACT_NO) {
-          fact_truth_t admitted =
-              view.length == FILE_KEY_UNKNOWN || view.parent
-                  ? FACT_UNKNOWN
-                  : helper_file_scope(helper, view.path, view.length, roots,
-                                      root_count);
+          fact_truth_t admitted = FACT_UNKNOWN;
+          if (root_grade == FACT_YES && view.length != FILE_KEY_UNKNOWN &&
+              !view.parent)
+            admitted =
+                paired
+                    ? (path_in_root_union(view.path, view.length, &declared, 1,
+                                          true, helper->maximum_path_tail_depth)
+                           ? FACT_YES
+                           : FACT_NO)
+                    : helper_file_scope(helper, view.path, view.length, roots,
+                                        root_count);
           if (admitted < member)
             member = admitted;
         }
@@ -18367,14 +18415,28 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
           (!distinct || distinct_invocation_key(keys, view, proof_only)))
         ++tally.count;
     }
-    if (!lane)
-      *summary = tally;
-    else if (proof_only ? tally.count < summary->count
-                        : tally.count > summary->count)
-      summary->count = tally.count;
+    if (proof_only ? tally.count < combined.count
+                   : tally.count > combined.count)
+      combined.count = tally.count;
+    /* The field frontier counts positions, not visits to each lane.
+     * A rejected root can skip the whole tail in either lane. */
+    if (tally.examined > combined.examined)
+      combined.examined = tally.examined;
+    combined.complete &= tally.complete;
   }
+  *summary = combined;
   return SG_OK;
 }
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+#include "test_sg_failures.h"
+
+static _Thread_local unsigned test_aggregate_path_field_limit;
+
+void sg_test_set_aggregate_path_field_limit(unsigned limit) {
+  test_aggregate_path_field_limit = limit;
+}
+#endif
 
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
@@ -18524,6 +18586,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   uint16_t invocation_count[SHELL_DEP_MAX_NODES] = {0};
   unsigned field_limit =
       aggregate ? OPEN_AGGREGATE_FIELD_LIMIT : SHELL_DEP_MAX_NODES;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  if (aggregate && test_aggregate_path_field_limit &&
+      test_aggregate_path_field_limit < field_limit)
+    field_limit = test_aggregate_path_field_limit;
+#endif
   uint8_t invocation_start[SHELL_DEP_MAX_NODES];
   command_phase_span_t invocation_points =
       flow ? command_budget_span(phases, command_phase)

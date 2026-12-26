@@ -22,6 +22,10 @@ typedef struct {
 bool sg_test_eval_workspace_layout(size_t length, sg_test_eval_layout_t *out)
     SHELL_NONNULL(2);
 
+/* Reduce the aggregate pathname-field frontier for one calling thread.
+ * Zero restores the production limit. */
+void sg_test_set_aggregate_path_field_limit(unsigned limit);
+
 /* Histogram bucket for a finite, non-negative anomaly score; scores at or
  * above the histogram range saturate into the last bucket. */
 size_t sg_test_cdf_bucket(double score);
