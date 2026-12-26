@@ -808,6 +808,11 @@ static bool setup_attribute_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_SETUP_UMASK || setup_limit_kind(kind);
 }
 
+static bool lexical_tree_union_mode(sg_effect_path_match_t mode) {
+  return mode == SG_EFFECT_PATH_IN_TREES ||
+         mode == SG_EFFECT_PATH_OUTSIDE_TREES;
+}
+
 static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
@@ -1508,6 +1513,9 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
            (c->path ? valid_relative_setup_path(c->path, c->path_length)
                     : !c->path_length);
   sg_effect_path_match_t match = scope_path_match(c);
+  if (lexical_tree_union_mode(match))
+    return direct_open_scope_kind(c->kind) && !c->setup_path_at_open_cwd &&
+           c->path && valid_path_root_frames(c->path, c->path_length);
   if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
     return false;
   if (c->setup_path_at_open_cwd && direct_open_scope_kind(c->kind))
@@ -2982,6 +2990,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (r->first.kind == SG_EFFECT_INPUT_OPEN ||
       output_open_kind(r->first.kind)) {
+    if (lexical_tree_union_mode(scope_path_match(&r->first)))
+      return (r->action == SG_EFFECT_DENY_IF ||
+              r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+             unary_effect_rule(r);
     if (combined_open_budget(r) && route_binding_kind(r->second.kind))
       return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     if (open_budget_action(r->action) &&
@@ -4263,6 +4275,14 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
   sg_effect_path_match_t mode = scope_path_match(c);
+  if (lexical_tree_union_mode(mode)) {
+    if (parent)
+      return FACT_UNKNOWN;
+    bool inside =
+        path_in_framed_trees(path, length, c->path, c->path_length, false);
+    return inside != (mode == SG_EFFECT_PATH_OUTSIDE_TREES) ? FACT_YES
+                                                            : FACT_NO;
+  }
   if (mode != SG_EFFECT_PATH_EXACT) {
     fact_truth_t inside = file_tree_membership(path, length, parent, c->path,
                                                c->path_length, false);

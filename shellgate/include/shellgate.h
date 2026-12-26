@@ -1665,6 +1665,11 @@ typedef enum {
   SG_EFFECT_PATH_EXACT = 0,
   SG_EFFECT_PATH_IN_TREE,
   SG_EFFECT_PATH_OUTSIDE_TREE,
+  /* A unary captured pathname-open scope can use one to eight framed
+   * canonical absolute roots, as for CWD_IN_TREES. The complement
+   * requires a represented absolute path outside every root. */
+  SG_EFFECT_PATH_IN_TREES,
+  SG_EFFECT_PATH_OUTSIDE_TREES,
 } sg_effect_path_match_t;
 
 typedef struct {

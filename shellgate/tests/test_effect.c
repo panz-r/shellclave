@@ -20684,6 +20684,55 @@ static void test_scoped_input_open(void) {
   st_policy_free(commands);
 }
 
+static void test_captured_open_tree_union(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit row");
+  add_command_pattern(commands, "inspect row");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  limits.capture_input_opens = true;
+  const char roots[] = "12:/project/log,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 60636,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREES},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t match =
+      check_with_limits(gate, "emit row >log/a >/other/file", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60636);
+  CHECK(graph.edges[match.first_edge].type == SHELL_EDGE_FD_OPEN);
+  check_with_limits(gate, "emit row >/workspace/a", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60636);
+  check_with_limits(gate, "emit row >>log/a", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "emit row >logs/a", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "inspect row <log/a </workspace/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect row </other/a <log/b", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60636);
+  check_with_limits(gate, "inspect row </workspace/../workspace/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "inspect row </workspace/../workspace/b", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60636);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_scoped_output_open(void) {
   sg_gate_t *gate = sg_gate_new();
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -35721,6 +35770,7 @@ int main(void) {
   test_proved_setup_umask();
   test_retained_file_tree_effects();
   test_scoped_output_open();
+  test_captured_open_tree_union();
   test_scoped_input_open();
   test_input_open_prior_success();
   test_keyed_input_open_prior_success();
