@@ -22212,6 +22212,37 @@ static void test_attempt_budget_filters_modeled_completions(void) {
         SG_VERDICT_DENY, 60189);
   check(gate, "publish_fixture a; publish_fixture b; true", SG_EFFECT_NO_MATCH,
         0, 0);
+  check(gate, "publish_fixture a; publish_fixture logs/../a; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].first.path = NULL;
+  limits[0].first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "publish_fixture a; publish_fixture logs/../a; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  st_policy_t *batch_owner = command_policy("publish_fixture * *");
+  sg_effect_operand_model_t batch = file;
+  batch.shape_policy = batch_owner;
+  limits[0].first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_TAIL,
+      .owner_policy = batch_owner,
+      .operand_model = &batch,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "publish_fixture a logs/../a; true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60189);
+  check(gate, "publish_fixture a ''; true", SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "publish_fixture a logs/../a; true", SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].distinct_invocation_paths = false;
+  limits[0].first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = owner,
+      .operand_model = &file,
+      .path = "/project/a",
+      .path_length = sizeof("/project/a") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
   check(gate, "publish_fixture a; publish_fixture \"$dynamic\"; true",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "publish_fixture a; publish_fixture ./a; false",
@@ -22337,6 +22368,7 @@ static void test_attempt_budget_filters_modeled_completions(void) {
   check_with_limits(gate, ": >a; ! publish_fixture -- b && true", &capture,
                     SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(batch_owner);
   st_policy_free(commands);
   st_policy_free(framed);
   st_policy_free(owner);

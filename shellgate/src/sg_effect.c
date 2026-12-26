@@ -18160,6 +18160,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
+      /* A total of declared pathname fields is not a tally of objects.
+       * Keep identity mandatory for any scope, key, or deduplication. */
+      bool occurrence_only = aggregate && !binding && !cwd_scope &&
+                             !clause->path && !distinct_invocation_paths;
       uint64_t invocation_keys[ROUTE_KEY_PLANES] = {0};
       for (;;) {
         shell_dep_doc_t field;
@@ -18184,8 +18188,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             projected.cwd_alternate = node->cmd.cwd_alternate;
             covered_path = test_file_cwd_cover(graph, &projected, clause, true);
           }
-        } else if (!binding && (!aggregate || proof_only || clause->path ||
-                                cwd_scope || distinct_invocation_paths)) {
+        } else if (!binding && !occurrence_only) {
           scratch.length = FILE_KEY_UNREAD;
           resolve_file_key(graph, match == FACT_YES ? doc : NULL, &scratch);
           view = (document_key_view_t){scratch.bytes, scratch.length,
@@ -18199,6 +18202,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
            * total charges one field even if the two lexical keys differ. */
           label =
               proof_only ? covered_path == FACT_YES : covered_path != FACT_NO;
+        } else if (proof_only && occurrence_only) {
+          label = match == FACT_YES;
         } else if (proof_only) {
           if (view.length == FILE_KEY_UNKNOWN || view.parent ||
               (cwd_scope && !scope) ||
