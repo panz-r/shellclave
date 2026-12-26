@@ -18931,6 +18931,22 @@ static void test_stdio_within_declared_operand_workspace(void) {
       "if probe; then exec 2>>tenant/a || exit 1; "
       "else exec 2>tenant/b || exit 1; fi; job_fixture --workspace=tenant",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60643);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>>outside || exit 1; "
+      "else exec 2>tenant/b || exit 1; fi; job_fixture --workspace=tenant",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = true;
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "job_fixture --workspace=tenant 2>>tenant/nested/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "job_fixture --workspace=tenant 2>>tenant/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant 2>>tenant", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = false;
+  rule.first.maximum_path_tail_depth = 0;
   rule.first.workspace_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.workspace_descriptor = 2;

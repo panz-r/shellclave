@@ -1417,7 +1417,8 @@ typedef enum {
    * workspace_descriptor selects fd 0–9; for fd 3–9 an optional
    * workspace_auxiliary_open_modes mask checks original file-open modes.
    * For fd 1–2, required_output_file_modes optionally admits only selected
-   * original writable modes. This option is not available for fd 0.
+   * original writable modes on each covered binding. This is not for fd 0.
+   * Optional strict membership and depth are relative to the declared root.
    * The original open owns the binding's CWD; the invocation owns the
    * root operand's CWD. A known non-file binding is not in the tree.
    * Retained graphs need the selected class of launch descriptor capture.
@@ -2137,7 +2138,8 @@ typedef struct {
    * A root by itself does not satisfy its own tree. Also supported by
    * fixed-tree declared single pathnames and effective-environment
    * membership for CWD, declared operands and retained standard or
-   * selected auxiliary files. */
+   * selected auxiliary files, and descriptor membership under a declared
+   * workspace operand. */
   bool path_tail_strict;
   /* On positive fixed or effective root-list tail requirements, every path
    * on one modeled route must share a containing root. Other routes may

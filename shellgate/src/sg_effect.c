@@ -2747,6 +2747,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !helper_file_tail_kind(c->kind) &&
         !single_declared_tree_kind(c->kind) &&
         !env_workspace_membership_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE &&
         !((helper_root_target_kind(c->kind) ||
            executable_tree_depth_kind(c->kind)) &&
           !c->path_tail_strict))))
@@ -7797,7 +7798,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd, uint16_t files,
     const file_projection_t *operand, document_key_context_t *keys,
     const sg_effect_clause_t *operand_root,
-    const sg_effect_clause_t *binding_root, bool tree) {
+    const sg_effect_clause_t *binding_root, const sg_effect_clause_t *tree,
+    uint8_t output_modes, unsigned output_lane) {
   if (tree && (operand->parent || (operand->length == FILE_KEY_UNKNOWN &&
                                    !operand->cwd_relative.length)))
     return FACT_UNKNOWN;
@@ -7813,8 +7815,17 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
   if (lanes == 2)
     requested[1] = file_projection_in_cwd(
         graph, operand, cmd->cwd_alternate - 1u, &requested_scratch[1]);
-  unsigned grades = 0;
-  do {
+  unsigned grades = 0, slot = 0;
+  for (; files; files >>= 8, ++slot) {
+    if (output_modes) {
+      uint8_t modes = shell_dep_launch_path_modes(cmd, output_lane, slot);
+      if (!modes)
+        return FACT_UNKNOWN;
+      if (modes & ~output_modes)
+        grades |= 1u << FACT_NO;
+      if (!(modes & output_modes))
+        continue;
+    }
     uint32_t document = (uint8_t)files - 1u;
     effect_file_key_t scratch[2];
     original_file_cover_t cover =
@@ -7846,8 +7857,12 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
         } else if (tree) {
           if (!valid_path_components(wanted.path, wanted.length, true))
             return FACT_UNKNOWN;
-          truth = file_tree_membership(binding.path, binding.length, false,
-                                       wanted.path, wanted.length, false);
+          sg_effect_operand_bytes_t root = {wanted.path, wanted.length};
+          truth = path_in_root_union(binding.path, binding.length, &root, 1,
+                                     tree->path_tail_strict,
+                                     tree->maximum_path_tail_depth)
+                      ? FACT_YES
+                      : FACT_NO;
         } else {
           sg_effect_operand_bytes_t candidate =
               binding_root
@@ -7863,8 +7878,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
           return FACT_UNKNOWN;
       }
     }
-    files >>= 8;
-  } while (files);
+  }
   return resolve_route_grades(grades);
 }
 
@@ -7903,17 +7917,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     docs = launch_binding_documents(cmd->launch_output_files[fd - 1u],
                                     whole_launch_output_pair(cmd, fd - 1u));
   }
-  fact_truth_t path = launch_file_matches_operand(g, cmd, docs, projected, keys,
-                                                  NULL, NULL, tree);
-  if (path != FACT_NO && fd && fd < SHELL_DEP_LAUNCH_FD_FIRST &&
-      c->required_output_file_modes) {
-    fact_truth_t mode = launch_routes_allowed(
-        cmd->launch_output_modes[fd - 1u],
-        (uint8_t)c->required_output_file_modes, SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-    if (mode < path)
-      path = mode;
+  fact_truth_t mode = FACT_YES;
+  uint8_t correlated_modes = 0;
+  unsigned lane = 0;
+  if (fd && fd < SHELL_DEP_LAUNCH_FD_FIRST && c->required_output_file_modes) {
+    lane = fd - 1u;
+    mode = launch_routes_allowed(cmd->launch_output_modes[lane],
+                                 (uint8_t)c->required_output_file_modes,
+                                 SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+    if (mode == FACT_NO)
+      return FACT_NO;
+    uint16_t pair = whole_launch_output_pair(cmd, lane);
+    if (mode == FACT_UNKNOWN && pair && pair != UINT16_MAX) {
+      docs = pair;
+      correlated_modes = (uint8_t)c->required_output_file_modes;
+      mode = FACT_YES;
+    }
   }
-  return path;
+  fact_truth_t path =
+      launch_file_matches_operand(g, cmd, docs, projected, keys, NULL, NULL,
+                                  tree ? c : NULL, correlated_modes, lane);
+  return mode < path ? mode : path;
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t origin_operand_binding_scope(
@@ -15177,7 +15201,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   }
   fact_truth_t proof = launch_file_matches_operand(
       graph, cmd, docs, &projected, subjects->document_keys, &rule->first,
-      &rule->second, false);
+      &rule->second, NULL, 0, 0);
   if (proof == FACT_YES)
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(cmd))
