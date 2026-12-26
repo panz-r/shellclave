@@ -151,6 +151,19 @@ static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
 }
 
+/* Positive one-path workspace proofs share the containment reducer.
+ * Equality selectors and outside-tree complements have different meanings. */
+static bool env_workspace_membership_kind(sg_effect_kind_t kind) {
+  return env_workspace_cwd_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
+         env_workspace_output_mode_kind(kind);
+}
+
 static bool env_workspace_auxiliary_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
@@ -2726,6 +2739,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !helper_workspace_tail_kind(c->kind) &&
         !helper_file_tail_kind(c->kind) &&
         !single_declared_tree_kind(c->kind) &&
+        !env_workspace_membership_kind(c->kind) &&
         !((helper_root_target_kind(c->kind) ||
            executable_tree_depth_kind(c->kind)) &&
           !c->path_tail_strict))))
@@ -12901,15 +12915,16 @@ static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
 static fact_truth_t launch_paths_in_environment_roots(
     document_key_view_t first, const document_key_view_t *second,
     sg_effect_operand_bytes_t bytes, sg_effect_operand_bytes_t cwd,
-    bool relative_enabled, bool list) {
+    bool relative_enabled, bool list, bool strict, unsigned depth) {
   launch_environment_root_list_t roots;
   fact_truth_t valid =
       project_environment_root_list(bytes, cwd, relative_enabled, list, &roots);
   if (valid != FACT_YES)
     return valid;
-  fact_truth_t proof = path_in_environment_root_list(first, &roots, false, 0);
+  fact_truth_t proof =
+      path_in_environment_root_list(first, &roots, strict, depth);
   if (second && proof != FACT_UNKNOWN &&
-      path_in_environment_root_list(*second, &roots, false, 0) != proof)
+      path_in_environment_root_list(*second, &roots, strict, depth) != proof)
     return FACT_UNKNOWN;
   return proof;
 }
@@ -13056,25 +13071,28 @@ static SHELL_NONNULL(1) fact_truth_t
     sg_effect_operand_bytes_t first_cwd = {path.path, path.length};
     sg_effect_operand_bytes_t other_cwd = {other->path, other->length};
     fact_truth_t first = launch_paths_in_environment_roots(
-        path, NULL, bytes, first_cwd, true, list);
-    return first == launch_paths_in_environment_roots(*other, NULL, bytes,
-                                                      other_cwd, true, list)
+        path, NULL, bytes, first_cwd, true, list, clause->path_tail_strict,
+        clause->maximum_path_tail_depth);
+    return first == launch_paths_in_environment_roots(
+                        *other, NULL, bytes, other_cwd, true, list,
+                        clause->path_tail_strict,
+                        clause->maximum_path_tail_depth)
                ? first
                : FACT_UNKNOWN;
   }
   if (other || list)
     return launch_paths_in_environment_roots(
-        path, other, bytes, cwd, clause->relative_environment_root, list);
+        path, other, bytes, cwd, clause->relative_environment_root, list,
+        clause->path_tail_strict, clause->maximum_path_tail_depth);
   if (env_workspace_kind(kind))
     return launch_path_in_environment_scope(
         path,
         project_environment_root(bytes, cwd, clause->relative_environment_root),
-        kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
+        kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
+                clause->path_tail_strict
             ? LAUNCH_PATH_STRICT_TREE
             : LAUNCH_PATH_TREE,
-        kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
-            ? clause->maximum_path_tail_depth
-            : 0);
+        clause->maximum_path_tail_depth);
   if (env_path_list_kind(kind))
     return env_path_list_test(bytes, clause, wanted, wanted_length);
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;

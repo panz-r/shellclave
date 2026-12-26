@@ -39732,6 +39732,19 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
   check_with_limits(gate, "cd /project/jobs; JOB_ROOT=/project/jobs worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  rule.first.path_tail_strict = true;
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "JOB_ROOT=/project worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd ./jobs && JOB_ROOT=/project worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./jobs/build && JOB_ROOT=/project worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd ./jobs; JOB_ROOT=/project worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = false;
+  rule.first.maximum_path_tail_depth = 0;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -40047,6 +40060,29 @@ static void test_launch_files_under_effective_workspace(void) {
   check_with_limits(gate,
                     "JOB_ROOT=stage emit_fixture --output=stage/a 2>stage/log",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  rules[0].first.maximum_path_tail_depth = 1u;
+  rules[1].first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project emit_fixture --output=stage/a 2>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project emit_fixture --output=a 2>stage/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  rules[1].first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(
+      gate,
+      "JOB_ROOT=/project:/project/stage emit_fixture --output=a 2>stage/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "JOB_ROOT=/project:/project/stage emit_fixture --output=a 2>stage/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].first.maximum_path_tail_depth = 0;
+  rules[1].first.maximum_path_tail_depth = 0;
+  rules[1].first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE;
   rules[0].first.relative_environment_root = true;
   rules[1].first.relative_environment_root = true;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
