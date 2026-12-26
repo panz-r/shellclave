@@ -36214,6 +36214,79 @@ static void test_direct_glob_requires_source_occurrence(void) {
   st_policy_free(shape);
 }
 
+static void test_direct_glob_spans_respect_declared_footer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("catalog_fixture --");
+  add_command_pattern(shape, "catalog_fixture -- *");
+  add_command_pattern(shape, "catalog_fixture -- * *");
+  add_command_pattern(shape, "catalog_fixture -- * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("catalog_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("11:./*.fixture,"),
+      .data_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61193,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .source_require_occurrence = true,
+                .source_footer_fields = 1,
+                .maximum_fields = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  glob_fields_fixture_t fields = {.fields = "11:./a.fixture,11:./b.fixture,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture footer", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "catalog_fixture -- footer ./*.fixture", buffer,
+                      bytes, SG_EFFECT_MATCH, rule.id);
+  fields.fields = NULL;
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture footer", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -- footer ./*.fixture", buffer,
+                      bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].first.source_footer_fields = 0;
+  both[0].id = 61194;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_MATCH, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_WORD_FIELDS;
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture footer", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_MATCH, rule.id);
+  model.data_window_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_guarded_glob_targets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -40373,6 +40446,7 @@ int main(void) {
   test_all_unmatched_glob_expansion_evidence();
   test_helper_glob_fallback_respects_both_option_windows();
   test_direct_glob_requires_source_occurrence();
+  test_direct_glob_spans_respect_declared_footer();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();

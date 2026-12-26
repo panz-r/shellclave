@@ -2294,8 +2294,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
-  if ((c->helper_glob_footer_fields && !helper_glob_kind(c->kind)) ||
-      c->helper_glob_footer_fields >= SHELL_DEP_MAX_TOKENS ||
+  if ((c->source_footer_fields && !helper_glob_kind(c->kind) &&
+       (!source_field_bounds(c->kind) || !c->operand_model ||
+        !c->operand_model->data_window_marker.length)) ||
+      c->source_footer_fields >= SHELL_DEP_MAX_TOKENS ||
       (c->source_require_occurrence && !helper_glob_kind(c->kind) &&
        !source_field_bounds(c->kind)))
     return false;
@@ -8088,6 +8090,18 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   return source_listed_fields(value, fallback) ? FACT_UNKNOWN : FACT_YES;
 }
 
+typedef struct {
+  size_t start, end;
+} source_data_span_t;
+
+/* A selected word contributes its whole exact span. A zero-width
+ * contribution is represented by its insertion boundary, including the
+ * last data position before reserved footer operands. */
+static bool source_span_in_data(source_data_span_t data, size_t first,
+                                size_t count) {
+  return first >= data.start && first <= data.end && count <= data.end - first;
+}
+
 /* Exact command shape bounds all constituent cardinalities. Count only
  * selected lexical words, but advance past every exact contribution when
  * locating their starts in the declared final argv data window. */
@@ -8096,7 +8110,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                             const sg_effect_clause_t *clause, size_t token,
                             operand_storage_t *storage,
                             command_subject_index_t *subjects, size_t first,
-                            size_t data_index) {
+                            source_data_span_t data) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   source_field_count_t total = {0};
   bool check_fallback =
@@ -8114,13 +8128,13 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                      node->cmd.token_lens[t]};
     bool included = !selected.bytes.length ||
                     compare_setting_value(raw, selected) == FACT_YES;
-    if (!included && !data_index)
+    if (!included && !data.start && data.end == SIZE_MAX)
       continue;
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, subjects->arguments, (uint32_t)t);
     size_t count = shell_command_certified_field_count(value);
     if (included) {
-      if (first < data_index)
+      if (!source_span_in_data(data, first, count))
         return FACT_NO;
       seen = true;
       if (each) {
@@ -8189,8 +8203,8 @@ source_fields_requirement(const shell_dep_node_t *node,
   if (missing) {
     proved = FACT_NO;
   } else if (tail) {
-    proved =
-        source_tail_field_count(node, clause, token, storage, subjects, 0, 0);
+    proved = source_tail_field_count(node, clause, token, storage, subjects, 0,
+                                     (source_data_span_t){0, SIZE_MAX});
   } else {
     const shell_dep_word_value_t *value = shell_command_argument_value(
         node, subjects->arguments, (uint32_t)token);
@@ -9265,6 +9279,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     proof = option_window_tail(&layout, argv, &cursor, &field,
                                model->data_window_marker, &index);
     if (proof == FACT_YES || (proof == FACT_NO && index == cursor.fields)) {
+      if (clause->source_footer_fields > cursor.fields - index)
+        return operand_requirement_violation(node, clause, SHAPE_MATCHED,
+                                             FACT_UNKNOWN, error, subjects);
+      source_data_span_t data = {index,
+                                 cursor.fields - clause->source_footer_fields};
       if (missing)
         return operand_requirement_violation(node, clause, SHAPE_MATCHED,
                                              FACT_NO, error, subjects);
@@ -9275,16 +9294,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                 node, subjects->arguments, (uint32_t)t));
       if (tail) {
         proof = source_tail_field_count(node, clause, token, storage, subjects,
-                                        first, index);
+                                        first, data);
       } else {
-        proof = first < index
-                    ? FACT_NO
-                    : source_word_field_count(
-                          cmd, clause, token, storage,
-                          shell_command_argument_value(
-                              node, subjects->arguments, (uint32_t)token));
+        const shell_dep_word_value_t *value = shell_command_argument_value(
+            node, subjects->arguments, (uint32_t)token);
+        proof =
+            source_span_in_data(data, first,
+                                shell_command_certified_field_count(value))
+                ? source_word_field_count(cmd, clause, token, storage, value)
+                : FACT_NO;
       }
-    } else if (clause->source_require_occurrence) {
+    } else if (clause->source_require_occurrence ||
+               clause->source_footer_fields) {
       /* A failed window lookup is not evidence that an occurrence is
        * absent from a declared, independently reached data window. */
       proof = FACT_UNKNOWN;
@@ -9539,10 +9560,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   if (window != FACT_YES && (window != FACT_NO || !data_start))
     return proved_helper_only ? FACT_UNKNOWN : window;
   data_start += head_index;
-  size_t footer = clause->helper_glob_footer_fields;
+  size_t footer = clause->source_footer_fields;
   if (footer > argv_fields - data_start)
     return FACT_UNKNOWN;
-  size_t data_end = argv_fields - footer;
+  source_data_span_t data = {data_start, argv_fields - footer};
   setting_test_t source = {.kind = SETTING_SET,
                            .bytes = model->source_spelling};
   setting_test_t fallback = {.kind = SETTING_SET,
@@ -9567,7 +9588,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     if (selected && compare_setting_value(spelling, source) == FACT_YES) {
       /* An explicit source occurrence outside the selected helper tail,
        * or any selected span crossing its boundary, cannot satisfy it. */
-      if (at < data_start || next > data_end)
+      if (!source_span_in_data(data, at, next - at))
         return FACT_NO;
       seen = true;
       fact_truth_t grade;
@@ -10085,7 +10106,8 @@ static SHELL_NONNULL(1,
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields &&
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
-           a->source_require_occurrence == b->source_require_occurrence;
+           a->source_require_occurrence == b->source_require_occurrence &&
+           a->source_footer_fields == b->source_footer_fields;
   if (a->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
       (a->marked_field_argument != b->marked_field_argument ||
        a->marked_field_from_end != b->marked_field_from_end))

@@ -1977,10 +1977,13 @@ typedef struct {
    * a positional data suffix at helper_path_argument. No inner delimiter
    * or option scanning is implied. A suffix may start at exact argv end. */
   bool helper_source_positional_tail;
-  /* Helper source-word guards only: reserve this many final logical
-   * helper fields outside the data window. A source contribution must
+  /* Marked direct and helper source-word guards: reserve this many final
+   * logical fields outside the data window. A selected contribution must
    * fit wholly before this footer, without splitting any expansion. */
-  uint8_t helper_glob_footer_fields;
+  union {
+    uint8_t source_footer_fields;
+    uint8_t helper_glob_footer_fields;
+  };
   /* Direct or helper source-word guards: require a selected lexical
    * occurrence in the proved window. A missing occurrence is distinct
    * from a selected word that erased, or unavailable argv evidence. */
