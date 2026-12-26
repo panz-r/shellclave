@@ -1854,6 +1854,10 @@ flow_limit_apply(flow_resource_bounds_t before,
     /* We do not prune impossible successful return edges here. */
     if (before.soft.lower > before.soft.upper)
       before.soft.lower = 1;
+    /* Even an opaque successful hard-only request had to keep the
+     * lower bound implied by its untouched soft limit. */
+    if (before.hard.lower < before.soft.lower)
+      before.hard.lower = before.soft.lower;
     return before;
   }
   before.soft = amount;

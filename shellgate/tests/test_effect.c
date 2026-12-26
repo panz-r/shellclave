@@ -10857,6 +10857,38 @@ static void test_soft_only_resource_queue_keeps_hard_ceiling(void) {
   st_policy_free(commands);
 }
 
+static void test_unknown_hard_setting_keeps_soft_floor(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * *");
+  add_command_pattern(commands, "ulimit * * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60630,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 5,
+                .resource_hard_limit = true,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -St6 && ulimit -Ht -- \"$limit\" && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60630);
+  check(gate, "ulimit -St6 && ulimit -Ht429496729600 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60630);
+  check(gate, "ulimit -St6 && { ulimit -Ht -- \"$limit\" || worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60630);
+  check(gate, "ulimit -St6 && ulimit -t -- \"$limit\" && worker",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60630);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_inherited_as_soft_limit(void) {
   check_inherited_size_limit(SG_EFFECT_COMMAND_AS_SOFT_LIMIT, 4096, 60000,
                              "-v");
@@ -35445,6 +35477,7 @@ int main(void) {
   test_gate_source_entry_resource_limits();
   test_unknown_soft_setting_keeps_hard_ceiling();
   test_soft_only_resource_queue_keeps_hard_ceiling();
+  test_unknown_hard_setting_keeps_soft_floor();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();
