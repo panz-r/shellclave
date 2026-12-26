@@ -460,6 +460,9 @@ typedef enum {
    * owner_policy. An excluded helper is outside scope; an unresolved
    * suffix cannot prove that the wrapper is outside it. This does not
    * infer which environment the helper receives. */
+  /* The same scope may narrow a typed inherited soft resource-limit
+   * requirement to wrappers with an admitted helper. This is the limit
+   * at the wrapper's shell launch, not its later child or process tree. */
   SG_EFFECT_COMMAND_ARGV_TAIL,
   /* Unary REQUIRE or DENY_IF. In the admitted direct argv form, scan from the
    * declared fixed logical argument index to the end. The last field

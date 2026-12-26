@@ -2921,6 +2921,12 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL);
 }
 
+static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+         soft_limit_kind(rule->first.kind);
+}
+
 static bool origin_data_position_rule(const sg_effect_rule_t *rule) {
   sg_effect_kind_t origin = rule->first.kind;
   sg_effect_kind_t placement = rule->second.kind;
@@ -3651,7 +3657,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_OUTPUTS_SEPARATE ||
       soft_limit_kind(r->second.kind) || executable_path_kind(r->second.kind) ||
       umask_kind(r->second.kind) ||
-      (argv_property_kind(r->second.kind) && !helper_environment_scope_rule(r)))
+      (argv_property_kind(r->second.kind) &&
+       !helper_environment_scope_rule(r) && !helper_launch_limit_scope_rule(r)))
     return false;
   if (umask_kind(r->first.kind) || setup_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -3705,7 +3712,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   if (soft_limit_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
-           unary_effect_rule(r);
+           (unary_effect_rule(r) ||
+            (helper_launch_limit_scope_rule(r) &&
+             r->join == SG_EFFECT_JOIN_OWNER &&
+             r->first.owner_policy == r->second.owner_policy &&
+             valid_clause(&r->second)));
   if (r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       r->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -11130,6 +11141,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   bool cwd_match = unary_cwd_match_rule(&step->rule);
   bool destination = destination_kind(clause->kind);
   bool origin_binding_scope = origin_binding_scope_rule(&step->rule);
+  bool helper_limit_scope = helper_launch_limit_scope_rule(&step->rule);
   bool origin_data_position = origin_data_position_rule(&step->rule);
   bool argv_property = argv_property_kind(clause->kind);
   bool launch_property = launch_requirement_kind(clause->kind);
@@ -11158,6 +11170,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (limits && !limits->launch[owner].upper)
       continue;
     fact_truth_t scope = FACT_YES;
+    if (helper_limit_scope) {
+      scope =
+          memoized_declared_helper_scope(form_memo, &step->rule.second, node,
+                                         owner, &storage, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (scope == FACT_NO ||
+          (scope == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF))
+        continue;
+    }
     if (origin_binding_scope) {
       const sg_effect_clause_t *binding = &step->rule.second;
       scope =

@@ -11157,6 +11157,68 @@ static void test_umask_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_admitted_helper_scopes_wrapper_resource_limit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  add_command_pattern(owner, "delegate_fixture --label * -- * *");
+  add_command_pattern(owner, "delegate_fixture --label * * *");
+  st_policy_t *helper = command_policy("publish_fixture artifact");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62586,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .owner_policy = owner,
+                .maximum_soft_limit = 7},
+      .second = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .argument_marker = "--",
+                 .argument_marker_length = 2,
+                 .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -St 7 && delegate_fixture -- publish_fixture artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "ulimit -St 8 && delegate_fixture --label -- -- publish_fixture artifact",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -St 8 && delegate_fixture -- other_fixture artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 7 || delegate_fixture -- publish_fixture artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ulimit -St 8 && delegate_fixture --label -- publish_fixture artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ulimit -St 8 && delegate_fixture --label -- publish_fixture artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 8 && delegate_fixture -- publish_fixture artifact",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -Sn 8 && delegate_fixture -- publish_fixture artifact",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -Sn 8 && delegate_fixture -- other_fixture artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_inherited_cpu_soft_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -42071,6 +42133,7 @@ int main(void) {
   test_enforced_entry_umask();
   test_umask_allowed_permission_bits();
   test_inherited_cpu_soft_limit();
+  test_admitted_helper_scopes_wrapper_resource_limit();
   test_inherited_memlock_soft_limit();
   test_inherited_descriptor_soft_limit();
   test_inherited_process_soft_limit();
