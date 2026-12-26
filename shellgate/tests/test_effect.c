@@ -27892,6 +27892,31 @@ static void test_background_roles_with_surviving_file_bindings(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "write_fixture 3>>work/a & read_fixture 4<work/b &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 3>>work/a || exit 1; cd /project || exit 1; "
+                    "write_fixture 1>&- & read_fixture 4<work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 3>>work/a || exit 1; cd /project || exit 1; "
+                    "write_fixture 1>&- & read_fixture 4<right/work/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 4<work/a || exit 1; cd /project || exit 1; "
+                    "read_fixture 1>&- & write_fixture 3>>work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 4<work/a || exit 1; cd /project || exit 1; "
+                    "read_fixture 1>&- & write_fixture 3>>left/work/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 3>work/a || exit 1; cd /project || exit 1; "
+                    "write_fixture 1>&- & read_fixture 4<right/work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

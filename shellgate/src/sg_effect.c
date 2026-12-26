@@ -17383,6 +17383,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                          ? whole_launch_output_pair(
                                &node->cmd, selector->output_descriptor - 1u)
                          : 0;
+  if (auxiliary_route_binding_kind(selector->kind)) {
+    uint32_t slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = node->cmd.launch_files[slot];
+    /* This role requires its original open mode as well as a pathname.
+     * Only the admitted slot and mode may contribute their CWD cover. */
+    if (select_auxiliary_file(graph, file, selector, slot) == FACT_YES)
+      choices = file;
+  }
   /* One retained descriptor can still carry multiple lexical requests
    * from its original opening CWD. Do not rebase it at this launch. */
   if (choices && choices != UINT16_MAX &&
