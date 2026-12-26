@@ -18619,6 +18619,21 @@ static void test_auxiliary_environment_protected_roots(void) {
                     "exec 3<cred/in || exit 1; cd /project || exit 1; "
                     "PRIVATE=/project/cred worker_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 3</project/public/in || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "PRIVATE=./cred worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 3</project/left/in || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "PRIVATE=. worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec 3</project/left/in || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "PRIVATE=.:/project worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "PRIVATE:DEFAULT_PRIVATE";

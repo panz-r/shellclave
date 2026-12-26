@@ -12934,7 +12934,8 @@ typedef struct {
   const shell_dep_cmd_t *cmd;
   const sg_effect_clause_t *clause;
   document_key_context_t *keys;
-  sg_effect_operand_bytes_t cwd;
+  sg_effect_operand_bytes_t cwd[2];
+  unsigned cwd_count;
   fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
   fact_truth_t no_roots;
 } workspace_aux_test_t;
@@ -12945,36 +12946,57 @@ static SHELL_NONNULL(2) fact_truth_t
     test_workspace_auxiliary_value(sg_effect_operand_bytes_t value,
                                    const void *data) {
   const workspace_aux_test_t *test = data;
-  launch_environment_root_list_t roots;
-  fact_truth_t member = project_environment_root_list(
-      value, test->cwd, test->clause->relative_environment_root, true, &roots);
-  if (member != FACT_YES)
-    return member == FACT_NO ? test->no_roots : member;
+  launch_environment_root_list_t roots[2];
+  fact_truth_t grade[2] = {FACT_UNKNOWN, FACT_UNKNOWN};
+  unsigned known_roots = 0;
+  bool outside =
+      test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
+  for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
+    grade[lane] = project_environment_root_list(
+        value, test->cwd[lane], test->clause->relative_environment_root, true,
+        &roots[lane]);
+    if (grade[lane] == FACT_YES)
+      known_roots |= 1u << lane;
+    else if (grade[lane] == FACT_NO)
+      grade[lane] = test->no_roots;
+  }
   effect_file_key_t scratch[2];
-  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && member; ++slot) {
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && known_roots;
+       ++slot) {
     if (test->selected[slot] == FACT_NO)
       continue;
     uint16_t file = test->cmd->launch_files[slot];
-    fact_truth_t one = FACT_UNKNOWN;
-    if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
-      original_file_cover_t cover =
-          original_file_cover(test->graph, file - 1u, test->keys, scratch);
+    original_file_cover_t cover = {0};
+    if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+      cover = original_file_cover(test->graph, file - 1u, test->keys, scratch);
+    /* The retained descriptor may come from an earlier command. Pair its
+     * original paths with each launch-root lane, without inventing phase
+     * correlation. Conjoin slot checks inside the same root lane. */
+    for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
+      if (!(known_roots & (1u << lane)))
+        continue;
       unsigned grades = 0;
-      for (unsigned lane = 0; lane < cover.count; ++lane)
-        grades |= 1u << path_in_environment_root_list(cover.file[lane], &roots,
-                                                      false, 0);
-      one = resolve_route_grades(grades);
-      if (test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST &&
-          one != FACT_UNKNOWN)
+      for (unsigned j = 0; j < cover.count; ++j)
+        grades |= 1u << path_in_environment_root_list(cover.file[j],
+                                                      &roots[lane], false, 0);
+      fact_truth_t one =
+          cover.count ? resolve_route_grades(grades) : FACT_UNKNOWN;
+      if (outside && one != FACT_UNKNOWN)
         one = one == FACT_YES ? FACT_NO : FACT_YES;
+      if (one == FACT_NO && test->selected[slot] == FACT_UNKNOWN)
+        one = FACT_UNKNOWN;
+      if (one < grade[lane])
+        grade[lane] = one;
+      if (one == FACT_NO)
+        known_roots &= ~(1u << lane);
     }
-    if (one == FACT_NO && test->selected[slot] == FACT_UNKNOWN)
-      one = FACT_UNKNOWN;
-    if (one < member)
-      member = one;
   }
-  return member;
+  return test->cwd_count == 1 || grade[0] == grade[1] ? grade[0] : FACT_UNKNOWN;
 }
+
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    workspace_lane_cwd(const shell_dep_graph_t *graph,
+                       const sg_effect_clause_t *clause, uint32_t offset);
 
 /* Both naming forms use one selection of live slots and one root grammar.
  * Check the vacuous case before a precedence walk can request an env row. */
@@ -12991,7 +13013,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9) fact_truth_t
                                .cmd = cmd,
                                .clause = clause,
                                .keys = keys,
-                               .cwd = cwd};
+                               .cwd = {cwd},
+                               .cwd_count = 1};
+  if (clause->relative_environment_root && cmd->cwd_alternate) {
+    test.cwd[0] = workspace_lane_cwd(ctx->graph, clause, cmd->cwd_offset);
+    test.cwd[1] =
+        workspace_lane_cwd(ctx->graph, clause, cmd->cwd_alternate - 1u);
+    test.cwd_count = 2;
+  }
   fact_truth_t any = FACT_NO;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     test.selected[slot] = select_auxiliary_file(
