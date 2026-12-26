@@ -1383,9 +1383,10 @@ static SHELL_NONNULL(1) bool valid_cluster_setting_window(
   sg_effect_operand_bytes_t stop = model->setting_stop_marker;
   if (stop.length && !long_window_marker(stop))
     return false;
-  const sg_effect_operand_bytes_t lists[2] = {model->setting_marker_values,
-                                              model->setting_fallback_markers};
-  for (unsigned list = 0; list < 2; ++list) {
+  const sg_effect_operand_bytes_t lists[] = {model->setting_marker_values,
+                                             model->setting_fallback_markers,
+                                             model->setting_opaque_markers};
+  for (unsigned list = 0; list < sizeof(lists) / sizeof(*lists); ++list) {
     if (!valid_operand_bytes(lists[list]))
       return false;
     shell_netstring_iter_t iter;
@@ -1452,10 +1453,10 @@ static SHELL_NONNULL(1) bool valid_setting_marker_values(
   return count != 0;
 }
 
-static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
-    const sg_effect_clause_t *clause) {
+static SHELL_NONNULL(1) bool valid_setting_state_markers(
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t spec,
+    sg_effect_operand_bytes_t disjoint) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  sg_effect_operand_bytes_t spec = model->setting_fallback_markers;
   if (!spec.length)
     return !spec.data;
   if (!valid_operand_bytes(spec) || !valid_setting_set(spec))
@@ -1477,8 +1478,23 @@ static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
     while (read_setting_marker(&other, &entry))
       if (equal_operand_bytes(marker, entry.marker))
         return false;
+    shell_netstring_iter_init(&other, disjoint.data, disjoint.length);
+    shell_netstring_view_t other_field;
+    while (shell_netstring_iter_next(&other, &other_field) ==
+           SHELL_NETSTRING_OK)
+      if (equal_operand_bytes(marker, (sg_effect_operand_bytes_t){
+                                          (const char *)other_field.payload,
+                                          other_field.payload_length}))
+        return false;
   }
   return true;
+}
+
+static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
+    const sg_effect_clause_t *clause) {
+  return valid_setting_state_markers(
+      clause, clause->operand_model->setting_fallback_markers,
+      (sg_effect_operand_bytes_t){0});
 }
 
 static bool auxiliary_pipe_scope_kind(sg_effect_kind_t kind) {
@@ -1633,6 +1649,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
        !valid_setting_fallback_markers(c)))
+    return false;
+  if ((model->setting_opaque_markers.data ||
+       model->setting_opaque_markers.length) &&
+      ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
+       !valid_setting_state_markers(c, model->setting_opaque_markers,
+                                    model->setting_fallback_markers)))
     return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -3481,7 +3505,7 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->helper_data_marker.length + m->helper_data_value_options.length +
          m->decimal_units.length + m->setting_marker_values.length +
          m->decimal_unbounded_values.length +
-         m->setting_fallback_markers.length;
+         m->setting_fallback_markers.length + m->setting_opaque_markers.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -3526,7 +3550,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->setting_marker_values,
                               b->setting_marker_values) &&
           equal_operand_bytes(a->setting_fallback_markers,
-                              b->setting_fallback_markers));
+                              b->setting_fallback_markers) &&
+          equal_operand_bytes(a->setting_opaque_markers,
+                              b->setting_opaque_markers));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -3819,6 +3845,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->decimal_unbounded_values, next_text);
     copy_operand_bytes(&model->setting_marker_values, next_text);
     copy_operand_bytes(&model->setting_fallback_markers, next_text);
+    copy_operand_bytes(&model->setting_opaque_markers, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -8142,6 +8169,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   window_option_view(clause->operand_model->window_value_options, &extra);
   window_option_view_t reset;
   window_option_view(clause->operand_model->setting_fallback_markers, &reset);
+  window_option_view_t opaque;
+  window_option_view(clause->operand_model->setting_opaque_markers, &opaque);
   setting_marker_value_t marker_values[EFFECT_SETTING_SET_LIMIT];
   size_t marker_count = 0;
   if (clause->operand_model->setting_marker_values.length) {
@@ -8216,6 +8245,11 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     if (!expect_value && window_takes_value(&reset, &field)) {
       last_value = NULL;
       last = SETTING_ABSENT;
+      continue;
+    }
+    if (!expect_value && window_takes_value(&opaque, &field)) {
+      last_value = NULL;
+      last = SETTING_UNPROVED;
       continue;
     }
     if (!expect_value) {

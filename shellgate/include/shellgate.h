@@ -1688,6 +1688,12 @@ typedef struct {
    * argument data, opaque fields and malformed values never reset a
    * setting. The installed model, not the executable name, declares this. */
   sg_effect_operand_bytes_t setting_fallback_markers;
+  /* Exact nonempty no-operand markers selecting an opaque setting source.
+   * For example, an admitted --load-profile flag may activate settings
+   * outside the shell analysis. It participates in last-wins order: a
+   * later modeled setting may replace it, but it does not establish
+   * absence, select an environment fallback, or prove a mismatch. */
+  sg_effect_operand_bytes_t setting_opaque_markers;
 } sg_effect_operand_model_t;
 
 typedef enum {

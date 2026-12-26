@@ -28924,6 +28924,35 @@ static void test_declared_last_setting_set(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "PROFILE=modern transport_fixture peer -- --legacy",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  char opaque[] = "13:--load-config,";
+  marker_values[0] = '8';
+  model.setting_opaque_markers =
+      (sg_effect_operand_bytes_t){opaque, sizeof(opaque) - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  opaque[3] = 'X'; /* Installed selector owns the original framed marker. */
+  check_with_limits(gate, "PROFILE=modern transport_fixture peer --load-config",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  check_with_limits(
+      gate, "PROFILE=modern transport_fixture peer --strict --load-config",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer --load-config --strict",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "PROFILE=modern transport_fixture peer --label --load-config",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer -- --load-config",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  opaque[3] = '-';
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:--load-config,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
+  model.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_markers = (sg_effect_operand_bytes_t){0};
   model.setting_marker_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
