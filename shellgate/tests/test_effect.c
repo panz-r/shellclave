@@ -27675,6 +27675,68 @@ static void test_background_helper_path_batches(void) {
                     "submit -- save_fixture --files out/a cache/b & "
                     "inspect_fixture <cache/c &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_operand_model_t paired = model;
+  paired.helper_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--root=");
+  paired.helper_second_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--target=");
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT,
+      .owner_policy = wrapper,
+      .peer_policy = writer,
+      .operand_model = &paired,
+      .helper_path_argument = 1,
+      .helper_second_path_argument = 2,
+      .path = "/project/out",
+      .path_length = sizeof("/project/out") - 1u,
+      .maximum_path_tail_depth = 1,
+      .path_footer_fields = 1,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out --files "
+                    "--target=out/a --target=out/footer & "
+                    "inspect_fixture <out/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out --files "
+                    "--target=out/a --target=out/footer & "
+                    "inspect_fixture <out/footer &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out/sub --files "
+                    "--target=out/a --target=out/footer & "
+                    "inspect_fixture <out/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out --files "
+                    "--target=out/sub/a --target=out/footer & "
+                    "inspect_fixture <out/sub/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.maximum_path_tail_depth = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out --files "
+                    "--target=out/sub/a --target=out/footer & "
+                    "inspect_fixture <out/sub/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out/../out --files "
+                    "--target=out/a --target=out/footer & "
+                    "inspect_fixture <out/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out/../out --files "
+                    "--target=out/a --target=out/footer & "
+                    "inspect_fixture <out/unrelated &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.background_conflict_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit -- save_fixture --root=out/../out --files "
+                    "--target=out/a --target=out/footer & "
+                    "inspect_fixture <out/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t budget = restricted;
   budget.id = 60453;
   budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;

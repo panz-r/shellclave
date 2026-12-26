@@ -3239,8 +3239,10 @@ static SHELL_NONNULL(1) bool background_helper_tail_role(
     const sg_effect_clause_t *clause) {
   /* Here the bounds select which requests are compared; don't accept a
    * unary depth or strict-descendant constraint that this role won't use. */
-  return helper_file_tail_kind(clause->kind) && !clause->path_tail_strict &&
-         !clause->maximum_path_tail_depth && !clause->scope_path_at_command_cwd;
+  return helper_root_target_kind(clause->kind) ||
+         (helper_file_tail_kind(clause->kind) && !clause->path_tail_strict &&
+          !clause->maximum_path_tail_depth &&
+          !clause->scope_path_at_command_cwd);
 }
 
 /* An admitted helper contributes only its declared paths; the modeled
@@ -17416,6 +17418,10 @@ typedef struct {
   sg_effect_operand_bytes_t relative_roots[EFFECT_PATH_ROOT_LIMIT];
   size_t relative_root_count;
   bool outside;
+  sg_effect_operand_bytes_t declared[2];
+  fact_truth_t declared_grade[2];
+  unsigned declared_depth;
+  bool paired;
 } background_path_scope_t;
 
 /* Prepare a scope once for all fields with the same represented CWD.
@@ -17425,6 +17431,7 @@ static SHELL_NONNULL(1, 2, 7) void background_path_scope(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
     bool relative, bool cwd_absolute, uint32_t offset, uint16_t alternate,
     background_path_scope_t *scope) {
+  scope->paired = false;
   sg_effect_path_match_t mode = scope_path_match(selector);
   scope->relative_root_count =
       relative && selector->path && lexical_tree_union_mode(mode)
@@ -17478,18 +17485,27 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
     effect_file_key_t *key = &keys[lane];
     key->length = FILE_KEY_UNREAD;
     resolve_file_key(graph, doc, key);
-    members[lane] = !scope ? FACT_YES
-                    : scope->relative_root_count
-                        ? relative_root_union_test(
-                              (document_key_view_t){key->bytes, key->length,
-                                                    key->has_parent_component},
-                              scope->relative_cwd[lane], scope->relative_roots,
-                              scope->relative_root_count, scope->outside)
-                    : scope->selector[lane]
-                        ? test_file_identity(key->bytes, key->length,
-                                             key->has_parent_component,
-                                             scope->selector[lane])
-                        : FACT_UNKNOWN;
+    members[lane] =
+        !scope ? FACT_YES
+        : scope->paired
+            ? helper_declared_target_grade(
+                  scope->declared_grade[lane], scope->declared[lane],
+                  (sg_effect_operand_bytes_t){key->length == FILE_KEY_UNKNOWN ||
+                                                      key->has_parent_component
+                                                  ? NULL
+                                                  : key->bytes,
+                                              key->length},
+                  scope->declared_depth)
+        : scope->relative_root_count
+            ? relative_root_union_test(
+                  (document_key_view_t){key->bytes, key->length,
+                                        key->has_parent_component},
+                  scope->relative_cwd[lane], scope->relative_roots,
+                  scope->relative_root_count, scope->outside)
+        : scope->selector[lane] ? test_file_identity(key->bytes, key->length,
+                                                     key->has_parent_component,
+                                                     scope->selector[lane])
+                                : FACT_UNKNOWN;
   }
   bool certain =
       lanes == 1 ||
@@ -17504,13 +17520,13 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
       continue;
     any = true;
     const effect_file_key_t *key = &keys[lane];
-    fact_truth_t conflict =
-        members[lane] == FACT_YES
-            ? background_record_graded_key(
-                  (document_key_view_t){key->bytes, key->length,
-                                        key->has_parent_component},
-                  owner, read, certain, paths, memo)
-            : FACT_UNKNOWN;
+    /* An uncertain root test limits confidence in the access, not in an
+     * independently known pathname. Keep that key as a possible match
+     * instead of making this owner overlap every other path. */
+    fact_truth_t conflict = background_record_graded_key(
+        (document_key_view_t){key->bytes, key->length,
+                              key->has_parent_component},
+        owner, read, certain && members[lane] == FACT_YES, paths, memo);
     *unresolved |= conflict == FACT_UNKNOWN;
     if (conflict == FACT_YES)
       break;
@@ -17614,10 +17630,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
               : FACT_YES;
       if (scope == FACT_NO)
         continue;
-      conflict = scope == FACT_UNKNOWN ||
-                         (modes && open_mode == SHELL_DEP_PATH_OPEN_NONE)
-                     ? FACT_UNKNOWN
-                     : background_record_key(view, owner, read, paths, memo);
+      conflict = background_record_graded_key(
+          view, owner, read,
+          scope == FACT_YES &&
+              (!modes || open_mode != SHELL_DEP_PATH_OPEN_NONE),
+          paths, memo);
     }
     if (conflict == FACT_YES)
       return SG_OK;
@@ -17877,9 +17894,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     return selected;
   }
   operand_storage_t storage;
+  bool paired = helper_root_target_kind(selector->kind);
   bool scoped =
       selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-      helper_file_tail_kind(selector->kind);
+      helper_file_tail_kind(selector->kind) || paired;
   if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL && !scoped) {
     const shell_dep_doc_t *doc;
     const shell_dep_cmd_t *cmd = &node->cmd;
@@ -17926,7 +17944,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selected == FACT_YES) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     background_path_scope_t scope;
-    if (scoped)
+    unsigned lanes = 1u + !!cmd->cwd_alternate;
+    effect_file_key_t root_keys[2];
+    if (paired) {
+      if (*visits > SG_EFFECT_MAX_VISITS - lanes) {
+        *error = SG_ERR_TRUNC;
+        return FACT_UNKNOWN;
+      }
+      *visits += lanes;
+      scope.paired = true;
+      scope.declared_depth = selector->maximum_path_tail_depth;
+      bool possible_root = false;
+      for (unsigned lane = 0; lane < lanes; ++lane) {
+        scope.declared_grade[lane] = helper_declared_root_at_launch(
+            graph, selector, cmd, tail.declared_root, lane, &root_keys[lane],
+            &scope.declared[lane]);
+        possible_root |= scope.declared_grade[lane] != FACT_NO;
+      }
+      if (!possible_root)
+        return FACT_NO;
+    } else if (scoped)
       background_path_scope(graph, selector,
                             selector->scope_path_at_command_cwd,
                             cmd->cwd_known && cmd->cwd_absolute,
@@ -17934,7 +17971,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     bool any = false;
     shell_dep_doc_t doc;
     fact_truth_t field;
-    unsigned lanes = 1u + !!cmd->cwd_alternate;
     while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
       if (*visits > SG_EFFECT_MAX_VISITS - lanes) {
         *error = SG_ERR_TRUNC;

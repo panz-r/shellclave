@@ -1171,7 +1171,9 @@ typedef enum {
    * target cannot discharge REQUIRE. For either helper root/target form
    * DENY_IF reports only a proved conflict with the selected helper or its
    * path constraint at a modeled invocation. Total path-attempt rules
-   * can instead count these scoped requests. No traversal is simulated. */
+   * can instead count these scoped requests. Background access rules can
+   * compare only those scoped targets against another owner’s declared or
+   * captured paths. No traversal is simulated. */
   SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT,
   /* Unary REQUIRE or DENY_IF: selected auxiliary pathname capabilities
    * must not alias the selected peer auxiliary fd (3–9). A zero
