@@ -29708,6 +29708,8 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(helper, "/opt/tools-old/release publish");
   add_command_pattern(helper, "/opt/tools/../release publish");
   add_command_pattern(helper, "/srv/toolchain/bin/release publish");
+  add_command_pattern(helper, "./bin/release publish");
+  add_command_pattern(helper, "./bin/../release publish");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -29777,6 +29779,34 @@ static void test_helper_declared_executable_scope(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60318);
   check(gate, "delegate_fixture -- /opt/tools/release delete", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60318);
+  model.helper_file_relative_to_invocation = true;
+  exact.first.path = "/project/tools/bin/release";
+  exact.first.path_length = strlen(exact.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &exact, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  check_with_limits(gate,
+                    "cd /project/tools || exit 1; "
+                    "delegate_fixture -- ./bin/release publish",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/tools || exit 1; "
+                    "delegate_fixture -- release publish",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, exact.id);
+  check_with_limits(gate,
+                    "cd /project/tools || exit 1; "
+                    "delegate_fixture -- ./bin/../release publish",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, exact.id);
+  const char split[] = "cd /project/left || cd /project/right || exit 1; "
+                       "delegate_fixture -- ./bin/release publish";
+  roots.first.path = "17:/project/left/bin,18:/project/right/bin,";
+  roots.first.path_length = strlen(roots.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check_with_limits(gate, split, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  exact.first.path = "/project/right/bin/release";
+  exact.first.path_length = strlen(exact.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &exact, 1) == SG_OK);
+  check_with_limits(gate, split, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    exact.id);
   rule.first.helper_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

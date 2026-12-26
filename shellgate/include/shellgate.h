@@ -1107,8 +1107,10 @@ typedef enum {
   /* Unary REQUIRE: the independently admitted helper's argv[0] must be
    * an explicit canonical absolute executable request inside path. Use
    * a fixed helper offset or helper_window_marker. With launch_root_union,
-   * path contains a framed union of absolute canonical roots. This does not
-   * resolve the executable or allow search-based requests. */
+   * path contains a framed union of absolute canonical roots. With the
+   * explicit helper_file_relative_to_invocation contract, a pathname
+   * request can instead be anchored at each covered launch directory.
+   * This neither resolves the executable nor allows search-only names. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
   /* Unary REQUIRE or DENY_IF: no selected auxiliary pathname capability
    * names the same lexical file as fd auxiliary_peer_descriptor (0–2).
@@ -1483,7 +1485,8 @@ typedef enum {
   /* Select one absolute lexical helper executable request after the
    * independent helper command policy admits its full argv. Unlike a
    * tree selector, another entry in the same tool directory cannot
-   * satisfy it. This is not a PATH lookup, symlink or inode proof. */
+   * satisfy it. The optional helper_file_relative_to_invocation contract
+   * also applies here. This is not a PATH lookup, symlink or inode proof. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS,
   /* JOIN_OWNER source-provenance scope on the receiving command.
    * Select the consumer's literal auxiliary pipe descriptor and borrow

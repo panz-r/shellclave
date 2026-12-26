@@ -2037,7 +2037,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
          model->helper_window_marker.length)))
     return false;
   if (model->helper_file_relative_to_invocation && !helper_path_kind(c->kind) &&
-      !helper_workspace_executable_kind(c->kind) &&
+      !helper_executable_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->helper_data_stop_at_double_dash &&
@@ -6477,7 +6477,10 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
 static SHELL_NONNULL(1, 3) fact_truth_t
     executable_request_scope(const char *path, size_t path_length,
                              const sg_effect_clause_t *clause) {
-  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
+    return test_file_identity(path, path_length, false, clause);
+  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS)
     return path_length == clause->path_length &&
                    !memcmp(path, clause->path, path_length)
                ? FACT_YES
@@ -6495,23 +6498,19 @@ static SHELL_NONNULL(1, 3) fact_truth_t
              : FACT_NO;
 }
 
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    executable_request_test(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
-                            const sg_effect_clause_t *clause) {
-  char word[SG_EFFECT_MAX_PATH + 1u];
-  size_t length;
-  fact_truth_t grade = executable_request_word(
-      cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE, word,
-      &length);
-  if (grade != FACT_YES)
-    return grade;
+/* Compare the same complete request in every represented directory; do not
+ * let the first accepted alternative speak for the others. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    executable_request_covered(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd, const char *word,
+                               size_t length,
+                               const sg_effect_clause_t *clause) {
   uint16_t alternate = word[0] == '/' ? 0 : cmd->cwd_alternate;
   char path[SG_EFFECT_MAX_PATH + 1u];
   size_t path_length;
-  grade = executable_request_path(graph, word, length, cmd->cwd_offset,
-                                  cmd->cwd_absolute || alternate, path,
-                                  &path_length);
+  fact_truth_t grade = executable_request_path(
+      graph, word, length, cmd->cwd_offset, cmd->cwd_absolute || alternate,
+      path, &path_length);
   if (grade == FACT_YES)
     grade = executable_request_scope(path, path_length, clause);
   if (!alternate || grade == FACT_UNKNOWN)
@@ -6521,6 +6520,20 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (other == FACT_YES)
     other = executable_request_scope(path, path_length, clause);
   return grade == other ? grade : FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    executable_request_test(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause) {
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  fact_truth_t grade = executable_request_word(
+      cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE, word,
+      &length);
+  return grade == FACT_YES
+             ? executable_request_covered(graph, cmd, word, length, clause)
+             : grade;
 }
 
 /* An unresolved or relative CWD supplies no absolute policy root. */
@@ -10580,6 +10593,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
+    if (clause->operand_model->helper_file_relative_to_invocation) {
+      if (!length || !memchr(path, '/', length))
+        return FACT_NO;
+      if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
+        return FACT_UNKNOWN;
+      return executable_request_covered(subjects->graph, &node->cmd, path,
+                                        length, clause);
+    }
     if (!length || path[0] != '/')
       return FACT_NO;
     if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS) {
