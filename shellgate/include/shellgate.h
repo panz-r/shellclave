@@ -1464,6 +1464,12 @@ typedef enum {
    * at least one root. The helper is separately admitted; its relative
    * requests use the wrapper invocation CWD only under an explicit contract. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES,
+  /* REQUIRE or proof-only DENY_IF: every requested field in an admitted
+   * nonempty pathname suffix must be outside the given framed union of
+   * protected lexical trees, including their roots. Resolve relative
+   * requests on each covered CWD lane. Retained parent components and
+   * unresolved paths do not prove an outside request. */
+  SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES,
 } sg_effect_kind_t;
 
 typedef struct {

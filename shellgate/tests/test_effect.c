@@ -31985,6 +31985,55 @@ static void test_declared_target_paths_under_approved_trees(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_path_tail_protected_trees(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("prune -- * *");
+  add_command_pattern(owner, "prune --label * -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t selection = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("prune"),
+      .argument = 1,
+      .path_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  const char roots[] = "12:/project/key,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 61195,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .owner_policy = owner,
+                .operand_model = &selection},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prune -- key-copy/a /workspace-old/a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune --label /workspace/a -- key-copy/a tmp",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune -- key/./a /workspace-old/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "prune -- tmp /workspace", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "prune -- key/../tmp tmp2", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "cd /workspace && { cd /project/key; prune -- a b; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /workspace && { cd /project/other; prune -- a b; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prune -- key/../tmp tmp2", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune -- key/../tmp /workspace/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_path_tail_strict_descendants(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37329,6 +37378,7 @@ int main(void) {
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();
   test_declared_path_tail_strict_descendants();
+  test_declared_path_tail_protected_trees();
   test_declared_path_tail_depth_per_root();
   test_surviving_launch_file_tree_union();
   test_declared_workspace_output_set();

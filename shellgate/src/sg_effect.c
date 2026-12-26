@@ -365,9 +365,14 @@ static bool helper_argument_kind(sg_effect_kind_t kind) {
          helper_last_setting_kind(kind);
 }
 
+static bool path_tail_fixed_root_union(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES ||
+         kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES;
+}
+
 static bool scoped_path_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES ||
+         path_tail_fixed_root_union(kind) ||
          kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE;
 }
 
@@ -2037,7 +2042,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                        : valid_path_components(c->path, c->path_length,
                                                c->file_path_match !=
                                                    SG_EFFECT_PATH_EXACT))
-        : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES
+        : path_tail_fixed_root_union(c->kind)
             ? c->path && valid_path_root_frames(c->path, c->path_length)
         : c->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE
             ? c->path && valid_path_components(c->path, c->path_length, true)
@@ -2235,10 +2240,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 
 static bool valid_clause(const sg_effect_clause_t *c) {
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
-      !scoped_path_tail_kind(c->kind) &&
-      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
-      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
-      !helper_file_tail_kind(c->kind))
+      (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
+       (!scoped_path_tail_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
+        c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        !helper_file_tail_kind(c->kind))))
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
@@ -3186,8 +3192,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (file_tree_requirement_kind(r->first.kind) ||
       operand_file_binding_kind(r->first.kind) ||
-      r->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE ||
-      r->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES)
+      path_tail_fixed_root_union(r->first.kind) ||
+      r->first.kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
@@ -8613,7 +8619,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                           const shell_dep_cmd_t *cmd,
                           const path_tail_scope_t scope[2],
                           const shell_netstring_view_t *first, size_t length,
-                          bool strict, unsigned maximum_depth) {
+                          bool strict, unsigned maximum_depth, bool outside) {
   uint16_t alternate = cmd->cwd_alternate;
   unsigned lanes = alternate ? 2 : 1;
   path_tail_t tail;
@@ -8637,11 +8643,10 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
         path.length = FILE_KEY_UNREAD;
         resolve_file_key(graph, &doc, &path);
         if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component) {
-          inside =
+          bool member =
               path_in_root_union(path.bytes, path.length, scope[lane].roots,
-                                 scope[lane].count, strict, maximum_depth)
-                  ? FACT_YES
-                  : FACT_NO;
+                                 scope[lane].count, strict, maximum_depth);
+          inside = member != outside ? FACT_YES : FACT_NO;
         }
       }
       if (inside < all[lane])
@@ -8653,23 +8658,24 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return lanes == 1 || all[0] == all[1] ? all[0] : FACT_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 2, 4) fact_truth_t
-    path_tail_tree_test(const shell_dep_graph_t *graph,
-                        const shell_dep_cmd_t *cmd, const char *root,
-                        const shell_netstring_view_t *first, size_t length,
-                        size_t root_length, bool strict, unsigned maximum_depth,
-                        bool union_roots, bool cwd_root) {
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  size_t count = 1;
-  if (union_roots)
-    count = read_framed_path_roots(root, root_length, roots);
-  else
-    roots[0] = (sg_effect_operand_bytes_t){root, root_length};
+/* Root declarations are fixed, CWD-relative by role, or a protected
+ * union; validation and argv selection happen before this scan. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    scoped_path_tail_test(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *clause,
+                          const shell_netstring_view_t *first, size_t length) {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+      {clause->path, clause->path_length}};
+  size_t count =
+      path_tail_fixed_root_union(clause->kind)
+          ? read_framed_path_roots(clause->path, clause->path_length, roots)
+          : 1;
   uint16_t alternate = cmd->cwd_alternate;
   unsigned lanes = alternate ? 2 : 1;
   sg_effect_operand_bytes_t cwd[2];
   path_tail_scope_t scope[2] = {{roots, count}, {roots, count}};
-  if (cwd_root) {
+  if (clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE) {
     cwd[0] = command_cwd_bytes(graph, cmd);
     if (alternate) {
       const char *first_root = graph->cwd_buf.data + cmd->cwd_offset;
@@ -8683,8 +8689,10 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
           cwd[lane].data &&
               valid_path_components(cwd[lane].data, cwd[lane].length, true)};
   }
-  return path_tail_scopes_test(graph, cmd, scope, first, length, strict,
-                               maximum_depth);
+  return path_tail_scopes_test(
+      graph, cmd, scope, first, length, clause->path_tail_strict,
+      clause->maximum_path_tail_depth,
+      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES);
 }
 
 typedef enum {
@@ -8774,7 +8782,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     }
   }
   return path_tail_scopes_test(graph, cmd, scope, first, length, true,
-                               maximum_depth);
+                               maximum_depth, false);
 }
 
 typedef struct {
@@ -9442,20 +9450,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return lanes == 1 || proof[0] == proof[1] ? proof[0] : FACT_UNKNOWN;
 }
 
-/* Fixed and delimiter-based selectors impose the same lexical relation
- * once the admitted nonempty tail has been projected. */
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    scoped_path_tail_test(const shell_dep_graph_t *graph,
-                          const shell_dep_cmd_t *cmd,
-                          const sg_effect_clause_t *clause,
-                          const shell_netstring_view_t *first, size_t length) {
-  return path_tail_tree_test(
-      graph, cmd, clause->path, first, length, clause->path_length,
-      clause->path_tail_strict, clause->maximum_path_tail_depth,
-      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
-      clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE);
-}
-
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -9728,6 +9722,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     case SG_EFFECT_COMMAND_ARGV_TAIL:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES:
+    case SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES:
     case SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE:
     case SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA:
     case SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER:
