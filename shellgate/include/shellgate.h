@@ -2149,7 +2149,7 @@ typedef struct {
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
-   * Not supported for the legacy FSIZE/NOFILE backends or setup limits. */
+   * Not supported for FSIZE or setup limits. */
   bool resource_hard_limit;
   /* COMMAND_CPU_SOFT_LIMIT only: in addition to the chosen interval, the
    * selected child must have no room to raise its soft CPU limit without

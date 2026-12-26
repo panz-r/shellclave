@@ -2774,8 +2774,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (c->resource_hard_limit &&
       (!soft_limit_kind(c->kind) ||
-       soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_FSIZE ||
-       soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_NOFILE))
+       !shell_dep_resource_tracks_hard(soft_limit_resource(c->kind))))
     return false;
   if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION) {
     if (c->required_umask)
