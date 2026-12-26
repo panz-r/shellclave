@@ -10737,6 +10737,55 @@ static void test_caller_entry_hard_limit(void) {
   st_policy_free(worker);
 }
 
+static void test_gate_source_entry_resource_limits(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, worker, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60626,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 7,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const shell_dep_entry_resource_limits_t entry = {
+      .hard_upper = {[SHELL_FLOW_SOFT_LIMIT_CPU] = 8},
+  };
+  const char script[] = "worker";
+  size_t size = sg_gate_evaluate_size_hint(sizeof script - 1u);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, script, sizeof script - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_UNKNOWN &&
+        result.effect.rule_id == 60626);
+  sg_gate_set_entry_resource_limits(gate, &entry);
+  CHECK(sg_gate_evaluate(gate, script, sizeof script - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH &&
+        result.verdict == SG_VERDICT_ALLOW);
+
+  /* A graph produced under different launch assumptions must not acquire
+   * the gate's source-evaluation context when supplied as borrowed input. */
+  CHECK(shell_dep_graph_parse(script, sizeof script - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_UNKNOWN && effect.rule_id == 60626);
+  sg_gate_set_entry_resource_limits(gate, NULL);
+  CHECK(sg_gate_evaluate(gate, script, sizeof script - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_UNKNOWN &&
+        result.effect.rule_id == 60626);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+}
+
 static void test_inherited_as_soft_limit(void) {
   check_inherited_size_limit(SG_EFFECT_COMMAND_AS_SOFT_LIMIT, 4096, 60000,
                              "-v");
@@ -35322,6 +35371,7 @@ int main(void) {
   test_resource_report_and_write_return_phases();
   test_caller_entry_resource_ceiling();
   test_caller_entry_hard_limit();
+  test_gate_source_entry_resource_limits();
   test_inherited_as_soft_limit();
   test_setup_umask_policy();
   test_proved_setup_umask();

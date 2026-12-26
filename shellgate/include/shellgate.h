@@ -3458,6 +3458,15 @@ sg_gate_anomaly_type_model_borrowed(const sg_gate_t *gate) SHELL_NONNULL(1);
 
 sg_error_t sg_gate_set_cwd(sg_gate_t *gate, const char *cwd)
     SHELL_NONNULL(1, 2);
+/* For raw source evaluation, borrow the caller's enforced entry ceilings.
+ * Keep the snapshot immutable and alive until detached or the gate is
+ * freed and all borrowed evaluations have finished. NULL detaches it.
+ * Configuration changes require the same caller synchronization as other
+ * gate settings. This does not set OS limits, and does not replace the
+ * assumptions retained in a graph supplied to sg_gate_evaluate_effects. */
+void sg_gate_set_entry_resource_limits(
+    sg_gate_t *gate, const shell_dep_entry_resource_limits_t *entry)
+    SHELL_NONNULL(1);
 sg_error_t sg_gate_set_reject_mask(sg_gate_t *gate, uint32_t mask)
     SHELL_NONNULL(1);
 sg_error_t sg_gate_set_stop_mode(sg_gate_t *gate, sg_stop_mode_t mode)

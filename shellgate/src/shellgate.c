@@ -323,6 +323,7 @@ struct sg_gate {
   bool suggestions;
   bool strict_mode;
 
+  const shell_dep_entry_resource_limits_t *entry_resource_limits;
   shell_expand_word_netargv_fn expand_word_netargv_fn;
   void *expand_word_netargv_ctx;
 
@@ -470,6 +471,11 @@ sg_error_t sg_gate_set_cwd(sg_gate_t *gate, const char *cwd) {
     return SG_ERR_TRUNC;
   memcpy(gate->cwd, cwd, length + 1);
   return SG_OK;
+}
+
+void sg_gate_set_entry_resource_limits(
+    sg_gate_t *gate, const shell_dep_entry_resource_limits_t *entry) {
+  gate->entry_resource_limits = entry;
 }
 
 sg_error_t sg_gate_set_reject_mask(sg_gate_t *gate, uint32_t mask) {
@@ -2584,6 +2590,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
       .context = &expansion_cache,
   };
   shell_dep_limits_t dep_limits = SHELL_DEP_LIMITS_DEFAULT;
+  dep_limits.entry_resource_limits = gate->entry_resource_limits;
   uint8_t launch_captures = sg_effect_launch_captures(gate->effect_plan);
   dep_limits.capture_launch_fds =
       (launch_captures & SG_CAPTURE_LAUNCH_AUX) != 0;
