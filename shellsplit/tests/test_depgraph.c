@@ -1741,6 +1741,7 @@ TEST(cwd_decoded_operand_matrix) {
   static const char *const dynamic_cases[] = {
       "hash -d 'tool+variant' && cd \"$destination\"; printf x",
       "hash -rd './tool@build' && cd \"$destination\"; printf x",
+      "ulimit -Sn -St8 && cd \"$destination\"; printf x",
       "ulimit -SHc42 && cd \"$destination\"; printf x",
       "ulimit -a -n+1 && cd \"$destination\"; printf x",
       "wait 12 42 && cd \"$destination\"; printf x",

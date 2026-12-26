@@ -13557,7 +13557,6 @@ typedef struct {
   dep_ulimit_numeric_t decimal;
   char word[sizeof("unlimited") - 1u];
   size_t length;
-  bool separate;
 } dep_ulimit_amount_t;
 
 static SHELL_NONNULL(2) bool dep_ulimit_amount_byte(unsigned char byte,
@@ -13571,7 +13570,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_amount_byte(unsigned char byte,
 
 typedef struct {
   unsigned modes, resource;
-  bool opened, all, terminated;
+  bool opened, all;
   dep_ulimit_amount_t attached;
 } dep_ulimit_selector_t;
 
@@ -13596,51 +13595,6 @@ static SHELL_NONNULL(2) bool dep_ulimit_selector_byte(unsigned char byte,
   return state->resource != SHELL_FLOW_SOFT_LIMIT_COUNT;
 }
 
-/* Bash queues resource operations before applying any of them. A resource
- * owns its attached suffix or one following nonoption (including an empty
- * quoted field and a lone dash); global modes after that amount still apply.
- * Stop on the first unconsumed operand or marker. Multiple resource options
- * remain outside this single-transfer classifier. */
-static SHELL_NONNULL(1, 3) unsigned dep_ulimit_selector(
-    const dep_token_t *const *words, unsigned count,
-    dep_ulimit_selector_t *selector) {
-  unsigned i = 0;
-  while (i < count) {
-    if (dep_token_static_equals(words[i], "--")) {
-      selector->terminated = true;
-      return i + 1u;
-    }
-    dep_ulimit_selector_t word = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-    if (!shell_source_visit_static_argument(words[i]->start, words[i]->len,
-                                            dep_ulimit_selector_byte, &word) ||
-        word.all)
-      break;
-    if (word.resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
-      if (selector->resource != SHELL_FLOW_SOFT_LIMIT_COUNT)
-        break;
-      selector->resource = word.resource;
-      selector->attached = word.attached;
-      if (!word.attached.length && i + 1u < count) {
-        const dep_token_t *candidate = words[i + 1u];
-        dep_ulimit_amount_t amount = {0};
-        if (shell_source_visit_static_argument(candidate->start, candidate->len,
-                                               dep_ulimit_amount_byte,
-                                               &amount) &&
-            (amount.length < 2u || amount.word[0] != '-')) {
-          amount.separate = true;
-          selector->attached = amount;
-          ++i;
-        }
-      }
-    } else if (!word.modes) {
-      break;
-    }
-    selector->modes |= word.modes;
-    ++i;
-  }
-  return i;
-}
-
 enum { DEP_ULIMIT_WORDS = 8 };
 
 typedef enum {
@@ -13649,25 +13603,31 @@ typedef enum {
   DEP_ULIMIT_USAGE,
 } dep_ulimit_mode_t;
 
-/* Bash parses the complete option list before -a selects reporting over
- * every queued resource command. Preserve that precedence, including
- * attached amounts and one option-owned separate field. A bare operand
- * stops getopt; after that point only an already selected -a reports.
- * If requested, writes receives a mask of the only possibly written
- * tracked resources, or UINT32_MAX if the option window is opaque. */
-static SHELL_NONNULL(1) dep_ulimit_mode_t
-    dep_ulimit_mode_words(const dep_token_t *const *words, unsigned count,
-                          uint32_t *writes) {
-  bool all = false, setting = false, optional_amount = false,
-       last_owned = false;
-  unsigned last_resource = SHELL_FLOW_SOFT_LIMIT_FSIZE;
+typedef struct {
+  dep_ulimit_amount_t amount;
+  uint32_t writes;
+  unsigned modes, resource;
+  dep_ulimit_mode_t mode;
+  bool single, opaque_amount;
+} dep_ulimit_plan_t;
+
+/* Compile option ownership once for reports, preflight errors and
+ * transfers. Bash queues all resource operations, with -a overriding
+ * the queue. An option may own a following nonoption. The first
+ * unconsumed operand or exact -- stops option parsing; the first
+ * remaining field is used only if the final resource lacks an amount. */
+static SHELL_NONNULL(1) dep_ulimit_plan_t
+    dep_ulimit_plan_words(const dep_token_t *const *words, unsigned count) {
+  dep_ulimit_plan_t plan = {.writes = UINT32_MAX,
+                            .resource = SHELL_FLOW_SOFT_LIMIT_FSIZE};
+  unsigned operations = 0, i = 0;
+  bool all = false, owned = false, optional = false, setting = false;
+  bool terminated = false, use_fallback = false;
   uint32_t footprint = 0;
-  if (writes)
-    *writes = UINT32_MAX;
-  unsigned i = 0;
   for (; i < count; ++i) {
     const dep_token_t *word = words[i];
     if (dep_token_static_equals(word, "--")) {
+      terminated = true;
       ++i;
       break;
     }
@@ -13677,45 +13637,68 @@ static SHELL_NONNULL(1) dep_ulimit_mode_t
         (option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT || option.modes ||
          option.all)) {
       all |= option.all;
-      optional_amount = option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
-                        !option.attached.length;
+      plan.modes |= option.modes;
+      optional = option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
+                 !option.attached.length;
       if (option.resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
-        last_resource = option.resource;
-        last_owned = option.attached.length != 0;
-        setting |= last_owned;
-        if (last_owned && last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
-          footprint |= UINT32_C(1) << last_resource;
+        ++operations;
+        plan.resource = option.resource;
+        plan.amount = option.attached;
+        owned = option.attached.length != 0;
+        setting |= owned;
+        if (owned && plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+          footprint |= UINT32_C(1) << plan.resource;
       }
       continue;
     }
-    dep_option_prefix_t operand = {0};
+    dep_ulimit_amount_t operand = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_option_prefix_byte, &operand))
-      return DEP_ULIMIT_UNDECIDED;
-    /* Even an already queued write cannot run when later option parsing
-     * finds an invalid option or --help. Resource-owned amounts above
-     * do not stop getopt, but an unconsumed operand does. */
-    if (operand.dash && !dep_token_static_equals(word, "-"))
-      return DEP_ULIMIT_USAGE;
-    if (!optional_amount)
+                                            dep_ulimit_amount_byte, &operand))
+      return plan;
+    /* Even an already queued write cannot run on a later usage error
+     * or --help. A lone dash, unlike a longer dash word, is an operand. */
+    if (operand.length > 1u && operand.word[0] == '-') {
+      plan.mode = DEP_ULIMIT_USAGE;
+      return plan;
+    }
+    if (!optional) {
+      if (!owned) {
+        plan.amount = operand;
+        use_fallback = true;
+      }
       break;
-    setting = last_owned = true;
-    if (last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
-      footprint |= UINT32_C(1) << last_resource;
-    optional_amount = false;
+    }
+    plan.amount = operand;
+    setting = owned = true;
+    if (plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+      footprint |= UINT32_C(1) << plan.resource;
+    optional = false;
   }
-  if (!all) {
-    if (i < count && !last_owned && last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
-      footprint |= UINT32_C(1) << last_resource;
-    if (writes)
-      *writes = footprint;
-    return !setting && i == count ? DEP_ULIMIT_REPORT : DEP_ULIMIT_UNDECIDED;
+  if (!all && !owned && i < count) {
+    if (terminated) {
+      plan.amount = (dep_ulimit_amount_t){0};
+      plan.opaque_amount = !shell_source_visit_static_argument(
+          words[i]->start, words[i]->len, dep_ulimit_amount_byte, &plan.amount);
+    }
+    /* On the literal bare-operand route the field was decoded above. */
+    if (terminated || use_fallback) {
+      ++i;
+      setting = true;
+      if (plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
+        footprint |= UINT32_C(1) << plan.resource;
+    }
   }
+  if (!all)
+    plan.writes = footprint;
   for (; i < count; ++i)
     if (shell_source_argument_has_dynamic_syntax(words[i]->start,
                                                  words[i]->len))
-      return DEP_ULIMIT_UNDECIDED;
-  return DEP_ULIMIT_REPORT;
+      return plan;
+  if (all || !setting)
+    plan.mode = DEP_ULIMIT_REPORT;
+  else
+    plan.single = operations <= 1u;
+  return plan;
 }
 
 /* Return the number of literal spans retained, or capacity + 1 when
@@ -13734,20 +13717,22 @@ static SHELL_NONNULL(1, 3) unsigned dep_bounded_argument_words(
   return count;
 }
 
-static SHELL_NONNULL(1) dep_ulimit_mode_t
-    dep_ulimit_mode(const dep_token_list_t *tokens, uint32_t command) {
+static SHELL_NONNULL(1) dep_ulimit_plan_t
+    dep_ulimit_plan(const dep_token_list_t *tokens, uint32_t command) {
   const dep_token_t *words[DEP_ULIMIT_WORDS];
   unsigned count =
       dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
   bool partial = count > DEP_ULIMIT_WORDS;
-  dep_ulimit_mode_t mode =
-      dep_ulimit_mode_words(words, partial ? DEP_ULIMIT_WORDS : count, NULL);
-  return partial && mode == DEP_ULIMIT_REPORT ? DEP_ULIMIT_UNDECIDED : mode;
+  dep_ulimit_plan_t plan =
+      dep_ulimit_plan_words(words, partial ? DEP_ULIMIT_WORDS : count);
+  if (partial && plan.mode != DEP_ULIMIT_USAGE)
+    return (dep_ulimit_plan_t){.writes = UINT32_MAX};
+  return plan;
 }
 
 static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
                                               uint32_t command) {
-  return dep_ulimit_mode(tokens, command) == DEP_ULIMIT_REPORT;
+  return dep_ulimit_plan(tokens, command).mode == DEP_ULIMIT_REPORT;
 }
 
 typedef enum {
@@ -13760,39 +13745,15 @@ typedef enum {
   DEP_ULIMIT_WRITABLE_UNLIMITED,
 } dep_ulimit_setting_kind_t;
 
-/* Classify one option-owned amount after the report alternatives have
- * been excluded. Use exactly the same ownership and token bytes to
- * certify an argument failure or compile a possible resource change. */
-static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
-    dep_ulimit_setting(const dep_token_t *const *words, unsigned count,
-                       dep_ulimit_selector_t *selector,
-                       dep_ulimit_amount_t *amount) {
-  if (count > DEP_ULIMIT_WORDS)
+/* Classify a single write using the amount selected by the same plan
+ * that supplies the possible writes and reports. */
+static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
+    dep_ulimit_setting(const dep_ulimit_plan_t *plan) {
+  if (!plan->single)
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
-  unsigned next = dep_ulimit_selector(words, count, selector);
-  bool owned = selector->attached.length || selector->attached.separate;
-  unsigned end = next + (owned ? 0u : 1u);
-  if (selector->terminated) {
-    if (end > count)
-      return DEP_ULIMIT_WRITABLE_UNKNOWN;
-    /* After an exact marker Bash consumes at most one fallback amount
-     * for the last resource (including the implicit file-size resource).
-     * Remaining literal fields cannot select flags or operations. */
-    for (unsigned i = end; i < count; ++i)
-      if (shell_source_argument_has_dynamic_syntax(words[i]->start,
-                                                   words[i]->len))
-        return DEP_ULIMIT_WRITABLE_UNKNOWN;
-  } else if (count != end) {
-    return DEP_ULIMIT_WRITABLE_UNKNOWN;
-  }
-  *amount = selector->attached;
-  if (!owned &&
-      !shell_source_visit_static_argument(words[next]->start, words[next]->len,
-                                          dep_ulimit_amount_byte, amount))
-    /* Only the marked operand is opaque: after an exact terminator, its
-     * expansion cannot supply another option or another resource. */
-    return selector->terminated ? DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT
-                                : DEP_ULIMIT_WRITABLE_UNKNOWN;
+  if (plan->opaque_amount)
+    return DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT;
+  const dep_ulimit_amount_t *amount = &plan->amount;
   if (amount->length == 4u) {
     if (!memcmp(amount->word, "soft", 4u))
       return DEP_ULIMIT_WRITABLE_SOFT;
@@ -13807,17 +13768,6 @@ static SHELL_NONNULL(1, 3, 4) dep_ulimit_setting_kind_t
              : DEP_ULIMIT_WRITABLE_INVALID;
 }
 
-static SHELL_NONNULL(1) bool dep_ulimit_bad_amount(
-    const dep_token_list_t *tokens, uint32_t command) {
-  const dep_token_t *words[DEP_ULIMIT_WORDS];
-  unsigned count =
-      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
-  dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  dep_ulimit_amount_t amount;
-  return dep_ulimit_setting(words, count, &selector, &amount) ==
-         DEP_ULIMIT_WRITABLE_INVALID;
-}
-
 /* Only exact single-resource forms get a typed transfer. An opaque
  * invocation can partially mutate a resource, even on failure. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
@@ -13826,31 +13776,22 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   const shell_dep_soft_limit_transfer_t opaque = {
       .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN,
       .resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  const dep_token_t *words[DEP_ULIMIT_WORDS];
-  unsigned count =
-      dep_bounded_argument_words(tokens, command, words, DEP_ULIMIT_WORDS);
-  if (count > DEP_ULIMIT_WORDS)
-    return opaque;
-  uint32_t writes;
-  if (dep_ulimit_mode_words(words, count, &writes) != DEP_ULIMIT_UNDECIDED)
+  dep_ulimit_plan_t plan = dep_ulimit_plan(tokens, command);
+  if (plan.mode != DEP_ULIMIT_UNDECIDED)
     return (shell_dep_soft_limit_transfer_t){0};
-  dep_ulimit_selector_t selector = {.resource = SHELL_FLOW_SOFT_LIMIT_COUNT};
-  dep_ulimit_amount_t amount;
-  dep_ulimit_setting_kind_t kind =
-      dep_ulimit_setting(words, count, &selector, &amount);
+  dep_ulimit_setting_kind_t kind = dep_ulimit_setting(&plan);
   if (kind == DEP_ULIMIT_WRITABLE_INVALID)
     return (shell_dep_soft_limit_transfer_t){0};
-  bool soft = selector.modes == DEP_ULIMIT_SOFT;
-  bool hard = selector.modes == DEP_ULIMIT_HARD;
+  bool soft = plan.modes == DEP_ULIMIT_SOFT;
+  bool hard = plan.modes == DEP_ULIMIT_HARD;
   if (kind == DEP_ULIMIT_WRITABLE_UNKNOWN)
-    return writes
-               ? (shell_dep_soft_limit_transfer_t){.value = writes,
+    return plan.writes
+               ? (shell_dep_soft_limit_transfer_t){.value = plan.writes,
                                                    .resource =
                                                        SHELL_FLOW_SOFT_LIMIT_COUNT}
                : (shell_dep_soft_limit_transfer_t){0};
-  unsigned resource = selector.resource == SHELL_FLOW_SOFT_LIMIT_COUNT
-                          ? SHELL_FLOW_SOFT_LIMIT_FSIZE
-                          : selector.resource;
+  unsigned resource = plan.resource;
+  dep_ulimit_amount_t amount = plan.amount;
   /* A single, completely decoded operation on a different resource
    * cannot overwrite a tracked limit. Still leave its return unknown:
    * the selector may be unavailable or the requested amount may fail. */
@@ -14248,14 +14189,14 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_SUCCESS;
   }
   if (dep_token_static_equals(target, "ulimit")) {
-    dep_ulimit_mode_t mode = dep_ulimit_mode(tokens, command);
-    if (mode == DEP_ULIMIT_USAGE)
+    dep_ulimit_plan_t plan = dep_ulimit_plan(tokens, command);
+    if (plan.mode == DEP_ULIMIT_USAGE)
       return SHELL_DEP_RETURN_FAILURE;
-    if (mode == DEP_ULIMIT_REPORT)
+    if (plan.mode == DEP_ULIMIT_REPORT)
       return SHELL_DEP_RETURN_EITHER;
     /* These single-resource/default forms fail during amount validation,
      * before applying a resource update. Report mode takes precedence. */
-    if (dep_ulimit_bad_amount(tokens, command))
+    if (dep_ulimit_setting(&plan) == DEP_ULIMIT_WRITABLE_INVALID)
       return SHELL_DEP_RETURN_FAILURE;
   }
   if (dep_token_static_equals(target, "shopt"))
