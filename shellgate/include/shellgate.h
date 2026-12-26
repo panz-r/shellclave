@@ -1556,8 +1556,9 @@ typedef enum {
   /* Pipeline member pair and normal-completion actions: a redirect-only
    * stage. Raw invocation phases do not apply. Optional
    * path and path_open_modes select an original captured pathname before
-   * any replacement. Select an exact path, a lexical tree, or its outside.
-   * setup_path_at_open_cwd anchors a relative selector at the open's CWD.
+   * any replacement. Select an exact path, a lexical tree or bounded
+   * tree union, or its outside. setup_path_at_open_cwd anchors the
+   * relative selector or framed roots at the original open's CWD.
    * The stage's setup outcome does not prove any individual open outcome. */
   SG_EFFECT_PIPE_REDIRECT_STAGE,
   /* The same original-open scope on any represented pipeline stage.
@@ -1963,8 +1964,10 @@ typedef struct {
   uint8_t wrapper_route_descriptor; /* fd 0–2. */
   uint8_t allowed_wrapper_routes;   /* Nonempty input or output classes. */
   uint8_t allowed_wrapper_nonfile_routes; /* Scoped path-or-route only. */
-  /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
-   * Separate from numeric bounds above. Zero is exact. */
+  /* sg_effect_path_match_t for file setup attributes. A tree union
+   * frames one to eight canonical roots. With setup_path_at_open_cwd,
+   * those roots are relative to the original open. Zero is exact.
+   * Separate from numeric bounds above. */
   union {
     /* SG_EFFECT_EDITOR_OPTION_WRITE only; sg_effect_editor_scope_t. */
     uint8_t editor_option_scope;

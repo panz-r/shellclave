@@ -1048,21 +1048,37 @@ static bool valid_relative_setup_path(const char *path, size_t len) {
           valid_path_suffix(path, len, 0, true));
 }
 
+static SHELL_NONNULL(1) bool valid_anchored_path_root_frames(const char *text,
+                                                             size_t length,
+                                                             bool relative);
+
+/* Scope constructors all share the same bounded lexical root grammar.
+ * Some exact selectors keep the written parent components as part of
+ * the key without claiming filesystem identity. Tree roots never can. */
+static SHELL_NONNULL(1) bool valid_open_path_scope(
+    const sg_effect_clause_t *clause, bool allow_exact_parents) {
+  sg_effect_path_match_t mode = scope_path_match(clause);
+  if (lexical_tree_union_mode(mode))
+    return clause->path &&
+           valid_anchored_path_root_frames(clause->path, clause->path_length,
+                                           clause->setup_path_at_open_cwd);
+  if (mode > SG_EFFECT_PATH_OUTSIDE_TREE)
+    return false;
+  if (clause->setup_path_at_open_cwd)
+    return valid_relative_setup_path(clause->path, clause->path_length);
+  return clause->path ? valid_path_components(clause->path, clause->path_length,
+                                              mode != SG_EFFECT_PATH_EXACT ||
+                                                  !allow_exact_parents)
+                      : !clause->path_length && mode == SG_EFFECT_PATH_EXACT;
+}
+
 static SHELL_NONNULL(1) bool valid_setup_path_scope(
     const sg_effect_clause_t *clause) {
-  sg_effect_path_match_t mode = scope_path_match(clause);
   unsigned allowed = clause->kind == SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT
                          ? OPEN_BUDGET_MODES
                          : OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR;
-  if (mode > SG_EFFECT_PATH_OUTSIDE_TREE ||
-      (clause->setup_path_open_modes & ~allowed))
-    return false;
-  if (!clause->setup_path_at_open_cwd)
-    return clause->path
-               ? valid_path_components(clause->path, clause->path_length,
-                                       mode != SG_EFFECT_PATH_EXACT)
-               : !clause->path_length && mode == SG_EFFECT_PATH_EXACT;
-  return valid_relative_setup_path(clause->path, clause->path_length);
+  return !(clause->setup_path_open_modes & ~allowed) &&
+         valid_open_path_scope(clause, true);
 }
 
 static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
@@ -2505,7 +2521,6 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        c->operand_model->helper_data_stop_at_double_dash))
     return false;
   if (pipeline_open_stage_kind(c->kind)) {
-    sg_effect_path_match_t mode = scope_path_match(c);
     bool redirect_only = c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE;
     return (redirect_only ? !c->owner_policy
                           : c->path || c->path_open_modes ||
@@ -2514,11 +2529,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->peer_policy && !c->operand_model && !c->cpu_soft_equals_hard &&
            !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
-           mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-           (c->setup_path_at_open_cwd
-                ? valid_relative_setup_path(c->path, c->path_length)
-            : c->path ? valid_path_components(c->path, c->path_length, true)
-                      : !c->path_length && mode == SG_EFFECT_PATH_EXACT);
+           valid_open_path_scope(c, false);
   }
   if (c->cpu_soft_equals_hard && c->kind != SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
     return false;
@@ -3155,6 +3166,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
+       !pipeline_open_stage_kind(r->second.kind) &&
        !background_file_scope_kind(&r->second) &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&

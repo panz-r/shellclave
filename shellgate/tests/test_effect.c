@@ -23449,6 +23449,27 @@ static void test_proved_setup_umask(void) {
   check_with_limits(gate,
                     "umask 000; cd ./job; { cd /else; emit row; } >vault/key",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  scoped.first.setup_file_path_match = SG_EFFECT_PATH_IN_TREES;
+  scoped.first.path = "5:vault,5:cache,";
+  scoped.first.path_length = sizeof("5:vault,5:cache,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >cache/session/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >/project/cache/key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "umask 000; cd ./job; { cd /else; emit row; } >cache/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  scoped.first.setup_file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >cache/key", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; cd ./job && emit row >cache-old/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  scoped.first.path = "5:vault,8:../cache,";
+  scoped.first.path_length = sizeof("5:vault,8:../cache,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_ERR_INVALID);
+  scoped.first.setup_file_path_match = SG_EFFECT_PATH_IN_TREE;
   scoped.first.path = ".";
   scoped.first.path_length = 1;
   CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
@@ -40748,6 +40769,21 @@ static void test_redirect_stage_conditions_pipeline_normal_result(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  rule.first.path = "12:/project/log,14:/project/cache,";
+  rule.first.path_length = sizeof("12:/project/log,14:/project/cache,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ">cache/receipt | [[ x == x ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, ">cache-old/receipt | [[ x == x ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ">cache/receipt | [[ x == x ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ">cache-old/receipt | [[ x == x ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
@@ -40783,6 +40819,17 @@ static void test_pipeline_policy_admits_owner_and_captured_open_together(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "(( 0 )) | >receipt", &limits, SG_EFFECT_NO_MATCH, 0,
                     0);
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  rule.second.path = "12:/project/log,14:/project/cache,";
+  rule.second.path_length = sizeof("12:/project/log,14:/project/cache,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "(( 0 )) | worker >cache/receipt", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "(( 0 )) | worker >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.file_path_match = SG_EFFECT_PATH_EXACT;
+  rule.second.path = "/project/receipt";
+  rule.second.path_length = sizeof("/project/receipt") - 1u;
   rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE;
   rule.first = rule.second;
   rule.second = (sg_effect_clause_t){0};
