@@ -1843,6 +1843,10 @@ typedef struct {
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.
    * The selected consumer endpoint is still stdin. */
   union {
+    /* SG_EFFECT_EDITOR_OPTION_WRITE only. Select the builtin's raw
+     * success or failure with SHELL_STATUS_* bits, or zero for either.
+     * List negation is not a change to the original return phase. */
+    uint8_t editor_option_return_mask;
     uint8_t pipe_producer_descriptor;
     uint8_t auxiliary_peer_descriptor; /* For AUX_FD_*_FILES_DISTINCT. */
   };

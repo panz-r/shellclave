@@ -2263,6 +2263,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         SHELL_EDITOR_OPTION_ALL |
         (SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT);
     return c->editor_option_scope <= SG_EFFECT_EDITOR_SCOPE_ALL &&
+           !(c->editor_option_return_mask & ~SHELL_STATUS_EITHER) &&
            c->editor_option_writes && !(c->editor_option_writes & ~supported) &&
            !c->path && !c->path_length && !c->operand_model && !c->peer_policy;
   }
@@ -19701,12 +19702,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                              uint32_t *visits, sg_effect_result_t *best,
                              int *rank) {
   const sg_effect_clause_t *clause = &step->rule.first;
+  uint8_t returns = clause->editor_option_return_mask
+                        ? clause->editor_option_return_mask
+                        : SHELL_STATUS_EITHER;
   sg_error_t error = SG_OK;
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
-    if (!shell_flow_owner_contains(&writes->success, (uint8_t)i) &&
-        !shell_flow_owner_contains(&writes->failure, (uint8_t)i))
+    if (!((returns & SHELL_STATUS_SUCCESS) &&
+          shell_flow_owner_contains(&writes->success, (uint8_t)i)) &&
+        !((returns & SHELL_STATUS_FAILURE) &&
+          shell_flow_owner_contains(&writes->failure, (uint8_t)i)))
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     bool child = node->cmd.status_pipeline ||
