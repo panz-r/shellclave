@@ -2979,10 +2979,12 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
   bool fresh = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if (!fresh && !prior_return_action(r->action))
     return false;
-  bool tail_reset =
-      r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  bool sparse_reset =
+      r->invalidator &&
+      (r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+       (fresh && helper_wrapper_file_operand_kind(r->invalidator->kind)));
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-         ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL || tail_reset) &&
+         ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL || sparse_reset) &&
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
@@ -3542,10 +3544,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                  (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                   setup_path_selector_kind(r->first.kind)) ||
                  batch_invocation_verification(r));
-    bool helper_reset = prior_return_action(r->action) &&
-                        setup_path_selector_kind(r->first.kind) &&
-                        open_verifier_role(&r->second) &&
-                        directional_helper_binding_role(c, false);
+    bool helper_reset =
+        ((prior_return_action(r->action) &&
+          setup_path_selector_kind(r->first.kind) &&
+          open_verifier_role(&r->second)) ||
+         (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+          (setup_path_selector_kind(r->first.kind) ||
+           batch_invocation_verification(r) ||
+           directional_helper_binding_role(&r->first, true)))) &&
+        directional_helper_binding_role(c, false);
     if ((!file && !key && !output && !tail && !helper_reset) ||
         (!output && (c->path || c->path_length)) || !valid_clause(c))
       return false;
@@ -21441,6 +21448,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                         uint8_t *owner_out, command_subject_index_t *subjects,
                         setup_open_index_t *opens,
                         open_route_index_t *open_memo) {
+  if (step->rule.invalidator &&
+      helper_wrapper_file_operand_kind(step->rule.invalidator->kind))
+    return verify_binding_choices(step, graph, flow, commands, reached, opens,
+                                  open_memo, schedule, visits, subjects,
+                                  owner_out);
   unsigned size = flow->point_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;

@@ -22906,7 +22906,51 @@ static void test_batch_freshness_of_invocation_input_keys(void) {
   check_with_limits(gate,
                     "assemble_fixture a b 3>made && submit_fixture made b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *editor = command_policy("edit_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t writes = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  const sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = editor,
+      .operand_model = &writes,
+      .helper_path_argument = 1,
+      .helper_binding_descriptor = 4,
+      .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  limits.capture_launch_fds = true;
+  rule.invalidator = &invalidator;
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                                     .owner_policy = producer,
+                                     .operand_model = &produce};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 4>>a || exit 1; assemble_fixture a b && { "
+                    "relay_fixture -- edit_fixture a; submit_fixture a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec 4>>b || exit 1; assemble_fixture a b && { "
+                    "relay_fixture -- edit_fixture b; submit_fixture a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 4>>a || exit 1; assemble_fixture a b && { "
+                    "relay_fixture -- other_fixture a; submit_fixture a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 4>>a || exit 1; relay_fixture -- edit_fixture a; "
+                    "assemble_fixture a b && submit_fixture a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(editor);
+  st_policy_free(wrapper);
   st_policy_free(commands);
   st_policy_free(producer);
   st_policy_free(consumer);
