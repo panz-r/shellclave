@@ -576,6 +576,16 @@ typedef struct {
   uint8_t bits[(SHELL_DEP_MAX_NODES + 7u) / 8u];
 } shell_flow_owner_set_t;
 
+/* Parent launch route query for selected roles. Allow a writer to conflict with
+ * a writer or reader. Both initialized owner sets include every possible role;
+ * missing owner bits mean excluded, not unknown. Reads never conflict with
+ * reads. At most two closures characterize the pair relation in linear
+ * space/time. */
+bool shell_flow_parent_may_share_access_route(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers) SHELL_NONNULL(1, 2, 3, 4);
+
 static inline SHELL_NONNULL(1) void shell_flow_owner_insert(
     shell_flow_owner_set_t *set, uint8_t owner) {
   set->bits[owner / 8u] |= (uint8_t)(1u << (owner % 8u));

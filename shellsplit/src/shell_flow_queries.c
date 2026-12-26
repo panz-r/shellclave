@@ -1388,22 +1388,61 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
   flow_forward_filtered_index(graph, roots, cuts, NULL, out);
 }
 
-bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
-                                       const shell_flow_point_set_t *reached) {
-  shell_flow_point_set_t launches = {0}, after = {0};
+/* A NULL writer set selects every launch; NULL readers disable that
+ * role. Seed successors, not the launches themselves, so one visit
+ * cannot make a same-owner conflict. */
+static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers) {
+  shell_flow_point_set_t writes = {0}, reads_or_writes = {0};
+  shell_flow_point_set_t after_write = {0}, after_read = {0};
+  bool any_write = false, any_read = false;
   for (uint16_t i = 0; i < graph->point_count; ++i) {
     const shell_flow_point_t *point = &graph->points[i];
     if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
         !shell_flow_point_contains(reached, i))
       continue;
-    shell_flow_point_insert(&launches, i);
-    for (uint8_t edge = 0; edge < point->successor_count; ++edge)
-      shell_flow_point_insert(&after, point->successor[edge]);
+    bool write = !writers || shell_flow_owner_contains(writers, point->owner);
+    bool read = readers && shell_flow_owner_contains(readers, point->owner);
+    if (!write && !read)
+      continue;
+    shell_flow_point_insert(&reads_or_writes, i);
+    any_read |= read;
+    any_write |= write;
+    if (write)
+      shell_flow_point_insert(&writes, i);
+    for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+      if (write)
+        shell_flow_point_insert(&after_write, point->successor[edge]);
+      else
+        shell_flow_point_insert(&after_read, point->successor[edge]);
+    }
   }
+  if (!any_write)
+    return false;
   shell_flow_point_set_t cuts = {0}, reachable_after;
-  shell_flow_forward_cut_index(graph, &after, &cuts, &reachable_after);
-  return shell_flow_first_intersection(graph, &launches, &reachable_after) !=
+  shell_flow_forward_cut_index(graph, &after_write, &cuts, &reachable_after);
+  if (shell_flow_first_intersection(graph, &reads_or_writes,
+                                    &reachable_after) != SHELL_FLOW_NO_POINT)
+    return true;
+  if (!any_read)
+    return false;
+  shell_flow_forward_cut_index(graph, &after_read, &cuts, &reachable_after);
+  return shell_flow_first_intersection(graph, &writes, &reachable_after) !=
          SHELL_FLOW_NO_POINT;
+}
+
+bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
+                                       const shell_flow_point_set_t *reached) {
+  return flow_parent_may_pair(graph, reached, NULL, NULL);
+}
+
+bool shell_flow_parent_may_share_access_route(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers) {
+  return flow_parent_may_pair(graph, reached, writers, readers);
 }
 
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
