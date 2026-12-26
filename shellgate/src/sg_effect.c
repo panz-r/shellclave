@@ -1823,7 +1823,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
          model->helper_window_marker.length)))
     return false;
   if (model->helper_file_relative_to_invocation &&
-      !helper_file_tree_kind(c->kind))
+      !helper_file_tree_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->helper_data_stop_at_double_dash &&
       (!model->helper_data_marker.length || helper_last_setting_kind(c->kind)))
@@ -2823,7 +2824,24 @@ static bool route_exclusion_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
 }
 
+static SHELL_NONNULL(1) bool relative_helper_key(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_HELPER_KEY &&
+         clause->operand_model &&
+         clause->operand_model->helper_file_relative_to_invocation;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
+  bool relative_writer = relative_helper_key(&r->first);
+  bool relative_reader = relative_helper_key(&r->second);
+  if ((relative_writer &&
+       r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
+       r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS) ||
+      (relative_reader &&
+       r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
+       r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) ||
+      (r->invalidator && relative_helper_key(r->invalidator)))
+    return false;
   if (r->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
       r->second.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
     if (r->first.kind != SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
@@ -15898,13 +15916,13 @@ typedef struct {
   char root[2][SG_EFFECT_MAX_PATH + 1u];
 } background_tail_scope_t;
 
-static SHELL_NONNULL(1, 2, 4) void background_tail_scope(
+static SHELL_NONNULL(1, 2, 3, 4) void background_tail_scope(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *selector, background_tail_scope_t *scope) {
   unsigned lanes = 1u + !!cmd->cwd_alternate;
   for (unsigned lane = 0; lane < lanes; ++lane) {
     scope->selector[lane] = selector;
-    if (!selector || !selector->scope_path_at_command_cwd)
+    if (!selector->scope_path_at_command_cwd)
       continue;
     sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
     if (cmd->cwd_alternate) {
@@ -15920,10 +15938,12 @@ static SHELL_NONNULL(1, 2, 4) void background_tail_scope(
   }
 }
 
-static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) bool background_record_tail_document(
+/* NULL scope keeps all paths admitted by the role. A present scope
+ * with a NULL lane selector denotes an unresolved root on that lane. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9) bool background_record_covered_document(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const background_tail_scope_t *scope, bool scoped, uint32_t owner,
-    bool read, shell_dep_doc_t *doc, background_paths_t *paths,
+    const background_tail_scope_t *scope, uint32_t owner, bool read,
+    shell_dep_doc_t *doc, background_paths_t *paths,
     background_output_memo_t *memo, bool *unresolved) {
   unsigned lanes = 1u + !!cmd->cwd_alternate;
   effect_file_key_t keys[2];
@@ -15936,7 +15956,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) bool background_record_tail_document(
     effect_file_key_t *key = &keys[lane];
     key->length = FILE_KEY_UNREAD;
     resolve_file_key(graph, doc, key);
-    members[lane] = !scoped ? FACT_YES
+    members[lane] = !scope ? FACT_YES
                     : scope->selector[lane]
                         ? test_file_identity(key->bytes, key->length,
                                              key->has_parent_component,
@@ -15980,11 +16000,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
 
 /* JOIN_FILE gives the separately admitted helper key a lexical pathname
  * meaning for this role. A wrapper is not a second background owner. */
-static SHELL_NONNULL(1, 2, 4, 6, 7, 8, 9) fact_truth_t
+static SHELL_NONNULL(1, 2, 4, 5, 7, 8, 9, 10) fact_truth_t
     background_helper_key(const shell_dep_graph_t *graph,
                           const sg_effect_clause_t *selector, uint32_t owner,
-                          command_subject_index_t *subjects, bool read,
-                          background_paths_t *paths,
+                          command_subject_index_t *subjects, uint32_t *visits,
+                          bool read, background_paths_t *paths,
                           background_output_memo_t *memo, bool *unresolved,
                           sg_error_t *error) {
   operand_storage_t storage;
@@ -15995,14 +16015,28 @@ static SHELL_NONNULL(1, 2, 4, 6, 7, 8, 9) fact_truth_t
   *unresolved = selected == FACT_UNKNOWN;
   if (selected != FACT_YES)
     return selected;
-  if (key.data[0] != '/' || memchr(key.data, 0, key.length)) {
+  bool absolute = key.data[0] == '/';
+  if ((!absolute && !relative_helper_key(selector)) ||
+      memchr(key.data, 0, key.length)) {
     *unresolved = true;
     return FACT_UNKNOWN;
   }
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   shell_dep_doc_t doc =
-      operand_file_document_at(key.data, (uint32_t)key.length, 0, false, false);
-  *unresolved = background_record_path(graph, &doc, owner, read, paths, memo) ==
-                FACT_UNKNOWN;
+      operand_file_document(cmd, key.data, (uint32_t)key.length);
+  unsigned lanes = 1u + (!absolute && cmd->cwd_alternate);
+  if (*visits > SG_EFFECT_MAX_VISITS - lanes) {
+    *error = SG_ERR_TRUNC;
+    return FACT_UNKNOWN;
+  }
+  *visits += lanes;
+  if (lanes == 1) {
+    *unresolved = background_record_path(graph, &doc, owner, read, paths,
+                                         memo) == FACT_UNKNOWN;
+  } else {
+    background_record_covered_document(graph, cmd, NULL, owner, read, &doc,
+                                       paths, memo, unresolved);
+  }
   return selected;
 }
 
@@ -16017,8 +16051,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                              bool *unresolved, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY)
-    return background_helper_key(graph, selector, owner, subjects, read, paths,
-                                 memo, unresolved, error);
+    return background_helper_key(graph, selector, owner, subjects, visits, read,
+                                 paths, memo, unresolved, error);
   uint16_t choices =
       read && launch_input_binding_kind(selector->kind)
           ? node->cmd.launch_stdin_alternatives
@@ -16062,7 +16096,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selected == FACT_YES) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     background_tail_scope_t scope;
-    background_tail_scope(graph, cmd, scoped ? selector : NULL, &scope);
+    if (scoped)
+      background_tail_scope(graph, cmd, selector, &scope);
     bool any = false;
     shell_dep_doc_t doc;
     fact_truth_t field;
@@ -16074,9 +16109,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       }
       *visits += lanes;
       if (field == FACT_YES) {
-        any |= background_record_tail_document(graph, cmd, &scope, scoped,
-                                               owner, read, &doc, paths, memo,
-                                               unresolved);
+        any |= background_record_covered_document(
+            graph, cmd, scoped ? &scope : NULL, owner, read, &doc, paths, memo,
+            unresolved);
         if (memo->conflict == FACT_YES)
           break;
       } else {

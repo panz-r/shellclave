@@ -25733,6 +25733,41 @@ static void test_background_declared_helper_paths(void) {
         "submit -- save_fixture job=/project/out:file & "
         "submit -- load_fixture job=/project/out &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t relative = wrapped;
+  relative.helper_file_relative_to_invocation = true;
+  rule.first.operand_model = &relative;
+  rule.second.operand_model = &relative;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- save_fixture job=./out:file & "
+        "submit -- load_fixture job=/project/out:file &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture job=out:file & "
+        "cd /project/child || exit 1; "
+        "submit -- load_fixture job=out:file &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture job=/project/right/out:file & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- load_fixture job=out:file &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture job=/project/other/out:file & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- load_fixture job=out:file &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- save_fixture job=out:file & "
+        "submit -- load_fixture job=/project/right/out:file &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t byte_rule = rule;
+  byte_rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  byte_rule.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &byte_rule, 1) == SG_ERR_INVALID);
+  rule.first.operand_model = &wrapped;
+  rule.second.operand_model = &wrapped;
   sg_effect_rule_t rules[] = {rule, rule};
   rules[0].second.peer_policy = other;
   rules[1].id = 61197;

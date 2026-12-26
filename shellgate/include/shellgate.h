@@ -1039,8 +1039,9 @@ typedef enum {
    * role of a proof-only command key
    * budget, select the wrapper occurrence by the admitted helper key.
    * Background declared access with JOIN_FILE interprets a selected key
-   * as an absolute lexical pathname of the wrapper's declared role. No
-   * runtime lock, helper execution or file identity is proved. */
+   * as a lexical pathname of the wrapper's declared role. It must be
+   * absolute unless helper_file_relative_to_invocation is set. No runtime
+   * lock, helper execution or filesystem identity is proved. */
   SG_EFFECT_COMMAND_HELPER_KEY,
   /* Unary REQUIRE. First match the exact declared helper argv via
    * peer_policy. Then inspect every field from helper_path_argument
@@ -1690,7 +1691,8 @@ typedef struct {
    * can skip clustered option values. The same restrictions as for direct
    * setting/flag checks apply. The wrapper opts in separately. */
   bool helper_data_short_option_clusters;
-  /* HELPER_FILE_IN_TREE or HELPER_FILE_TAIL_IN_TREE only. The policy author
+  /* Helper file tree selectors and background JOIN_FILE helper keys.
+   * The policy author
    * declares that the admitted wrapper/helper form interprets a relative
    * pathname from the invocation's lexical working directory. This is not
    * inferred from helper argv and does not prove a wrapper's runtime CWD,
