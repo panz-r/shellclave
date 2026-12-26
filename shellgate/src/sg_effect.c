@@ -63,7 +63,8 @@ struct sg_effect_plan {
   uint32_t soft_launch_limits, hard_launch_limits;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
   uint32_t setup_limit_resources;
-  bool setup_umask, file_projection_reuse, exact_environment, source_origins;
+  bool setup_umask, umask_cover_violations, file_projection_reuse;
+  bool exact_environment, source_origins;
   bool scalar_origins;
   sg_effect_step_t steps[];
 };
@@ -3960,7 +3961,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->soft_launch_limits = plan->hard_launch_limits = 0;
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
-  plan->setup_umask = false;
+  plan->setup_umask = plan->umask_cover_violations = false;
   plan->setup_limit_resources = 0;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
@@ -3985,6 +3986,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       plan->setup_umask = true;
+    if (umask_kind(step->rule.first.kind))
+      plan->umask_cover_violations |= step->rule.first.umask_cover_violations;
     shell_flow_soft_limit_resource_t resource =
         setup_limit_resource(step->rule.first.kind);
     if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
@@ -7030,11 +7033,25 @@ static SHELL_NONNULL(2) bool umask_conflicts(shell_flow_umask_bits_t bits,
          (bits.set & clause->forbidden_umask);
 }
 
+static SHELL_NONNULL(2) bool umask_exact_conflicts(
+    uint16_t encoded, const sg_effect_clause_t *clause) {
+  unsigned mask = encoded - 1u;
+  return (clause->required_umask & ~mask) || (clause->forbidden_umask & mask);
+}
+
+static SHELL_NONNULL(2) bool umask_proved_conflict(
+    shell_flow_umask_bits_t bits, const sg_effect_clause_t *clause,
+    shell_flow_umask_cover_t cover) {
+  return umask_conflicts(bits, clause) ||
+         (cover.first && umask_exact_conflicts(cover.first, clause) &&
+          (!cover.second || umask_exact_conflicts(cover.second, clause)));
+}
+
 static SHELL_NONNULL(2) bool umask_can_contribute(
     shell_flow_umask_bits_t bits, const sg_effect_clause_t *clause,
-    bool proof_only) {
+    shell_flow_umask_cover_t cover, bool proof_only) {
   return proof_only
-             ? umask_conflicts(bits, clause)
+             ? umask_proved_conflict(bits, clause, cover)
              : (bits.set & clause->required_umask) != clause->required_umask ||
                    (bits.clear & clause->forbidden_umask) !=
                        clause->forbidden_umask;
@@ -7042,18 +7059,21 @@ static SHELL_NONNULL(2) bool umask_can_contribute(
 
 static SHELL_NONNULL(2) fact_truth_t
     umask_violation(shell_flow_umask_bits_t bits,
-                    const sg_effect_clause_t *clause, fact_truth_t subject) {
-  return subject == FACT_YES && umask_conflicts(bits, clause) ? FACT_YES
-                                                              : FACT_UNKNOWN;
+                    const sg_effect_clause_t *clause,
+                    shell_flow_umask_cover_t cover, fact_truth_t subject) {
+  return subject == FACT_YES && umask_proved_conflict(bits, clause, cover)
+             ? FACT_YES
+             : FACT_UNKNOWN;
 }
 
 /* NULL evidence means a possible subject remains unproved. An entirely
  * unobserved launch in a successful CFG index is not a subject. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
     eval_required_umask(const sg_effect_step_t *step,
                         const shell_dep_graph_t *graph,
                         const shell_flow_command_index_t *reachable,
                         const shell_flow_umask_index_t *umask,
+                        const shell_flow_umask_cover_t *covers,
                         command_subject_index_t *subjects, uint32_t *visits,
                         sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
@@ -7073,7 +7093,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       continue;
     shell_flow_umask_bits_t bits =
         umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
-    if (!umask_can_contribute(bits, clause, proof_only))
+    shell_flow_umask_cover_t cover =
+        covers ? covers[owner] : (shell_flow_umask_cover_t){0};
+    if (!umask_can_contribute(bits, clause, cover, proof_only))
       continue;
     fact_truth_t subject =
         memoized_command_test(subjects, node, clause->owner_policy, &error);
@@ -7081,7 +7103,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
-    fact_truth_t violation = umask_violation(bits, clause, subject);
+    fact_truth_t violation = umask_violation(bits, clause, cover, subject);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
     if (violation == FACT_YES) {
@@ -7555,11 +7577,12 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
              : path;
 }
 
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
     eval_required_setup_umask(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
                               const shell_flow_command_index_t *phases,
                               const shell_flow_umask_setup_index_t *umask,
+                              const shell_flow_umask_cover_t *covers,
                               setup_open_index_t *opens,
                               command_subject_index_t *subjects,
                               uint32_t *visits, sg_effect_result_t *best,
@@ -7580,7 +7603,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     shell_flow_umask_bits_t bits = opens->phase_truth[j] == FACT_YES
                                        ? umask->setup[edge->from]
                                        : (shell_flow_umask_bits_t){0};
-    if (!umask_can_contribute(bits, clause, proof_only))
+    shell_flow_umask_cover_t cover = covers && opens->phase_truth[j] == FACT_YES
+                                         ? covers[edge->from]
+                                         : (shell_flow_umask_cover_t){0};
+    if (!umask_can_contribute(bits, clause, cover, proof_only))
       continue;
     fact_truth_t target = setup_attribute_scope(graph, opens, clause, j);
     if (target == FACT_NO)
@@ -7596,7 +7622,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     if (target < subject)
       subject = target;
-    fact_truth_t violation = umask_violation(bits, clause, subject);
+    fact_truth_t violation = umask_violation(bits, clause, cover, subject);
     consider(best, rank, step, violation, i, UINT32_MAX, edge->from,
              UINT32_MAX);
     if (violation == FACT_YES) {
@@ -19294,7 +19320,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                 const shell_command_arguments_t *arguments,
                 scalar_origin_context_t *scalar_origins,
                 document_key_context_t *document_keys, void **environment_rows,
-                limit_rows_t *limit_rows) {
+                limit_rows_t *limit_rows,
+                shell_flow_umask_cover_index_t *covers) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -19666,13 +19693,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     if (queries & SG_FLOW_UMASK) {
       if (modeled && !umask_indexed) {
-        shell_flow_umask_index_build_scheduled(
-            graph, &flow, &commands, schedule.ready ? &schedule.value : NULL,
-            &umask, plan->setup_umask ? &setup_umask : NULL);
+        if (covers)
+          shell_flow_umask_index_build_covered(
+              graph, &flow, &commands, schedule.ready ? &schedule.value : NULL,
+              &umask, plan->setup_umask ? &setup_umask : NULL, covers);
+        else
+          shell_flow_umask_index_build_scheduled(
+              graph, &flow, &commands, schedule.ready ? &schedule.value : NULL,
+              &umask, plan->setup_umask ? &setup_umask : NULL);
         umask_indexed = true;
       }
       bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
-      if (step->rule.action == SG_EFFECT_DENY_IF) {
+      const shell_flow_umask_cover_t *selected_covers =
+          modeled && covers && step->rule.first.umask_cover_violations
+              ? setup ? covers->setup : covers->launch
+              : NULL;
+      if (step->rule.action == SG_EFFECT_DENY_IF && !selected_covers) {
         unsigned bit = 1u << setup;
         if (!(umask_union_indexed & bit)) {
           any_umask[setup] =
@@ -19699,12 +19735,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       if (setup)
         error = eval_required_setup_umask(
             step, graph, modeled ? &commands : NULL,
-            modeled ? &setup_umask : NULL, &setup_opens, &subjects, &visits,
-            &best, &rank, &decided);
+            modeled ? &setup_umask : NULL, selected_covers, &setup_opens,
+            &subjects, &visits, &best, &rank, &decided);
       else
         error = eval_required_umask(step, graph, modeled ? &commands : NULL,
-                                    modeled ? &umask : NULL, &subjects, &visits,
-                                    &best, &rank, &decided);
+                                    modeled ? &umask : NULL, selected_covers,
+                                    &subjects, &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
@@ -20011,9 +20047,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   memset(limit_rows.slot, 0, sizeof limit_rows.slot);
   limit_rows.used = 0;
   limit_rows.extra = NULL;
+  shell_flow_umask_cover_index_t *covers =
+      plan->umask_cover_violations ? malloc(sizeof(*covers)) : NULL;
+  if (plan->umask_cover_violations && !covers)
+    return SG_ERR_MEMORY;
   sg_error_t error =
       effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
-                  &keys, &environment_rows, &limit_rows);
+                  &keys, &environment_rows, &limit_rows, covers);
+  free(covers);
   free(limit_rows.extra);
   free(environment_rows);
   free(keys.arena);

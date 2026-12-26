@@ -11204,6 +11204,30 @@ static void test_umask_allowed_permission_bits(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "(umask 007); create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  rule.first.umask_cover_violations = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "if probe; then umask 000; else umask 077; fi; create",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then umask 000; else umask 077; fi; (umask 007); create",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then umask 000; else umask 077; fi; umask o=; create",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then umask 000; elif probe; then umask 077; "
+        "else umask 040; fi; create",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then umask 000; elif probe; then umask 077; "
+        "else umask 040; fi; umask 007; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "if probe; then umask 000; else umask 077; fi; create",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then umask 000; else umask 007; fi; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.umask_cover_violations = false;
   rule.action = SG_EFFECT_DENY_IF;
   rule.first.required_umask = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -11229,6 +11253,17 @@ static void test_umask_allowed_permission_bits(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 077; umask 007 >shared", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.required_umask = 0007;
+  rule.first.umask_cover_violations = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then umask 000; else umask 077; fi; "
+                    "umask 007 >shared",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then umask 000; else umask 077; fi; "
+                    "umask 007; create >shared",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);

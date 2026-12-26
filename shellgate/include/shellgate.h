@@ -1777,6 +1777,9 @@ typedef struct {
     uint16_t file_path_match;
   };
   uint16_t forbidden_umask;
+  /* Also permit a bounded exact cover to prove a violation when every
+   * possible mask fails but its conflicting bit may differ by route. */
+  bool umask_cover_violations;
   /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
    * Separate from numeric bounds above. Zero is exact. */
   union {
