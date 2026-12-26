@@ -2754,6 +2754,13 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
           r->first.kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND);
 }
 
+static SHELL_NONNULL(1) bool byte_key_exclusion(const sg_effect_rule_t *rule) {
+  return (rule->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE ||
+          rule->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE) &&
+         command_byte_key_kind(rule->first.kind) &&
+         command_byte_key_kind(rule->second.kind);
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL) ||
@@ -2822,7 +2829,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            SG_EFFECT_PIPELINE_AFTER_RAW_RETURN))
     return false;
   if (r->cleanup_exits &&
-      ((!creator_cleanup_action(r->action) && !open_budget_action(r->action)) ||
+      ((!creator_cleanup_action(r->action) && !open_budget_action(r->action) &&
+        !byte_key_exclusion(r)) ||
        (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
@@ -18664,7 +18672,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                           const shell_flow_command_index_t *commands,
                           command_subject_index_t *subjects, route_keys_t *keys,
                           uint8_t (*labels)[SHELL_FLOW_MAX_POINTS],
-                          route_exclusion_summary_t *summary) {
+                          route_exclusion_summary_t *summary,
+                          const shell_flow_point_set_t *completion_live) {
   const sg_effect_clause_t *role[] = {&rule->first, &rule->second};
   bool by_command = command_route_exclusion(rule->action);
   bool proof_only = route_exclusion_proof_only(rule->action);
@@ -18674,6 +18683,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
   uint16_t count = flow ? commands->invocation_count : graph->node_count;
   for (uint16_t j = 0; j < count; ++j) {
     uint16_t at = flow ? commands->invocation[j] : j;
+    if (completion_live && !shell_flow_point_contains(completion_live, at))
+      continue;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
     for (unsigned r = 0; r < 2; ++r) {
       uint16_t possible;
@@ -19075,7 +19086,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
     const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
     forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
-    command_subject_index_t *subjects) {
+    command_subject_index_t *subjects,
+    const shell_flow_point_set_t *completion_live) {
   *owner_out = SHELL_FLOW_NO_OWNER;
   if (!flow && route_exclusion_proof_only(step->rule.action))
     return SG_OK;
@@ -19098,8 +19110,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   route_keys_init(&keys);
   uint8_t labels[2][SHELL_FLOW_MAX_POINTS] = {{0}};
   route_exclusion_summary_t summary = {0};
-  sg_error_t error = collect_key_exclusion(graph, &step->rule, flow, commands,
-                                           subjects, &keys, labels, &summary);
+  sg_error_t error =
+      collect_key_exclusion(graph, &step->rule, flow, commands, subjects, &keys,
+                            labels, &summary, completion_live);
   if (error != SG_OK)
     return error;
   if (summary.first[0] == SHELL_FLOW_NO_OWNER ||
@@ -19155,7 +19168,8 @@ typedef struct {
 static SHELL_NONNULL(1,
                      2) bool same_keyed_route_rule(const sg_effect_rule_t *a,
                                                    const sg_effect_rule_t *b) {
-  return a->action == b->action && equal_route_selector(&a->first, &b->first) &&
+  return a->action == b->action && a->key_route_exits == b->key_route_exits &&
+         equal_route_selector(&a->first, &b->first) &&
          equal_route_selector(&a->second, &b->second) &&
          equal_optional_route_selector(a->invalidator, b->invalidator);
 }
@@ -19170,7 +19184,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
                      keyed_route_memo_t *memo, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects,
-                     setup_open_index_t *opens, open_route_index_t *open_memo) {
+                     setup_open_index_t *opens, open_route_index_t *open_memo,
+                     const shell_flow_point_set_t *completion_live) {
   uint8_t witness;
   /* Retain the two most recent proofs, so alternating admit/deny scopes or
    * terminal phases avoid reconstructing byte keys and traversing flow.
@@ -19195,7 +19210,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     case SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE:
     case SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE:
       error = shared_key_witness(step, graph, flow, commands, reached, schedule,
-                                 &index->forward, visits, &witness, subjects);
+                                 &index->forward, visits, &witness, subjects,
+                                 completion_live);
       break;
     case SG_EFFECT_REQUIRE_FRESH_FILE:
     case SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED:
@@ -20012,8 +20028,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       continue;
     }
     const shell_flow_point_set_t *completion_live = NULL;
-    if ((queries & (SG_FLOW_OPEN_BUDGET | SG_FLOW_ROUTE)) && modeled &&
-        step->rule.budget_exits) {
+    if (((queries & (SG_FLOW_OPEN_BUDGET | SG_FLOW_ROUTE)) ||
+         byte_key_exclusion(&step->rule)) &&
+        modeled && step->rule.budget_exits) {
       if (select_cleanup_exits(&cleanup_index, step->rule.budget_exits)) {
         cleanup_memo.create = NULL;
         open_attempts.cleanup = NULL;
@@ -20157,7 +20174,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       error = eval_keyed_route(step, graph, modeled ? &flow : NULL, &commands,
                                &reached, &freshness, &schedule, &keyed_memo,
                                &visits, &best, &rank, &subjects, &setup_opens,
-                               &open_attempts);
+                               &open_attempts, completion_live);
       if (error != SG_OK)
         return error;
       continue;

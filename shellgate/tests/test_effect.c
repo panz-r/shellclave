@@ -7288,6 +7288,68 @@ static void test_alternating_helper_route_queries(void) {
     st_policy_free(helper[i]);
 }
 
+static void test_helper_key_pair_on_selected_completion_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("submit -- * *");
+  st_policy_t *upload = command_policy("upload *");
+  st_policy_t *prepare = command_policy("prepare *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+  };
+  sg_effect_rule_t rules[2] = {{
+      .id = 61207,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE,
+      .key_route_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = owner,
+                .peer_policy = prepare,
+                .helper_key_argument = 1,
+                .operand_model = &model},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                 .owner_policy = owner,
+                 .peer_policy = upload,
+                 .helper_key_argument = 1,
+                 .operand_model = &model},
+  }};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "submit -- prepare job=A; submit -- upload job=A; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "submit -- prepare job=A; submit -- upload job=A; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- prepare job=A; if probe; then submit -- upload job=A; "
+        "false; else true; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- prepare job=A; if probe; then submit -- upload job=A; "
+        "true; else false; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].key_route_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "submit -- prepare job=A; submit -- upload job=A; false",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "submit -- prepare job=A; submit -- upload job=A; exit 0",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].key_route_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "submit -- prepare job=A; submit -- upload job=A; exit 0",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  sg_gate_free(gate);
+  st_policy_free(prepare);
+  st_policy_free(upload);
+  st_policy_free(owner);
+}
+
 static void test_shared_key_route(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -38221,6 +38283,7 @@ int main(void) {
   test_shared_key_route();
   test_shared_route_keys_from_admitted_helpers();
   test_alternating_helper_route_queries();
+  test_helper_key_pair_on_selected_completion_routes();
   test_declared_key_cleanup();
   test_cleanup_of_selected_helper_resource();
   test_cleanup_after_single_reverse_query();
