@@ -4836,18 +4836,26 @@ read_modeled_operand(const shell_dep_node_t *node,
 /* A transient resolved FILE document, never inserted into the graph.
  * The decoded bytes are borrowed and their interpretation uses the same
  * occurrence CWD as a shell-owned file document. */
-static SHELL_NONNULL(1, 2) shell_dep_doc_t
-    operand_file_document(const shell_dep_cmd_t *cmd, const char *value,
-                          uint32_t length) {
+static SHELL_NONNULL(1) shell_dep_doc_t
+    operand_file_document_at(const char *value, uint32_t length,
+                             uint32_t cwd_offset, bool cwd_known,
+                             bool cwd_absolute) {
   return (shell_dep_doc_t){.kind = SHELL_DOC_FILE,
                            .path = value,
                            .path_len = length,
-                           .cwd_offset = cmd->cwd_offset,
-                           .cwd_known = cmd->cwd_known,
-                           .cwd_absolute = cmd->cwd_absolute,
+                           .cwd_offset = cwd_offset,
+                           .cwd_known = cwd_known,
+                           .cwd_absolute = cwd_absolute,
                            .value = value,
                            .value_len = length,
                            .flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH};
+}
+
+static SHELL_NONNULL(1, 2) shell_dep_doc_t
+    operand_file_document(const shell_dep_cmd_t *cmd, const char *value,
+                          uint32_t length) {
+  return operand_file_document_at(value, length, cmd->cwd_offset,
+                                  cmd->cwd_known, cmd->cwd_absolute);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
@@ -5337,29 +5345,35 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 
 /* Shellsplit owns wrapper selection and lexical normalization. This
  * checks a requested path before executable lookup, not the result of it. */
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
-    executable_request_identity(const shell_dep_graph_t *graph,
-                                const shell_dep_cmd_t *cmd, bool absolute_only,
-                                char path[SG_EFFECT_MAX_PATH + 1u],
-                                size_t *path_length) {
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
+    executable_request_word(const shell_dep_cmd_t *cmd, bool absolute_only,
+                            char word[SG_EFFECT_MAX_PATH + 1u],
+                            size_t *length) {
   if (!cmd->effective_command_known)
     return FACT_UNKNOWN;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_BUILTIN)
     return FACT_NO;
-  char word[SG_EFFECT_MAX_PATH + 1u];
-  size_t length;
-  if (!decode_arg(cmd, cmd->effective_command_token, word, sizeof(word),
-                  &length, NULL))
+  if (!decode_arg(cmd, cmd->effective_command_token, word,
+                  SG_EFFECT_MAX_PATH + 1u, length, NULL))
     return FACT_UNKNOWN;
-  if (!length)
+  if (!*length ||
+      (word[0] != '/' && (absolute_only || !memchr(word, '/', *length))))
     return FACT_NO;
-  if (word[0] != '/') {
-    if (absolute_only || !memchr(word, '/', length))
-      return FACT_NO;
-    if (!cmd->cwd_known || !cmd->cwd_absolute)
-      return FACT_UNKNOWN;
-  }
-  shell_dep_doc_t request = operand_file_document(cmd, word, (uint32_t)length);
+  return FACT_YES;
+}
+
+/* A selected relative request uses the lexical CWD for that alternative.
+ * Absolute operands do not depend on the directory. */
+static SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
+    executable_request_path(const shell_dep_graph_t *graph, const char *word,
+                            size_t length, uint32_t cwd_offset,
+                            bool absolute_cwd,
+                            char path[SG_EFFECT_MAX_PATH + 1u],
+                            size_t *path_length) {
+  if (word[0] != '/' && !absolute_cwd)
+    return FACT_UNKNOWN;
+  shell_dep_doc_t request = operand_file_document_at(
+      word, (uint32_t)length, cwd_offset, absolute_cwd, absolute_cwd);
   shell_dep_file_identity_t identity;
   if (!resolved_effect_path(graph, &request, path, &identity) ||
       identity.has_parent_component)
@@ -5370,18 +5384,24 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return FACT_YES;
 }
 
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    executable_request_test(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
-                            const sg_effect_clause_t *clause) {
-  char path[SG_EFFECT_MAX_PATH + 1u];
-  size_t path_length;
-  fact_truth_t proof = executable_request_identity(
-      graph, cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE,
-      path, &path_length);
-  if (proof != FACT_YES)
-    return proof;
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    executable_request_identity(const shell_dep_graph_t *graph,
+                                const shell_dep_cmd_t *cmd, bool absolute_only,
+                                char path[SG_EFFECT_MAX_PATH + 1u],
+                                size_t *path_length) {
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  fact_truth_t grade =
+      executable_request_word(cmd, absolute_only, word, &length);
+  return grade == FACT_YES
+             ? executable_request_path(graph, word, length, cmd->cwd_offset,
+                                       cmd->cwd_absolute, path, path_length)
+             : grade;
+}
 
+static SHELL_NONNULL(1, 3) fact_truth_t
+    executable_request_scope(const char *path, size_t path_length,
+                             const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS)
     return path_length == clause->path_length &&
                    !memcmp(path, clause->path, path_length)
@@ -5398,6 +5418,34 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                               clause->path_length)
              ? FACT_YES
              : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    executable_request_test(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause) {
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  fact_truth_t grade = executable_request_word(
+      cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE, word,
+      &length);
+  if (grade != FACT_YES)
+    return grade;
+  uint16_t alternate = word[0] == '/' ? 0 : cmd->cwd_alternate;
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  size_t path_length;
+  grade = executable_request_path(graph, word, length, cmd->cwd_offset,
+                                  cmd->cwd_absolute || alternate, path,
+                                  &path_length);
+  if (grade == FACT_YES)
+    grade = executable_request_scope(path, path_length, clause);
+  if (!alternate || grade == FACT_UNKNOWN)
+    return grade;
+  fact_truth_t other = executable_request_path(
+      graph, word, length, alternate - 1u, true, path, &path_length);
+  if (other == FACT_YES)
+    other = executable_request_scope(path, path_length, clause);
+  return grade == other ? grade : FACT_UNKNOWN;
 }
 
 /* An unresolved or relative CWD supplies no absolute policy root. */

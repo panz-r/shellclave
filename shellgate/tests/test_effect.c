@@ -31592,6 +31592,13 @@ static void test_approved_executable_tree_union(void) {
   check(gate, "/opt/shared", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60632);
   check(gate, "cd /opt/shared; ./worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         60632);
+  check(gate, "cd /project/bin && { cd /opt/shared; ./worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/bin && { cd /opt/shared-other; ./worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60632);
+  check(gate, "cd /opt/shared; /project/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /elsewhere && { cd /opt/shared-other; ./worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60632);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd /opt/shared; ./worker", SG_EFFECT_NO_MATCH, 0, 0);
