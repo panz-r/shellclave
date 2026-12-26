@@ -4942,6 +4942,16 @@ TEST(exec_prepared_outcome_contract) {
              graph.edges[e].to == (uint32_t)file);
     ASSERT(shell_dep_graph_validate(&graph).valid);
   }
+  {
+    const char argument[] = "\"$(exec 3>&1)\"";
+    shell_dep_graph_t graph = {0};
+    ASSERT(parse("echo \"$(exec 3>&1)\"", &graph) == SHELL_DEP_OK);
+    int echo = find_cmd_tokens(&graph, "echo", argument);
+    ASSERT(echo >= 0);
+    ASSERT(graph.nodes[echo].cmd.status_builtin_return ==
+           SHELL_DEP_RETURN_UNPROVED);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 

@@ -8150,11 +8150,16 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
   return result;
 }
 
-/* Literal option-only invocations never replace the current shell, even
- * with a harmless argv[0] option. Reuse the exec parser's outcome, not a
- * second option grammar; dynamic words cannot supply this certificate. */
-static bool dep_literal_descriptor_exec(dep_exec_analysis_t exec) {
-  return exec.kind == DEP_EXEC_DESCRIPTORS && exec.literal_options;
+/* Literal option-only invocations never replace the current shell. Use
+ * the shared option parser for both the descriptor success and usage-error
+ * outcomes. A usage error can stop the parser before trailing argument
+ * expansion; the publication boundary also checks the retained argv. */
+static uint8_t dep_literal_exec_certificate(dep_exec_analysis_t exec) {
+  if (!exec.literal_options)
+    return SHELL_DEP_RETURN_UNPROVED;
+  return exec.kind == DEP_EXEC_DESCRIPTORS    ? SHELL_DEP_RETURN_SUCCESS
+         : exec.kind == DEP_EXEC_OPTION_ERROR ? SHELL_DEP_RETURN_FAILURE
+                                              : SHELL_DEP_RETURN_UNPROVED;
 }
 
 /* Every retained CMD has construction metadata recorded before its operands
@@ -37277,13 +37282,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !setup_in_pipeline && !range->group_depth;
     bool file_redirections =
         (setup_foreground || setup_background) && !has_inline_input;
-    /* A literal descriptor-only exec can use bindings opened by its own
-     * setup regardless of whether the wrapper later restores them. It
-     * still cannot certify copies of incoming descriptors. */
+    /* A certified exec can use bindings opened by its own setup, even
+     * when it reports a usage error and restores the original descriptors.
+     * It still cannot certify copies of incoming descriptors. */
     bool exec_local_setup =
         command == 0 && !setup_in_pipeline &&
         (!cwd_isolated || (range->group_kinds & SHELL_GROUP_SUBSHELL)) &&
-        dep_literal_descriptor_exec(exec_analysis);
+        dep_literal_exec_certificate(exec_analysis);
     const bool local_file_bindings =
         file_redirections &&
         (setup_background ||
@@ -38720,14 +38725,18 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_search_return =
             isolated_list || command_resume->search_external;
       }
+      /* Nested source walks resume here with the saved exec analysis, not
+       * the locals used before dispatching the child. */
+      uint8_t exec_certificate = dep_literal_exec_certificate(exec_analysis);
+      if (exec_certificate == SHELL_DEP_RETURN_FAILURE &&
+          !dep_pipeline_literal_arguments(&node->cmd))
+        exec_certificate = SHELL_DEP_RETURN_UNPROVED;
       if (effective_builtin) {
-        /* Without setup, a literal descriptor-only exec has no descriptor
-         * transfer to apply. Its raw success can use the normal pipeline or
-         * standalone builtin publication, including isolated children. */
-        bool pure_exec = !node->cmd.has_redirections &&
-                         dep_literal_descriptor_exec(exec_analysis);
-        uint8_t certificate = pure_exec ? SHELL_DEP_RETURN_SUCCESS
-                                        : command_resume->builtin_return;
+        /* Without setup, use the normal builtin publication route. The
+         * remaining setup-bearing cases retain a separate setup failure. */
+        bool pure_exec = !node->cmd.has_redirections && exec_certificate;
+        uint8_t certificate =
+            pure_exec ? exec_certificate : command_resume->builtin_return;
         outcomes = dep_builtin_outcomes(certificate);
         if (certificate && !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
@@ -38760,13 +38769,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         }
       }
       if (!command && !depth && !expansion_outcomes && !in_pipeline &&
-          node->cmd.has_redirections &&
-          dep_literal_descriptor_exec(exec_analysis) &&
+          node->cmd.has_redirections && exec_certificate &&
           dep_descriptor_exec_return_shape(&node->cmd) &&
           (!cwd_isolated ||
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                      expansion_outcomes)))
-        node->cmd.status_builtin_return = SHELL_DEP_RETURN_SUCCESS;
+        node->cmd.status_builtin_return = exec_certificate;
       /* The report certificate describes a builtin form, not the sampled
        * export state. Preserve it even on a graph that omitted the optional
        * environment transfer facts, so a strict policy sees uncertainty. */
@@ -47901,10 +47909,14 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
     return false;
   if (dep_descriptor_exec_return_shape(cmd)) {
     dep_token_list_t argv;
-    return !cmd->status_file_test_polarity &&
-           cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS &&
-           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_literal_descriptor_exec(dep_analyze_exec(&argv, i, false));
+    if (cmd->status_file_test_polarity ||
+        !dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
+      return false;
+    uint8_t expected =
+        dep_literal_exec_certificate(dep_analyze_exec(&argv, i, false));
+    return expected && cmd->status_builtin_return == expected &&
+           (expected != SHELL_DEP_RETURN_FAILURE ||
+            dep_pipeline_literal_arguments(cmd));
   }
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {

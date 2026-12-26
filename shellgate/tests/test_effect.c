@@ -40681,6 +40681,27 @@ static void test_getopts_usage_pipeline_status(void) {
   st_policy_free(getopts);
 }
 
+static void test_exec_usage_pipeline_status(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *usage = command_policy("exec -x");
+  add_command_pattern(usage, "exec -a");
+  CHECK(sg_gate_add_policy_borrowed(gate, usage, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = pipeline_failure_rule(usage, SG_VERDICT_DENY, 60447);
+  rule.action = SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -n ready ]] | exec -x", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "[[ -n ready ]] | exec -a", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "exec -x | [[ -n ready ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec -x", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(usage);
+}
+
 static void test_pipeline_either_raw_return(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -43692,6 +43713,7 @@ int main(void) {
   test_guard_before_truncating_setup();
   test_prior_passive_tail_result();
   test_getopts_usage_pipeline_status();
+  test_exec_usage_pipeline_status();
   test_pipeline_either_raw_return();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
