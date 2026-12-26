@@ -1721,14 +1721,79 @@ static inline SHELL_NONNULL(1) void flow_scope_requeue(
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
 }
 
+/* Zero is the unreachable lattice bottom; an all-ones word denotes an
+ * unavailable cover. Otherwise two ten-bit slots hold biased exact masks. */
+enum { UMASK_COVER_SHIFT = 10, UMASK_COVER_SLOT = (1u << 10) - 1u };
+#define UMASK_COVER_UNKNOWN UINT32_MAX
+
+static inline uint32_t umask_pack_exact(uint32_t value) {
+  return value |
+         ((SHELL_DEP_UMASK_BITS ^ value) << SHELL_DEP_UMASK_CLEAR_SHIFT);
+}
+
+static inline uint32_t umask_cover_exact(uint32_t bits) {
+  return ((bits | (bits >> SHELL_DEP_UMASK_CLEAR_SHIFT)) &
+          SHELL_DEP_UMASK_BITS) == SHELL_DEP_UMASK_BITS
+             ? (bits & SHELL_DEP_UMASK_BITS) + 1u
+             : UMASK_COVER_UNKNOWN;
+}
+
+static inline uint32_t umask_cover_insert(uint32_t cover, uint32_t value) {
+  if (cover == UMASK_COVER_UNKNOWN || !value)
+    return cover;
+  uint32_t first = cover & UMASK_COVER_SLOT;
+  uint32_t second = cover >> UMASK_COVER_SHIFT;
+  if (!first)
+    return value;
+  if (first == value || second == value)
+    return cover;
+  if (second)
+    return UMASK_COVER_UNKNOWN;
+  return first < value ? first | (value << UMASK_COVER_SHIFT)
+                       : value | (first << UMASK_COVER_SHIFT);
+}
+
+static inline uint32_t umask_cover_join(uint32_t a, uint32_t b) {
+  if (a == UMASK_COVER_UNKNOWN || b == UMASK_COVER_UNKNOWN)
+    return UMASK_COVER_UNKNOWN;
+  return umask_cover_insert(umask_cover_insert(a, b & UMASK_COVER_SLOT),
+                            b >> UMASK_COVER_SHIFT);
+}
+
+static inline SHELL_NONNULL(1, 2) uint32_t
+    flow_umask_cover_after(const shell_dep_graph_t *dep,
+                           const shell_flow_point_t *point, uint32_t before,
+                           uint32_t after_bits) {
+  uint32_t exact = umask_cover_exact(after_bits);
+  if (exact != UMASK_COVER_UNKNOWN || before == UMASK_COVER_UNKNOWN)
+    return exact;
+  uint32_t first = before & UMASK_COVER_SLOT;
+  uint32_t second = before >> UMASK_COVER_SHIFT;
+  if (!first)
+    return UMASK_COVER_UNKNOWN;
+  first = umask_cover_exact(
+      flow_umask_after(dep, point, umask_pack_exact(first - 1u)));
+  if (!second)
+    return first;
+  second = umask_cover_exact(
+      flow_umask_after(dep, point, umask_pack_exact(second - 1u)));
+  return second == UMASK_COVER_UNKNOWN ? second
+                                       : umask_cover_insert(first, second);
+}
+
 static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
-    uint32_t *incoming, flow_scheduled_work_t *work) {
+    uint32_t *incoming, uint32_t *cover, flow_scheduled_work_t *work) {
   const shell_flow_point_t *point = &graph->points[at];
+  bool restore = point->kind == SHELL_FLOW_SCOPE_RESTORE;
+  uint16_t from =
+      restore ? shell_flow_scope_entry_id(at, point->returning_status) : at;
   uint32_t after =
-      point->kind == SHELL_FLOW_SCOPE_RESTORE
-          ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
-          : flow_umask_after(dep, point, incoming[at]);
+      restore ? incoming[from] : flow_umask_after(dep, point, incoming[from]);
+  uint32_t after_cover =
+      !cover    ? 0
+      : restore ? cover[from]
+                : flow_umask_cover_after(dep, point, cover[from], after);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
     flow_scope_requeue(
         work, at, incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET] != UINT32_MAX,
@@ -1738,7 +1803,13 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
     uint16_t to = next.points[e];
     uint32_t prior = incoming[to];
     incoming[to] = prior & after;
-    if (work && incoming[to] != prior)
+    bool changed = incoming[to] != prior;
+    if (cover) {
+      uint32_t joined = umask_cover_join(cover[to], after_cover);
+      changed |= joined != cover[to];
+      cover[to] = joined;
+    }
+    if (work && changed)
       flow_scheduled_queue(work, to);
   }
 }
@@ -1756,11 +1827,26 @@ static SHELL_NONNULL(1, 2, 5) void flow_umask_project(
   }
 }
 
+static SHELL_NONNULL(1, 2, 5) void flow_umask_cover_project(
+    const shell_flow_graph_t *graph, const uint16_t *points, uint16_t count,
+    const uint32_t *cover, shell_flow_umask_cover_t *owners) {
+  for (uint16_t j = 0; j < count; ++j) {
+    uint16_t id = points[j];
+    uint32_t value = cover ? cover[id] : UMASK_COVER_UNKNOWN;
+    owners[graph->points[id].owner] =
+        value == UMASK_COVER_UNKNOWN
+            ? (shell_flow_umask_cover_t){0}
+            : (shell_flow_umask_cover_t){value & UMASK_COVER_SLOT,
+                                         value >> UMASK_COVER_SHIFT};
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, shell_flow_umask_index_t *out,
-    shell_flow_umask_setup_index_t *setup) {
+    shell_flow_umask_setup_index_t *setup, uint32_t *cover,
+    shell_flow_umask_cover_index_t *covers) {
   if (!dep->entry_umask) {
     /* Unknown entry cannot gain bits through an unchanged or opaque
      * transition, a certified identity, or a copy without any constants. */
@@ -1784,6 +1870,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
       if (setup)
         flow_umask_project(graph, commands->setup, commands->setup_count, NULL,
                            setup->setup);
+      if (covers) {
+        flow_umask_cover_project(graph, commands->invocation,
+                                 commands->invocation_count, NULL,
+                                 covers->launch);
+        if (setup)
+          flow_umask_cover_project(graph, commands->setup,
+                                   commands->setup_count, NULL, covers->setup);
+      }
       return;
     }
   }
@@ -1792,28 +1886,36 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
   /* All ones represents no incoming route, not a possible actual mask.
    * After first arrival, each packed guarantee can only be removed. */
   memset(incoming, 0xff, graph->point_count * sizeof(*incoming));
-  uint32_t clear_mask = SHELL_DEP_UMASK_BITS;
-  uint32_t entry = dep->entry_umask ? dep->entry_umask - 1u : 0u;
   incoming[SHELL_FLOW_ENTRY_ID] =
-      dep->entry_umask
-          ? entry | ((clear_mask ^ entry) << SHELL_DEP_UMASK_CLEAR_SHIFT)
-          : 0u;
+      dep->entry_umask ? umask_pack_exact(dep->entry_umask - 1u) : 0u;
+  if (cover) {
+    memset(cover, 0, graph->point_count * sizeof(*cover));
+    cover[SHELL_FLOW_ENTRY_ID] =
+        dep->entry_umask ? dep->entry_umask : UMASK_COVER_UNKNOWN;
+  }
   if (order) {
     for (uint16_t i = 0; i < order->count; ++i)
-      flow_umask_step(dep, graph, order->points[i], incoming, NULL);
+      flow_umask_step(dep, graph, order->points[i], incoming, cover, NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
                               components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_umask_step(dep, graph, at, incoming, &work);
+      flow_umask_step(dep, graph, at, incoming, cover, &work);
   }
   flow_umask_project(graph, commands->invocation, commands->invocation_count,
                      incoming, out->launch);
   if (setup)
     flow_umask_project(graph, commands->setup, commands->setup_count, incoming,
                        setup->setup);
+  if (covers) {
+    flow_umask_cover_project(graph, commands->invocation,
+                             commands->invocation_count, cover, covers->launch);
+    if (setup)
+      flow_umask_cover_project(graph, commands->setup, commands->setup_count,
+                               cover, covers->setup);
+  }
 }
 
 void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
@@ -1822,7 +1924,8 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   const shell_flow_order_t *order,
                                   shell_flow_umask_index_t *out,
                                   shell_flow_umask_setup_index_t *setup) {
-  flow_umask_index_build(dep, graph, commands, order, NULL, out, setup);
+  flow_umask_index_build(dep, graph, commands, order, NULL, out, setup, NULL,
+                         NULL);
 }
 
 void shell_flow_umask_index_build_scheduled(
@@ -1833,8 +1936,22 @@ void shell_flow_umask_index_build_scheduled(
   flow_umask_index_build(
       dep, graph, commands,
       schedule && schedule->acyclic ? &schedule->order : NULL,
-      schedule && !schedule->acyclic ? &schedule->components : NULL, out,
-      setup);
+      schedule && !schedule->acyclic ? &schedule->components : NULL, out, setup,
+      NULL, NULL);
+}
+
+void shell_flow_umask_index_build_covered(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, shell_flow_umask_index_t *out,
+    shell_flow_umask_setup_index_t *setup,
+    shell_flow_umask_cover_index_t *covers) {
+  uint32_t cover[SHELL_FLOW_MAX_POINTS];
+  flow_umask_index_build(
+      dep, graph, commands,
+      schedule && schedule->acyclic ? &schedule->order : NULL,
+      schedule && !schedule->acyclic ? &schedule->components : NULL, out, setup,
+      cover, covers);
 }
 
 /* Keep the hard cap with the same scope and route state as the soft

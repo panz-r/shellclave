@@ -909,6 +909,29 @@ void shell_flow_umask_index_build_scheduled(
     const shell_flow_schedule_t *schedule, shell_flow_umask_index_t *out,
     shell_flow_umask_setup_index_t *setup) SHELL_NONNULL(1, 2, 3, 5);
 
+/* A finite cover contains one or two distinct encoded masks (value plus
+ * one), or two zeros when not established. A cover represents possible
+ * masks, not a claim that both values are realized at runtime. */
+typedef struct {
+  uint16_t first, second;
+} shell_flow_umask_cover_t;
+
+typedef struct {
+  shell_flow_umask_cover_t launch[SHELL_DEP_MAX_NODES];
+  shell_flow_umask_cover_t setup[SHELL_DEP_MAX_NODES];
+} shell_flow_umask_cover_index_t;
+
+/* Optional exact covers use the same flow state and transfer function as
+ * the projected bit guarantees. Materialize setup covers only when setup
+ * facts are requested. More than two values or any opaque alternative
+ * discards the cover and leaves the ordinary per-bit proof. */
+void shell_flow_umask_index_build_covered(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, shell_flow_umask_index_t *out,
+    shell_flow_umask_setup_index_t *setup,
+    shell_flow_umask_cover_index_t *covers) SHELL_NONNULL(1, 2, 3, 5, 7);
+
 /* Bounds are in the selected resource's units plus one: seconds for CPU,
  * counts for NOFILE/NPROC/SIGPENDING, bytes for MSGQUEUE, a priority level
  * for RTPRIO, microseconds for RTTIME, Bash's raw scheduling-priority
