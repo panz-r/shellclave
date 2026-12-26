@@ -3433,9 +3433,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
            !r->invalidator;
   if (total_command_budget_action(r->action))
-    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
-           unary_effect_rule(r) && !r->invalidator && !r->first.path &&
-           !r->first.path_length;
+    return unary_effect_rule(r) && !r->invalidator &&
+           (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+            (r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+             !r->first.path && !r->first.path_length));
   bool declared_writer =
       (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY && !r->first.path &&
        !r->first.path_length) ||
@@ -10561,6 +10562,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   return framed_argv_tail_membership(clause, argv, &cursor, true, error);
 }
 
+/* A helper filter selects its wrapper command, not the helper's execution.
+ * Grade both independent policy subjects against the same modeled argv. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    selected_wrapper_subject(const shell_dep_node_t *node,
+                             const sg_effect_clause_t *clause,
+                             operand_storage_t *storage,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error) {
+  fact_truth_t owner =
+      memoized_command_test(subjects, node, clause->owner_policy, error);
+  if (owner == FACT_NO || *error != SG_OK || !pipeline_helper_selector(clause))
+    return owner;
+
+  fact_truth_t helper =
+      declared_helper_scope(node, clause, storage, error, subjects);
+  return owner < helper ? owner : helper;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -16516,6 +16535,8 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
 static SHELL_NONNULL(1,
                      2) bool equal_route_selector(const sg_effect_clause_t *a,
                                                   const sg_effect_clause_t *b) {
+  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
+    return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
@@ -17647,7 +17668,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     index_input_opens(graph, phases, opens);
   else if (output)
     index_setup_opens(graph, phases, opens);
-  if (clause->path || cwd_scope)
+  if (captures && (clause->path || cwd_scope))
     prepare_open_scope(opens, clause);
   route_keys_init(&stream->keys);
   bool exact = exact_open_scope(clause);
@@ -17761,7 +17782,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   if (operand) {
     bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL;
     bool binding = route_binding_kind(operand->kind);
-    bool command = operand->kind == SG_EFFECT_COMMAND;
+    bool helper = operand->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+    bool command = operand->kind == SG_EFFECT_COMMAND || helper;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
     bool key_subject = command_byte_key_kind(operand->kind);
     operand_storage_t storage;
@@ -17812,7 +17834,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             slots = 2;
         } else {
           fact_truth_t subject =
-              direct_operand_owner(&node->cmd)
+              helper ? selected_wrapper_subject(node, operand, &storage,
+                                                subjects, &error)
+              : direct_operand_owner(&node->cmd)
                   ? memoized_command_test(subjects, node, operand->owner_policy,
                                           &error)
                   : FACT_UNKNOWN;
@@ -21250,16 +21274,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
       node->cmd.status_redirect_only)
     return FACT_NO;
-  fact_truth_t owner =
-      memoized_command_test(subjects, node, clause->owner_policy, error);
-  if (owner == FACT_NO || *error != SG_OK || !pipeline_helper_selector(clause))
-    return owner;
-  /* Admit the wrapper's helper shape without attributing the modeled
-   * wrapper return or setup to the helper process itself. */
-  operand_storage_t scratch;
-  fact_truth_t helper =
-      declared_helper_scope(node, clause, &scratch, error, subjects);
-  return owner < helper ? owner : helper;
+  operand_storage_t storage;
+  return selected_wrapper_subject(node, clause, &storage, subjects, error);
 }
 
 /* Observe aggregate normal completion of the selected stage's pipeline.

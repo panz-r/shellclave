@@ -22201,6 +22201,74 @@ static void test_common_attempt_budget_across_command_roles(void) {
   st_policy_free(owners);
 }
 
+static void test_attempt_budget_counts_selected_helpers(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture * *");
+  st_policy_t *submit = command_policy("submit_fixture");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60191,
+      .action = SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = wrapper,
+                .peer_policy = submit,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "relay_fixture -- submit_fixture; relay_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- submit_fixture; relay_fixture -- submit_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then relay_fixture -- submit_fixture; "
+        "else relay_fixture -- submit_fixture; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- submit_fixture; relay_fixture -- \"$maybe\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- submit_fixture; relay_fixture -- \"$maybe\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- submit_fixture; relay_fixture -- submit_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[0].first.peer_policy = inspect;
+  pair[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate,
+        "relay_fixture -- submit_fixture; relay_fixture -- submit_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, pair[1].id);
+  rule.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "relay_fixture -- submit_fixture && relay_fixture -- submit_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture -- submit_fixture || relay_fixture -- submit_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(submit);
+  st_policy_free(wrapper);
+}
+
 static void test_single_operand_counts_against_common_path_budget(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -42845,6 +42913,7 @@ int main(void) {
   test_distinct_path_targets_on_selected_completions();
   test_completion_budget_ignores_irrelevant_unproved_tail();
   test_common_attempt_budget_across_command_roles();
+  test_attempt_budget_counts_selected_helpers();
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
   test_pathname_budget_uses_each_occurrence_workspace();

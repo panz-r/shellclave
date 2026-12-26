@@ -2741,12 +2741,13 @@ typedef enum {
    * concurrent execution or filesystem identity is inferred. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
 
-  /* Unary COMMAND with an owner policy. Bound the total invocations matching
-   * the selected role on one modeled route, without a common resource key.
-   * Each reached possible matching invocation counts once, independent of
-   * its return status. Setup failure does not count as an invocation;
-   * unsupported flow cannot establish a passing cap. No actual retries,
-   * idempotency, external effects or results are inferred. */
+  /* Unary COMMAND with an owner policy or COMMAND_ARGV_TAIL with a
+   * separately admitted helper. Bound matching invocations on one modeled
+   * route without a common resource key. A helper form counts its containing
+   * wrapper. Each reached possible match counts once unless a raw-return
+   * phase is explicitly selected. Setup failure does not count as an
+   * invocation; unsupported flow cannot establish a passing cap. No actual
+   * retries, idempotency, external effects or results are inferred. */
   SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS,
 
   /* As for DECLARED_ACCESS, but second selects original shell read opens
