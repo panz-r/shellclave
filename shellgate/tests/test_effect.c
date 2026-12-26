@@ -22902,7 +22902,46 @@ static void test_attempt_budget_counts_selected_helpers(void) {
   check(gate,
         "relay_fixture -- submit_fixture || relay_fixture -- submit_fixture",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *file_wrapper = command_policy("file_relay_fixture -- * *");
+  st_policy_t *file_submit = command_policy("submit_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, file_wrapper, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = file_wrapper,
+      .command = OPERAND_TEXT("file_relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = file_wrapper,
+      .peer_policy = file_submit,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "file_relay_fixture -- submit_fixture /project/log "
+                    "2>>/project/log || file_relay_fixture -- "
+                    "submit_fixture /project/log 2>>/project/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "file_relay_fixture -- submit_fixture /project/log "
+                    "2>>/project/log || file_relay_fixture -- "
+                    "submit_fixture /project/log 2>/project/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "file_relay_fixture -- submit_fixture /project/log "
+                    "2>>/project/log && file_relay_fixture -- "
+                    "submit_fixture /project/log 2>>/project/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(file_wrapper);
+  st_policy_free(file_submit);
   st_policy_free(inspect);
   st_policy_free(submit);
   st_policy_free(wrapper);

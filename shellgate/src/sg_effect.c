@@ -3642,7 +3642,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            !r->invalidator;
   if (total_command_budget_action(r->action))
     return unary_effect_rule(r) && !r->invalidator &&
-           (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+           (helper_launch_subject_kind(r->first.kind) ||
             (r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
              !r->first.path && !r->first.path_length));
   bool declared_writer =
@@ -17119,8 +17119,7 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
 static SHELL_NONNULL(1,
                      2) bool equal_route_selector(const sg_effect_clause_t *a,
                                                   const sg_effect_clause_t *b) {
-  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-      helper_attempt_path_kind(a->kind))
+  if (helper_launch_subject_kind(a->kind) || helper_attempt_path_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (a->kind != SG_EFFECT_COMMAND_FILE_TAIL ||
@@ -18643,7 +18642,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool multiple =
         operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
     bool binding = route_binding_kind(operand->kind);
-    bool helper = operand->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+    bool helper = helper_launch_subject_kind(operand->kind);
     bool command = operand->kind == SG_EFFECT_COMMAND || helper;
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
     bool key_subject = command_byte_key_kind(operand->kind);
