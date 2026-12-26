@@ -28989,6 +28989,43 @@ static void test_declared_last_setting_set(void) {
   model.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  model.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:--load-config,");
+  model.setting_explicit_over_opaque = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer --strict "
+                    "--config local",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --legacy "
+                    "--load-config",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --config "
+                    "--strict",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --config=x "
+                    "--profile=",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --strict "
+                    "--config=",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_explicit_over_opaque = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --config=x "
+                    "--reset",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
+  model.setting_opaque_markers = (sg_effect_operand_bytes_t){0};
   model.setting_opaque_value_options = (sg_effect_operand_bytes_t){0};
   model.setting_marker_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,3:old,");
@@ -29010,7 +29047,9 @@ static void test_declared_last_setting_set(void) {
   model.setting_marker_values = (sg_effect_operand_bytes_t){0};
   model.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--profile,");
+  model.setting_explicit_over_opaque = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_explicit_over_opaque = false;
   model.setting_opaque_value_options = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "PROFILE=modern transport_fixture peer --profile old",
@@ -29258,6 +29297,21 @@ static void test_helper_setting_environment_fallback(void) {
         "REGISTRY=internal launcher_fixture -- inspect_fixture "
         "-- --config=file",
         SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_explicit_over_opaque = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--registry=internal --config=file",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=external --load-config",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config=file",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  config.setting_explicit_over_opaque = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

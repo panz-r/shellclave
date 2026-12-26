@@ -1695,6 +1695,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
        !valid_setting_opaque_value_options(c)))
     return false;
+  if (model->setting_explicit_over_opaque &&
+      ((!model->setting_opaque_markers.length &&
+        !model->setting_opaque_value_options.length) ||
+       model->setting_fallback_markers.length))
+    return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
     return false;
@@ -3560,6 +3565,7 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->strip_key_suffix == b->strip_key_suffix &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
+          a->setting_explicit_over_opaque == b->setting_explicit_over_opaque &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -8245,7 +8251,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   window_option_view_t opaque_options;
   window_option_view(clause->operand_model->setting_opaque_value_options,
                      &opaque_options);
-  bool expect_opaque_value = false;
+  bool expect_opaque_value = false, opaque_seen = false;
+  bool explicit_over_opaque =
+      clause->operand_model->setting_explicit_over_opaque;
   setting_marker_value_t marker_values[EFFECT_SETTING_SET_LIMIT];
   size_t marker_count = 0;
   if (clause->operand_model->setting_marker_values.length) {
@@ -8291,7 +8299,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                  ? SETTING_UNPROVED
              : last_value
                  ? setting_value_evidence(clause, last_value, last_length)
-                 : last;
+             : last == SETTING_ABSENT && opaque_seen ? SETTING_UNPROVED
+                                                     : last;
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
     if (expect_opaque_value) {
@@ -8328,6 +8337,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     if (!expect_value && window_takes_value(&reset, &field)) {
       last_value = NULL;
       last = SETTING_ABSENT;
+      opaque_seen = false;
       continue;
     }
     if (!expect_value) {
@@ -8336,14 +8346,20 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         return SETTING_UNPROVED;
       if (option != OPAQUE_OPTION_NONE) {
         expect_opaque_value = option == OPAQUE_OPTION_EXPECT_VALUE;
-        last_value = NULL;
-        last = SETTING_UNPROVED;
+        opaque_seen = true;
+        if (!explicit_over_opaque) {
+          last_value = NULL;
+          last = SETTING_UNPROVED;
+        }
         continue;
       }
     }
     if (!expect_value && window_takes_value(&opaque, &field)) {
-      last_value = NULL;
-      last = SETTING_UNPROVED;
+      opaque_seen = true;
+      if (!explicit_over_opaque) {
+        last_value = NULL;
+        last = SETTING_UNPROVED;
+      }
       continue;
     }
     if (!expect_value) {
@@ -9006,6 +9022,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       .setting_fallback_markers = model->setting_fallback_markers,
       .setting_opaque_markers = model->setting_opaque_markers,
       .setting_opaque_value_options = model->setting_opaque_value_options,
+      .setting_explicit_over_opaque = model->setting_explicit_over_opaque,
   };
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);

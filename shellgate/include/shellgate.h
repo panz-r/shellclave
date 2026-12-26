@@ -1704,6 +1704,12 @@ typedef struct {
    * no claim about the selected source's contents. Uses the same admitted
    * option window and last-wins order as setting_opaque_markers. */
   sg_effect_operand_bytes_t setting_opaque_value_options;
+  /* Instead of last-wins between the explicit and opaque layers, declare
+   * that any valid explicit value outranks opaque configuration regardless
+   * of argv order. A selected opaque source still blocks environment
+   * fallback when no explicit value exists. Cannot be combined with a
+   * setting_fallback_markers reset: that interaction is not modeled. */
+  bool setting_explicit_over_opaque;
 } sg_effect_operand_model_t;
 
 typedef enum {
