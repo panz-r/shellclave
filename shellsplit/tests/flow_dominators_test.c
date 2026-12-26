@@ -7861,6 +7861,21 @@ static void parent_async_launch_continuation(void) {
   }
   CHECK(found == 2);
 
+  /* Bash returns the parent's launch status even when a wrapped or negated
+   * child would return failure. Do not publish that child return. */
+  const char *atoms[] = {"! true &", "! false &", "command false &",
+                         "builtin false &", "! command -- false &"};
+  for (size_t j = 0; j < sizeof atoms / sizeof *atoms; ++j) {
+    const char *text = atoms[j];
+    CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    CHECK(graph.point_count == 4 &&
+          graph.points[3].kind == SHELL_FLOW_ASYNC_LAUNCH);
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+    CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  }
   /* A nested expansion can suspend the construction before the command
    * role is finalized. Its parent async unit is still the original one. */
   static const struct {
@@ -7894,7 +7909,7 @@ static void parent_async_launch_continuation(void) {
                                "{ first; } &",
                                "{ first & } &",
                                "first >output &",
-                               "! first &"};
+                               "exec first &"};
   for (size_t j = 0; j < sizeof unsupported / sizeof *unsupported; ++j) {
     const char *text = unsupported[j];
     CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,

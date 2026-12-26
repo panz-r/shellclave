@@ -41,12 +41,14 @@ static SHELL_NONNULL(1) bool control_async_atom(const shell_dep_node_t *node) {
   if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
     return false;
   const shell_dep_cmd_t *cmd = &node->cmd;
+  /* A resolved lookup or negation describes the child command. Neither
+   * changes the parent's successful launch status or makes the child a
+   * foreground invocation. Replacement is not admitted by this recipe. */
   return cmd->status_async_atom && cmd->token_count &&
-         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          (!cmd->has_redirections || cmd->status_background_path_reads ||
-          cmd->status_background_path_opens) &&
-         !cmd->pipeline_negated;
+          cmd->status_background_path_opens);
 }
 
 static SHELL_NONNULL(1, 2,

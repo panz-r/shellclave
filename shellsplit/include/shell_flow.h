@@ -201,10 +201,11 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
  * admitted simple asynchronous commands. This is a parent-only projection:
  * a launch has ordinary successful continuation under the supported shell
  * model, but exposes no child status, effects or happens-before relation.
- * A simple launch may be nested in a supported foreground list. The domain
- * excludes compound/conjoined async children, async pipelines and dynamic
- * command forms. A refusal clears point_count. Same borrowing
- * and disjoint output contract as shell_flow_graph_build. */
+ * A simple launch may be nested in a supported foreground list, negated
+ * in the child, or use a resolved command/builtin lookup. The domain
+ * excludes compound/conjoined async children, async pipelines, replacement
+ * wrappers, and dynamic command forms. A refusal clears point_count. Same
+ * borrowing and disjoint output contract as shell_flow_graph_build. */
 bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
                                    shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
