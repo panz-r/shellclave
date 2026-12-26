@@ -1974,6 +1974,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->lexical_absolute_route_key && !command_byte_key_kind(c->kind))
     return false;
+  if (model->route_key_relative_to_invocation &&
+      (!model->lexical_absolute_route_key ||
+       (c->kind == SG_EFFECT_COMMAND_HELPER_KEY &&
+        !model->helper_file_relative_to_invocation)))
+    return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
   if (helper_argument_kind(c->kind)) {
@@ -2929,6 +2934,14 @@ static SHELL_NONNULL(1) bool lexical_absolute_route_key(
          clause->operand_model->lexical_absolute_route_key;
 }
 
+/* Only independently admitted helper scopes may explicitly adopt the
+ * invocation directory for a relative route key. */
+static SHELL_NONNULL(1) bool relative_nonroute_helper_key(
+    const sg_effect_clause_t *clause) {
+  return relative_helper_key(clause) &&
+         !clause->operand_model->route_key_relative_to_invocation;
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   bool lexical_key = lexical_absolute_route_key(&r->first);
   if ((command_byte_key_kind(r->first.kind) &&
@@ -2944,8 +2957,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES))
     return false;
 
-  bool relative_writer = relative_helper_key(&r->first);
-  bool relative_reader = relative_helper_key(&r->second);
+  bool relative_writer = relative_nonroute_helper_key(&r->first);
+  bool relative_reader = relative_nonroute_helper_key(&r->second);
   bool relative_pair =
       r->command_keys_at_invocation_cwd && key_operand_relation(r->action);
   if ((relative_writer && !relative_pair &&
@@ -2954,7 +2967,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (relative_reader && !relative_pair &&
        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) ||
-      (r->invalidator && relative_helper_key(r->invalidator)))
+      (r->invalidator && relative_nonroute_helper_key(r->invalidator)))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
       r->second.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
@@ -3875,6 +3888,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->data_window_offset == b->data_window_offset &&
           a->strip_key_suffix == b->strip_key_suffix &&
           a->lexical_absolute_route_key == b->lexical_absolute_route_key &&
+          a->route_key_relative_to_invocation ==
+              b->route_key_relative_to_invocation &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_explicit_over_opaque == b->setting_explicit_over_opaque &&
@@ -5492,19 +5507,26 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
   return true;
 }
 
-/* A requested absolute argv path uses the shared file-identity decoder
- * without borrowing a wrapper's CWD for relative path resolution. */
-static SHELL_NONNULL(1, 2, 4) bool absolute_lexical_operand_key(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    sg_effect_operand_bytes_t field, effect_file_key_t *key) {
+/* Both literal and anchored requests use the same decoder. The caller
+ * supplies a proved absolute CWD when admitting a relative field. */
+static SHELL_NONNULL(1, 4) bool lexical_operand_key_at(
+    const shell_dep_graph_t *graph, sg_effect_operand_bytes_t field,
+    uint32_t cwd, effect_file_key_t *key) {
   if (!field.length || field.length > SG_EFFECT_MAX_PATH ||
-      field.data[0] != '/' || memchr(field.data, 0, field.length))
+      memchr(field.data, 0, field.length))
     return false;
-  shell_dep_doc_t doc =
-      operand_file_document(cmd, field.data, (uint32_t)field.length);
+  shell_dep_doc_t doc = operand_file_document_at(
+      field.data, (uint32_t)field.length, cwd, true, true);
   key->length = FILE_KEY_UNREAD;
   resolve_file_key(graph, &doc, key);
   return key->length != FILE_KEY_UNKNOWN && !key->has_parent_component;
+}
+
+static SHELL_NONNULL(1, 3) bool absolute_lexical_operand_key(
+    const shell_dep_graph_t *graph, sg_effect_operand_bytes_t field,
+    effect_file_key_t *key) {
+  return field.length && field.data[0] == '/' &&
+         lexical_operand_key_at(graph, field, 0, key);
 }
 
 /* ENV_PREFIX certifies a scalar identifier. Its only nonliteral bytes
@@ -10083,8 +10105,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS) {
       effect_file_key_t key;
       if (!absolute_lexical_operand_key(
-              subjects->graph, &node->cmd,
-              (sg_effect_operand_bytes_t){path, length}, &key))
+              subjects->graph, (sg_effect_operand_bytes_t){path, length}, &key))
         return FACT_UNKNOWN;
       return key.length == clause->path_length &&
                      !memcmp(key.bytes, clause->path, key.length)
@@ -13395,9 +13416,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
 
 /* Renormalize both relative paths against the same directory lane; a
  * possible equality in only one lane does not prove agreement. */
-static SHELL_NONNULL(1, 2) fact_truth_t
+static SHELL_NONNULL(1) fact_truth_t
     key_path_lane_violation(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
                             sg_effect_operand_bytes_t a,
                             sg_effect_operand_bytes_t b, bool relative,
                             uint32_t cwd, bool absolute) {
@@ -13406,19 +13426,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   for (unsigned j = 0; j < 2; ++j) {
     sg_effect_operand_bytes_t path = paths[j];
     if (!relative || path.data[0] == '/') {
-      if (!absolute_lexical_operand_key(graph, cmd, path, &keys[j]))
+      if (!absolute_lexical_operand_key(graph, path, &keys[j]))
         return FACT_UNKNOWN;
-    } else {
-      if (!absolute || path.length > SG_EFFECT_MAX_PATH ||
-          memchr(path.data, 0, path.length))
-        return FACT_UNKNOWN;
-      shell_dep_doc_t doc = operand_file_document_at(
-          path.data, (uint32_t)path.length, cwd, true, true);
-      keys[j].length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, &doc, &keys[j]);
-      if (keys[j].length == FILE_KEY_UNKNOWN || keys[j].has_parent_component)
-        return FACT_UNKNOWN;
-    }
+    } else if (!absolute || !lexical_operand_key_at(graph, path, cwd, &keys[j]))
+      return FACT_UNKNOWN;
   }
   return keys[0].length == keys[1].length &&
                  !memcmp(keys[0].bytes, keys[1].bytes, keys[0].length)
@@ -13440,12 +13451,12 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                            ? cmd->cwd_alternate
                            : 0u;
   fact_truth_t first = key_path_lane_violation(
-      graph, cmd, a, b, relative, cmd->cwd_offset,
+      graph, a, b, relative, cmd->cwd_offset,
       (cmd->cwd_known && cmd->cwd_absolute) || alternate);
   if (!alternate || first == FACT_UNKNOWN)
     return first;
-  return key_path_lane_violation(graph, cmd, a, b, relative, alternate - 1u,
-                                 true) == first
+  return key_path_lane_violation(graph, a, b, relative, alternate - 1u, true) ==
+                 first
              ? first
              : FACT_UNKNOWN;
 }
@@ -17788,8 +17799,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
                                  NULL);
   if (selected == FACT_YES &&
       selector->operand_model->lexical_absolute_route_key) {
-    if (!absolute_lexical_operand_key(graph, &node->cmd, *key, path))
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    if (key->data[0] == '/' ||
+        !selector->operand_model->route_key_relative_to_invocation) {
+      if (!absolute_lexical_operand_key(graph, *key, path))
+        return FACT_UNKNOWN;
+    } else if (!cmd->cwd_known || !cmd->cwd_absolute || cmd->cwd_alternate ||
+               !lexical_operand_key_at(graph, *key, cmd->cwd_offset, path)) {
       return FACT_UNKNOWN;
+    }
     *key = (sg_effect_operand_bytes_t){path->bytes, path->length};
   }
   return selected;

@@ -6607,6 +6607,26 @@ static void test_fresh_output_from_declared_helper_key(void) {
         "submit -- build artifact=/out/A && { submit -- erase "
         "artifact=/out/./B; publish /out/A; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  direct.route_key_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- build artifact=/project/A && publish ./A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- build artifact=/other/A && publish ./A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  wrapped.route_key_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  wrapped.helper_file_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- build artifact=./A && publish /project/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- build artifact=../project/A && publish /project/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=./A && { submit -- erase "
+        "artifact=/project/./A; publish ./A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  wrapped.route_key_relative_to_invocation = false;
+  wrapped.helper_file_relative_to_invocation = false;
   wrapped.lexical_absolute_route_key = false;
   rule.first = rule.second;
   rule.first.peer_policy = consume;

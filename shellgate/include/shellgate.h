@@ -1665,6 +1665,10 @@ typedef struct {
    * parent-bearing or unresolved keys are unknown. This does not compare
    * filesystem objects. All command-key roles in a rule must agree. */
   bool lexical_absolute_route_key;
+  /* In lexical_absolute_route_key mode only, a relative request uses the
+   * selected invocation's one proved absolute working directory. Helper
+   * keys additionally require helper_file_relative_to_invocation. */
+  bool route_key_relative_to_invocation;
   /* For byte-valued LAST_SETTING and LAST_OPTION clauses only. Grade an
    * explicitly present empty value without treating it as missing or
    * consulting fallback. A zero-length required literal or a 0:, set
